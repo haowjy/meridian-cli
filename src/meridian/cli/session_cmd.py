@@ -474,6 +474,7 @@ def _session_relocate(
     emit: Emitter,
     ref: Annotated[
         str | None,
+        Target,
         Parameter(help="Chat id (c123) to relocate alone; omit with --from to relocate all."),
     ] = None,
     from_root: Annotated[
@@ -511,7 +512,9 @@ def _session_relocate(
 
 def _session_archive(
     emit: Emitter,
-    refs: Annotated[tuple[str, ...], Parameter(help="History IDs, spawn IDs, or chat IDs.")] = (),
+    refs: Annotated[
+        tuple[str, ...], Target, Parameter(help="History IDs, spawn IDs, or chat IDs.")
+    ] = (),
     destination: Annotated[str | None, Parameter(name="--destination")] = None,
     eligible: Annotated[bool, Parameter(name="--eligible")] = False,
     list_archives: Annotated[bool, Parameter(name="--list")] = False,

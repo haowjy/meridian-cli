@@ -160,6 +160,15 @@ def local_ref(parsed: Ref) -> Ref:
     return Ref("spawn" if is_spawn_id(parsed.value) else "chat", parsed.value)
 
 
+def local_id(raw: str) -> str:
+    """*raw* with this machine's ``<machine>/`` dropped, for a command that matches the IDs it
+    is given as text; any other reference unchanged. Another machine's raises, as
+    ``local_ref``."""
+
+    parsed = parse_ref(raw)
+    return local_ref(parsed).value if parsed.kind == "machine" else raw.strip()
+
+
 def locate(
     project_root: Path,
     ref: str,
@@ -339,6 +348,7 @@ __all__ = [
     "SpawnHit",
     "Untracked",
     "chat_spawn",
+    "local_id",
     "local_ref",
     "locate",
     "locate_run",

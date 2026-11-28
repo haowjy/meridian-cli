@@ -26,6 +26,7 @@ from meridian.lib.core.types import ChatId
 from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.adapter import NativeRelocation
 from meridian.lib.launch.session_links import session_task_link_path
+from meridian.lib.ops.locate import local_id
 from meridian.lib.ops.relocate_gate import (
     adapter_for,
     chat_key,
@@ -491,7 +492,7 @@ class _Request:
 
 def _resolve(payload: SessionRelocateInput) -> _Request:
     """Validate the input and settle ``old`` and ``new``, reading the chat once."""
-    chat = payload.ref.strip() if payload.ref else None
+    chat = local_id(payload.ref) if payload.ref and payload.ref.strip() else None
     if chat is not None and not is_chat_id(chat):
         raise ValueError(f"'{chat}' is not a chat id (c123).")
     if chat is None and (payload.from_root is None or payload.to_root is None):

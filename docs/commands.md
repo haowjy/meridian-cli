@@ -527,7 +527,7 @@ that machine, and a missing one says "not found on NAME". Text `-` (`message`'s 
 
 Only a reference that says where the command runs moves it: a spawn or chat ID the command acts
 on (`spawn show|status|wait|children|cancel|done|rearm`, `spawn report show --spawn`,
-`session log|search|export|repair`, `message`, `--continue`, `--fork`, `--fork-fresh`). A
+`session log|search|export|repair|relocate|archive`, `message`, `--continue`, `--fork`, `--fork-fresh`). A
 reference the command only reads runs it here: `spawn --from NAME/ID` and `inbox offer`'s
 session are refused here or looked up there by a read. A message ID is never a reference: name
 another machine's inbox with `--machine`.
