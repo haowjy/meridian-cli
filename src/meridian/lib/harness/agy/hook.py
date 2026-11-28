@@ -80,28 +80,30 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
     if event == "Stop":
         return _stop(agy_pid, proc_dir, conversation, payload)
 
+    transcript = payload.get("transcriptPath")
+    transcript = transcript if isinstance(transcript, str) else None
     request = read_json(request_path(proc_dir, conversation))
-    registered = request is None
+    registration: Segment | None = None
     if request is None:
+        # Read once for the row's agent and the guidance, before the lock.
+        registration = read_segment(transcript)
         # Under the conversation's lock, so a notice sweep that is settling this
         # conversation finishes first. A held lock means a sweep is mid-notice (seconds):
         # skip this call and register on the next hook instead of making the model wait.
         with inbox.hold(conversation, wait=inbox.HOOK_LOCK_WAIT_SECONDS) as acquired:
             if not acquired:
                 return None
-            request = _register(proc_dir, conversation, payload)
+            request = _register(proc_dir, conversation, payload, registration)
     if request.get("role") == "subagent":
         return None
 
-    transcript = payload.get("transcriptPath")
-    transcript = transcript if isinstance(transcript, str) else None
     try:
         texts = _guidance(
             proc_dir,
             conversation,
             Path(str(request.get("cwd") or Path.cwd())),
             transcript,
-            registered=registered,
+            registration=registration,
         )
     except Exception:
         # Guidance and the inbox are independent: a failure in either loses only its own.
@@ -196,9 +198,11 @@ def _guidance(
     cwd: Path,
     transcript: str | None,
     *,
-    registered: bool,
+    registration: Segment | None,
 ) -> list[str]:
     """The guidance blocks the model's current context lacks.
+
+    ``registration`` is the transcript as read when this call registered the conversation.
 
     Checked when this process registers the conversation (a resumed one may already hold
     them), when the server's row first exists (its facts), and when the context may have
@@ -211,6 +215,7 @@ def _guidance(
     ``guard.sh`` never rescans it.
     """
 
+    registered = registration is not None
     seen = read_seen_offset(proc_dir, conversation)
     scan = scan_since(transcript, seen) if seen is not None else None
     recheck = scan is None or scan.recheck
@@ -222,7 +227,7 @@ def _guidance(
             write_seen(proc_dir, conversation, scan.end, transcript)
         return []
 
-    segment = read_segment(transcript)
+    segment = registration or read_segment(transcript)
     # ``briefed`` before ``seen``: a failure between them leaves the recheck pending.
     if facts_due:
         briefed.parent.mkdir(parents=True, exist_ok=True)
@@ -277,7 +282,9 @@ def _profile(cwd: Path, segment: Segment) -> str | None:
     return block
 
 
-def _register(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _register(
+    proc_dir: Path, conversation: str, payload: dict[str, Any], segment: Segment
+) -> dict[str, Any]:
     """Write this conversation's request file: its marker, and what the server will adopt."""
 
     approval = os.environ.get(APPROVAL_ENV) or None
@@ -293,20 +300,17 @@ def _register(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> dic
         "workspace_paths": payload.get("workspacePaths"),
         "transcript_path": payload.get("transcriptPath"),
         "model": payload.get("modelName"),
-        # What ``meridian agy`` printed into the command's environment, if the person ran it;
-        # on a plain ``agy --conversation``, the profile the hook gave the conversation, so
-        # the next ``meridian agy --continue`` replays it.
-        "agent": os.environ.get(AGENT_ENV) or _transcript_profile(payload.get("transcriptPath")),
+        # The profile the hook gave the conversation, which keeps it whatever the process
+        # asks: the next ``meridian agy --continue`` replays it. Otherwise what ``meridian
+        # agy`` printed into the command's environment, if the person ran it.
+        "agent": (segment.profile if is_safe_id(segment.profile) else None)
+        or os.environ.get(AGENT_ENV)
+        or None,
         "approval": approval,
         "registered_at": time.time(),
     }
     write_private_json(request_path(proc_dir, conversation), request)
     return request
-
-
-def _transcript_profile(transcript: object) -> str | None:
-    name = read_segment(transcript if isinstance(transcript, str) else None).profile
-    return name if is_safe_id(name) else None
 
 
 def _is_subagent(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> bool:
