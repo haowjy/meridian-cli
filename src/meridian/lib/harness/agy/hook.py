@@ -101,7 +101,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         texts = _guidance(
             proc_dir,
             conversation,
-            Path(str(request.get("cwd") or Path.cwd())),
+            Path(str(request.get("cwd") or Path.cwd().parent)),
             transcript,
             registration=registration,
         )
@@ -294,9 +294,12 @@ def _register(
     request: dict[str, Any] = {
         "conversation_id": conversation,
         "role": "subagent" if _is_subagent(proc_dir, conversation, payload) else "primary",
-        # agy's ``cwd`` is the first of its sorted workspace paths, not the launch
-        # directory; the printed command's handle is, and a plain ``agy`` run has none.
-        "cwd": os.environ.get(PROJECT_ENV) or payload.get("cwd"),
+        # The project: the profile and the row are resolved from it. agy's ``cwd`` is the
+        # first of its sorted workspace paths, usually an ``--add-dir`` context root, so it is
+        # not used. The printed command's handle names the launch directory; without it (a
+        # plain ``agy``), the directory holding the plugin: agy runs a plugin's hooks from the
+        # plugin's root, the ``.agy/`` Mars syncs into the project.
+        "cwd": os.environ.get(PROJECT_ENV) or str(Path.cwd().parent),
         "workspace_paths": payload.get("workspacePaths"),
         "transcript_path": payload.get("transcriptPath"),
         "model": payload.get("modelName"),

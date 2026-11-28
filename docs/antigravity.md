@@ -59,9 +59,10 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   (the hook gives a new conversation the profile) and, when it isn't the default,
   `_MERIDIAN_AGY_APPROVAL` (internal, don't export them) so the row knows the profile,
   project and approval; a continue replays the agent and approval and never passes `--agent`,
-  as `agy` keeps the conversation's own. `agy`'s hook payload names no launch directory: its `cwd` is the
-  first of its sorted workspace paths. A plain `agy` run with several workspaces can therefore land
-  in the wrong project; the printed command avoids it. An `agy --conversation <id>` you run yourself, without
+  as `agy` keeps the conversation's own. `agy`'s hook payload names no launch directory (its `cwd` is the
+  first of its sorted workspace paths, usually a context root), so an `agy` run without
+  `_MERIDIAN_AGY_PROJECT` belongs to the project whose `.agy/` plugin runs the hook, from wherever
+  you start it. An `agy --conversation <id>` you run yourself, without
   them, records no approval, and the agent only when the hook gave the conversation its
   profile; the next `meridian --continue` replays that: it is what the resumed session ran.
 - **Model and effort are one choice.** Mars folds `--effort` into the model slug (`-m
