@@ -247,6 +247,17 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "Current Meridian project directory.",
         hook_field="project_root",
     ),
+    _public_handle(
+        "MERIDIAN_PROJECT_ID",
+        "ID of the current Meridian project (`project_id` in `meridian context --json`); "
+        "unset while a committed project has no ID.",
+        project_scoped=True,
+    ),
+    _public_handle(
+        "MERIDIAN_MACHINE_ID",
+        "ID of this machine (`id` in `~/.meridian/machine.json`); unset when that file "
+        "can't be read or created.",
+    ),
     _internal_handle(
         "_MERIDIAN_AGY_AGENT",
         "Agent a printed `meridian agy` command names; the agy hook records it on the row.",
