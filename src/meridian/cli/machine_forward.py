@@ -269,9 +269,10 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         # command started on its own, such as a background spawn, can outlive it.
         if effect == "acts":
             what = " ".join(["meridian", *(descriptor.command_path if descriptor else ())])
+            repeat = descriptor.repeat if descriptor is not None else None
             sys.stderr.write(
-                f"Interrupted: `{what}` may have acted on {target.name} already, and what it "
-                "started may still be running there.\n"
+                f"Interrupted: `{what}` may have acted on {target.name} already. "
+                f"{repeat or 'Check there before running it again.'}\n"
             )
         raise SystemExit(130) from None
     failure = _failure(
