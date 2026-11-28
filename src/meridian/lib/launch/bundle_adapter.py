@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -546,7 +547,28 @@ class MarsSelectionError(RuntimeError):
     ) -> None:
         self.code = code
         self.selection_report = report.model_dump(mode="json") if report is not None else None
-        super().__init__(_selection_error_message(message, report))
+        super().__init__(_selection_error_message(message, report) + _path_record_hint())
+
+
+def _path_record_hint() -> str:
+    """Why a command another machine sent may not find a harness: with no ``PATH`` record
+    (``machines/typed_path.py``) it has SSH's, which a login shell's additions are not on."""
+
+    from meridian.lib.machines.caller import is_machine_call, this_machine
+    from meridian.lib.machines.typed_path import recorded_path
+
+    if not is_machine_call() or recorded_path() is not None:
+        return ""
+    from meridian.lib.harness.registry import get_default_harness_registry
+
+    programs = get_default_harness_registry().programs().values()
+    if all(shutil.which(program) for program in programs):
+        return ""
+    here = this_machine()
+    return (
+        f"\nType `meridian` once in a terminal on {here} so commands from other machines "
+        "find its harnesses."
+    )
 
 
 class _MarsError(BaseModel):
