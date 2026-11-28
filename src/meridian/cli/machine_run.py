@@ -244,8 +244,9 @@ def run_machine_call(*, check: bool) -> None:
         _emit(
             RESULT_MARKER,
             _refused(
-                "the calling machine has this machine's ID: one of the two is a copy. Remove "
-                "`machine.json` from the copy's Meridian home so it gets its own ID"
+                f"the calling machine has the ID of {identity.name}, the machine it called: one "
+                "of the two is a copy. Remove `machine.json` from the copy's Meridian home so "
+                "it gets its own ID"
             ),
         )
         return

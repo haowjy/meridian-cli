@@ -500,7 +500,7 @@ def _delivered_or_failed(
         filed = parsed.get("message")
         if not isinstance(filed, str) or MESSAGE_ID.fullmatch(filed) is None:
             return uncertain(f"{machine} filed the message and gave no usable ID")
-        return Filed(filed, receiver, machine)
+        return Filed(filed, receiver)
     if parsed["ok"] is True:
         note = parsed.get("note")
         return Delivered(

@@ -140,12 +140,19 @@ def on_this_machine() -> str:
     """`` on <this machine>`` for a command another machine asked for, else empty: a path in
     it was typed there and names a path here, and a "not found" must say where it looked."""
 
+    return f" on {this_machine()}" if is_machine_call() else ""
+
+
+def this_machine() -> str:
+    """This machine as text a caller reads: "this machine" here, its name in a command another
+    machine asked for, whose caller would read "this machine" as its own."""
+
     if not is_machine_call():
-        return ""
+        return "this machine"
     from meridian.lib.state.machine_identity import machine_identity_or_none
 
     here = machine_identity_or_none()
-    return f" on {here.name}" if here is not None else " on the machine you called"
+    return here.name if here is not None else "the machine you called"
 
 
 def project_needed_text(what: str) -> str:
@@ -174,4 +181,5 @@ __all__ = [
     "parse_machine_caller",
     "project_needed_text",
     "require_own_session",
+    "this_machine",
 ]
