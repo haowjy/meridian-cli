@@ -373,45 +373,33 @@ class PiCompletionCleanup:
     def __init__(
         self,
         *,
-        quiescence_tracker: PiQuiescenceTracker,
         cancel_descendants: CancelPiDescendants | None,
         emit_phase: Callable[..., None],
     ) -> None:
-        self.quiescence_tracker = quiescence_tracker
         self.cancel_descendants = cancel_descendants
         self.emit_phase = emit_phase
-        self.tracked_cleanup_reason: str | None = None
-        self.tracked_cleanup_error: str | None = None
         self._child_timeout_telemetry: ChildTimeoutTelemetry | None = None
 
     def prepare_child_timeout(self, telemetry: ChildTimeoutTelemetry) -> None:
-        if self.tracked_cleanup_reason is None:
-            self.tracked_cleanup_reason = "pi_child_wave_timeout"
         self._child_timeout_telemetry = telemetry
 
     async def cleanup(self, assessment: WorkAssessment, reason: str) -> CleanupReport:
+        # The coordinator runs at most one cleanup per drain, for `done`
+        # (closed_by_child), the child-wave timeout or a process exit with
+        # tracked children; every one cancels the persisted descendants.
         del assessment
-        if reason == "pi_process_exit_with_tracked_children":
-            if self.tracked_cleanup_reason is not None:
-                return CleanupReport()
-            callback = self.cancel_descendants
-            if callback is None:
-                raise RuntimeError("Pi child process-exit cleanup is not configured")
-            await callback(reason)
-            self.tracked_cleanup_reason = reason
-            return CleanupReport(
-                attempted_categories=("pi_tracked_children",),
-            )
-        if reason != "pi_child_wave_timeout":
-            return CleanupReport()
         callback = self.cancel_descendants
         if callback is None:
-            raise RuntimeError("Pi child timeout cleanup is not configured")
+            raise RuntimeError("Pi descendant cleanup is not configured")
+        if reason != "pi_child_wave_timeout":
+            await callback(reason)
+            return CleanupReport(attempted_categories=("pi_tracked_children",))
         failures: tuple[EvidenceFailure, ...] = ()
+        cleanup_error: str | None = None
         try:
             await callback(reason)
         except Exception as exc:
-            self.tracked_cleanup_error = str(exc)
+            cleanup_error = str(exc)
             failures = (EvidenceFailure(code="pi_child_cleanup_failed", detail=str(exc)),)
         finally:
             telemetry = self._child_timeout_telemetry or ChildTimeoutTelemetry(
@@ -424,8 +412,8 @@ class PiCompletionCleanup:
                 "elapsed_seconds": telemetry.elapsed_seconds,
                 "timeout_seconds": telemetry.timeout_seconds,
             }
-            if self.tracked_cleanup_error is not None:
-                payload["cleanup_error"] = self.tracked_cleanup_error
+            if cleanup_error is not None:
+                payload["cleanup_error"] = cleanup_error
             try:
                 self.emit_phase("pi_child_wave_timeout", **payload)
             except Exception:
@@ -495,7 +483,6 @@ class PiDrainCoordinator:
             clock=clock,
         )
         cleanup = PiCompletionCleanup(
-            quiescence_tracker=quiescence_tracker,
             cancel_descendants=cancel_descendants,
             emit_phase=profile.emit,
         )

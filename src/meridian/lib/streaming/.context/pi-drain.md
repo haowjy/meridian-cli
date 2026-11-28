@@ -12,7 +12,13 @@ proposal; cached readiness cannot authorize it.
 
 A missing private-work file means no blocker; an unreadable or invalid file is
 unknown evidence, not an empty snapshot. `done` cannot bypass an active turn,
-owed delivery or unknown evidence. Receipt persistence precedes the public event:
+owed delivery or unknown evidence. Past those, it closes as on the other harnesses: the
+candidate publishes through the success fence (a fresh read can still find an owed
+result and hold it), then cleanup `closed_by_child` cancels running descendant spawns.
+Teardown then stops the Pi process scope, which kills tracked Bash work (its own process
+groups) too. The stream-exit cleanup `pi_process_exit_with_tracked_children` is for a Pi
+process that exits on its own; the coordinator runs one cleanup per drain, so it no-ops
+after `done`. Receipt persistence precedes the public event:
 until the exact delivery is observed, admission remains unknown, and the parent
 must subsequently become idle. Never fabricate a missing observation after a crash.
 

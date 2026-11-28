@@ -30,6 +30,10 @@ AssessmentTrigger = Literal[
     "aux_wake",
     "evidence_due",
 ]
+# The cleanup reason when the child closes itself (`meridian spawn done`, or a
+# reply to the expiry ask): whatever it still runs goes with it.
+CLOSED_BY_CHILD = "closed_by_child"
+
 ProfileAction = Literal[
     "clear",
     "complete",
@@ -170,8 +174,10 @@ class ProfileDecision:
             raise ValueError(f"profile action {self.action!r} has an invalid outcome")
         if self.action == "cleanup" and not self.cleanup_reason:
             raise ValueError("cleanup decisions require a reason")
-        if self.action != "cleanup" and self.cleanup_reason is not None:
-            raise ValueError("only cleanup decisions may carry a cleanup reason")
+        # ``cleanup`` publishes at once; ``complete`` with a reason publishes
+        # through the success validation fence first, then cleans up.
+        if self.action not in {"cleanup", "complete"} and self.cleanup_reason is not None:
+            raise ValueError("only cleanup and complete decisions may carry a cleanup reason")
         if self.nudge and self.action != "wait":
             raise ValueError("only wait decisions may request a nudge")
         if self.restart_stabilization and self.action != "stabilize":
@@ -301,6 +307,7 @@ class CompletionCleanup(Protocol):
 
 
 __all__ = [
+    "CLOSED_BY_CHILD",
     "COMPLETION_NUDGE_INTERVAL_SECONDS",
     "AssessmentTrigger",
     "CleanupReport",

@@ -15,6 +15,7 @@ from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.harness.injected_marker import marked
 from meridian.lib.harness.semantics import TerminalEventOutcome, TerminalOutcomeCause
 from meridian.lib.streaming.completion_contracts import (
+    CLOSED_BY_CHILD,
     COMPLETION_NUDGE_INTERVAL_SECONDS,
     CompletionState,
     DiagnosticBlocker,
@@ -31,7 +32,6 @@ _UNREADABLE = TerminalEventOutcome(
 IDLE_NUDGE_ANSWER_SECONDS = 300.0  # how long a child gets to work after an expiry ask
 NATIVE_WAKE_SETTLE_SECONDS = 1.0  # how long a queued native wake gets to start its turn
 _TURN_CUT_OFF = "transport_closed_during_turn"
-_CLOSED_BY_CHILD = "closed_by_child"
 _REPLY_FAILED = "reply_failed"
 _STREAM_CLOSED = TerminalEventOutcome(
     status=SpawnStatus.FAILED, exit_code=1, error="stream_closed_while_awaiting_done"
@@ -352,7 +352,7 @@ def _close(facts: HoldFacts) -> HoldStep:
     """The child's own close, by `done` or a reply: whatever still runs goes with it."""
     assert facts.candidate is not None
     decision = ProfileDecision(
-        action="cleanup", outcome=facts.candidate, cleanup_reason=_CLOSED_BY_CHILD
+        action="cleanup", outcome=facts.candidate, cleanup_reason=CLOSED_BY_CHILD
     )
     return HoldStep(HoldState(), decision)
 

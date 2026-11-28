@@ -415,21 +415,15 @@ class CompletionCoordinator:
                     return DrainLoopDecision()
             if outcome.status == "succeeded" and not fresh_assessment:
                 raise RuntimeError("successful completion requires a fresh evidence assessment")
-            return self._publish(outcome)
+            published = self._publish(outcome)
+            if decision.cleanup_reason is not None:
+                self._latch_decision_cleanup(decision.cleanup_reason)
+            return published
         if decision.action == "cleanup":
             outcome = decision.outcome
             assert outcome is not None
             published = self._publish(outcome)
-            self._latch_cleanup_once(
-                assessment=self._assessment
-                or WorkAssessment(
-                    disposition="unknown",
-                    blockers=(),
-                    generation=0,
-                    failure=EvidenceFailure(code="missing_cleanup_assessment"),
-                ),
-                reason=decision.cleanup_reason or "completion_deadline",
-            )
+            self._latch_decision_cleanup(decision.cleanup_reason or "completion_deadline")
             return published
         if decision.action == "hold_stabilization":
             if (
@@ -480,6 +474,18 @@ class CompletionCoordinator:
                 # profiles that do not care simply return to waiting.
                 return await self._evaluate_wait("event")
         return DrainLoopDecision()
+
+    def _latch_decision_cleanup(self, reason: str) -> None:
+        self._latch_cleanup_once(
+            assessment=self._assessment
+            or WorkAssessment(
+                disposition="unknown",
+                blockers=(),
+                generation=0,
+                failure=EvidenceFailure(code="missing_cleanup_assessment"),
+            ),
+            reason=reason,
+        )
 
     def _latch_cleanup_once(
         self,

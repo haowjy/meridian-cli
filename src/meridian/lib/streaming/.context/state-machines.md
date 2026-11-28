@@ -42,8 +42,9 @@ stateDiagram-v2
 - `hold.json` (a checkpoint between turns) and `rearms.jsonl` (rearms granted) are side files
   in the launch directory, because spawn rows refuse unknown fields.
 - Pi doesn't use this hold. It waits for its descendants to go quiet
-  (`pi_completion_profile.py`, `pi_drain.py`). `--timeout` is a separate absolute ceiling over
-  both.
+  (`pi_completion_profile.py`, `pi_drain.py`). Its `done` still cancels what runs, like the
+  hold's, but waits first for an owed result ([pi-drain.md](pi-drain.md)). `--timeout` is a
+  separate absolute ceiling over both.
 - Change this diagram with `decide` in `hold_state.py`.
 
 **What a rewrite could drop.** This is the largest machine in Meridian: ten fields, and a

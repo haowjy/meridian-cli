@@ -188,12 +188,13 @@ async def test_terminal_result_remains_owed_until_specific_message_observed(
 
 
 @pytest.mark.asyncio
-async def test_done_waits_for_active_turn_but_can_release_running_background_work(
+async def test_done_waits_for_active_turn_then_closes_over_running_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_private(tmp_path, "bash-records.json", bash_file(status="running"))
     started = await scenario(tmp_path, monkeypatch)
     started.row("p1", parent_id=None)
+    started.row("p2", parent_id="p1", launch_mode="background")
     try:
         await started.terminal()
         await started.observe("agent_start")
@@ -207,6 +208,11 @@ async def test_done_waits_for_active_turn_but_can_release_running_background_wor
             DrainAction(terminate=True, emit_turn_boundary=False),
         )
         assert await settle(started) is latest
+        assert started.cleanups == []
+        request = (await started.coordinator.handle_stream_exit(latest)).post_publication_cleanup
+        assert request is not None
+        await started.coordinator.execute_post_publication_cleanup(request)
+        assert started.cleanups == ["closed_by_child"]
     finally:
         await started.stop()
 

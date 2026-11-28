@@ -10,6 +10,7 @@ from meridian.lib.harness.injected_marker import marked
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.spawn_signals import consume_spawn_signal
 from meridian.lib.streaming.completion_contracts import (
+    CLOSED_BY_CHILD,
     COMPLETION_NUDGE_INTERVAL_SECONDS,
     AssessmentTrigger,
     CompletionDirectives,
@@ -72,8 +73,6 @@ class PiCompletionEvidenceView(Protocol):
 
 
 class PiCompletionCleanupPort(Protocol):
-    cancel_descendants: Callable[[str], Awaitable[None]] | None
-
     def prepare_child_timeout(self, telemetry: ChildTimeoutTelemetry) -> None: ...
 
 
@@ -514,7 +513,9 @@ class PiCompletionProfile:
             or self.classify_outstanding_work().delivery_pending
         ):
             return ProfileDecision(action="wait")
-        return ProfileDecision(action="complete", outcome=candidate)
+        # Still a fenced success: an owed result seen only by the fresh read
+        # holds `done` like any other owed delivery.
+        return ProfileDecision(action="complete", outcome=candidate, cleanup_reason=CLOSED_BY_CHILD)
 
     def _update_evidence_deadlines(self, context: CompletionEvaluation) -> None:
         timeout = self.child_wave_timeout_seconds
