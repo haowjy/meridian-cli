@@ -7,9 +7,10 @@ typed ``-C``: the caller's spawn, chat and work names are gone, and a continued 
 no parent. The depth guard's counter is not project-scoped, so it rides along in the
 environment.
 
-Here that is ``--continue``. In a command another machine sent with no ``-C``, which has no
-project at all, it is every ``Target`` reference of a command that writes: the claims are the
-only project such a command can name.
+Here that is ``--continue``. In a command another machine sent with no ``-C`` that needs a
+project (its descriptor's ``needs_project``), it is every ``Target`` reference: the current
+directory there is that machine's home, which is no project the caller named, so the claims
+are the only project such a command has, even when one names the home directory's own.
 """
 
 import os
@@ -42,10 +43,11 @@ def continue_ref(argv: Sequence[str]) -> str | None:
     return None
 
 
-def _owner_project(ref: str, project_root: Path) -> Path | None:
+def _owner_project(ref: str, project_root: Path, *, unnamed: bool) -> Path | None:
     """The directory of the project whose session *ref* names by its claim, when that is not
-    the project at *project_root*; ``None`` for one in this project, an ID with no claim (it
-    looks in the project it is run from) and a reference that is no session ID."""
+    the project at *project_root*, or whichever it is when *unnamed* (no project was named);
+    ``None`` for one in this project, an ID with no claim (it looks in the project it is run
+    from) and a reference that is no session ID."""
 
     # `<this machine>/<id>` is the bare ID. Another machine's sent the command there before
     # this ran.
@@ -55,7 +57,7 @@ def _owner_project(ref: str, project_root: Path) -> Path | None:
     # Most references are to the project they run from: one readlink settles that, before
     # any journal is read.
     claimed = claim_root(parsed.value)
-    own = resolve_runtime_root_for_read(project_root)
+    own = None if unnamed else resolve_runtime_root_for_read(project_root)
     if claimed is None or (own is not None and same_runtime_root(claimed, own)):
         return None
     try:
@@ -73,14 +75,20 @@ def reenter_owner_project(
     *,
     project_root: Path,
     directory_explicit: bool,
+    unnamed: bool,
 ) -> bool:
-    """Exec *argv* under ``-C`` when *refs* name sessions of one other project.
+    """Exec *argv* under ``-C`` when *refs* name sessions of one other project, or of any
+    project when *unnamed*: the command must not run in the project at *project_root*.
 
     Returns ``False`` when none does. Raises ``ValueError`` when they name two projects,
     ``-C`` names a project other than theirs, or their project directory is gone.
     """
 
-    owners = {owner for ref in refs if (owner := _owner_project(ref, project_root)) is not None}
+    owners = {
+        owner
+        for ref in refs
+        if (owner := _owner_project(ref, project_root, unnamed=unnamed)) is not None
+    }
     if not owners:
         return False
     if len(owners) > 1:

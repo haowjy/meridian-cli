@@ -987,6 +987,7 @@ def _run_in_named_project(
             refs,
             project_root=resolve_cli_project_root(),
             directory_explicit=options.directory_explicit,
+            unnamed=needs_project,
         )
     except ValueError as exc:
         refuse(descriptor, "usage", str(exc))
