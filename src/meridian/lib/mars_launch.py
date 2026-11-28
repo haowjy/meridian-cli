@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 from meridian import __version__
 from meridian.lib.platform.python_module import installed_executable
@@ -24,7 +24,7 @@ def resolve_mars_executable() -> str | None:
 def mars_env(
     base: Mapping[str, str] | None = None,
     *,
-    delivers_agents: Sequence[str] | None = None,
+    delivers_agents: tuple[str, ...] | None = None,
 ) -> dict[str, str]:
     """The environment Meridian runs Mars with: *base* (default ``os.environ``) plus
     what tells Mars it runs under Meridian.

@@ -4,15 +4,16 @@ Upstream moved from ``opencode-ai/opencode`` to ``anomalyco/opencode`` (opencode
 The Meridian adapter targets current opencode.ai CLI releases.
 """
 
+from __future__ import annotations
+
 import logging
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import ClassVar, Literal, cast
+from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
-from meridian.lib.config.models import MeridianConfig
 from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.core.types import HarnessId, SpawnId, TransportId
 from meridian.lib.harness.adapter import (
@@ -129,6 +130,9 @@ from meridian.lib.state.native_identity import (
     Operation,
 )
 from meridian.lib.state.paths import LaunchPaths
+
+if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
 
 logger = logging.getLogger(__name__)
 

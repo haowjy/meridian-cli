@@ -21,6 +21,7 @@ from meridian.lib.harness.idle_types import (
     IdleSensorContext,
 )
 from meridian.lib.harness.opencode_backend import (
+    OPENCODE_VERSION_ENV,
     OpenCodeVersion,
     resolve_opencode_version,
     v2_session_running,
@@ -557,7 +558,7 @@ def primary_idle_sensor(ctx: IdleSensorContext) -> IdleSensor:
         version = resolved
     else:
         version = resolve_opencode_version(
-            ctx.env.get("MERIDIAN_HARNESS_OPENCODE_VERSION"),
+            ctx.env.get(OPENCODE_VERSION_ENV),
             binary="opencode",
             env=ctx.env,
         )
