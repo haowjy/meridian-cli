@@ -20,6 +20,8 @@ from meridian.lib.core.depth import (
 from meridian.lib.core.types import SpawnId
 from meridian.lib.state import paths as state_paths
 from meridian.lib.state import session_store, spawn_store, work_store
+from meridian.lib.state.machine_identity import machine_identity_or_none
+from meridian.lib.state.project_identity import resolve_project_identity
 from meridian.lib.state.runtime_root import environment_runtime_root
 from meridian.lib.state.spawn.repository import SpawnStateNewer
 from meridian.lib.state.work_scope import WorkScope, resolve_work_scope_from_parts
@@ -288,6 +290,12 @@ class ResolvedContext:
             overrides["_MERIDIAN_PARENT_SPAWN_ID"] = str(self.spawn_id)
         if self.project_root is not None:
             overrides["MERIDIAN_PROJECT_DIR"] = self.project_root.as_posix()
+            project_id = resolve_project_identity(self.project_root).id
+            if project_id is not None:
+                overrides["MERIDIAN_PROJECT_ID"] = project_id
+        machine = machine_identity_or_none()
+        if machine is not None:
+            overrides["MERIDIAN_MACHINE_ID"] = machine.id
         if self.chat_id:
             overrides["MERIDIAN_CHAT_ID"] = self.chat_id
         if self.work_id:
