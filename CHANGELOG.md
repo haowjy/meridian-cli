@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.28.5] - 2026-11-28
+
+### Changed
+- `meridian mars hook ...` execs Mars before loading Meridian's CLI, so the agy hook command Mars writes under Meridian (`meridian mars hook run ...`) adds about 20 ms to each agy tool call instead of 250 ms.
+
+### Fixed
+- agy hooks synced by `meridian mars sync` no longer break when the venv that ran the sync is removed: Meridian now pins mars-agents 0.41.2, which writes `meridian mars hook run ...` instead of that venv's `mars` path. Run `meridian mars sync` once to rewrite existing hooks.
+- Every Mars command Meridian runs gets `MERIDIAN_MANAGED` and `MERIDIAN_VERSION`. `mars provide`, `mars init` of the user root, `mars outdated`, `mars agents show`/`list`, the models queries and the launch bundle used to inherit only `MERIDIAN_MANAGED`.
+
 ## [0.28.4] - 2026-11-28
 
 ### Added
