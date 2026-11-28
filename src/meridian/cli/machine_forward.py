@@ -163,7 +163,7 @@ def forward_or_parse(
             parsed.targets, option_machine=named if isinstance(named, SavedMachine) else None
         )
     except MachineError as exc:
-        _refuse(descriptor, exc.kind, exc.text)
+        refuse(descriptor, exc.kind, exc.text)
     if target is None:
         return parsed
     _forward(target, raw_args, parsed)
@@ -225,8 +225,8 @@ def _markers(hint: object) -> list[object]:
     return []
 
 
-def _refuse(descriptor: CommandDescriptor | None, kind: str, text: str) -> Never:
-    """Refuse before anything is sent, in the command's own error shape."""
+def refuse(descriptor: CommandDescriptor | None, kind: str, text: str) -> Never:
+    """Refuse before anything is sent or prepared, in the command's own error shape."""
 
     shape = descriptor.startup_error if descriptor is not None else StartupErrorShape.LEGACY
     json_mode = get_global_options().output.format == "json"
@@ -241,17 +241,17 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
 
     descriptor = parsed.descriptor
     if descriptor is not None and descriptor.live is not None and descriptor.live(parsed.arguments):
-        _refuse(descriptor, "refused", descriptor.live_text.format(machine=target.name))
+        refuse(descriptor, "refused", descriptor.live_text.format(machine=target.name))
     stdin = None
     if parsed.reads_stdin:
         try:
             stdin = sys.stdin.read()
         except UnicodeDecodeError as exc:
-            _refuse(descriptor, "usage", f"stdin is not UTF-8 text: {exc}")
+            refuse(descriptor, "usage", f"stdin is not UTF-8 text: {exc}")
     try:
         caller = _caller_block()
     except MachineError as exc:
-        _refuse(descriptor, exc.kind, exc.text)
+        refuse(descriptor, exc.kind, exc.text)
     result = call_machine(
         target.ssh,
         request_argv(raw_args, get_global_options().output.format),
@@ -390,5 +390,6 @@ __all__ = [
     "fail",
     "forward_or_parse",
     "other_machine",
+    "refuse",
     "request_argv",
 ]

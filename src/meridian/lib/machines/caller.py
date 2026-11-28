@@ -146,6 +146,15 @@ def is_machine_call_without_project() -> bool:
     return is_machine_call() and not project_is_named()
 
 
+def project_needed_text(what: str) -> str:
+    """Why *what*, in a command another machine asked for, can't run without ``-C``."""
+
+    return (
+        f"{what} has no current project on the machine you called: "
+        "add `-C <a path on that machine>`"
+    )
+
+
 def require_project_or_global(what: str) -> None:
     """Stop a command that would list "the current project" when another machine called it."""
 
@@ -172,6 +181,7 @@ __all__ = [
     "machine_call_caller",
     "on_this_machine",
     "parse_machine_caller",
+    "project_needed_text",
     "require_own_session",
     "require_project_or_global",
 ]

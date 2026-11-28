@@ -64,7 +64,7 @@ from meridian.cli.invocation import (
 from meridian.cli.invocation import (
     emit_error as _emit_error,
 )
-from meridian.cli.machine_forward import forward_or_parse
+from meridian.cli.machine_forward import ParsedCommand, forward_or_parse, refuse
 from meridian.cli.mode import RenderMode, is_agent_render_mode, resolve_render_mode
 from meridian.cli.output import (
     OutputConfig,
@@ -74,7 +74,7 @@ from meridian.cli.output import (
     normalize_output_format,
 )
 from meridian.cli.params import Stdin, Target
-from meridian.cli.startup.catalog import COMMAND_CATALOG, CommandDescriptor
+from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.cli.startup.classify import classify_invocation
 from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.help import render_root_help
@@ -92,7 +92,11 @@ from meridian.lib.core.refs import RefNotFound, project_named_scope
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
 from meridian.lib.launch.errors import WorkTaskDirMissing
-from meridian.lib.machines.caller import on_this_machine
+from meridian.lib.machines.caller import (
+    is_machine_call_without_project,
+    on_this_machine,
+    project_needed_text,
+)
 from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
 from meridian.lib.telemetry import emit_telemetry
@@ -943,22 +947,55 @@ def _is_launch_continue(argv: Sequence[str], *, command_path: tuple[str, ...] | 
     return False
 
 
-def _reenter_project_for_continue(
-    args: Sequence[str], descriptor: CommandDescriptor | None, options: GlobalOptions
+def _run_in_named_project(
+    args: Sequence[str],
+    cleaned_args: Sequence[str],
+    parsed: ParsedCommand,
+    options: GlobalOptions,
 ) -> None:
-    from meridian.cli.continue_reentry import reenter_project_for_continue
+    """Before anything is prepared, re-run the command in the project its references belong
+    to (``project_reentry``).
+
+    In a command another machine sent with no ``-C``, which has no project, a command that
+    writes runs in the project its ``Target`` references name by their claims, or is refused:
+    run where ``ssh`` starts it, it would make a project of the home directory.
+    """
+
+    from meridian.cli.project_reentry import continue_ref, reenter_owner_project
     from meridian.cli.utils import resolve_cli_project_root
 
+    descriptor = parsed.descriptor
+    command_path = descriptor.command_path if descriptor is not None else None
+    startup_class = (
+        descriptor.startup_class if descriptor is not None else StartupClass.PRIMARY_LAUNCH
+    )
+    needs_project = is_machine_call_without_project() and (
+        startup_class in _PROJECT_WRITE_CLASSES or (cleaned_args[:1] == ["mars"])
+    )
+    if needs_project:
+        refs: Sequence[str] = parsed.targets
+    elif command_path in {(), ("spawn",)}:
+        ref = continue_ref(args)
+        refs = (ref,) if ref is not None else ()
+    else:
+        return
     try:
-        reenter_project_for_continue(
+        reenter_owner_project(
             args,
-            command_path=descriptor.command_path if descriptor is not None else None,
+            refs,
             project_root=resolve_cli_project_root(),
             directory_explicit=options.directory_explicit,
         )
     except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        raise SystemExit(1) from None
+        refuse(descriptor, "usage", str(exc))
+    if needs_project:
+        what = " ".join(["meridian", *(command_path or cleaned_args[:1])])
+        refuse(descriptor, "usage", project_needed_text(f"`{what}`"))
+
+
+_PROJECT_WRITE_CLASSES = frozenset(
+    {StartupClass.WRITE_RUNTIME, StartupClass.WRITE_PROJECT, StartupClass.PRIMARY_LAUNCH}
+)
 
 
 def _launch_prints(
@@ -972,7 +1009,7 @@ def _launch_prints(
 
     if command_path not in {None, ()}:
         return False
-    from meridian.cli.continue_reentry import continue_ref as find_continue_ref
+    from meridian.cli.project_reentry import continue_ref as find_continue_ref
 
     continue_ref = find_continue_ref(argv) if harness is None else None
     if harness is None and continue_ref is None:
@@ -1291,18 +1328,24 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     # Decide the machine before anything is prepared here: a command that runs on another
     # machine changes no directory, state or environment of this one.
     _register_commands_for_invocation(cleaned_args)
-    with invocation_scope(options):
-        forward_or_parse(raw_args, cleaned_args, descriptor, machine_name)
+    with invocation_scope(options), project_named_scope(options.directory_explicit):
+        parsed = forward_or_parse(raw_args, cleaned_args, descriptor, machine_name)
+        # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
+        # directory the command started in, which on a call from another machine is its home.
+        if options.project_root is not None and not options.project_root.is_dir():
+            refuse(
+                descriptor,
+                "not_found",
+                f"-C {options.project_root}: no such directory{on_this_machine()}",
+            )
+        if parsed is not None:
+            _run_in_named_project(args, cleaned_args, parsed, options)
 
     # Like ``git -C``: the -C directory is the process's cwd from here until exit,
     # so no cwd-derived tier (task cwd, relative paths) lands in the shell's directory.
     # Nothing restores the old cwd: the process exits after the command, and the
     # command may have removed that directory (``work done`` run from inside the item).
-    if (
-        options.directory_explicit
-        and options.project_root is not None
-        and options.project_root.is_dir()
-    ):
+    if options.project_root is not None:
         os.chdir(options.project_root)
 
     if cleaned_args and cleaned_args[0] == "mars":
@@ -1338,7 +1381,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         ),
     ):
         if not bootstrap_skipped:
-            _reenter_project_for_continue(args, descriptor, options)
             # A printed launch writes nothing, so startup treats it like a dry run.
             prints_launch = _launch_prints(
                 cleaned_args,
