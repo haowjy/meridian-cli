@@ -27,6 +27,7 @@ from typing import (
     get_type_hints,
 )
 
+from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.invocation import get_global_options
 from meridian.cli.params import Stdin, Target
 from meridian.cli.startup.catalog import CommandDescriptor
@@ -64,26 +65,21 @@ def base_caller() -> dict[str, object]:
 
 def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
     """The command as the other machine runs it: *raw_args* as typed, not canonicalised (it
-    canonicalises them itself), with ``--machine`` dropped and ``--format`` set to what was
-    resolved here, so a caller gets the output it would get here. Global options stop where
-    ``extract_global_options`` stops: at ``--`` and at ``mars``, whose own arguments follow.
-    """
+    canonicalises them itself), with ``--machine`` and the output format options dropped and
+    ``--format`` set to what was resolved here, so a caller gets the output it would get here.
+    Which tokens are global options is ``extract_global_options``'s answer: one grammar."""
 
-    kept: list[str] = []
-    index = 0
-    while index < len(raw_args):
-        token = raw_args[index]
-        if token in {"--", "mars"}:
-            break
-        if token in {"--machine", "--format"}:
-            index += 2
-            continue
-        if token.startswith(("--machine=", "--format=")) or token in {"--json", "--no-json"}:
-            index += 1
-            continue
-        kept.append(token)
-        index += 1
-    return [*kept, "--format", output_format, *raw_args[index:]]
+    _, parsed = extract_global_options(
+        raw_args, normalize_output_format=lambda requested, _json: requested or ""
+    )
+    dropped = {
+        index
+        for name, start, end in parsed.taken
+        if name in {"--machine", "--format", "--json", "--no-json"}
+        for index in range(start, end)
+    }
+    kept = [token for index, token in enumerate(raw_args) if index not in dropped]
+    return ["--format", output_format, *kept]
 
 
 def fail(machine: str | None, kind: str, text: str) -> Never:

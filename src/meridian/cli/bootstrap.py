@@ -50,6 +50,9 @@ class ParsedGlobalOptions:
     directory: str | None
     directory_explicit: bool = False
     machine: str | None = None
+    taken: tuple[tuple[str, int, int], ...] = ()
+    """Each global option removed from the argv: its name and the ``[start, end)`` of its
+    tokens."""
 
 
 def iter_positional_tokens(argv: Sequence[str]) -> Iterator[tuple[int, str]]:
@@ -116,6 +119,7 @@ def extract_global_options(
     output_explicit = False
     forced_render_mode: RenderMode | None = None
     cleaned: list[str] = []
+    taken: list[tuple[str, int, int]] = []
 
     index = 0
     while index < len(argv):
@@ -123,16 +127,19 @@ def extract_global_options(
         if arg == "--":
             cleaned.extend(argv[index:])
             break
-        if arg == "mars":
+        if arg == "mars" and _first_positional_token(cleaned) is None:
+            # The `mars` command: what follows is its own. `mars` as a value (`-p mars`) is not.
             cleaned.extend(argv[index:])
             break
         if arg == "--json":
             json_mode = True
             output_explicit = True
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--no-json":
             output_explicit = True
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--format":
@@ -140,11 +147,13 @@ def extract_global_options(
                 raise SystemExit("--format requires a value")
             output_format = argv[index + 1]
             output_explicit = True
+            taken.append((arg.partition("=")[0], index, index + 2))
             index += 2
             continue
         if arg.startswith("--format="):
             output_format = arg.partition("=")[2]
             output_explicit = True
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--config":
@@ -153,12 +162,14 @@ def extract_global_options(
             config_file = argv[index + 1].strip()
             if not config_file:
                 raise SystemExit("--config requires a non-empty value")
+            taken.append((arg.partition("=")[0], index, index + 2))
             index += 2
             continue
         if arg.startswith("--config="):
             config_file = arg.partition("=")[2].strip()
             if not config_file:
                 raise SystemExit("--config requires a non-empty value")
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg in {"-C", "--directory"}:
@@ -167,12 +178,14 @@ def extract_global_options(
             directory = argv[index + 1].strip()
             if not directory:
                 raise SystemExit(f"{arg} requires a non-empty value")
+            taken.append((arg.partition("=")[0], index, index + 2))
             index += 2
             continue
         if arg.startswith("--directory="):
             directory = arg.partition("=")[2].strip()
             if not directory:
                 raise SystemExit("--directory requires a non-empty value")
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--machine":
@@ -181,12 +194,14 @@ def extract_global_options(
             machine = argv[index + 1].strip()
             if not machine:
                 raise SystemExit("--machine requires a non-empty value")
+            taken.append((arg.partition("=")[0], index, index + 2))
             index += 2
             continue
         if arg.startswith("--machine="):
             machine = arg.partition("=")[2].strip()
             if not machine:
                 raise SystemExit("--machine requires a non-empty value")
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--harness":
@@ -200,6 +215,7 @@ def extract_global_options(
                     f"Conflicting harness selections: '{harness}' and '{requested_harness}'."
                 )
             harness = requested_harness
+            taken.append((arg.partition("=")[0], index, index + 2))
             index += 2
             continue
         if arg.startswith("--harness="):
@@ -211,20 +227,25 @@ def extract_global_options(
                     f"Conflicting harness selections: '{harness}' and '{requested_harness}'."
                 )
             harness = requested_harness
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--yes":
             yes = True
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--no-yes":
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--no-input":
             no_input = True
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--no-no-input":
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--mode":
@@ -234,6 +255,7 @@ def extract_global_options(
             if forced_render_mode is not None and parsed_mode != forced_render_mode:
                 raise SystemExit("Cannot combine conflicting --mode values.")
             forced_render_mode = parsed_mode
+            taken.append((arg.partition("=")[0], index, index + 2))
             index += 2
             continue
         if arg.startswith("--mode="):
@@ -241,9 +263,11 @@ def extract_global_options(
             if forced_render_mode is not None and parsed_mode != forced_render_mode:
                 raise SystemExit("Cannot combine conflicting --mode values.")
             forced_render_mode = parsed_mode
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
         if arg == "--verbose" and _first_positional_token(cleaned) is None:
+            taken.append((arg.partition("=")[0], index, index + 1))
             index += 1
             continue
 
@@ -272,6 +296,7 @@ def extract_global_options(
         no_input=no_input,
         output_explicit=output_explicit,
         forced_render_mode=forced_render_mode,
+        taken=tuple(taken),
     )
 
 
