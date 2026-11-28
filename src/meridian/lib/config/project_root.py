@@ -94,5 +94,9 @@ def resolve_user_config_path(user_config: Path | None) -> Path | None:
         return None
 
     if not resolved.is_file():
-        raise FileNotFoundError(f"User Meridian config file not found: '{resolved.as_posix()}'.")
+        from meridian.lib.machines.caller import on_this_machine
+
+        raise FileNotFoundError(
+            f"User Meridian config file not found{on_this_machine()}: '{resolved.as_posix()}'."
+        )
     return resolved

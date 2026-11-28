@@ -10,7 +10,7 @@ from meridian.lib.bootstrap.services import build_spawn_lifecycle_service_from_r
 from meridian.lib.config.project_paths import resolve_project_config_paths
 from meridian.lib.context.resolved import ResolvedContext
 from meridian.lib.context.runtime import RuntimeContext
-from meridian.lib.core.depth import current_meridian_depth, max_depth_reached
+from meridian.lib.core.depth import caller_max_depth, current_meridian_depth, max_depth_reached
 from meridian.lib.core.domain import PrimarySessionMetadata, Spawn
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.sink import OutputSink
@@ -98,17 +98,23 @@ def _emit_subrun_event(
     sink.event(event_payload)
 
 
-def depth_limits(max_depth: int, *, ctx: RuntimeContext | None = None) -> tuple[int, int]:
+def depth_exceeded(
+    max_depth: int, *, ctx: RuntimeContext | None = None
+) -> SpawnActionOutput | None:
+    """Why this session may start no agent, or ``None`` when it may: at this project's
+    *max_depth*, or at a lower one its caller on another machine set."""
+
     current_depth = runtime_context(ctx).depth
-    max_depth_reached(current_depth, max_depth)
-    return current_depth, max_depth
-
-
-def depth_exceeded_output(current_depth: int, max_depth: int) -> SpawnActionOutput:
+    ceiling = caller_max_depth()
+    why = ""
+    if ceiling is not None and ceiling < max_depth:
+        max_depth, why = ceiling, f": this session's caller allows depth {ceiling}"
+    if not max_depth_reached(current_depth, max_depth):
+        return None
     return SpawnActionOutput(
         command="spawn.create",
         status="failed",
-        message=f"Max agent depth ({max_depth}) reached. Complete this task directly.",
+        message=f"Max agent depth ({max_depth}) reached{why}. Complete this task directly.",
         error="max_depth_exceeded",
         current_depth=current_depth,
         max_depth=max_depth,
@@ -407,7 +413,6 @@ __all__ = [
     "_write_params_json",
     "build_spawn_mars_runtime",
     "build_spawn_reservation",
-    "depth_exceeded_output",
-    "depth_limits",
+    "depth_exceeded",
     "resolve_spawn_work_id",
 ]

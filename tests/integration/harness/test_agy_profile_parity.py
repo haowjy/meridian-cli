@@ -2,7 +2,7 @@
 
 Mars owns the skills line (``compiler/agents/lower.rs``): a flat list is all ``load``,
 duplicates are dropped and a skill in both lists is loaded. The hook rebuilds it in Python
-from ``.mars/agents/``, so the pinned Mars's own agy output is the oracle.
+from the profile Mars resolves, so the pinned Mars's own agy output is the oracle.
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from meridian.lib.catalog.mars_roots import resolve_mars_executable
 from meridian.lib.harness.agy.guidance import profile_block
+from meridian.lib.mars_launch import resolve_mars_executable
 
 if TYPE_CHECKING:
     import pytest

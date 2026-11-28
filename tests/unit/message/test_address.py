@@ -9,7 +9,6 @@ from meridian.lib.message.address import (
     SessionAddress,
     parse_address,
 )
-from meridian.lib.state.saved_machines import SavedMachine
 
 
 @pytest.mark.parametrize(
@@ -20,7 +19,8 @@ from meridian.lib.state.saved_machines import SavedMachine
         ("@alice", PersonAddress("@alice")),
         ("@T123/1731600123.000200", PersonAddress("@T123/1731600123.000200")),
         ("inbox", InboxAddress()),
-        # Which machine it names is `other_machine`'s answer, passed in as `machine`.
+        # Which machine it names is `other_machine`'s answer, passed in as `machine`: none is
+        # this one.
         ("some-machine/inbox", InboxAddress()),
     ],
 )
@@ -54,34 +54,23 @@ def test_address_that_is_refused_has_a_kind(raw: str, kind: str) -> None:
     assert refused.value.kind == kind
 
 
-def test_person_address_does_not_cross_machines() -> None:
-    with pytest.raises(AddressError) as refused:
-        parse_address("@alice", machine=SavedMachine("some-machine", "host", "0" * 12))
-    assert refused.value.kind == "usage"
-
-
-def test_other_machine_refuses_an_unknown_name_and_a_third_machine(
+def test_unknown_machine_and_third_machine_are_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from meridian.cli.machine_forward import other_machine
+    from meridian.lib.machines.call import call_machine
     from meridian.lib.machines.resolve import MachineError
+    from meridian.lib.machines.results import NotSent
 
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path))
     with pytest.raises(MachineError) as unknown:
-        other_machine(["some-machine/c204"], option_machine=None, directory_explicit=False)
+        other_machine(["some-machine/c204"], option_machine=None)
     assert unknown.value.kind == "not_found"
 
-    (tmp_path / "machines.json").write_text(
-        '{"v":1,"machines":[{"name":"x","ssh":"host","id":"111111111111"}]}', encoding="utf-8"
-    )
+    # Every call goes through `call_machine`, which refuses it before connecting.
     monkeypatch.setenv("_MERIDIAN_MACHINE_CALL", '{"machine":"far","machine_id":"0123456789ab"}')
-    with pytest.raises(MachineError) as third:
-        other_machine(
-            ["x/c1"],
-            option_machine=SavedMachine("x", "host", "1" * 12),
-            directory_explicit=False,
-        )
-    assert third.value.kind == "refused"
+    third = call_machine("host", ["machine", "name"], None, 30, "1" * 12)
+    assert isinstance(third, NotSent) and third.kind == "refused"
 
 
 def test_machine_caller_refuses_a_session_id_with_the_wrong_shape() -> None:

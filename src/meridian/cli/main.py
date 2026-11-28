@@ -29,12 +29,6 @@ from meridian.cli.app_tree import (
 )
 from meridian.cli.argv_normalization import canonicalize_argv
 from meridian.cli.bootstrap import (
-    ParsedGlobalOptions,
-    maybe_bootstrap_runtime_state,
-    meridian_managed_env_default,
-    temporary_config_env,
-)
-from meridian.cli.bootstrap import (
     extract_global_options as _bootstrap_extract_global_options,
 )
 from meridian.cli.bootstrap import (
@@ -42,6 +36,11 @@ from meridian.cli.bootstrap import (
 )
 from meridian.cli.bootstrap import (
     is_root_help_request as _bootstrap_is_root_help_request,
+)
+from meridian.cli.bootstrap import (
+    maybe_bootstrap_runtime_state,
+    meridian_managed_env_default,
+    temporary_config_env,
 )
 from meridian.cli.bootstrap import (
     split_passthrough_args as _bootstrap_split_passthrough_args,
@@ -65,6 +64,7 @@ from meridian.cli.invocation import (
 from meridian.cli.invocation import (
     emit_error as _emit_error,
 )
+from meridian.cli.machine_forward import ParsedCommand, forward_or_parse, refuse
 from meridian.cli.mode import RenderMode, is_agent_render_mode, resolve_render_mode
 from meridian.cli.output import (
     OutputConfig,
@@ -73,28 +73,32 @@ from meridian.cli.output import (
     flush_sink,
     normalize_output_format,
 )
-from meridian.cli.startup.catalog import COMMAND_CATALOG, CommandDescriptor
+from meridian.cli.params import Stdin, Target
+from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.cli.startup.classify import classify_invocation
+from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.help import render_root_help
 from meridian.cli.startup.policy import (
     BootstrapPlan,
     StartupClass,
-    StartupErrorShape,
     StateRequirement,
 )
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.cli.utils import parse_csv_list
-from meridian.env_registry import project_scoped_env_names
+from meridian.env_registry import has_session_env, project_scoped_env_names
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
-from meridian.lib.core.refs import RefNotFound, project_named_scope
+from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
 from meridian.lib.launch.errors import WorkTaskDirMissing
-from meridian.lib.machines.resolve import MachineError, resolve_machine
+from meridian.lib.machines.caller import (
+    is_machine_call,
+    on_this_machine,
+    project_needed_text,
+)
 from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
-from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.telemetry import emit_telemetry
 
 if TYPE_CHECKING:
@@ -105,32 +109,11 @@ _registered_command_groups: set[str] = set()
 _group_commands_registered = False
 
 
-def _remote_machine(cleaned: Sequence[str], parsed: ParsedGlobalOptions) -> SavedMachine | None:
-    """The saved machine ``--machine`` names, or ``None`` for this machine (the option is then
-    dropped and the command runs here, ``-C`` and all).
+def _extract_global_options(
+    argv: Sequence[str],
+) -> tuple[list[str], GlobalOptions, str | None]:
+    """The argv without global options, the options, and the machine ``--machine`` named."""
 
-    Raises ``MachineError`` for an unknown machine and for a command or a global option that
-    doesn't cross, before anything connects.
-    """
-
-    if parsed.machine is None:
-        return None
-    target = resolve_machine(parsed.machine)
-    if not isinstance(target, SavedMachine):
-        return None
-    descriptor = classify_invocation(cleaned, COMMAND_CATALOG)
-    if descriptor is None or not descriptor.crosses:
-        command = " ".join(descriptor.command_path) if descriptor is not None else "this command"
-        raise MachineError("refused", f"`{command or 'meridian'}` doesn't reach another machine")
-    refused = parsed.options_that_dont_cross()
-    if refused:
-        raise MachineError(
-            "refused", f"{', '.join(refused)} doesn't reach another machine: drop it"
-        )
-    return target
-
-
-def _extract_global_options(argv: Sequence[str]) -> tuple[list[str], GlobalOptions]:
     cleaned, parsed = _bootstrap_extract_global_options(
         argv,
         normalize_output_format=lambda requested, json_mode: normalize_output_format(
@@ -142,9 +125,8 @@ def _extract_global_options(argv: Sequence[str]) -> tuple[list[str], GlobalOptio
     if parsed.output_explicit:
         explicit_format = cast("OutputFormat", parsed.output_format)
 
-    machine = _remote_machine(cleaned, parsed)
     project_root: Path | None = None
-    if parsed.directory is not None and machine is None:
+    if parsed.directory is not None:
         project_root = Path(parsed.directory).expanduser().resolve()
 
     render_mode = resolve_render_mode(
@@ -153,7 +135,7 @@ def _extract_global_options(argv: Sequence[str]) -> tuple[list[str], GlobalOptio
         stdout_isatty=sys.stdout.isatty(),
     )
 
-    return cleaned, GlobalOptions(
+    options = GlobalOptions(
         output=OutputConfig(format=cast("OutputFormat", parsed.output_format)),
         config_file=parsed.config_file,
         harness=parsed.harness,
@@ -162,10 +144,9 @@ def _extract_global_options(argv: Sequence[str]) -> tuple[list[str], GlobalOptio
         render_mode=render_mode,
         explicit_format=explicit_format,
         project_root=project_root,
-        directory_explicit=parsed.directory_explicit and machine is None,
-        machine=machine,
-        remote_directory=parsed.directory if machine is not None else None,
+        directory_explicit=parsed.directory_explicit,
     )
+    return cleaned, options, parsed.machine
 
 
 def _split_passthrough_args(argv: Sequence[str]) -> tuple[list[str], tuple[str, ...]]:
@@ -225,7 +206,7 @@ def _read_primary_prompt_from_file(prompt_file: str) -> str:
     try:
         prompt_text = prompt_path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        raise ValueError(f"prompt file not found: {prompt_file}") from exc
+        raise ValueError(f"prompt file not found{on_this_machine()}: {prompt_file}") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"prompt file is not valid UTF-8: {prompt_file}") from exc
     if not prompt_text:
@@ -271,9 +252,10 @@ def root(
         Parameter(
             name="--machine",
             help=(
-                "Run a reading or messaging command on a saved machine (`meridian machine "
-                "list`). Put it after the command words. With --machine, -C names a path "
-                "on that machine."
+                "Run the command on a saved machine (`meridian machine list`) as if typed "
+                "there. Put it after the command words, but before `mars` (`meridian --machine "
+                "M mars ...`): after `mars` it is mars's own argument. Paths (-C, "
+                "--prompt-file, -f, --config) are paths on that machine."
             ),
         ),
     ] = None,
@@ -295,6 +277,7 @@ def root(
     ] = None,
     continue_ref: Annotated[
         str | None,
+        Target,
         Parameter(
             name="--continue",
             help=(
@@ -305,6 +288,7 @@ def root(
     ] = None,
     fork_ref: Annotated[
         str | None,
+        Target,
         Parameter(
             name="--fork",
             help=(
@@ -316,6 +300,7 @@ def root(
     ] = None,
     fork_fresh_ref: Annotated[
         str | None,
+        Target,
         Parameter(
             name="--fork-fresh",
             help=(
@@ -344,6 +329,7 @@ def root(
     ] = (),
     prompt_file: Annotated[
         str | None,
+        Stdin,
         Parameter(
             name="--prompt-file",
             help="Read primary prompt text from a file. Use '-' to read stdin.",
@@ -911,35 +897,6 @@ def _operation_error_message(exc: Exception) -> str:
     return exc.__class__.__name__
 
 
-def _emit_idle_error(message: str) -> None:
-
-    import json
-
-    print(json.dumps({"error": message}, separators=(",", ":")))
-
-
-def _prints_startup_error(shape: StartupErrorShape, *, json_mode: bool) -> bool:
-    """Whether an error raised before the handler is printed as an object on stdout."""
-
-    return shape is StartupErrorShape.IDLE or (shape is StartupErrorShape.MESSAGE and json_mode)
-
-
-def _emit_startup_error(
-    shape: StartupErrorShape, message: str, *, json_mode: bool, kind: str = "usage"
-) -> bool:
-    """Print *message* in the command's own error shape; False leaves it to the caller."""
-
-    if not _prints_startup_error(shape, json_mode=json_mode):
-        return False
-    if shape is StartupErrorShape.IDLE:
-        _emit_idle_error(message)
-    else:
-        from meridian.lib.message.result import print_startup_error
-
-        print_startup_error(message, kind)
-    return True
-
-
 def _top_level_command_names() -> set[str]:
     return COMMAND_CATALOG.top_level_names()
 
@@ -990,22 +947,81 @@ def _is_launch_continue(argv: Sequence[str], *, command_path: tuple[str, ...] | 
     return False
 
 
-def _reenter_project_for_continue(
-    args: Sequence[str], descriptor: CommandDescriptor | None, options: GlobalOptions
+def _run_in_named_project(
+    args: Sequence[str],
+    cleaned_args: Sequence[str],
+    parsed: ParsedCommand,
+    options: GlobalOptions,
 ) -> None:
-    from meridian.cli.continue_reentry import reenter_project_for_continue
+    """Before anything is prepared, re-run the command in the project its references belong
+    to (``project_reentry``).
+
+    In a command another machine sent with no ``-C``, the current directory is that
+    machine's home, which is no project of the caller's. A form whose descriptor needs a
+    project (``needs_project``) runs in the project its ``Target`` references name by their
+    claims, or is refused: run there, a read would answer for the home directory as if it were
+    the caller's project, and a write would make a project of it.
+    """
+
+    from meridian.cli.project_reentry import continue_ref, reenter_owner_project
     from meridian.cli.utils import resolve_cli_project_root
 
+    descriptor = parsed.descriptor
+    command_path = descriptor.command_path if descriptor is not None else None
+    # `-C` names a project. `--project` will too, once it exists.
+    needs_project = (
+        is_machine_call()
+        and not project_is_named()
+        and (descriptor is None or descriptor.needs_project(parsed.arguments))
+    )
+    if needs_project:
+        refs: Sequence[str] = parsed.targets
+    elif command_path in {(), ("spawn",)}:
+        ref = continue_ref(args)
+        refs = (ref,) if ref is not None else ()
+    else:
+        return
     try:
-        reenter_project_for_continue(
+        reenter_owner_project(
             args,
-            command_path=descriptor.command_path if descriptor is not None else None,
+            refs,
             project_root=resolve_cli_project_root(),
             directory_explicit=options.directory_explicit,
+            unnamed=needs_project,
         )
+    except RefNotFound as exc:
+        refuse(descriptor, "not_found", exc.text_on(on_this_machine()))
     except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        raise SystemExit(1) from None
+        refuse(descriptor, "usage", str(exc))
+    if needs_project:
+        what = " ".join(["meridian", *(cleaned_args[:1] if command_path is None else command_path)])
+        refuse(descriptor, "usage", project_needed_text(f"`{what}`"))
+
+
+def _record_typed_path(render_mode: RenderMode) -> None:
+    """Record ``PATH`` for commands other machines send here (``machines.typed_path``), when a
+    person typed this one: an agent's call, a hook's or a test's is not what a shell on this
+    machine gives, and neither is a ``uv run`` from a checkout, whose environment's scripts
+    come first."""
+
+    if (
+        render_mode != "human"
+        or not (sys.stdin.isatty() and sys.stdout.isatty())
+        or has_session_env(os.environ)
+        or _runs_from_project_environment()
+    ):
+        return
+    from meridian.lib.machines.typed_path import record_path
+
+    record_path(os.environ.get("PATH", ""))
+
+
+def _runs_from_project_environment() -> bool:
+    """This process is the active virtual environment's (``uv run``, an activated venv), not
+    an installed tool's."""
+
+    active = os.environ.get("VIRTUAL_ENV")
+    return active is not None and Path(active).resolve() == Path(sys.prefix).resolve()
 
 
 def _launch_prints(
@@ -1019,7 +1035,7 @@ def _launch_prints(
 
     if command_path not in {None, ()}:
         return False
-    from meridian.cli.continue_reentry import continue_ref as find_continue_ref
+    from meridian.cli.project_reentry import continue_ref as find_continue_ref
 
     continue_ref = find_continue_ref(argv) if harness is None else None
     if harness is None and continue_ref is None:
@@ -1269,8 +1285,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 def _main_impl(argv: Sequence[str] | None = None) -> None:
     from meridian.lib.core.logging import configure_logging
 
-    args = list(sys.argv[1:] if argv is None else argv)
-    args = canonicalize_argv(args)
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    args = canonicalize_argv(raw_args)
 
     json_mode = "--json" in args
     if not json_mode and "--format" in args:
@@ -1285,32 +1301,18 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
 
     early_descriptor = classify_invocation(args, COMMAND_CATALOG)
     try:
-        cleaned_args, options = _extract_global_options(args)
-    except (SystemExit, MachineError) as exc:
-        text, kind = (exc.text, exc.kind) if isinstance(exc, MachineError) else (exc.code, "usage")
+        cleaned_args, options, machine_name = _extract_global_options(args)
+    except SystemExit as exc:
         if (
             early_descriptor is not None
-            and isinstance(text, str)
-            and _emit_startup_error(
-                early_descriptor.startup_error, text, json_mode=json_mode, kind=kind
-            )
+            and isinstance(exc.code, str)
+            and emit_startup_error(early_descriptor.startup_error, exc.code, json_mode=json_mode)
         ):
-            raise SystemExit(1) from None
-        if isinstance(exc, MachineError):
-            if json_mode:
-                # A failure to name the machine is a failure of the call: the object a crossing
-                # command prints for every failure under --json.
-                from meridian.lib.message.result import print_startup_error
-
-                print_startup_error(exc.text, exc.kind)
-            else:
-                print(f"error: {exc.text}", file=sys.stderr)
             raise SystemExit(1) from None
         raise
     if not (cleaned_args and cleaned_args[0] == "mars"):
         cleaned_args, passthrough_args = _split_passthrough_args(cleaned_args)
         options = options.model_copy(update={"passthrough_args": passthrough_args})
-    options = options.model_copy(update={"argv": tuple(cleaned_args)})
     help_advanced = False
     if _is_help_request(cleaned_args) and "--advanced" in cleaned_args:
         first_token = _first_command_token(cleaned_args)
@@ -1330,16 +1332,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         render_mode=options.render_mode,
     )
     suppress_events = effective_agent_mode and options.explicit_format is None
-    # Like ``git -C``: the -C directory is the process's cwd from here until exit,
-    # so no cwd-derived tier (task cwd, relative paths) lands in the shell's directory.
-    # Nothing restores the old cwd: the process exits after the command, and the
-    # command may have removed that directory (``work done`` run from inside the item).
-    if (
-        options.directory_explicit
-        and options.project_root is not None
-        and options.project_root.is_dir()
-    ):
-        os.chdir(options.project_root)
     options = options.model_copy(
         update={
             "output": OutputConfig(
@@ -1348,11 +1340,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             )
         }
     )
-
-    if cleaned_args and cleaned_args[0] == "mars":
-        _emit_usage_command_invoked(cleaned_args)
-        with _directory_env_scope(options.project_root, options.directory_explicit):
-            _run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
 
     if effective_agent_mode and not cleaned_args:
         _print_agent_root_help()
@@ -1364,12 +1351,40 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     _validate_top_level_command(cleaned_args, global_harness=options.harness)
     _validate_workspace_subcommand(cleaned_args)
 
+    _record_typed_path(options.render_mode)
+    # Decide the machine before anything is prepared here: a command that runs on another
+    # machine changes no directory, state or environment of this one.
+    _register_commands_for_invocation(cleaned_args)
+    with invocation_scope(options), project_named_scope(options.directory_explicit):
+        parsed = forward_or_parse(raw_args, cleaned_args, descriptor, machine_name)
+        # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
+        # directory the command started in, which on a call from another machine is its home.
+        if options.project_root is not None and not options.project_root.is_dir():
+            refuse(
+                descriptor,
+                "not_found",
+                f"-C {options.project_root}: no such directory{on_this_machine()}",
+            )
+        if parsed is not None:
+            _run_in_named_project(args, cleaned_args, parsed, options)
+
+    # Like ``git -C``: the -C directory is the process's cwd from here until exit,
+    # so no cwd-derived tier (task cwd, relative paths) lands in the shell's directory.
+    # Nothing restores the old cwd: the process exits after the command, and the
+    # command may have removed that directory (``work done`` run from inside the item).
+    if options.project_root is not None:
+        os.chdir(options.project_root)
+
+    if cleaned_args and cleaned_args[0] == "mars":
+        _emit_usage_command_invoked(cleaned_args)
+        with _directory_env_scope(options.project_root, options.directory_explicit):
+            _run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
+
     startup_class = (
         descriptor.startup_class if descriptor is not None else StartupClass.PRIMARY_LAUNCH
     )
     help_request = _is_help_request(cleaned_args)
-    # A command that runs on another machine prepares nothing here.
-    bootstrap_skipped = help_request or options.machine is not None
+    bootstrap_skipped = help_request
     bootstrap_plan = descriptor.bootstrap_plan if descriptor is not None else None
     launch_dry_run = _is_launch_dry_run(
         cleaned_args,
@@ -1393,7 +1408,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         ),
     ):
         if not bootstrap_skipped:
-            _reenter_project_for_continue(args, descriptor, options)
             # A printed launch writes nothing, so startup treats it like a dry run.
             prints_launch = _launch_prints(
                 cleaned_args,
@@ -1456,7 +1470,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 try_render_curated_group_help,
             )
 
-            _register_commands_for_invocation(cleaned_args)
             if help_request and try_render_curated_group_help(
                 app,
                 cleaned_args,
@@ -1474,22 +1487,8 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 temporary_config_env(options.config_file),
             ):
                 try:
-                    if descriptor is not None and _prints_startup_error(
-                        descriptor.startup_error, json_mode=json_mode
-                    ):
-                        from cyclopts.exceptions import CycloptsError
-
-                        try:
-                            app(cleaned_args, print_error=False, exit_on_error=False)
-                        except CycloptsError as exc:
-                            _emit_startup_error(
-                                descriptor.startup_error,
-                                _operation_error_message(exc),
-                                json_mode=json_mode,
-                            )
-                            raise SystemExit(1) from None
-                    else:
-                        app(cleaned_args)
+                    # `forward_or_parse` has parsed it already: a parse error exited there.
+                    app(cleaned_args)
                 except SystemExit:
                     raise
                 except TimeoutError as exc:
@@ -1500,6 +1499,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                         name="work_task_dir_missing",
                     )
                 except RefNotFound as exc:
-                    _emit_error(_operation_error_message(exc), kind="not_found")
+                    _emit_error(exc.text_on(on_this_machine()), kind="not_found")
                 except (KeyError, ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
                     _emit_error(_operation_error_message(exc))

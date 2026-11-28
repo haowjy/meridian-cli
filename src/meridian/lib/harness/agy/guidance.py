@@ -6,9 +6,9 @@ the static part on the call that registers the conversation, and the session's o
 (chat ID, links) once the server holds its row. Imports are local: only a hook that has
 something to say pays for the launch stack.
 
-The profile is read by name (``profile_block``), so the printed command carries only the
-name and a resume after a compaction can rebuild it from the name the transcript holds. The
-static part is the same for every profile: the session is treated as able to spawn (it was
+Mars resolves the profile by name (``profile_block``), so the printed command carries only
+the name and a resume after a compaction can rebuild it from the name the transcript holds.
+The static part is the same for every profile: the session is treated as able to spawn (it was
 given the tool for that, and ``meridian spawn subagents`` lists what it may start).
 """
 
@@ -38,25 +38,18 @@ def _project_root(cwd: Path) -> Path:
 def profile_block(cwd: Path, name: str) -> str | None:
     """The profile *name* as the hook injects it, or None when no Mars layer has it.
 
-    Read from the project's installed profiles (``.mars/agents/``, then the user layer, then
-    this build's own), in the lookup order Mars uses. Its skills are named in the wording of
-    the agent file Mars writes for ``agy``; ``agy`` lists and loads them from ``.agy/skills/``.
+    Mars resolves the file from *cwd*, the one a launch reads (``mars_resolve_agent``). Its
+    skills are named in the wording of the agent file Mars writes for ``agy``; ``agy`` lists
+    and loads them from ``.agy/skills/``.
     """
 
     from meridian.lib.catalog.agent import parse_agent_profile
-    from meridian.lib.catalog.mars_roots import (
-        mars_content_roots,
-        provided_dir,
-        resolve_mars_roots,
-    )
+    from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
+    from meridian.lib.ops.mars import mars_resolve_agent
 
-    layers = (
-        *(root / ".mars" for root in mars_content_roots(resolve_mars_roots(_project_root(cwd)))),
-        provided_dir(),
-    )
-    candidates = (layer / "agents" / f"{name}.md" for layer in layers)
-    path = next((candidate for candidate in candidates if candidate.is_file()), None)
-    if path is None:
+    try:
+        path = mars_resolve_agent(cwd, name)
+    except MarsAgentNotFoundError:
         return None
     profile = parse_agent_profile(path)
     skills: list[str] = []

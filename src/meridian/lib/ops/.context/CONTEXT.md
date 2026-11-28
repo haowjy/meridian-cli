@@ -8,8 +8,12 @@ only in its own root: anything keyed by "the caller" asks `RuntimeContext.caller
 or `state/caller.py` and gets none for another root, so no observation, pin or owed result
 is written there. `-C` into another project still removes the caller's project-scoped
 variables for the whole invocation (`cli/main.py`); `--continue` of a claimed ID in another
-project re-runs the command under `-C` (`cli/continue_reentry.py`) rather than trying to
-keep the caller's identity out of a launch.
+project re-runs the command under `-C` (`cli/project_reentry.py`) rather than trying to
+keep the caller's identity out of a launch. A command another machine sent with no `-C` that
+needs a project (its catalog descriptor's `needs_project`) re-runs the same way under the
+project its `Target` IDs' claims name, or is refused before bootstrap: its current directory
+is that machine's home, which no read may answer for and no write may make a project of. So
+nothing below the CLI asks whether a command came from another machine.
 
 Work attachment publishes item links before session updates. Holding the work
 and session locks together deadlocks against restore; done and reopen move the

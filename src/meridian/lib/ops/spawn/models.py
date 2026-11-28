@@ -131,6 +131,10 @@ def _truncate_cell(value: str, *, max_chars: int) -> str:
     return f"{compact[: max_chars - 3].rstrip()}..."
 
 
+def _caller_wait_sentence(command: str) -> str:
+    return f"Nothing will tell you when it finishes; to wait for it, run `{command}` here."
+
+
 def _background_wait_note(spawn_id: str) -> str:
     return (
         f"Background spawn submitted.\n"
@@ -268,6 +272,9 @@ class SpawnActionOutput(BaseModel):
     model: str | None = None
     harness_id: str | None = None
     warning: str | None = None
+    caller_wait_command: str | None = None
+    """For a ``--bg`` spawn another machine asked for: the command that waits for it from
+    there. Nothing tells that machine when it finishes."""
     agent: str | None = None
     agent_path: str | None = None
     skills: tuple[str, ...] = ()
@@ -332,10 +339,7 @@ class SpawnActionOutput(BaseModel):
         if self.spawn_id is not None:
             wire["spawn_id"] = self.spawn_id
             if self.background and self.status == "running":
-                wire["note"] = _background_wait_note(self.spawn_id)
-                wire["terminal"] = False
-                wire["wait_required"] = True
-                wire["wait_command"] = "meridian spawn wait"
+                wire.update(self._background_wait_fields(self.spawn_id))
         if self.forked_from is not None:
             wire["forked_from"] = self.forked_from
         if self.duration_secs is not None:
@@ -428,6 +432,23 @@ class SpawnActionOutput(BaseModel):
             wire["tool_rules_set_aside"] = list(self.tool_rules_set_aside)
         return wire
 
+    def _background_wait_fields(self, spawn_id: str) -> dict[str, object]:
+        """How to wait for a running ``--bg`` spawn: here, or for one another machine asked
+        for, from that machine."""
+
+        caller_command = self.caller_wait_command
+        fields: dict[str, object] = {
+            "note": _background_wait_note(spawn_id)
+            if caller_command is None
+            else _caller_wait_sentence(caller_command),
+            "terminal": False,
+            "wait_required": True,
+            "wait_command": caller_command or "meridian spawn wait",
+        }
+        if caller_command is not None:
+            fields["caller_wait_command"] = caller_command
+        return fields
+
     def to_cli_wire(self) -> dict[str, object]:
         return self.to_wire()
 
@@ -438,10 +459,7 @@ class SpawnActionOutput(BaseModel):
         wire: dict[str, object] = {"status": self.status}
         if self.spawn_id is not None:
             wire["spawn_id"] = self.spawn_id
-            wire["note"] = _background_wait_note(self.spawn_id)
-            wire["terminal"] = False
-            wire["wait_required"] = True
-            wire["wait_command"] = "meridian spawn wait"
+            wire.update(self._background_wait_fields(self.spawn_id))
         if self.warning is not None:
             wire["warning"] = self.warning
         if self._has_distinct_task_cwd() and self.task_cwd is not None:
@@ -580,6 +598,8 @@ class SpawnActionOutput(BaseModel):
                 lines.append("")
                 lines.append(report_text)
             lines.append(f"Transcript: {transcript_command}")
+        if self.caller_wait_command is not None:
+            lines.append(_caller_wait_sentence(self.caller_wait_command))
         return "\n".join(lines)
 
 

@@ -111,9 +111,10 @@ field's declared env var) and Mars through
 `plugin_hosted.delivered_agents`, which asks `agy/state.py` `delivers_agents`
 (`MERIDIAN_DELIVERS_AGENTS=agy` while it is off, so a sync writes no `.agy/agents/`).
 `lib/mars_launch.mars_env(delivers_agents=...)` sets or clears the variable; only
-`cli/mars_passthrough.py` passes it, for writing subcommands, since `mars_launch` loads no
-config. The hook injects the profile,
-read by name from `.mars/agents/` (`guidance.profile_block`): its body and skills line repeat
+`cli/mars_passthrough.py` passes it, for the subcommands that sync (`MARS_SYNCING_COMMANDS`),
+since `mars_launch` loads no config. The hook injects the profile Mars resolves by name
+(`guidance.profile_block` through `ops/mars.py` `mars_resolve_agent`, as a launch does; keep
+no lookup of its own): its body and skills line repeat
 what Mars writes into `.agy/agents/<name>.md` (`compiler/agents/lower.rs`), pinned by
 `tests/integration/harness/test_agy_profile_parity.py` against the pinned Mars. It
 decides from the conversation's own transcript: a transcript holding a profile block gets it again when the context lacks it (after a compaction, even on a

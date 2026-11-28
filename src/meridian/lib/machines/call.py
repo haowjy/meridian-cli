@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from typing import Final
 
 from meridian.lib.core.refs import is_machine_id, is_machine_name
+from meridian.lib.machines.caller import is_machine_call
 from meridian.lib.machines.discover import (
     Discovery,
     discover,
@@ -44,16 +45,25 @@ logger = logging.getLogger(__name__)
 
 CONNECT_SECONDS: Final = 15.0
 """From starting ``ssh`` to the ready line."""
+CALL_LIMIT_SECONDS: Final = 3600
+"""What a command sent to another machine may take there, reads included. A command that must
+answer sooner bounds itself (a forwarded ``spawn wait`` stops below it)."""
 MESSAGE_LIMIT_SECONDS: Final = 70
-"""What the receiving ``message`` may take: 30 s to find the route and 35 s to send, plus 5."""
+"""What ``message`` sent on by a command running here may take there: 30 s to find the route
+and 35 s to send, plus 5."""
 READ_LIMIT_SECONDS: Final = 30
-"""What the receiver gives any other command."""
+"""What a call for a fact a command needs to go on may take (``ask_machine``, ``machine
+status``)."""
 CALLER_GRACE_SECONDS: Final = 5.0
 """How long past ``limit`` the caller waits for the result line."""
 
 READY_MARKER: Final = b"meridian-ready "
 RESULT_MARKER: Final = b"meridian-result "
-REQUEST_VERSION: Final = 1
+REQUEST_VERSION: Final = 2
+"""What this build sends. Version 2 adds the caller's ``kind`` and ``limits``, which an older
+machine would drop: it must refuse the request instead."""
+ACCEPTED_REQUEST_VERSIONS: Final = (1, 2)
+"""What ``machine run`` reads. Version 1 is read under its old trust until 0.30.0."""
 
 
 def _ready(line: bytes) -> dict[str, object] | None:
@@ -159,7 +169,8 @@ def call_machine(
     binary: str | None = None,
     label: str | None = None,
 ) -> CallResult:
-    """Run ``meridian <argv>`` on the machine at *target* through ``machine run``.
+    """Run ``meridian <argv>`` on the machine at *target* through ``machine run``. Not from a
+    command another machine asked for: that would reach a third machine.
 
     *expect_id* is a saved machine's ID: the ready line must carry it, and a new name is
     recorded. *binary* is a path found already (``machine add``); otherwise the cached one is
@@ -168,6 +179,8 @@ def call_machine(
     """
 
     label = label or target
+    if is_machine_call():
+        return NotSent("refused", "a call from another machine can't reach a third machine")
 
     path = binary or (read_cached_path(expect_id) if expect_id else None)
     discovered = False
@@ -216,9 +229,12 @@ def _exchange(
         return _failed(process, f"{label} sent a ready line that can't be used: {checked}")
     name, ident, version, versions = checked
     if REQUEST_VERSION not in versions:
+        older = all(item < REQUEST_VERSION for item in versions)
         return _failed(
             process,
-            f"{label} reads request versions {versions}, this build writes {REQUEST_VERSION}",
+            f"Meridian on {label} reads request versions {versions} and this build sends "
+            f"{REQUEST_VERSION}: update Meridian on {label if older else 'this machine'} "
+            "(`uv tool install --upgrade meridian-cli`)",
             "version",
         )
     if expect_id is not None and ident != expect_id:
@@ -330,7 +346,9 @@ def missing_text(label: str, found: Discovery) -> str:
 
 
 __all__ = [
+    "ACCEPTED_REQUEST_VERSIONS",
     "CALLER_GRACE_SECONDS",
+    "CALL_LIMIT_SECONDS",
     "CONNECT_SECONDS",
     "MESSAGE_LIMIT_SECONDS",
     "READ_LIMIT_SECONDS",

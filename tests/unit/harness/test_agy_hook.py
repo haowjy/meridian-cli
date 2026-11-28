@@ -134,11 +134,14 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
     """The flag is process-wide: an older conversation in that process never gains a profile."""
 
     pid = os.getpid()
-    (agy_home / "mars.toml").write_text("")
-    agents = agy_home / ".mars" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "rev.md").write_text(
+    rev = agy_home / "rev.md"
+    rev.write_text(
         "---\nname: rev\nskills:\n  load: [a]\n  available: [b, a]\n---\n\n# Rev\n\nReview it.\n"
+    )
+    # Mars resolves the name; the parity test runs the real one.
+    monkeypatch.setattr(
+        "meridian.lib.ops.mars.mars_resolve_agent",
+        lambda _cwd, _name: rev,
     )
     monkeypatch.setenv("_MERIDIAN_AGY_AGENT", "rev")
     monkeypatch.setenv("_MERIDIAN_AGY_DELIVER_PROFILE", "1")

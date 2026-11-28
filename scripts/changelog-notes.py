@@ -586,28 +586,33 @@ def _report(errors: Sequence[str]) -> int:
     return 1
 
 
-def _changelog_errors(changelog_path: str, base_changelog_path: str | None) -> list[str]:
+def _changelog_errors(changelog_path: str, base_changelog_paths: Sequence[str]) -> list[str]:
     """Check a PR's changelog: no new `[Unreleased]` content, no new release heading.
 
-    With a base file, only this branch's own edits count. Content and headings
-    the base already carries are main's, and failing every open branch for them
-    would block all PRs after a release or an old-style entry.
+    With base files, only this branch's own edits count. Content and headings a
+    base already carries are not this PR's, and failing every open branch for them
+    would block all PRs after a release or an old-style entry. A PR into a release
+    branch passes `main`'s copy too: merging `main` in brings `main`'s releases.
     """
     head_lines, head_visible = _visible_lines(_read_text(changelog_path), changelog_path)
     head_content = _unreleased_block(head_lines, head_visible, changelog_path)[1]
     errors: list[str] = []
-    if base_changelog_path is None:
+    if not base_changelog_paths:
         if head_content:
             errors.append(_error(changelog_path, head_content[0] + 1, _UNRELEASED_CONTENT_MESSAGE))
         return errors
 
-    base_text = _read_text(base_changelog_path)
-    base_lines, base_visible = _visible_lines(base_text, base_changelog_path)
-    base_content = _unreleased_block(base_lines, base_visible, base_changelog_path)[1]
-    if head_content and not base_content:
+    base_has_content = False
+    base_counts: Counter[str] = Counter()
+    for base_changelog_path in base_changelog_paths:
+        base_text = _read_text(base_changelog_path)
+        base_lines, base_visible = _visible_lines(base_text, base_changelog_path)
+        if _unreleased_block(base_lines, base_visible, base_changelog_path)[1]:
+            base_has_content = True
+        base_counts |= Counter(label for _line, label in _release_headings(base_visible))
+    if head_content and not base_has_content:
         errors.append(_error(changelog_path, head_content[0] + 1, _UNRELEASED_CONTENT_MESSAGE))
 
-    base_counts = Counter(label for _line, label in _release_headings(base_visible))
     seen: Counter[str] = Counter()
     for line, label in _release_headings(head_visible):
         seen[label] += 1
@@ -626,14 +631,14 @@ def _changelog_errors(changelog_path: str, base_changelog_path: str | None) -> l
 def _run_validate(
     notes_paths: Sequence[str],
     changelog_path: str | None,
-    base_changelog_path: str | None,
+    base_changelog_paths: Sequence[str],
 ) -> int:
-    if base_changelog_path is not None and changelog_path is None:
+    if base_changelog_paths and changelog_path is None:
         raise ChangelogError("--base-changelog needs --changelog (the file to compare it with)")
     parsed = _read_all_notes((), notes_paths)
     errors = list(_all_errors(parsed))
     if changelog_path is not None:
-        errors.extend(_changelog_errors(changelog_path, base_changelog_path))
+        errors.extend(_changelog_errors(changelog_path, base_changelog_paths))
     if errors:
         return _report(errors)
     notes = merge_notes([notes for notes, _errors in parsed])
@@ -720,8 +725,12 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     )
     validate.add_argument(
         "--base-changelog",
+        action="append",
+        dest="base_changelogs",
+        default=[],
         help="With --changelog, also refuse a release heading this branch adds "
-        "(compared with the base branch's copy of the file).",
+        "(compared with the base branch's copy of the file); repeat to also accept "
+        "what another branch already carries.",
     )
 
     render = commands.add_parser(
@@ -771,7 +780,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
     try:
         if args.command == "validate":
-            return _run_validate(args.notes_files, args.changelog, args.base_changelog)
+            return _run_validate(args.notes_files, args.changelog, args.base_changelogs)
         if args.command == "render":
             return _run_render(
                 notes_json_paths=args.notes_json,

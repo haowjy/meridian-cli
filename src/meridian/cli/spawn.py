@@ -15,13 +15,13 @@ from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.help_tiers import ADVANCED_PARAMS
 from meridian.cli.invocation import Emitter, current_output_sink, emit, get_global_options
-from meridian.cli.machine_forward import forward_if_remote
 from meridian.cli.message import (
     MESSAGE_ADDRESS_HELP,
     MESSAGE_TEXT_HELP,
     MESSAGE_WAKE_HELP,
     run_message,
 )
+from meridian.cli.params import Stdin, Target
 from meridian.cli.utils import (
     parse_csv_list,
     resolve_cli_observer_context,
@@ -41,7 +41,10 @@ from meridian.lib.harness.command_ports import hold_blocking_command
 from meridian.lib.launch.continue_replay import MODEL_OVERRIDE_WARNING
 from meridian.lib.launch.request import NetworkOverrides
 from meridian.lib.launch.resolve import resolve_agent_launch_input
-from meridian.lib.machines.caller import require_own_session, require_project_or_global
+from meridian.lib.machines.caller import (
+    on_this_machine,
+    require_own_session,
+)
 from meridian.lib.ops.spawn.control import (
     spawn_cancel_all_sync,
     spawn_cancel_sync,
@@ -208,7 +211,7 @@ def _read_text_from_file(path: str, *, label: str) -> str:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        raise ValueError(f"{label} file not found: {path}") from exc
+        raise ValueError(f"{label} file not found{on_this_machine()}: {path}") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"{label} file is not valid UTF-8: {path}") from exc
     if not text:
@@ -376,6 +379,7 @@ def _spawn_create(
     ] = None,
     prompt_file: Annotated[
         str | None,
+        Stdin,
         Parameter(
             name="--prompt-file",
             help=("Read prompt text from a file. Preferred for delegation. Use '-' to read stdin."),
@@ -628,6 +632,7 @@ def _spawn_create(
     ] = False,
     continue_from: Annotated[
         str | None,
+        Target,
         Parameter(
             name="--continue",
             help=(
@@ -638,6 +643,7 @@ def _spawn_create(
     ] = None,
     fork_from: Annotated[
         str | None,
+        Target,
         Parameter(
             name="--fork",
             group=ADVANCED_PARAMS,
@@ -650,6 +656,7 @@ def _spawn_create(
     ] = None,
     fork_fresh_from: Annotated[
         str | None,
+        Target,
         Parameter(
             name="--fork-fresh",
             group=ADVANCED_PARAMS,
@@ -929,9 +936,6 @@ def _spawn_list(
         ),
     ] = False,
 ) -> None:
-    forward_if_remote()
-    if not all_projects:
-        require_project_or_global("`spawn list`")
     if limit is not None and limit < 1:
         raise ValueError("--limit must be at least 1")
     normalized_status: SpawnStatus | None = None
@@ -989,13 +993,13 @@ def _spawn_children(
     emit: Emitter,
     spawn_id: Annotated[
         str | None,
+        Target,
         Parameter(
             name="spawn_id",
             help=f"Parent: {_INSPECT_REF_FORMS} (defaults to MERIDIAN_SPAWN_ID).",
         ),
     ] = None,
 ) -> None:
-    forward_if_remote([spawn_id] if spawn_id else [])
     if spawn_id is None:
         require_own_session("`spawn children`")
     emit(
@@ -1012,6 +1016,7 @@ def _spawn_show(
     emit: Emitter,
     spawn_ids: Annotated[
         tuple[str, ...],
+        Target,
         Parameter(name="spawn_id", help=f"One or more refs to show: {_INSPECT_REF_FORMS}."),
     ],
     verbose: Annotated[
@@ -1053,6 +1058,7 @@ def _spawn_status(
     emit: Emitter,
     spawn_ids: Annotated[
         tuple[str, ...],
+        Target,
         Parameter(name="spawn_id", help=f"One or more refs to show: {_INSPECT_REF_FORMS}."),
     ],
     verbose: Annotated[
@@ -1100,7 +1106,6 @@ def _spawn_show_like(
     handler: Callable[..., Any],
     observe: bool,
 ) -> None:
-    forward_if_remote(spawn_ids)
     sink = current_output_sink()
     prepared = _prepare_spawn_runtime_read()
     observer = resolve_cli_observer_context(observe=observe)
@@ -1162,6 +1167,7 @@ def _spawn_cancel(
     emit: Emitter,
     spawn_id: Annotated[
         str,
+        Target,
         Parameter(help=(f"Spawn to cancel: {_RUNNING_REF_FORMS}; {_SELECTORS_NOTE}.")),
     ],
     force: Annotated[
@@ -1202,6 +1208,7 @@ def _spawn_wait(
     emit: Emitter,
     spawn_ids: Annotated[
         tuple[str, ...],
+        Target,
         Parameter(
             name="spawn_id",
             help=(
@@ -1413,6 +1420,7 @@ def _spawn_done(
     emit: Emitter,
     spawn_id: Annotated[
         str | None,
+        Target,
         Parameter(
             help=(
                 f"Spawn to close when its turn ends: {_RUNNING_REF_FORMS}; "
@@ -1437,6 +1445,7 @@ def _spawn_rearm(
     emit: Emitter,
     spawn_id: Annotated[
         str | None,
+        Target,
         Parameter(
             help=(
                 f"Spawn to keep open: {_RUNNING_REF_FORMS}; "
@@ -1453,6 +1462,7 @@ def _spawn_rearm(
     ] = None,
     reason_file: Annotated[
         str | None,
+        Stdin,
         Parameter(
             name="--reason-file",
             help="Read the reason from a file; `-` reads stdin.",
@@ -1485,8 +1495,8 @@ def _spawn_rearm(
 
 
 def _spawn_message(
-    ref: Annotated[str, Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP)] = "",
-    message: Annotated[str, Parameter(help=MESSAGE_TEXT_HELP)] = "",
+    ref: Annotated[str, Target, Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP)] = "",
+    message: Annotated[str, Stdin, Parameter(help=MESSAGE_TEXT_HELP)] = "",
     *,
     wake: Annotated[bool, Parameter(name="--wake", help=MESSAGE_WAKE_HELP)] = False,
 ) -> None:

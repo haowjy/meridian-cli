@@ -120,14 +120,16 @@ So the command `meridian agy -a <profile>` prints runs the default agent, and th
 hook gives it the profile:
 
 - **What the model gets.** On the first hook call of a new conversation, before the first
-  model call, a system message headed `# Agent Profile: <profile>` with the profile's body
-  from `.mars/agents/<profile>.md` and one line naming its skills (`Load these skills before
-  starting…`), the text the custom agent's file carried. `agy` lists the skills itself from
+  model call, a system message headed `# Agent Profile: <profile>` with the body of the
+  profile Mars resolves, the one a launch reads (the project's, which includes your `~/.mars`
+  user level after a sync; outside a project, the user level's; Meridian's own last), and one
+  line naming its skills (`Load these skills before starting…`), the text the custom agent's
+  file carried. `agy` lists the skills itself from
   `.agy/skills/`. It comes after your first message, not before.
 - **Once per context.** A resume finds the block in the transcript and adds nothing. After a
   compaction the hook injects it again, from the current profile, and it does so even for an
   `agy --conversation <id>` you run without Meridian, as long as you start it from the
-  project directory (the hook finds `.mars/agents/` from there). A `/clear` starts a new conversation that
+  project directory (the hook asks Mars from there). A `/clear` starts a new conversation that
   gets the profile.
 - **Only for the conversation it started.** A conversation that ran as a custom agent, or had no
   profile, never gains one, and native subagents get none.

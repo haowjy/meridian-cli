@@ -57,9 +57,11 @@ anything else as a native session ID. An `@` address for a person is not a refer
 ## forward
 
 `machine_forward.other_machine`, the one place a reference turns into another machine. It refuses
-an unknown machine, two machines in one command, `-C` applied here beside `<machine>/<id>`, and
-a third machine named by a call that another machine started. `forward_if_remote` then sends a
-command that may cross.
+an unknown machine and two machines in one command. `main` asks it, through `forward_or_parse`,
+about each reference that says where the command runs (a `Target` parameter), before anything is
+prepared here, and sends a command that names another machine there whole. A reference the
+command only reads (`--from`) reaches `locate` and is refused there when it names another
+machine.
 
 - Kind: module
 - Paths: `src/meridian/cli/machine_forward.py`
@@ -110,8 +112,9 @@ collects no result, as `-C` does.
 
 ## remote
 
-A reference with a machine name runs on that machine, which drops its own name from the reference
-([A call to another machine](remote-call.md)). There is no current project there, so the ID
-resolves by its claim, and an older ID needs `--machine <name> -C <path there>`.
+A reference with a machine name runs on that machine, which reads its own name in the reference as
+itself ([A call to another machine](remote-call.md)). There is no current project there, so a
+command that needs one re-runs under `-C` of the project the ID's claim names
+(`cli/project_reentry.py`). An older ID needs `--machine <name> -C <path there>`.
 
 - Kind: service

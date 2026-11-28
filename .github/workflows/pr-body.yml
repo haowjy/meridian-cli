@@ -61,9 +61,14 @@ jobs:
         run: |
           body_file="${RUNNER_TEMP}/pr-body.md"
           base_file="${RUNNER_TEMP}/base-changelog.md"
+          main_file="${RUNNER_TEMP}/main-changelog.md"
           gh pr view "${PR_URL}" --json body --jq .body > "${body_file}"
           git show "origin/${BASE_REF}:CHANGELOG.md" > "${base_file}"
+          # A PR into a release branch that merges main in brings main's
+          # release headings; they are main's, not this PR's.
+          git show "origin/main:CHANGELOG.md" > "${main_file}"
           python3 scripts/changelog-notes.py validate \
             --notes-file "${body_file}" \
             --changelog CHANGELOG.md \
-            --base-changelog "${base_file}"
+            --base-changelog "${base_file}" \
+            --base-changelog "${main_file}"

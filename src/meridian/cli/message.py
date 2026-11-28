@@ -21,6 +21,8 @@ from cyclopts import Parameter
 from meridian.cli.app_tree import message_app
 from meridian.cli.invocation import get_global_options
 from meridian.cli.machine_forward import base_caller, other_machine
+from meridian.cli.params import Stdin, Target
+from meridian.env_registry import caller_limits
 from meridian.lib.core.caller_boundary import (
     SANDBOX_BLOCKED_SENTENCE,
     SANDBOX_DENIAL_ERRNOS,
@@ -31,11 +33,10 @@ from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.process_start import starting_cwd, starting_env
 from meridian.lib.core.refs import RefAmbiguous, RefNotFound, is_chat_id, is_spawn_id
 from meridian.lib.harness.injected_marker import MARKER
-from meridian.lib.inbox.caller import InboxCaller, resolve_caller
 from meridian.lib.inbox.filing import FilingOptions, file_from_command
 from meridian.lib.inbox.store import MESSAGE_ID, InboxError
 from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, call_machine
-from meridian.lib.machines.caller import machine_call_caller
+from meridian.lib.machines.caller import machine_call_caller, on_this_machine
 from meridian.lib.machines.resolve import MachineError
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
 from meridian.lib.message.address import (
@@ -62,7 +63,7 @@ from meridian.lib.message.result import (
 from meridian.lib.ops.locate import locate_run, run_is_live
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
-from meridian.lib.state.caller import caller_identity, caller_project_root
+from meridian.lib.state.caller import caller_project_root, caller_runtime_root, caller_spawn_id
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.runtime_root import runtime_root_project_id
 from meridian.lib.state.saved_machines import SavedMachine
@@ -256,7 +257,7 @@ async def _send_to_session(
     except RefAmbiguous as exc:
         return Failed("ambiguous", str(exc), receiver)
     except RefNotFound as exc:
-        return Failed("not_found", str(exc), receiver)
+        return Failed("not_found", exc.text_on(on_this_machine()), receiver)
     except ValueError as exc:
         return Failed("usage", str(exc), receiver)
     runtime_root = target.runtime_root
@@ -411,47 +412,50 @@ async def _send_to_session(
         return may_have_arrived(f"no usable answer from spawn {spawn_id} ({exc})")
 
 
-def inbox_caller_block(caller: InboxCaller) -> dict[str, object]:
-    """The caller block for an inbox command, from the caller whose role and project this
-    side checked: the other machine believes the block, so it must name the same session."""
-
-    if caller.spawn_id is None or caller.runtime_root is None:
-        return base_caller()
-    return session_caller_block(caller.spawn_id, caller.runtime_root)
-
-
 def machine_caller_block() -> dict[str, object]:
-    """The caller block for the session this command runs in, or for a terminal."""
+    """What the receiving machine needs about who is calling: the one caller block of every
+    command sent to another machine. The other machine believes it.
 
-    identity = caller_identity()
-    if identity is None:
-        return base_caller()
-    return session_caller_block(str(identity.spawn_id), identity.runtime_root)
-
-
-def session_caller_block(spawn_id: str, runtime_root: Path) -> dict[str, object]:
-    """What the receiving machine needs about a calling session, which is a file on this one.
-    *runtime_root* is where its record is.
-
-    ``reply_id`` is the sender's current chat, else its spawn (not the environment: after a
-    ``/clear`` the entry chat is a past session).
+    It carries the session's ``kind``, from its record, and as ``limits`` every variable
+    ``env_registry`` marks a caller limit, which the other machine sets on the command.
+    A session's record is found as the inbox finds its caller (``inbox.caller.resolve_caller``):
+    in its own runtime root, else where its ID's claim points, so a session working in another
+    project's directory is still itself. A session with no record is still that session,
+    which can't be answered, never a terminal, which may do more. ``reply_id`` is the sender's
+    current chat, else its spawn (not the environment: after a ``/clear`` the entry chat is a
+    past session).
     """
 
     block = base_caller()
-    record = read_derived(runtime_root, spawn_id)
-    reply_id = (record.continue_chat_id or record.id) if record is not None else spawn_id
+    # A terminal has limits too: a person may run `meridian` in a shell a session started.
+    block["limits"] = caller_limits()
+    spawn_id = caller_spawn_id()
+    if spawn_id is None:
+        return block
+    own = caller_runtime_root()
+    root, record = own, None
+    for candidate in (own, claim_root(spawn_id)):
+        found = read_derived(candidate, spawn_id) if candidate is not None else None
+        if found is not None:
+            root, record = candidate, found
+            break
+    reply_id = (record.continue_chat_id or record.id) if record is not None else str(spawn_id)
+    if record is not None:
+        block["kind"] = record.kind
     block.update(
         {
-            "spawn_id": spawn_id,
+            "spawn_id": str(spawn_id),
             "reply_id": reply_id,
             "claimed": claim_root(reply_id) is not None,
-            "can_reply": record is not None and _can_receive_reply(record, runtime_root),
+            "can_reply": record is not None
+            and root is not None
+            and _can_receive_reply(record, root),
         }
     )
     project_root = caller_project_root()
     if project_root is not None:
         block["project_root"] = project_root.as_posix()
-    project_id = runtime_root_project_id(runtime_root)
+    project_id = runtime_root_project_id(root) if root is not None else None
     if project_id is not None:
         block["project_id"] = project_id
     return block
@@ -494,7 +498,7 @@ def _delivered_or_failed(
         filed = parsed.get("message")
         if not isinstance(filed, str) or MESSAGE_ID.fullmatch(filed) is None:
             return uncertain(f"{machine} filed the message and gave no usable ID")
-        return Filed(filed, receiver, machine)
+        return Filed(filed, receiver)
     if parsed["ok"] is True:
         note = parsed.get("note")
         return Delivered(
@@ -520,16 +524,13 @@ async def _send_to_machine(
     receiver: Receiver,
     *,
     caller: dict[str, object],
-    remote_directory: str | None,
 ) -> MessageResult:
     """Deliver through ``machine run`` on a saved machine: that machine's own ``message`` does the
     delivery, so its result is read back, never re-derived here. *address* is the address as
-    that machine takes it (a bare ID, or ``inbox``). The text goes on stdin, never in ``argv``:
+    that machine takes it, a bare ID. The text goes on stdin, never in ``argv``:
     one argument is limited to 128 KiB and a message may be 16 MiB."""
 
     argv = ["message", address, "-", "--json", *flags]
-    if remote_directory is not None:
-        argv += ["-C", remote_directory]
     result = await asyncio.to_thread(
         call_machine,
         machine.ssh,
@@ -559,18 +560,13 @@ async def send_message(
     *,
     sender_spawn_id: str | None = None,
     sender_project_root: Path | None = None,
-    machine: SavedMachine | None = None,
-    remote_directory: str | None = None,
-    directory_explicit: bool = False,
     wake: bool = False,
     filing: FilingOptions | None = None,
 ) -> MessageResult:
     """Send *message* to the receiver *ref* names and return what happened.
 
-    *ref* is a spawn ID, a chat ID, ``<machine>/<id>``, an ``@person``, ``inbox`` or
-    ``<machine>/inbox``.
-    *machine* is the other machine ``--machine`` named, *remote_directory* the ``-C`` that
-    goes with it, and *directory_explicit* that ``-C`` was applied here.
+    *ref* is a spawn ID, a chat ID, ``<machine>/<id>``, an ``@person`` or ``inbox``. Another
+    machine's inbox is the CLI's: ``meridian message <machine>/inbox`` runs there whole.
     *sender_project_root* is the sender's project when it differs from this one; the sender's
     record is read from there. *filing* holds the flags of the ``inbox`` address. Nothing is
     printed.
@@ -589,13 +585,7 @@ async def send_message(
     if not text:
         return Failed("usage", "message is required", receiver)
     try:
-        target = (
-            machine
-            if address.startswith("@")
-            else other_machine(
-                [address], option_machine=machine, directory_explicit=directory_explicit
-            )
-        )
+        target = None if address.startswith("@") else other_machine([address], option_machine=None)
         # Only now is it known which machine the address is on: an unknown one names none.
         receiver = dataclasses.replace(
             receiver, machine=target.name if target is not None else local_machine_name()
@@ -604,37 +594,20 @@ async def send_message(
         if isinstance(parsed, InboxAddress):
             if wake:
                 raise AddressError("usage", "--wake belongs to a session address, not the inbox")
-            if parsed.machine is not None:
-                # However the machine was named (`--machine` too), the result names it.
-                receiver = dataclasses.replace(receiver, address=f"{parsed.machine.name}/inbox")
-            filing = filing or FilingOptions()
             try:
-                if parsed.machine is None:
-                    return file_from_command(
-                        text,
-                        filing,
-                        receiver,
-                        sender_spawn_id=sender_spawn_id,
-                        sender_project_root=sender_project_root,
-                    )
-                # Who may file is settled here, as for a message filed here: a session
-                # with no record or no usable project is refused before anything connects.
-                filer = resolve_caller(sender_spawn_id, sender_project_root)
+                return file_from_command(
+                    text,
+                    filing or FilingOptions(),
+                    receiver,
+                    sender_spawn_id=sender_spawn_id,
+                    sender_project_root=sender_project_root,
+                )
             except InboxError as exc:
                 return Failed(exc.kind, str(exc), receiver)
             except OSError as exc:
                 if exc.errno not in SANDBOX_DENIAL_ERRNOS or inside_launcher_sandbox() is False:
                     raise
                 return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
-            return await _send_to_machine(
-                parsed.machine,
-                "inbox",
-                filing.argv(),
-                text,
-                receiver,
-                caller=inbox_caller_block(filer),
-                remote_directory=remote_directory,
-            )
         if filing is not None and filing.given():
             raise AddressError(
                 "usage", f"{', '.join(filing.given())} belongs to the `inbox` address"
@@ -653,7 +626,6 @@ async def send_message(
                 text,
                 receiver,
                 caller=machine_caller_block(),
-                remote_directory=remote_directory,
             )
         return await _send_to_session(
             parsed.id,
@@ -690,9 +662,6 @@ def run_message(
                 text,
                 sender_spawn_id=caller.spawn_id if caller is not None else None,
                 sender_project_root=caller.project_root if caller is not None else None,
-                machine=options.machine,
-                remote_directory=options.remote_directory,
-                directory_explicit=options.directory_explicit,
                 wake=wake,
                 filing=filing,
             )
@@ -702,8 +671,8 @@ def run_message(
 
 @message_app.default
 def cmd_message(
-    ref: Annotated[str, Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP)] = "",
-    message: Annotated[str, Parameter(help=MESSAGE_TEXT_HELP)] = "",
+    ref: Annotated[str, Target, Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP)] = "",
+    message: Annotated[str, Stdin, Parameter(help=MESSAGE_TEXT_HELP)] = "",
     *,
     wake: Annotated[bool, Parameter(name="--wake", help=MESSAGE_WAKE_HELP)] = False,
     project_id: Annotated[
@@ -733,7 +702,6 @@ __all__ = [
     "MESSAGE_WAKE_HELP",
     "cmd_message",
     "framed_message",
-    "inbox_caller_block",
     "machine_caller_block",
     "run_message",
     "send_message",

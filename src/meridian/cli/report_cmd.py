@@ -8,7 +8,7 @@ from cyclopts import Parameter
 
 from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.invocation import Emitter, emit
-from meridian.cli.machine_forward import forward_if_remote
+from meridian.cli.params import Target
 from meridian.cli.utils import (
     resolve_cli_observer_context,
     resolve_cli_project_root,
@@ -27,6 +27,7 @@ def _report_show(
     emit: Emitter,
     spawn: Annotated[
         str | None,
+        Target,
         Parameter(name="--spawn", help="Spawn id or reference (e.g. @latest)."),
     ] = None,
     observe: Annotated[
@@ -37,7 +38,6 @@ def _report_show(
         ),
     ] = True,
 ) -> None:
-    forward_if_remote([spawn] if spawn else [])
     if spawn is None:
         require_own_session("`spawn report show`")
     project_root = resolve_cli_project_root()

@@ -1,12 +1,14 @@
-"""Typed boundary for the Cyclopts internals used by CLI help rendering.
+"""Typed boundary for the Cyclopts calls the CLI makes outside ``app(argv)``.
 
-Verified against Cyclopts 4.10.2. Recheck these adapters when upgrading
-Cyclopts; its public API does not currently expose either operation.
+Verified against Cyclopts 4.10.2. Recheck these adapters when upgrading Cyclopts: its public
+API does not expose help-panel assembly or group visibility, and types ``parse_args``'s
+command only partly.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from cyclopts import App, Group
@@ -26,6 +28,18 @@ def assemble_help_panels(
     )
 
 
+def parse_command(
+    app: App, tokens: Sequence[str], *, print_error: bool, exit_on_error: bool
+) -> tuple[Callable[..., object], dict[str, object]]:
+    """The command *tokens* name and the arguments given, by parameter name, without running
+    it. Raises ``CycloptsError`` unless *exit_on_error*."""
+
+    command, bound, _ = app.parse_args(  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]  # The command's return type is unknown to Cyclopts.
+        tokens, print_error=print_error, exit_on_error=exit_on_error
+    )
+    return cast("Callable[..., object]", command), dict(bound.arguments)
+
+
 def replace_group_show(group: Group, show: bool | None) -> bool | None:
     """Set Cyclopts' raw group visibility and return its previous value."""
 
@@ -34,4 +48,4 @@ def replace_group_show(group: Group, show: bool | None) -> bool | None:
     return previous
 
 
-__all__ = ["assemble_help_panels", "replace_group_show"]
+__all__ = ["assemble_help_panels", "parse_command", "replace_group_show"]

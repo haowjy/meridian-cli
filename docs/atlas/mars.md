@@ -76,12 +76,12 @@ The Mars package Meridian ships inside its own install, `src/meridian/mars/`: Me
 for every harness, and the hooks and MCP server for agy, the one harness Meridian doesn't
 launch. `meridian mars sync` (and `upgrade`, `add`, `remove`, `repair`, `validate`, `doctor`,
 `build`) first registers it with `mars provide meridian@<version>=<dir> --root <root>`, then
-passes the command on, telling Mars which harnesses' agents Meridian delivers itself
-(`MERIDIAN_DELIVERS_AGENTS=agy` unless agy's custom-agent setting is on). When that is refused, Meridian falls back to the skills in its wheel. Its `agents/` directory is read in place
+passes the command on. When that is refused, Meridian falls back to the skills in its wheel. Its `agents/` directory is read in place
 through `--provided-root` and never copied.
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`
+- Drift: Meridian 0.29.0 also tells each passthrough command that syncs which harnesses' agents Meridian delivers itself (`MERIDIAN_DELIVERS_AGENTS=agy` unless agy's custom-agent setting is on), so Mars writes no `.agy/agents/`.
 
 ## sync
 

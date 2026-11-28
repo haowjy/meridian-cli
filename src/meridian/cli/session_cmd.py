@@ -15,13 +15,12 @@ from cyclopts import App, Parameter
 
 from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.invocation import Emitter, emit
-from meridian.cli.machine_forward import forward_if_remote
+from meridian.cli.params import Target
 from meridian.cli.utils import cli_project_root_posix
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.depth import is_managed_meridian_session
 from meridian.lib.core.util import FormatContext
 from meridian.lib.extensions.registry import get_command_registry
-from meridian.lib.machines.caller import require_project_or_global
 from meridian.lib.platform.python_module import module_argv
 
 if TYPE_CHECKING:
@@ -187,6 +186,7 @@ def _session_log(
     emit: Emitter,
     ref: Annotated[
         str,
+        Target,
         Parameter(
             help=(
                 "Session reference: chat id (c123), spawn id (p123), harness session id, "
@@ -304,7 +304,6 @@ def _session_log(
 ) -> None:
     from meridian.lib.ops.session_log import SessionLogInput, session_log_sync
 
-    forward_if_remote([ref] if ref else [])
     resolved_tail: int | None = None
     if tail is not None:
         if len(tail) > 1:
@@ -339,6 +338,7 @@ def _session_export(
     emit: Emitter,
     ref: Annotated[
         str,
+        Target,
         Parameter(
             help=(
                 "Session reference: chat id (c123), spawn id (p123), harness session id, "
@@ -383,6 +383,7 @@ def _session_search(
     ],
     ref: Annotated[
         str,
+        Target,
         Parameter(
             help=("Optional session reference. If omitted, searches across the selected corpus.")
         ),
@@ -412,9 +413,6 @@ def _session_search(
 ) -> None:
     from meridian.lib.ops.session_search import SessionSearchInput, session_search_sync
 
-    forward_if_remote([ref] if ref else [])
-    if not (ref or file_path or workspace or global_scope):
-        require_project_or_global("`session search`")
     with _hint_gone_directory(file_path):
         output = session_search_sync(
             SessionSearchInput(
@@ -434,6 +432,7 @@ def _session_repair(
     emit: Emitter,
     ref: Annotated[
         str,
+        Target,
         Parameter(help="Chat id (c123) or spawn id (p123) of an unbound chat."),
     ],
     native: Annotated[
@@ -472,6 +471,7 @@ def _session_relocate(
     emit: Emitter,
     ref: Annotated[
         str | None,
+        Target,
         Parameter(help="Chat id (c123) to relocate alone; omit with --from to relocate all."),
     ] = None,
     from_root: Annotated[
@@ -509,7 +509,9 @@ def _session_relocate(
 
 def _session_archive(
     emit: Emitter,
-    refs: Annotated[tuple[str, ...], Parameter(help="History IDs, spawn IDs, or chat IDs.")] = (),
+    refs: Annotated[
+        tuple[str, ...], Target, Parameter(help="History IDs, spawn IDs, or chat IDs.")
+    ] = (),
     destination: Annotated[str | None, Parameter(name="--destination")] = None,
     eligible: Annotated[bool, Parameter(name="--eligible")] = False,
     list_archives: Annotated[bool, Parameter(name="--list")] = False,
