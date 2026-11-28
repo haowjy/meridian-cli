@@ -249,14 +249,14 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _public_handle(
         "MERIDIAN_PROJECT_ID",
-        "ID of the current Meridian project (`project_id` in `meridian context --json`); "
-        "unset while a committed project has no ID.",
+        "ID of the session's project (`project_id` in `meridian context --json`), a launch "
+        "snapshot; unset when the project has none.",
         project_scoped=True,
     ),
     _public_handle(
         "MERIDIAN_MACHINE_ID",
-        "ID of this machine (`id` in `~/.meridian/machine.json`); unset when that file "
-        "can't be read or created.",
+        "ID of this machine (`id` in `$MERIDIAN_HOME/machine.json`), a launch snapshot; "
+        "unset when that file can't be read or created.",
     ),
     _internal_handle(
         "_MERIDIAN_AGY_AGENT",
