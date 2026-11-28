@@ -93,7 +93,7 @@ for the same run can be deduplicated; work and notification IDs are new each fir
 | `options.channels`, `options.priority` | no | | `notify` only; see [notifications](notifications.md) |
 
 A condition an event can never supply (`when.status` outside `spawn.finished`, `when.agent`
-on a work event) is a config error, and `failure_policy` is rejected. A row whose
+on a work event) is a config error. Hook failures always continue. A row whose
 condition the runtime context doesn't match is skipped. Layers apply `default < user <
 project < local`: a row with the same name and event replaces the lower layer's, and
 runs in that order, then by priority, then by declaration order.
