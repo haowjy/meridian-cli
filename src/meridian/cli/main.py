@@ -992,7 +992,7 @@ def _run_in_named_project(
     except ValueError as exc:
         refuse(descriptor, "usage", str(exc))
     if needs_project:
-        what = " ".join(["meridian", *(command_path or cleaned_args[:1])])
+        what = " ".join(["meridian", *(cleaned_args[:1] if command_path is None else command_path)])
         refuse(descriptor, "usage", project_needed_text(f"`{what}`"))
 
 
