@@ -30,7 +30,6 @@ from meridian.lib.catalog.mars_roots import (
     MarsRoots,
     ensure_resolved_mars_root,
     mars_content_args,
-    resolve_mars_executable,
     resolve_mars_roots,
 )
 from meridian.lib.core.domain import AvailableSkillEntry, SkillDeliveryMode
@@ -52,6 +51,7 @@ from meridian.lib.launch.launch_types import (
     TerminalSurfaceMode,
 )
 from meridian.lib.launch.request import NetworkOverrides
+from meridian.lib.platform.python_module import resolve_mars_executable
 from meridian.lib.utils.json_shapes import json_object
 
 if TYPE_CHECKING:

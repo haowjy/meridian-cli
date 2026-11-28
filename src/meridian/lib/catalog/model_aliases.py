@@ -12,11 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.catalog.mars_roots import (
     ensure_resolved_mars_root,
-    resolve_mars_executable,
     resolve_mars_roots,
 )
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.types import HarnessId, ModelId
+from meridian.lib.platform.python_module import resolve_mars_executable
 
 logger = logging.getLogger(__name__)
 

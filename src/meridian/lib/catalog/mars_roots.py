@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 import meridian
 from meridian.lib.platform.locking import lock_file
-from meridian.lib.platform.python_module import installed_executable
+from meridian.lib.platform.python_module import resolve_mars_executable
 from meridian.lib.state.user_paths import get_user_home
 
 
@@ -97,11 +96,6 @@ def mars_content_args(roots: MarsRoots) -> tuple[str, ...]:
     return (*fallback, "--provided-root", provided_dir().as_posix())
 
 
-def resolve_mars_executable() -> str | None:
-    """Prefer the Mars binary from this install environment over ``PATH``."""
-    return installed_executable("mars") or shutil.which("mars")
-
-
 def ensure_user_mars_root(
     *,
     executable: str | None = None,
@@ -166,7 +160,6 @@ __all__ = [
     "mars_content_roots",
     "mars_fallback_label",
     "provided_dir",
-    "resolve_mars_executable",
     "resolve_mars_roots",
     "user_mars_root",
 ]

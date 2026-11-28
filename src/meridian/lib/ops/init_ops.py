@@ -268,8 +268,8 @@ def run_init_flow(
     output_format: str = "text",
 ) -> InitResult | dict[str, Any]:
 
-    from meridian.cli.mars_passthrough import resolve_mars_executable
     from meridian.lib.ops.config import ConfigInitInput, config_init_sync
+    from meridian.lib.platform.python_module import resolve_mars_executable
 
     config_result = config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
 

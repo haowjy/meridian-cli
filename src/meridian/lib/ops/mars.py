@@ -14,10 +14,10 @@ from meridian.lib.catalog.mars_roots import (
     MarsRoots,
     ensure_resolved_mars_root,
     mars_content_args,
-    resolve_mars_executable,
     resolve_mars_roots,
 )
 from meridian.lib.config.project_root import resolve_project_root_resolution
+from meridian.lib.platform.python_module import resolve_mars_executable
 
 _logger = logging.getLogger(__name__)
 

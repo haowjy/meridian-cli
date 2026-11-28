@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -26,4 +27,9 @@ def installed_executable(name: str) -> str | None:
     return None
 
 
-__all__ = ["installed_executable", "module_argv", "scripts_dir"]
+def resolve_mars_executable() -> str | None:
+    """Prefer the Mars binary from this install environment over ``PATH``."""
+    return installed_executable("mars") or shutil.which("mars")
+
+
+__all__ = ["installed_executable", "module_argv", "resolve_mars_executable", "scripts_dir"]
