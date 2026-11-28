@@ -54,9 +54,10 @@ class MarsPassthroughRequest:
     mars_args: tuple[str, ...]
     wants_json: bool
     provide_root: Path | None
-    # What Mars is told beyond ``MERIDIAN_MANAGED``: set only for a command that writes, so a
-    # malformed Meridian config cannot break the read-only ones used to repair it.
-    env: dict[str, str]
+    # What Mars is told beyond ``MERIDIAN_MANAGED``, ``None`` removing an inherited value: set
+    # only for a command that writes, so a malformed Meridian config cannot break the
+    # read-only ones used to repair it.
+    env: dict[str, str | None]
     user_scope: bool = False
 
 
@@ -190,8 +191,9 @@ def execute_mars_passthrough(
             stderr=stderr_stream,
         )
 
+    env = {**mars_env(), **request.env}
     run_kwargs: dict[str, object] = {
-        "env": {**mars_env(), **request.env},
+        "env": {key: value for key, value in env.items() if value is not None},
     }
     try:
         if request.wants_json:
