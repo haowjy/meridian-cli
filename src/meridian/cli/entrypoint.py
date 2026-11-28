@@ -2,22 +2,17 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Sequence
 
-from meridian.cli.argv_normalization import canonicalize_argv
-from meridian.cli.bootstrap import (
-    first_positional_token,
-    meridian_managed_env_default,
-)
-from meridian.cli.mode import extract_forced_render_mode, is_agent_render_mode, resolve_render_mode
-from meridian.cli.startup.catalog import COMMAND_CATALOG
-from meridian.cli.startup.classify import classify_invocation
+# Import only what the `mars hook` fast path needs here: the rest pulls in pydantic, which
+# that path, run before every shell command, must not pay for. `meridian.dev.lints` checks.
 from meridian.lib.core.process_start import capture_process_start
-from meridian.lib.harness.plugin_hosted import run_command as run_plugin_hosted_command
-from meridian.lib.platform import IS_WINDOWS
 
 
 def _is_root_help_request(argv: Sequence[str]) -> bool:
+    from meridian.cli.bootstrap import first_positional_token
 
     if not any(token in {"--help", "-h"} for token in argv):
         return False
@@ -25,6 +20,7 @@ def _is_root_help_request(argv: Sequence[str]) -> bool:
 
 
 def _is_version_request(argv: Sequence[str]) -> bool:
+    from meridian.cli.bootstrap import first_positional_token
 
     if not any(token in {"--version", "-v"} for token in argv):
         return False
@@ -35,13 +31,44 @@ def main() -> None:
     """Thin CLI entrypoint: handles trivial fast paths, delegates the rest."""
 
     capture_process_start()
+    if sys.argv[1:3] == ["mars", "hook"]:
+        _exec_mars_hook(sys.argv[2:])
+
+    from meridian.cli.bootstrap import meridian_managed_env_default
+
     with meridian_managed_env_default():
         _main_impl()
 
 
+def _exec_mars_hook(mars_args: Sequence[str]) -> None:
+    """Run `meridian mars hook ...`, the command Mars writes into a harness's hook file.
+
+    The harness runs it before every tool call, and `mars hook` opens no project, so it
+    skips the passthrough's root resolution and bundled-skill provide and becomes Mars.
+    """
+
+    from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
+
+    executable = resolve_mars_executable()
+    if executable is None:
+        print(f"error: {MARS_NOT_FOUND}", file=sys.stderr)
+        raise SystemExit(1)
+    os.execve(executable, [executable, *mars_args], mars_env())
+
+
 def _main_impl() -> None:
     import io
-    import sys
+
+    from meridian.cli.argv_normalization import canonicalize_argv
+    from meridian.cli.mode import (
+        extract_forced_render_mode,
+        is_agent_render_mode,
+        resolve_render_mode,
+    )
+    from meridian.cli.startup.catalog import COMMAND_CATALOG
+    from meridian.cli.startup.classify import classify_invocation
+    from meridian.lib.harness.plugin_hosted import run_command as run_plugin_hosted_command
+    from meridian.lib.platform import IS_WINDOWS
 
     if IS_WINDOWS:
         for stream in (sys.stdout, sys.stderr):

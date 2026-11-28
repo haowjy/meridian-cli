@@ -12,11 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.catalog.mars_roots import (
     ensure_resolved_mars_root,
-    resolve_mars_executable,
     resolve_mars_roots,
 )
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.types import HarnessId, ModelId
+from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 
 logger = logging.getLogger(__name__)
 
@@ -237,11 +237,6 @@ class MarsResultCache:
         self._catalog[key] = result
 
 
-def _resolve_mars_binary() -> str | None:
-    """Find the mars binary, preferring the one from the same install environment."""
-    return resolve_mars_executable()
-
-
 def _run_mars_model_inventory(
     arguments: list[str],
     *,
@@ -252,7 +247,7 @@ def _run_mars_model_inventory(
 
     Resolution deliberately does not use this helper: its failures must raise.
     """
-    mars_bin = _resolve_mars_binary()
+    mars_bin = resolve_mars_executable()
     if mars_bin is None:
         return None
     project = resolve_project_root_resolution(project_root).project_root
@@ -265,7 +260,7 @@ def _run_mars_model_inventory(
     cmd = [mars_bin, "models", *arguments, "--root", roots.primary.as_posix()]
     try:
         # Cold models.dev refresh can take ~45s; leave headroom, as resolve does.
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=mars_env())
     except (OSError, subprocess.TimeoutExpired):
         logger.debug("mars inventory unavailable: %s", arguments, exc_info=True)
         return None
@@ -369,7 +364,7 @@ def run_mars_models_resolve(
     Raises ``RuntimeError`` when mars is unavailable or broken - mars is
     always bundled with meridian, so absence is a hard error.
     """
-    mars_bin = _resolve_mars_binary()
+    mars_bin = resolve_mars_executable()
     if mars_bin is None:
         raise RuntimeError(
             "Mars binary not found. Mars is required for model resolution. "
@@ -392,7 +387,7 @@ def run_mars_models_resolve(
         # phase at 15s (connect + recv-response + recv-body), so worst-case cold fetch is
         # ~45s. 60s leaves a small headroom for first-boot DNS, slow disks, and startup.
         # Use the same timeout as run_mars_models_aliases since both paths can refresh.
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=mars_env())
     except FileNotFoundError as exc:
         raise RuntimeError(
             "Mars binary not found. Mars is required for model resolution. "

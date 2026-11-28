@@ -626,7 +626,6 @@ def _run_mars_passthrough(
     return mars_passthrough.run_mars_passthrough(
         args,
         output_format=output_format,
-        resolve_executable=mars_passthrough.resolve_mars_executable,
         parse_request=mars_passthrough.parse_mars_passthrough,
         execute_request=_execute_mars_passthrough,
         stdout=sys.stdout,

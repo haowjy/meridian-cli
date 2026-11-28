@@ -10,16 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from meridian import __version__
 from meridian.lib.bundled_skills import WHEEL, provide_bundled_skills, report_provide_refusal
 from meridian.lib.catalog.mars_roots import (
     ensure_user_mars_root,
     mars_content_args,
-    resolve_mars_executable,
     resolve_mars_roots,
     user_mars_root,
 )
 from meridian.lib.config.project_root import resolve_project_root_resolution
+from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 
 _MUTATING_COMMANDS = frozenset(
     {
@@ -183,13 +182,7 @@ def execute_mars_passthrough(
             stderr=stderr_stream,
         )
 
-    run_kwargs: dict[str, object] = {
-        "env": {
-            **os.environ,
-            "MERIDIAN_MANAGED": os.environ.get("MERIDIAN_MANAGED", "1"),
-            "MERIDIAN_VERSION": __version__,
-        },
-    }
+    run_kwargs: dict[str, object] = {"env": mars_env()}
     try:
         if request.wants_json:
             result = run(
@@ -209,10 +202,7 @@ def execute_mars_passthrough(
             result = run(list(request.command), check=False, **run_kwargs)
             outcome = MarsPassthroughResult(request=request, returncode=result.returncode)
     except FileNotFoundError:
-        print(
-            "error: Failed to execute 'mars'. Install meridian with dependencies and retry.",
-            file=stderr_stream,
-        )
+        print(f"error: {MARS_NOT_FOUND}", file=stderr_stream)
         raise SystemExit(1) from None
     if outcome.returncode == 0:
         report_provide_refusal(bundled_source, stderr=stderr_stream)
@@ -235,10 +225,7 @@ def run_mars_passthrough(
     stderr_stream = sys.stderr if stderr is None else stderr
     executable = resolve_executable()
     if executable is None:
-        print(
-            "error: Failed to execute 'mars'. Install meridian with dependencies and retry.",
-            file=stderr_stream,
-        )
+        print(f"error: {MARS_NOT_FOUND}", file=stderr_stream)
         raise SystemExit(1)
 
     try:

@@ -18,8 +18,9 @@ from meridian.lib.bundled_skills import (
     read_bundled_skill_resource,
     report_provide_refusal,
 )
-from meridian.lib.catalog.mars_roots import resolve_mars_executable, resolve_mars_roots
+from meridian.lib.catalog.mars_roots import resolve_mars_roots
 from meridian.lib.launch.prompt_context import render_skill_block
+from meridian.lib.mars_launch import resolve_mars_executable
 
 
 def cmd_skills(
