@@ -124,9 +124,10 @@ the event.
 
 A single hook row can register for multiple events. When a builtin supplies default events and no `event` field is set, one hook registration is created per default event. Setting `event` explicitly overrides this and registers for only that one event.
 
-The former event names `spawn.start`, `spawn.running`, `spawn.finalized`,
-`work.start`, `work.started`, `session.responded`, and `session.cache_expiring` are
-rejected with an error that names the replacement. See
+Any other event name, including the former names `spawn.start`, `spawn.running`,
+`spawn.finalized`, `work.start`, `work.started`, `session.responded`, and
+`session.cache_expiring`, makes the row invalid with an error listing the valid
+events. For the replacement of each former name, see
 [Removed hook names and keys](upgrading.md#removed-hook-names-and-keys).
 
 ### Telemetry and debug output
@@ -181,7 +182,8 @@ event   = "spawn.finished"
 
 `command` and `builtin` are mutually exclusive.
 
-`failure_policy` is rejected; hook failures always continue.
+Hook failures always continue. A `failure_policy` key, like any other unknown key,
+is ignored with a warning.
 
 Conditions that an event can never supply are config errors: `when.status` is
 limited to `spawn.finished`, and work events cannot use `when.agent` or

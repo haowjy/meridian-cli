@@ -38,7 +38,6 @@ from meridian.lib.utils.json_shapes import is_json_object
 
 logger = logging.getLogger(__name__)
 
-_LEGACY_AGENTS_SECTION = "agents"
 _FLATTENED_MODEL_SECTIONS = frozenset({"defaults", "spawn", "timeouts"})
 
 
@@ -136,16 +135,6 @@ def _section_model(section: str) -> type[ConfigModel] | None:
     return _nested_model_type(field.annotation)
 
 
-def _legacy_agents_section_error(*, path: Path) -> ValueError:
-    message = (
-        f"Legacy section '[{_LEGACY_AGENTS_SECTION}]' is not supported in '{path}'. "
-        "[agents] in meridian.toml is no longer supported. Agent overlays moved to mars.toml: "
-        "define [agents.<name>] under mars.toml or mars.local.toml. See docs/configuration.md "
-        "for the new schema."
-    )
-    return ValueError(message)
-
-
 def _normalize_toml_payload(
     *,
     payload: dict[str, object],
@@ -174,8 +163,6 @@ def _normalize_toml_payload_values(
         if key == "project":
             # Identity is read by the precedence-exempt minimal loader.
             continue
-        if key == _LEGACY_AGENTS_SECTION:
-            raise _legacy_agents_section_error(path=path)
         if key in USER_ONLY_SECTIONS:
             if not is_user_config_file(path):
                 logger.warning(

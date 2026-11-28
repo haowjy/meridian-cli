@@ -14,7 +14,6 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     field_validator,
-    model_validator,
 )
 
 from meridian.lib.config.errors import config_validation_error, warn_unknown_model_keys
@@ -29,7 +28,7 @@ from meridian.lib.hooks.types import (
     SpawnKind,
     SpawnStatus,
 )
-from meridian.lib.utils.json_shapes import json_list, json_object
+from meridian.lib.utils.json_shapes import json_list
 
 _INTERVAL_PATTERN = re.compile(r"^\d+[smhd]$")
 _HOOK_NAME_COMPONENT_PATTERN = re.compile(r"[^a-z0-9._-]+")
@@ -39,19 +38,6 @@ _KNOWN_SPAWN_KINDS = frozenset(get_args(SpawnKind))
 _KNOWN_SPAWN_STATUSES = frozenset(get_args(SpawnStatus))
 _WHEN_FIELDS: tuple[HookWhenField, ...] = ("status", "agent", "kind")
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
-# Hook names and keys removed from config; each maps to its replacement. Rows
-# using them are rejected with an error that names it.
-_REMOVED_EVENT_NAMES: dict[str, HookEventName] = {
-    "spawn.start": "spawn.started",
-    "spawn.running": "spawn.started",
-    "spawn.finalized": "spawn.finished",
-    "work.start": "work.activated",
-    "work.started": "work.activated",
-    "session.responded": "notify.your_turn",
-    "session.cache_expiring": "notify.cache_expiring",
-}
 
 
 def _normalized_string(value: object) -> str | object:
@@ -64,8 +50,6 @@ def _hook_event(value: object) -> str | object:
         return normalized
     if not normalized:
         raise ValueError("expected non-empty string")
-    if normalized in _REMOVED_EVENT_NAMES:
-        raise ValueError(f"`{normalized}` was removed; use `{_REMOVED_EVENT_NAMES[normalized]}`")
     if normalized not in _KNOWN_HOOK_EVENTS:
         valid = ", ".join(sorted(_KNOWN_HOOK_EVENTS))
         raise ValueError(f"expected one of [{valid}], got {normalized!r}")
@@ -163,14 +147,6 @@ class HookSpec(BaseModel):
     exclude: tuple[NonEmptyString, ...] = ()
     remote: NonEmptyString | None = None
     options: dict[str, object] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_failure_policy(cls, data: object) -> object:
-        row = json_object(data)
-        if row is not None and "failure_policy" in row:
-            raise ValueError("`failure_policy` was removed; hook failures always continue")
-        return data
 
     @field_validator("exclude", mode="before")
     @classmethod

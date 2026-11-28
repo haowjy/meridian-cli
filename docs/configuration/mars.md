@@ -178,8 +178,8 @@ match = { alias = "codex" }
 override = { effort = "medium" }
 ```
 
-Legacy `[agents]` sections in `meridian.toml` / `meridian.local.toml` are
-unsupported and fail with migration guidance.
+Meridian does not read `[agents]` in `meridian.toml` / `meridian.local.toml`: it
+ignores the section with an unknown-key warning. Move it to `mars.toml`.
 
 ### Supported fields
 
