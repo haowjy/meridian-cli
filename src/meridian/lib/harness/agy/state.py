@@ -6,11 +6,14 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from meridian.lib.platform import get_home_path
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
+
+if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
 
 # What the command Meridian prints sets for the session: the hook reads them from its own
 # environment when it registers the conversation and the server writes them onto the row
@@ -35,6 +38,14 @@ def native_store() -> Path:
     """Where ``agy`` keeps its conversations: ``<store>/<conversation>/.system_generated/``."""
 
     return get_home_path() / ".gemini" / "antigravity-cli" / "brain"
+
+
+def delivers_agents(config: MeridianConfig) -> bool:
+    """Whether the hook delivers the profile, so Mars writes no ``.agy/agents/``: Google bills
+    a conversation a custom agent runs, its subagents included, at about 4x the default
+    agent's rate. ``[harness.agy] custom_agent = true`` keeps the files."""
+
+    return not config.harness.agy.custom_agent
 
 
 def user_settings_path() -> Path:
@@ -219,6 +230,7 @@ __all__ = [
     "asked_path",
     "briefed_path",
     "busy_path",
+    "delivers_agents",
     "inbox_path",
     "inflight_path",
     "is_safe_id",

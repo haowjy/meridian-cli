@@ -8,9 +8,10 @@ exactly for these, and their launch is printed (``PrintedLaunchPorts``).
 Their package holds what runs inside the person's session: ``commands.run_command(argv)``
 for ``meridian harness-hook|harness-mcp|harness-watch <harness> ...``, and
 ``notices.send_owed_notices()`` for work a closed session left. It also says where the
-sessions live: ``state.native_store()``; the package's ``adapter.py`` reads them. Callers use
-this module and never name a harness. A new one is a package with those and its name in
-``core/types.PLUGIN_HOSTED``.
+sessions live: ``state.native_store()``; the package's ``adapter.py`` reads them. And
+whether its plugin delivers agent profiles, so Mars writes no native agent files for it:
+``state.delivers_agents(config)``. Callers use this module and never name a harness. A new
+one is a package with those and its name in ``core/types.PLUGIN_HOSTED``.
 ``harness-watch`` is the background command that wakes an idle session; ``harness-hook`` also
 runs at the end of every turn. Imports nothing heavy: both dispatch from ``cli/entrypoint.py``
 and the hook runs before every model call.
@@ -20,9 +21,12 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Sequence
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from meridian.lib.core.types import PLUGIN_HOSTED
+
+if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
 
 _COMMANDS = ("harness-hook", "harness-mcp", "harness-watch")
 _PACKAGES = {name: f"meridian.lib.harness.{name}" for name in PLUGIN_HOSTED}
@@ -58,19 +62,20 @@ def native_store(name: str) -> str | None:
     return str(importlib.import_module(f"{_PACKAGES[name]}.state").native_store())
 
 
-def delivered_agents_env(project_root: Path) -> dict[str, str]:
-    """What Mars is told about the plugin-hosted harnesses whose profiles the plugin delivers.
+def delivered_agents_env(config: MeridianConfig) -> dict[str, str]:
+    """What Mars is told about the plugin-hosted harnesses whose plugin delivers the profile.
 
-    ``MERIDIAN_DELIVERS_AGENTS`` names them, so a sync writes no native agent files for them:
-    ``agy`` bills a conversation a custom agent runs, its subagents included, at about 4x the
-    default agent's rate. ``[harness.agy] custom_agent = true`` keeps the files.
+    ``MERIDIAN_DELIVERS_AGENTS`` is their comma-separated IDs, so a sync writes no native
+    agent files for them; each package's ``state.delivers_agents(config)`` answers for its
+    harness. Empty when none does.
     """
 
-    from meridian.lib.config.loader import load_config
-
-    if load_config(project_root).harness.agy.custom_agent:
-        return {}
-    return {"MERIDIAN_DELIVERS_AGENTS": "agy"}
+    names = [
+        name
+        for name, package in _PACKAGES.items()
+        if importlib.import_module(f"{package}.state").delivers_agents(config)
+    ]
+    return {"MERIDIAN_DELIVERS_AGENTS": ",".join(names)} if names else {}
 
 
 def send_owed_notices() -> None:
