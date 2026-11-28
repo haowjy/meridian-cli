@@ -248,6 +248,8 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         caller = _caller_block()
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
+    except ValueError as exc:  # this side's config, read for the caller's `max_depth`
+        refuse(descriptor, "usage", str(exc))
     result = call_machine(
         target.ssh,
         request_argv(raw_args, get_global_options().output.format),

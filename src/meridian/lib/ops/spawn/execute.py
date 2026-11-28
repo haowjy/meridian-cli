@@ -46,8 +46,6 @@ from .execute_init import (
     _write_params_json,
     build_spawn_mars_runtime,
     build_spawn_reservation,
-    depth_exceeded_output,
-    depth_limits,
     resolve_spawn_work_id,
 )
 from .execute_runner import launch_prepared_spawn
@@ -657,8 +655,6 @@ def execute_spawn_blocking(
 
 
 __all__ = [
-    "depth_exceeded_output",
-    "depth_limits",
     "execute_spawn_background",
     "execute_spawn_blocking",
     "launch_prepared_spawn",

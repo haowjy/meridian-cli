@@ -22,7 +22,7 @@ from meridian.cli.app_tree import message_app
 from meridian.cli.invocation import get_global_options
 from meridian.cli.machine_forward import base_caller, other_machine
 from meridian.cli.params import Stdin, Target
-from meridian.env_registry import CALLER_LIMIT_ENV_KEYS
+from meridian.env_registry import caller_limits
 from meridian.lib.core.caller_boundary import (
     SANDBOX_BLOCKED_SENTENCE,
     SANDBOX_DENIAL_ERRNOS,
@@ -428,9 +428,7 @@ def machine_caller_block() -> dict[str, object]:
 
     block = base_caller()
     # A terminal has limits too: a person may run `meridian` in a shell a session started.
-    block["limits"] = {
-        name: value for name, value in os.environ.items() if name in CALLER_LIMIT_ENV_KEYS
-    }
+    block["limits"] = caller_limits()
     spawn_id = caller_spawn_id()
     if spawn_id is None:
         return block

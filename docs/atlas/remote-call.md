@@ -42,7 +42,7 @@ flowchart LR
 The sending session. Who it is (machine ID, chat ID, project, and its `kind` from its record)
 goes in the request, so the receiver can say who wrote, how to answer, and whether it may
 change the inbox. Its limits go too: every variable `env_registry` marks a caller limit (its
-spawn depth and caller boundary).
+spawn depth, its `max_depth` and its caller boundary).
 
 - Kind: client
 

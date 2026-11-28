@@ -91,7 +91,7 @@ def _limits(raw: object) -> dict[str, str] | str:
         if entry is None or entry.caller_limit is None or not isinstance(value, str):
             return f"its limit {name[:64]!r} is not one this build sets"
         try:
-            limits[name] = entry.caller_limit(value)
+            limits[name] = entry.caller_limit.receive(value)
         except ValueError as exc:
             return str(exc)
     return limits

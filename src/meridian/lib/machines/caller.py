@@ -155,6 +155,19 @@ def this_machine() -> str:
     return here.name if here is not None else "the machine you called"
 
 
+def max_depth_to_send() -> str:
+    """The ``max_depth`` that binds a session here, for a command it sends to another
+    machine (``env_registry`` caller limit): this project's, or a lower one its own caller
+    set."""
+
+    from meridian.lib.config.loader import load_launch_config
+    from meridian.lib.core.depth import caller_max_depth
+
+    here = load_launch_config().max_depth
+    ceiling = caller_max_depth()
+    return str(here if ceiling is None else min(here, ceiling))
+
+
 def project_needed_text(what: str) -> str:
     """Why *what*, in a command another machine asked for, can't run without ``-C``."""
 
@@ -177,6 +190,7 @@ __all__ = [
     "MachineCaller",
     "is_machine_call",
     "machine_call_caller",
+    "max_depth_to_send",
     "on_this_machine",
     "parse_machine_caller",
     "project_needed_text",

@@ -542,10 +542,10 @@ other command that works in a project (`spawn`, `work list`, `spawn stats`, `con
 `machine`, `inbox`, a message to `NAME/inbox`, `skills`, `ext list`, `artifact list`. A `-C` to a
 directory that isn't there fails, here as there.
 
-The command there is bounded as its caller is here: the caller's session kind, spawn depth and
-sandbox floor go with it. A child session can't `inbox take` there, a spawn there counts toward
-that machine's `max_depth` from the caller's depth, and a sandboxed caller can't start a less
-sandboxed spawn there. The command gets the `PATH` that a shell there gave the last
+The command there is bounded as its caller is here: the caller's session kind, spawn depth,
+`max_depth` and sandbox floor go with it. A child session can't `inbox take` there, a spawn
+there counts from the caller's depth toward the lower of the two machines' `max_depth`, and a
+sandboxed caller can't start a less sandboxed spawn there. The command gets the `PATH` that a shell there gave the last
 `meridian` a person typed in a terminal, so harnesses a login shell adds are found (`meridian
 machine status` says which); with none recorded it gets SSH's. What needs a terminal or a stream there is refused
 before anything connects: a primary launch (not `--dry-run`), `session browse`, `serve`,

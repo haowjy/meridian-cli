@@ -27,7 +27,8 @@ Calls to other machines over plain SSH.
   ends a terminal, no session variable, not a project's environment (`uv run`). Record only
   `PATH`, never another variable.
 - The caller's limits are the variables with a `caller_limit` in `env_registry`; the caller
-  block carries them and `machine run` sets on its child what that function returns, so the
+  block carries what its `send` gives (the variable's value, or for `max_depth`, which lives
+  in config, the caller's) and `machine run` sets on its child what `receive` returns, so the
   registry entry is the only list and `machine run` names no variable. A limit it can't read
   refuses the request: dropped, it would leave the command less bound than its caller. The
   caller boundary gets this side's PID namespace: the caller's means nothing here, and none
