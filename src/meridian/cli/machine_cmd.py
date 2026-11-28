@@ -10,7 +10,7 @@ from cyclopts import Parameter
 from meridian.cli.app_tree import machine_app
 from meridian.cli.invocation import get_global_options
 from meridian.cli.machine_add import add_machine_command
-from meridian.cli.machine_forward import base_caller, fail, forward_if_remote
+from meridian.cli.machine_forward import base_caller, fail
 from meridian.cli.machine_run import run_machine_call
 from meridian.lib.core.refs import is_machine_name
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
@@ -84,7 +84,6 @@ def machine_list() -> None:
     """Print the saved machines: name, SSH target, ID and former names. With `--json`:
     `{"machines": [{"name", "ssh", "id", "was"}]}`."""
 
-    forward_if_remote()
     try:
         machines = read_saved_machines()
     except SavedMachinesError as exc:
@@ -180,7 +179,6 @@ def machine_name() -> None:
     """Print this machine's name, the one other machines write in front of an ID. With
     `--json`: `{"name", "id", "was"}`, the ID that never changes and the former names."""
 
-    forward_if_remote()
     try:
         here = this_machine()
     except MachineError as exc:

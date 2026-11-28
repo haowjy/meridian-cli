@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Final, Literal
 
 from meridian.cli.startup.policy import (
     BootstrapPlan,
@@ -27,12 +28,21 @@ class CommandDescriptor:
     default_output_mode: str
     root_source: RootSource = RootSource.CWD
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY
-    # May run on another machine (``--machine``, ``<machine>/<id>``, ``<machine>/inbox``):
-    # the reads, ``message`` (which delivers to a session or files in the inbox) and the
-    # five ``inbox`` commands, of which ``take``, ``release`` and ``offer`` change the inbox.
-    # Nothing that starts, stops or edits a session crosses. ``machine run`` reads this on
-    # arrival too.
-    crosses: bool = False
+    # What a call to another machine that got no whole answer may have done. ``none`` only
+    # for a command that changes nothing in any form, set by hand: a ``_read_*`` startup class
+    # says what startup prepares, not what the command does (``message``, ``spawn wait`` and
+    # ``hooks run`` act). Its lost answer is ``unreachable``; any other's is
+    # ``maybe_delivered``.
+    effect: Literal["none", "acts"] = "acts"
+    # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
+    # "Check there before running it again."
+    repeat: str | None = None
+    # True, over the parsed arguments, when this form needs a terminal or a stream that lives
+    # as long as the command: it can't run on another machine, and ``live_text`` says why.
+    live: Callable[[Mapping[str, object]], bool] | None = None
+    live_text: str = (
+        "this needs a terminal on {machine}: run it there, for example in a herdr pane on {machine}"
+    )
 
 
 class CommandCatalog:
@@ -85,7 +95,7 @@ def _descriptor(
     *,
     root_source: RootSource = RootSource.CWD,
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
-    crosses: bool = False,
+    effect: Literal["none", "acts"] = "acts",
 ) -> CommandDescriptor:
     bootstrap_plan = BootstrapPlan(
         StateRequirement.NONE if root_source == RootSource.ARGV else state_requirement
@@ -99,11 +109,13 @@ def _descriptor(
         default_output_mode=default_output_mode,
         root_source=root_source,
         startup_error=startup_error,
-        crosses=crosses,
+        effect=effect,
     )
 
 
-def _read_project(path: tuple[str, ...], summary: str) -> CommandDescriptor:
+def _read_project(
+    path: tuple[str, ...], summary: str, *, effect: Literal["none", "acts"] = "acts"
+) -> CommandDescriptor:
     return _descriptor(
         path,
         StartupClass.READ_PROJECT,
@@ -111,6 +123,7 @@ def _read_project(path: tuple[str, ...], summary: str) -> CommandDescriptor:
         TelemetryMode.NONE,
         "text",
         summary,
+        effect=effect,
     )
 
 
@@ -121,7 +134,7 @@ def _read_rootless(
     startup_class: StartupClass = StartupClass.READ_ROOTLESS,
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
-    crosses: bool = False,
+    effect: Literal["none", "acts"] = "acts",
 ) -> CommandDescriptor:
     """Path- or user-level read commands that do not require a Meridian project."""
 
@@ -133,7 +146,7 @@ def _read_rootless(
         default_output_mode,
         summary,
         startup_error=startup_error,
-        crosses=crosses,
+        effect=effect,
     )
 
 
@@ -143,7 +156,7 @@ def _write_rootless(
     *,
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
-    crosses: bool = False,
+    effect: Literal["none", "acts"] = "acts",
 ) -> CommandDescriptor:
     """Path- or user-level write commands that do not require a Meridian project."""
 
@@ -155,7 +168,7 @@ def _write_rootless(
         default_output_mode,
         summary,
         startup_error=startup_error,
-        crosses=crosses,
+        effect=effect,
     )
 
 
@@ -195,7 +208,7 @@ def _read_runtime(
     *,
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
-    crosses: bool = False,
+    effect: Literal["none", "acts"] = "acts",
 ) -> CommandDescriptor:
     return _descriptor(
         path,
@@ -205,7 +218,7 @@ def _read_runtime(
         default_output_mode,
         summary,
         startup_error=startup_error,
-        crosses=crosses,
+        effect=effect,
     )
 
 
@@ -215,7 +228,7 @@ def _write_runtime(
     *,
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
-    crosses: bool = False,
+    effect: Literal["none", "acts"] = "acts",
 ) -> CommandDescriptor:
     return _descriptor(
         path,
@@ -225,26 +238,52 @@ def _write_runtime(
         default_output_mode,
         summary,
         startup_error=startup_error,
-        crosses=crosses,
+        effect=effect,
     )
 
 
+def _always(_arguments: Mapping[str, object]) -> bool:
+    return True
+
+
+def _launch_is_live(arguments: Mapping[str, object]) -> bool:
+    return not arguments.get("dry_run")
+
+
+def _spawn_is_live(arguments: Mapping[str, object]) -> bool:
+    """A foreground spawn's supervisor would die with the connection."""
+
+    return not (arguments.get("background") or arguments.get("dry_run"))
+
+
+_REPEAT_IS_SAFE: Final = "Run it again: a repeat is safe."
+_REPEAT_CONSUMES: Final = (
+    "Run it again: a repeat is safe, but the result may already be marked consumed there; "
+    "add --no-observe to read it without consuming."
+)
+
 _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
-    _descriptor(
-        (),
-        StartupClass.PRIMARY_LAUNCH,
-        StateRequirement.RUNTIME_WRITE,
-        TelemetryMode.SEGMENT,
-        "text",
-        "Launch or resume the primary harness.",
+    replace(
+        _descriptor(
+            (),
+            StartupClass.PRIMARY_LAUNCH,
+            StateRequirement.RUNTIME_WRITE,
+            TelemetryMode.SEGMENT,
+            "text",
+            "Launch or resume the primary harness.",
+        ),
+        live=_launch_is_live,
     ),
-    _descriptor(
-        ("serve",),
-        StartupClass.SERVICE_ROOTLESS,
-        StateRequirement.NONE,
-        TelemetryMode.STDERR,
-        "text",
-        "Start FastMCP server on stdio.",
+    replace(
+        _descriptor(
+            ("serve",),
+            StartupClass.SERVICE_ROOTLESS,
+            StateRequirement.NONE,
+            TelemetryMode.STDERR,
+            "text",
+            "Start FastMCP server on stdio.",
+        ),
+        live=_always,
     ),
     _descriptor(
         ("mars",),
@@ -261,8 +300,11 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         TelemetryMode.NONE,
         "text",
         "Inspect the curated harness-model view.",
+        effect="none",
     ),
-    _read_rootless(("skills",), "Read a bundled Meridian skill or list their triggers."),
+    _read_rootless(
+        ("skills",), "Read a bundled Meridian skill or list their triggers.", effect="none"
+    ),
     _descriptor(
         ("completion", "bash"),
         StartupClass.TRIVIAL,
@@ -270,6 +312,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         TelemetryMode.NONE,
         "text",
         "Emit bash completion script.",
+        effect="none",
     ),
     _descriptor(
         ("completion", "zsh"),
@@ -278,6 +321,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         TelemetryMode.NONE,
         "text",
         "Emit zsh completion script.",
+        effect="none",
     ),
     _descriptor(
         ("completion", "fish"),
@@ -286,6 +330,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         TelemetryMode.NONE,
         "text",
         "Emit fish completion script.",
+        effect="none",
     ),
     _descriptor(
         ("completion", "install"),
@@ -295,36 +340,43 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "text",
         "Install shell completion.",
     ),
-    _descriptor(
-        ("spawn",),
-        StartupClass.WRITE_RUNTIME,
-        StateRequirement.PROJECT_READ,
-        TelemetryMode.NONE,
-        "text",
-        "Create a spawn via spawn default route.",
+    replace(
+        _descriptor(
+            ("spawn",),
+            StartupClass.WRITE_RUNTIME,
+            StateRequirement.PROJECT_READ,
+            TelemetryMode.NONE,
+            "text",
+            "Create a spawn via spawn default route.",
+        ),
+        live=_spawn_is_live,
+        live_text=(
+            "a foreground spawn ends when the connection to {machine} does: add --bg, then "
+            "`meridian spawn wait <id> --machine {machine}`"
+        ),
     ),
     _read_runtime(
         ("spawn", "list"),
         "List spawns.",
         default_output_mode="text",
-        crosses=True,
+        effect="none",
     ),
-    _read_runtime(
-        ("spawn", "show"),
-        "Show spawn details.",
-        default_output_mode="text",
-        crosses=True,
+    # `show`, `status --full`, `wait` and `report show` consume the result they show.
+    replace(
+        _read_runtime(("spawn", "show"), "Show spawn details.", default_output_mode="text"),
+        repeat=_REPEAT_CONSUMES,
     ),
-    _read_runtime(
-        ("spawn", "status"),
-        "Show spawn status details without report body by default.",
-        default_output_mode="text",
-        crosses=True,
+    replace(
+        _read_runtime(
+            ("spawn", "status"),
+            "Show spawn status details without report body by default.",
+            default_output_mode="text",
+        ),
+        repeat=_REPEAT_CONSUMES,
     ),
-    _read_runtime(
-        ("spawn", "wait"),
-        "Wait for spawns.",
-        default_output_mode="text",
+    replace(
+        _read_runtime(("spawn", "wait"), "Wait for spawns.", default_output_mode="text"),
+        repeat=_REPEAT_CONSUMES,
     ),
     _read_runtime(
         ("spawn", "collect"),
@@ -357,25 +409,29 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("spawn", "children"),
         "List child spawns.",
         default_output_mode="text",
-        crosses=True,
+        effect="none",
     ),
     _read_runtime(
         ("spawn", "subagents"),
         "List the agents to delegate to; `--all` for every installed agent.",
+        effect="none",
     ),
-    _read_runtime(("spawn", "stats"), "Show spawn stats."),
-    _read_runtime(("spawn", "report", "show"), "Show a spawn report.", crosses=True),
-    _read_runtime(
-        ("spawn", "report", "search"),
-        "Search spawn reports.",
+    _read_runtime(("spawn", "stats"), "Show spawn stats.", effect="none"),
+    replace(
+        _read_runtime(("spawn", "report", "show"), "Show a spawn report."),
+        repeat=_REPEAT_CONSUMES,
     ),
-    _read_runtime(
-        ("session", "browse"),
-        "Browse recent sessions; resume stopped or fork live ones.",
+    _read_runtime(("spawn", "report", "search"), "Search spawn reports.", effect="none"),
+    replace(
+        _read_runtime(
+            ("session", "browse"),
+            "Browse recent sessions; resume stopped or fork live ones.",
+        ),
+        live=_always,
     ),
-    _read_runtime(("session", "log"), "Show session log.", crosses=True),
-    _read_runtime(("session", "export"), "Export session log."),
-    _read_runtime(("session", "search"), "Search session logs.", crosses=True),
+    _read_runtime(("session", "log"), "Show session log.", effect="none"),
+    _read_runtime(("session", "export"), "Export session log.", effect="none"),
+    _read_runtime(("session", "search"), "Search session logs.", effect="none"),
     _write_runtime(
         ("session", "repair"),
         "Repair stored session metadata from explicit harness-session detection.",
@@ -394,16 +450,16 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("session", "index"),
         "Inspect or rebuild history index.",
     ),
-    _read_runtime(("work",), "Show work dashboard."),
-    _read_runtime(("work", "list"), "List work items."),
-    _read_runtime(("work", "show"), "Show work item."),
-    _read_runtime(("work", "sessions"), "Show sessions for work."),
-    _read_runtime(("work", "current"), "Show current work."),
+    _read_runtime(("work",), "Show work dashboard.", effect="none"),
+    _read_runtime(("work", "list"), "List work items.", effect="none"),
+    _read_runtime(("work", "show"), "Show work item.", effect="none"),
+    _read_runtime(("work", "sessions"), "Show sessions for work.", effect="none"),
+    _read_runtime(("work", "current"), "Show current work.", effect="none"),
     _write_runtime(
         ("work", "path"),
         "Materialize a path under the active work scope.",
     ),
-    _read_runtime(("work", "root"), "Show work root."),
+    _read_runtime(("work", "root"), "Show work root.", effect="none"),
     _write_runtime(
         ("work", "start"),
         "Start work item.",
@@ -419,8 +475,8 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("work", "task-dir"),
         "Print or set the active work item's source-code edit directory.",
     ),
-    _read_rootless(("config", "show"), "Show resolved config."),
-    _read_rootless(("config", "get"), "Get config value."),
+    _read_rootless(("config", "show"), "Show resolved config.", effect="none"),
+    _read_rootless(("config", "get"), "Get config value.", effect="none"),
     _write_project(
         ("config", "init"),
         "Initialize config.",
@@ -431,33 +487,21 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Set config value.",
     ),
     _author_project(("config", "reset"), "Reset config value."),
-    _read_project(("context",), "Show context paths."),
-    _read_rootless(
-        ("doctor",),
-        "Run doctor checks.",
-    ),
-    _read_runtime(("telemetry", "status"), "Show telemetry status."),
-    _read_runtime(("telemetry", "tail"), "Tail telemetry events."),
-    _read_runtime(("telemetry", "query"), "Query telemetry events."),
+    _read_project(("context",), "Show context paths.", effect="none"),
+    _read_rootless(("doctor",), "Run doctor checks."),
+    _read_runtime(("telemetry", "status"), "Show telemetry status.", effect="none"),
+    replace(_read_runtime(("telemetry", "tail"), "Tail telemetry events."), live=_always),
+    _read_runtime(("telemetry", "query"), "Query telemetry events.", effect="none"),
     _write_project(("init",), "Initialize meridian in a project.", root_source=RootSource.ARGV),
-    _read_runtime(("ext",), "List extension commands."),
-    _read_rootless(
-        ("ext", "list"),
-        "List extensions.",
-    ),
-    _read_runtime(("ext", "show"), "Show extension."),
-    _read_rootless(
-        ("ext", "commands"),
-        "List extension commands.",
-    ),
+    _read_runtime(("ext",), "List extension commands.", effect="none"),
+    _read_rootless(("ext", "list"), "List extensions.", effect="none"),
+    _read_runtime(("ext", "show"), "Show extension.", effect="none"),
+    _read_rootless(("ext", "commands"), "List extension commands.", effect="none"),
     _read_runtime(("ext", "run"), "Run extension command."),
-    _read_project(("hooks", "list"), "List hooks."),
-    _read_project(("hooks", "check"), "Check hook configuration."),
+    _read_project(("hooks", "list"), "List hooks.", effect="none"),
+    _read_project(("hooks", "check"), "Check hook configuration.", effect="none"),
     _read_project(("hooks", "run"), "Run hooks."),
-    _read_runtime(
-        ("task-dir",),
-        "Print effective source-edit directory.",
-    ),
+    _read_runtime(("task-dir",), "Print effective source-edit directory.", effect="none"),
     _write_runtime(
         ("task-dir", "set"),
         "Set spawn-scope source-edit directory.",
@@ -466,21 +510,25 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("task-dir", "clear"),
         "Clear spawn-scope source-edit directory override.",
     ),
-    _read_rootless(("sync", "run"), "Run the sync daemon in the foreground."),
+    replace(
+        _read_rootless(("sync", "run"), "Run the sync daemon in the foreground."), live=_always
+    ),
     _read_project(("sync", "now"), "Sync this project's git contexts now."),
-    _read_project(("sync", "status"), "Show the sync daemon and git context states."),
+    _read_project(
+        ("sync", "status"), "Show the sync daemon and git context states.", effect="none"
+    ),
     _write_rootless(("sync", "service", "install"), "Install the sync daemon's user service."),
     _write_rootless(("sync", "service", "uninstall"), "Remove the sync daemon's user service."),
-    _read_project(("workspace", "list"), "List workspaces."),
+    _read_project(("workspace", "list"), "List workspaces.", effect="none"),
     _author_project(
         ("workspace", "init"),
         "Initialize workspace config.",
     ),
-    _read_rootless(("kg", "graph"), "Render knowledge graph."),
-    _read_rootless(("kg", "check"), "Check knowledge graph links."),
-    _read_rootless(("mermaid", "check"), "Check Mermaid diagrams."),
+    _read_rootless(("kg", "graph"), "Render knowledge graph.", effect="none"),
+    _read_rootless(("kg", "check"), "Check knowledge graph links.", effect="none"),
+    _read_rootless(("mermaid", "check"), "Check Mermaid diagrams.", effect="none"),
     _write_rootless(("artifact", "serve"), "Serve a directory over tailscale."),
-    _read_rootless(("artifact", "list"), "List active artifact serves."),
+    _read_rootless(("artifact", "list"), "List active artifact serves.", effect="none"),
     _write_rootless(("artifact", "stop"), "Stop an artifact serve."),
     _write_rootless(("artifact", "gc"), "Garbage-collect expired artifact serves."),
     _write_rootless(("notify",), "Send a notification through its hook routes."),
@@ -488,58 +536,73 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("message",),
         "Send a message to a running session or a person.",
         startup_error=StartupErrorShape.MESSAGE,
-        crosses=True,
     ),
-    _read_rootless(("inbox",), "Show inbox help.", startup_error=StartupErrorShape.MESSAGE),
+    _read_rootless(
+        ("inbox",), "Show inbox help.", startup_error=StartupErrorShape.MESSAGE, effect="none"
+    ),
     _read_rootless(
         ("inbox", "list"),
         "List the machine inbox's waiting messages.",
         startup_error=StartupErrorShape.MESSAGE,
-        crosses=True,
+        effect="none",
     ),
     _read_rootless(
         ("inbox", "read"),
         "Print one inbox message.",
         startup_error=StartupErrorShape.MESSAGE,
-        crosses=True,
+        effect="none",
     ),
-    _write_rootless(
-        ("inbox", "take"),
-        "Claim an inbox message.",
-        startup_error=StartupErrorShape.MESSAGE,
-        crosses=True,
+    replace(
+        _write_rootless(
+            ("inbox", "take"), "Claim an inbox message.", startup_error=StartupErrorShape.MESSAGE
+        ),
+        repeat=_REPEAT_IS_SAFE,
     ),
-    _write_rootless(
-        ("inbox", "release"),
-        "Give an inbox claim back.",
-        startup_error=StartupErrorShape.MESSAGE,
-        crosses=True,
+    replace(
+        _write_rootless(
+            ("inbox", "release"),
+            "Give an inbox claim back.",
+            startup_error=StartupErrorShape.MESSAGE,
+        ),
+        # A session releases only its own claim; a terminal releases anyone's.
+        repeat=(
+            "Read the message before you run it again: from a terminal, a repeat also "
+            "releases a claim another session has made since."
+        ),
     ),
-    _write_rootless(
-        ("inbox", "offer"),
-        "Tell a running session an inbox message looks like its own.",
-        startup_error=StartupErrorShape.MESSAGE,
-        crosses=True,
+    replace(
+        _write_rootless(
+            ("inbox", "offer"),
+            "Tell a running session an inbox message looks like its own.",
+            startup_error=StartupErrorShape.MESSAGE,
+        ),
+        repeat="Run it again: a repeat sends the notice again.",
     ),
-    _read_rootless(("machine",), "Machines this one can reach."),
+    _read_rootless(("machine",), "Machines this one can reach.", effect="none"),
     _write_rootless(("machine", "add"), "Save a machine."),
-    _read_rootless(("machine", "list"), "List saved machines.", crosses=True),
+    _read_rootless(("machine", "list"), "List saved machines.", effect="none"),
     _write_rootless(("machine", "remove"), "Forget a saved machine."),
-    _read_rootless(("machine", "status"), "Call each saved machine and report its state."),
-    _read_rootless(("machine", "name"), "Print this machine's name.", crosses=True),
+    _read_rootless(
+        ("machine", "status"), "Call each saved machine and report its state.", effect="none"
+    ),
+    _read_rootless(("machine", "name"), "Print this machine's name.", effect="none"),
     _write_rootless(("machine", "rename"), "Rename this machine."),
-    _read_rootless(("machine", "run"), "Receive a call from another machine."),
+    replace(
+        _read_rootless(("machine", "run"), "Receive a call from another machine."), live=_always
+    ),
     _read_rootless(
         ("idle",),
         "Manage harness idle schedules.",
         default_output_mode="json",
         startup_error=StartupErrorShape.IDLE,
+        effect="none",
     ),
     _read_rootless(
         ("idle", "config"),
         "Resolve idle policy.",
         default_output_mode="json",
         startup_error=StartupErrorShape.IDLE,
+        effect="none",
     ),
     _write_rootless(
         ("idle", "arm"),
@@ -572,24 +635,31 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         startup_error=StartupErrorShape.IDLE,
     ),
     _read_rootless(
-        ("idle", "status"), "Show open idle stretches.", startup_error=StartupErrorShape.IDLE
+        ("idle", "status"),
+        "Show open idle stretches.",
+        startup_error=StartupErrorShape.IDLE,
+        effect="none",
     ),
     _read_rootless(
         ("idle", "mod-path"),
         "Print the bundled Claude idle mod path.",
         startup_error=StartupErrorShape.IDLE,
+        effect="none",
     ),
-    _read_rootless(("qi",), "Show inline knowledge for current path."),
-    _read_rootless(("qi", "list"), "List all inline knowledge locations."),
-    _read_rootless(("qi", "check"), "Check inline knowledge health."),
+    _read_rootless(("qi",), "Show inline knowledge for current path.", effect="none"),
+    _read_rootless(("qi", "list"), "List all inline knowledge locations.", effect="none"),
+    _read_rootless(("qi", "check"), "Check inline knowledge health.", effect="none"),
     _write_runtime(("streaming", "test"), "Run streaming test."),
-    _descriptor(
-        ("streaming", "serve"),
-        StartupClass.SERVICE_RUNTIME,
-        StateRequirement.RUNTIME_WRITE,
-        TelemetryMode.SEGMENT,
-        "text",
-        "Run streaming service.",
+    replace(
+        _descriptor(
+            ("streaming", "serve"),
+            StartupClass.SERVICE_RUNTIME,
+            StateRequirement.RUNTIME_WRITE,
+            TelemetryMode.SEGMENT,
+            "text",
+            "Run streaming service.",
+        ),
+        live=_always,
     ),
     _write_runtime(("test", "harness"), "Run harness test."),
     _descriptor(

@@ -1,9 +1,10 @@
 """``meridian machine run``: the receiving end of a call from another machine.
 
 Three lines go over the SSH channel: this side prints ``meridian-ready``, reads one request
-line, runs the command as a child ``meridian`` process and prints ``meridian-result``. The
-command crosses only if the catalog says so. The child gets the request's ``stdin`` as its
-own, because this process's stdin is the channel.
+line, runs the command as a child ``meridian`` process and prints ``meridian-result``. Any
+command runs, as if typed here; the child's ``_MERIDIAN_MACHINE_CALL`` keeps it from calling
+a third machine. The child gets the request's ``stdin`` as its own, because this process's
+stdin is the channel.
 """
 
 from __future__ import annotations
@@ -19,11 +20,12 @@ from pathlib import Path
 from typing import Final
 
 from meridian import __version__
-from meridian.cli.bootstrap import extract_global_options
-from meridian.cli.output import normalize_output_format
-from meridian.cli.startup.catalog import COMMAND_CATALOG
-from meridian.cli.startup.classify import classify_invocation
-from meridian.lib.machines.call import READY_MARKER, REQUEST_VERSION, RESULT_MARKER
+from meridian.lib.machines.call import (
+    CALL_LIMIT_SECONDS,
+    READY_MARKER,
+    REQUEST_VERSION,
+    RESULT_MARKER,
+)
 from meridian.lib.machines.caller import MACHINE_CALL_ENV, parse_machine_caller
 from meridian.lib.machines.discover import CHECK_WORD
 from meridian.lib.machines.ssh import CappedReader
@@ -37,38 +39,12 @@ STDOUT_CAP: Final = 8 * 1024 * 1024
 STDERR_CAP: Final = 16 * 1024
 _PIPE_WAIT_SECONDS: Final = 2.0
 _KEPT_ENV: Final = ("HOME", "PATH", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR", "MERIDIAN_HOME")
-_MAX_LIMIT_SECONDS: Final = 3600
 _REQUEST_HEADROOM: Final = 64 * 1024  # argv, caller and the line break around the text
 
 
 def _emit(marker: bytes, document: dict[str, object]) -> None:
     sys.stdout.buffer.write(marker + json.dumps(document, separators=(",", ":")).encode() + b"\n")
     sys.stdout.buffer.flush()
-
-
-def _refusal(argv: list[str]) -> str | None:
-    """Why the command may not run here, or ``None``: it must be on the catalog's list of
-    commands that cross, with no global option that doesn't, and no address that doesn't."""
-
-    try:
-        cleaned, parsed = extract_global_options(
-            argv,
-            normalize_output_format=lambda requested, json_mode: normalize_output_format(
-                requested=requested, json_mode=json_mode
-            ),
-        )
-    except SystemExit as exc:
-        return str(exc.code)
-    refused = [*(["--machine"] if parsed.machine else []), *parsed.options_that_dont_cross()]
-    if refused:
-        return f"{', '.join(refused)} doesn't reach another machine"
-    descriptor = classify_invocation(cleaned, COMMAND_CATALOG)
-    if descriptor is None or not descriptor.crosses:
-        command = (
-            " ".join(descriptor.command_path) if descriptor is not None else " ".join(cleaned[:2])
-        )
-        return f"`{command}` doesn't reach another machine"
-    return None
 
 
 def _meridian_only_dir() -> Path:
@@ -212,10 +188,6 @@ def run_machine_call(*, check: bool) -> None:
         )
         return
     argv, stdin, limit = parsed
-    refusal = _refusal(argv)
-    if refusal is not None:
-        _emit(RESULT_MARKER, _refused(refusal))
-        return
     caller = request.get("caller")
     parsed_caller = parse_machine_caller(caller)
     if parsed_caller is None:
@@ -246,7 +218,7 @@ def _parse_request(request: dict[str, object]) -> tuple[list[str], str | None, i
         or not (stdin is None or isinstance(stdin, str))
         or not isinstance(limit, int)
         or isinstance(limit, bool)
-        or not 0 < limit <= _MAX_LIMIT_SECONDS
+        or not 0 < limit <= CALL_LIMIT_SECONDS
     ):
         return None
     return [str(item) for item in arguments], stdin, limit

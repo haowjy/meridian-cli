@@ -53,10 +53,7 @@ class PersonAddress:
 
 @dataclass(frozen=True)
 class InboxAddress:
-    """``inbox`` or ``<machine>/inbox``: a machine's inbox, where a message waits for a session
-    to take it. ``machine`` is ``None`` for this machine's."""
-
-    machine: SavedMachine | None = None
+    """``inbox``: this machine's inbox, where a message waits for a session to take it."""
 
 
 def local_machine_name() -> str | None:
@@ -105,8 +102,6 @@ def parse_address(
                 f"{raw} names a session by its state, not an address: "
                 "send to the session's spawn ID or chat ID",
             )
-        if machine is not None:
-            raise AddressError("usage", "an @ address does not cross machines: drop --machine")
         if is_machine_call():
             raise AddressError("refused", "an @ address doesn't reach another machine")
         return _person_address(raw)
@@ -116,7 +111,11 @@ def parse_address(
     except ValueError as exc:
         raise AddressError("usage", str(exc)) from exc
     if ref.kind == "inbox":
-        return InboxAddress(machine)
+        if machine is not None:
+            # `meridian message <machine>/inbox` runs on that machine whole; a command running
+            # here sends only to a session there.
+            raise AddressError("usage", f"another machine's inbox is not reached from here: {raw}")
+        return InboxAddress()
     if ref.kind not in _SESSION_KINDS:
         raise AddressError(
             "usage",

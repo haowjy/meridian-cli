@@ -51,15 +51,14 @@ def reenter_project_for_continue(
 
     Returns when the session is in this project (or isn't a claimed ID, which looks in
     the project it is run from). Raises ``ValueError`` when ``-C`` names a project other
-    than the session's, the session's project directory is gone, or the reference names
-    another machine.
+    than the session's or the session's project directory is gone.
     """
 
     ref = continue_ref(argv) if command_path in _CONTINUE_COMMANDS else None
     if ref is None:
         return
-    # `<this machine>/<id>` is the bare ID; another machine's name raises here as it would
-    # in the launch.
+    # `<this machine>/<id>` is the bare ID. Another machine's sent the command there before
+    # this ran.
     parsed = local_ref(parse_ref(ref))
     if parsed.kind not in ("spawn", "chat"):
         return

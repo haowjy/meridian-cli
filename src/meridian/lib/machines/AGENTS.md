@@ -15,16 +15,18 @@ Calls to other machines over plain SSH.
 - Meridian stops only an `ssh` or child it started, through its handle. `machine run` ends its
   child's process group at `limit` and when its stdin reaches EOF: without a terminal, killing
   the caller's `ssh` leaves the remote command running.
-- A command that changes state on the other machine passes `forward_if_remote` a `may_have`
-  sentence: its `Unanswered` is kind `maybe_delivered`, and only a command whose repeat is
-  safe may cross that way. The sentence ends with whether to run it again; where a repeat
-  isn't safe for some caller, it says what to check first.
+- A call `main` sends for a command (`cli/machine_forward.forward_or_parse`) passes back what
+  the other side printed and its exit status untouched. Meridian writes its own error only
+  when there is no whole answer. Then the command's catalog descriptor says what it means:
+  `effect="none"` is `unreachable`, anything else `maybe_delivered` with the descriptor's
+  `repeat` sentence, or "check there before running it again".
 - `machine run` puts a directory holding only `meridian` first on its child's `PATH`, never
   the install's script directory, whose `python3` would shadow the system's in hook rows.
-- `forward_if_remote` and `message` both ask `machine_forward.other_machine` which other
-  machine a command names; it is the one place that refuses two machines, `-C` applied here,
-  and a third machine from a call another machine started. Don't decide it elsewhere.
-  Only `message` sends `<machine>/inbox` on: `forward_if_remote` refuses it as `usage`.
+- `machine_forward.other_machine` is the one place that turns references into another
+  machine and refuses two machines: for the whole command, for `message`'s library path and
+  for `inbox offer`'s session. `call_machine` is the one place that refuses a third machine,
+  from a command another machine asked for. A `--bg` spawn's worker starts without
+  `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere.
 - Way back (`cli/machine_back.py`): candidate targets are tested from the other machine over
   `/bin/sh -s` (script and candidates on stdin, none on the command line), then the other side
   runs `<path> machine add <target>` and the saved list is read again to say what happened.
@@ -32,6 +34,9 @@ Calls to other machines over plain SSH.
 - A write under the home that the call doesn't need (the path cache, a rename correction) goes
   through `home_write.best_effort`: a failure is a warning.
 - The ready line is data from the other machine: check name, ID and `v` before using them.
-- Keep the time limits together in `call.py`. Measured, none is tight: a new connection
-  takes about 0.2 s and a read about 0.6 s.
+- Keep the time limits together in `call.py`. A forwarded command gets one limit,
+  `CALL_LIMIT_SECONDS`; a command that must answer sooner bounds itself (`spawn wait` stops
+  below it). The short limits are for calls a command makes to go on (`ask_machine`,
+  `machine status`). Measured, none is tight: a new connection takes about 0.2 s and a read
+  about 0.6 s.
 - No connection is reused (no `ControlMaster`): a user may set it in `~/.ssh/config`.

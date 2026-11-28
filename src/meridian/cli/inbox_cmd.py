@@ -1,7 +1,7 @@
 """``meridian inbox``: list, read, take, release and offer the machine inbox's messages.
 
-Each command takes `--machine <name>` and then runs on that machine: this side checks the
-caller's role and sends who is calling, and prints what comes back.
+Each command takes `--machine <name>` and then runs on that machine as typed there (``main``
+sends it), which decides what the caller may do.
 
 A message's text is another party's words. ``list`` shows 80 cleaned characters of it
 after a fixed label; ``read`` and ``take`` print everything Meridian says first and the
@@ -22,7 +22,7 @@ from cyclopts import Parameter
 
 from meridian.cli.app_tree import inbox_app
 from meridian.cli.invocation import get_global_options
-from meridian.cli.machine_forward import ask_machine, forward_if_remote, other_machine
+from meridian.cli.machine_forward import ask_machine, other_machine
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.caller_boundary import SANDBOX_DENIAL_ERRNOS, inside_launcher_sandbox
 from meridian.lib.core.refs import parse_ref
@@ -41,7 +41,6 @@ from meridian.lib.inbox.store import (
     release,
     take,
 )
-from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, READ_LIMIT_SECONDS
 from meridian.lib.machines.resolve import MachineError
 from meridian.lib.message.address import local_machine_name
 from meridian.lib.message.result import Failed, MessageResult, print_result
@@ -118,21 +117,6 @@ def _require_changer(caller: InboxCaller, what: str) -> None:
             f"{what} is for a primary session or a terminal; this is {caller.kind} session "
             f"{caller.spawn_id}. It may run `meridian inbox list` and `read`."
         )
-
-
-_REPEAT_IS_SAFE: Final = "Run it again: a repeat is safe."
-
-
-def _cross(
-    caller: InboxCaller, *, may_have: str | None = None, limit: int = READ_LIMIT_SECONDS
-) -> None:
-    """Run the command on the machine `--machine` names and exit with its answer; return
-    when it runs here. Called once the caller's role has been checked: the request carries
-    who is calling, not what it may do."""
-
-    from meridian.cli.message import inbox_caller_block
-
-    forward_if_remote(caller=lambda: inbox_caller_block(caller), limit=limit, may_have=may_have)
 
 
 def _require_visible(caller: InboxCaller, found: Entry, *, all_projects: bool) -> None:
@@ -280,7 +264,6 @@ def cmd_inbox_list(
     with _inbox_command() as caller:
         if all_projects:
             _require_changer(caller, "--all")
-        _cross(caller)
         now = datetime.now(UTC)
         machine = machine_identity_or_none()
         here = resolve_project_root_resolution().project_root
@@ -307,7 +290,6 @@ def cmd_inbox_read(
     with _inbox_command() as caller:
         if all_projects:
             _require_changer(caller, "--all")
-        _cross(caller)
         found = entry(message_id)
         _require_visible(caller, found, all_projects=all_projects)
         _print_message(found)
@@ -327,7 +309,6 @@ def cmd_inbox_take(
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox take`")
-        _cross(caller, may_have=f"{message_id} may have been taken. {_REPEAT_IS_SAFE}")
         via = via_from_flags(via_program, None, via_sender)
         _require_visible(caller, entry(message_id), all_projects=all_projects)
         _print_message(
@@ -341,14 +322,6 @@ def cmd_inbox_release(message_id: Annotated[str, Parameter(help=_ID_HELP)]) -> N
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox release`")
-        # A session releases only its own claim; a terminal releases anyone's.
-        repeat = (
-            "Read the message before you run this again: from a terminal, a repeat also "
-            "releases a claim another session has made since."
-            if caller.is_terminal
-            else _REPEAT_IS_SAFE
-        )
-        _cross(caller, may_have=f"{message_id} may have been released. {repeat}")
         released = release(message_id, caller.party(machine_identity_or_none()))
         _print(
             {"id": message_id},
@@ -428,15 +401,12 @@ def cmd_inbox_offer(
                 text,
                 sender_spawn_id=sender.spawn_id if sender else None,
                 sender_project_root=sender.project_root if sender else None,
-                directory_explicit=options.directory_explicit,
             )
         )
 
     def find(message: Message) -> Target:
         try:
-            away = other_machine(
-                [session], option_machine=None, directory_explicit=options.directory_explicit
-            )
+            away = other_machine([session], option_machine=None)
             if away is None:
                 return local_target(session, resolve_project_root_resolution().project_root)
             return _remote_target(away, parse_ref(session).value, message)
@@ -445,11 +415,6 @@ def cmd_inbox_offer(
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox offer`")
-        _cross(
-            caller,
-            may_have=f"{message_id} may have been offered. {_REPEAT_IS_SAFE}",
-            limit=MESSAGE_LIMIT_SECONDS,
-        )
         offered = offer(message_id, session, find=find, send=send, now=_now_to_the_second())
         receiver = offered.delivered.receiver
         to: dict[str, object] = {"spawn_id": receiver.spawn_id, "chat_id": receiver.chat_id}

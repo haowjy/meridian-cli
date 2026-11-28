@@ -39,12 +39,13 @@ A session whose agent names a session on another machine.
 
 ## cli
 
-`meridian` on the calling machine. `machine_forward.other_machine` decides which machine a
-command names, and is the one place that refuses two machines or a third one. Only reading,
-messaging and inbox commands may cross.
+`meridian` on the calling machine. `machine_forward.forward_or_parse` decides, before anything
+is prepared here, whether a command runs here or there, from `--machine` and the references
+that say where it runs; `other_machine` turns them into a machine and refuses two. Any command
+may run there as if typed there, except one that needs a terminal or a stream there.
 
 - Kind: service
-- Paths: `src/meridian/cli/machine_forward.py`, `src/meridian/cli/machine_cmd.py`, `src/meridian/cli/machine_add.py`, `src/meridian/cli/machine_back.py`, `src/meridian/lib/machines`
+- Paths: `src/meridian/cli/machine_forward.py`, `src/meridian/cli/params.py`, `src/meridian/cli/machine_cmd.py`, `src/meridian/cli/machine_add.py`, `src/meridian/cli/machine_back.py`, `src/meridian/lib/machines`
 - Opens: [Resolving a reference](resolve.md)
 
 ## identity

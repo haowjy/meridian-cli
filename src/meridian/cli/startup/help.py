@@ -37,8 +37,8 @@ OPTIONS: tuple[Option, ...] = (
     Option("-C, --directory PATH", "Resolve project root from this path instead of CWD.", True),
     Option(
         "--machine NAME",
-        "Run a reading or messaging command on a saved machine (`meridian machine -h`); "
-        "goes after the command words.",
+        "Run the command on a saved machine as if typed there (`meridian machine -h`); goes "
+        "after the command words. Paths are paths on that machine.",
         True,
     ),
     Option("--config TEXT", "Path to a user config TOML overlay.", False),

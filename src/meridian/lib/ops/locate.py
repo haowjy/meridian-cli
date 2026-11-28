@@ -138,9 +138,10 @@ def _hit(ref: Ref, root: Path, found: SpawnRecord | session_store.SessionRecord)
 
 
 def local_ref(parsed: Ref) -> Ref:
-    """``<machine>/<id>`` for this machine is the bare ID, whichever command it reaches; for
-    another machine it is an error here. A command that crosses has forwarded such a reference
-    before it gets this far, so what arrives is a command that may not."""
+    """``<machine>/<id>`` for this machine is the bare ID; for another machine it is an error.
+    A reference that says where the command runs (a ``Target`` parameter) sent the command to
+    that machine before it got here, so what arrives is one the command reads here
+    (``spawn --from``)."""
 
     if parsed.kind == "inbox":
         raise ValueError(INBOX_IS_NO_SESSION)
@@ -153,8 +154,8 @@ def local_ref(parsed: Ref) -> Ref:
         raise ValueError(exc.text) from exc
     if isinstance(target, SavedMachine):
         raise ValueError(
-            f"`{parsed.machine}/{parsed.value}` names another machine, and this command "
-            "doesn't reach another machine"
+            f"`{parsed.machine}/{parsed.value}` names another machine, and this reference is "
+            "read on this one: name a session here"
         )
     return Ref("spawn" if is_spawn_id(parsed.value) else "chat", parsed.value)
 

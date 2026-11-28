@@ -48,15 +48,16 @@ receiver can say who wrote and how to answer.
 
 `call.call_machine` returns one of three answers. `NotSent` means no ready line came, so nothing
 was sent and a repeat is safe (`unreachable`, `auth`, `host_key`). `Unanswered` means the
-request went out and no whole result came back: a command that changes state reports
-`maybe_delivered` and says whether to repeat it. `Answered` carries the exit code, stdout and
-stderr. It never sends twice by itself.
+request went out and no whole result came back: a command whose catalog descriptor has
+`effect="none"` reports `unreachable`, any other `maybe_delivered` with what to check before
+repeating it. `Answered` carries the exit code, stdout and stderr, which reach the caller
+unchanged. It never sends twice by itself.
 
 - Kind: module
-- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`
+- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/cli/machine_forward.py`
 
-Time limits are kept together in `call.py`: 15 s for the ready line, 30 s for a read, 70 s for a
-message.
+Time limits are kept together in `call.py`: 15 s for the ready line, an hour for a command sent
+there, 30 s for a read a command here needs to go on, 70 s for a message such a command sends on.
 
 ## saved
 
@@ -90,8 +91,8 @@ connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 
 `meridian machine run`, the receiving end. Nothing the user typed is on its command line. It
 checks the request's version, the caller's block, and that the caller's machine ID isn't its
-own (a copied home). It refuses a command that may not cross, checking a second time, and a
-third machine. An older build with no `machine run` fails before the ready line, and the caller
+own (a copied home). It runs any command; the child's `_MERIDIAN_MACHINE_CALL` makes
+`call_machine` refuse a third machine. An older build with no `machine run` fails before the ready line, and the caller
 reports both versions.
 
 - Kind: module

@@ -508,38 +508,50 @@ in `~/.meridian/machine.json`.
 | `meridian machine name` | This machine's name. `--json` prints its identity, `{"name": ..., "id": ..., "was": [...]}`: the ID never changes and is the `machine_id` a message's sender carries, and `was` holds the former names. With `--machine NAME` it is that machine's identity. |
 | `meridian machine rename NEW` | Rename this machine: `[a-z][a-z0-9-]{0,62}`, not `inbox`, not shaped like `p123` or `c123`. Peers correct their saved name on their next call, and a reference written with the old name still resolves. `--json` prints the identity as `machine name --json` does. |
 
-**Reading, messaging and the inbox cross; nothing else does.**
-`spawn list|show|status|children`, `spawn report show`, `session log|search`, `message`,
-`machine list|name` and `inbox list|read|take|release|offer` take `--machine NAME` (after
-the command words); those that take a session reference also take `NAME/ID`, such as
+**Any command runs on a saved machine as if typed there.** Add `--machine NAME` (after the
+command words), or name the session the command acts on as `NAME/ID`, such as
 `jimyao-minibox/c2041`:
 
 ```bash
 meridian spawn list --global --machine jimyao-minibox
 meridian session log jimyao-minibox/c2041 --tail 5
 meridian message jimyao-minibox/c2041 "the PR is up"
+meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 ```
 
-The reference goes to the other machine unchanged and its own `meridian` runs the command
-there, with no current project: a new ID resolves by its claim, an older one needs
+What the command prints there, and its exit status, come back unchanged. Every option goes as
+typed and means what it means there: `-C`, `--prompt-file`, `-f` and `--config` are paths on
+that machine, and a missing one says "not found on NAME". Text `-` (`message`'s text,
+`--prompt-file -`, `spawn rearm --reason-file -`) sends this side's stdin; no other `-` reads it.
+`--json` and `--format` are resolved here and sent, so the output is what it would be here.
+
+Only a reference that says where the command runs moves it: a spawn or chat ID the command acts
+on (`spawn show|status|wait|children|cancel|done|rearm`, `spawn report show --spawn`,
+`session log|search|export|repair`, `message`, `--continue`, `--fork`, `--fork-fresh`). A
+reference the command only reads runs it here: `spawn --from NAME/ID` and `inbox offer`'s
+session are refused here or looked up there by a read. A message ID is never a reference: name
+another machine's inbox with `--machine`.
+
+There, the command has no current project: a new ID resolves by its claim, an older one needs
 `--machine NAME -C <path on that machine>`, and `spawn list` and `session search` need
-`--global` (or `-C <path on that machine>`). A call can't reach a third machine: a command that
-another machine started and that names yet another machine is refused. A command that doesn't cross, or a global option other than `-C`, `--json` and
-`--format` (`--config`, `--harness`, `--yes`, `--no-input`), is refused before anything
-connects. Two machines in one command is an error, and so is `-C` beside `NAME/ID` without
-`--machine`: `-C` would be applied here.
+`--global` (or `-C <path on that machine>`). What needs a terminal or a stream there is refused
+before anything connects: a primary launch (not `--dry-run`), `session browse`, `serve`,
+`streaming serve`, `sync run`, `telemetry tail`, and a spawn without `--bg`, whose supervisor
+would end with the connection (run `meridian spawn wait ID --machine NAME` for a `--bg` one:
+nothing tells you when it finishes). A call can't reach a third machine: a command that
+another machine started and that calls yet another machine is refused. Two machines in one
+command is an error. Help (`-h`) and `--version` are this build's.
 
 A call that fails says why in `--json` as `{"ok": false, "machine": ..., "error": {"kind":
 ..., "text": ...}}`. Kinds beyond the message kinds: `unreachable` (nothing was sent, safe to
 run again), `auth`, `host_key` (background calls accept only host keys already known; run
 `meridian machine add` in a terminal), `version` (Meridian there is missing or too old),
-`refused`, `too_large`. A spawn or chat the other machine doesn't have is `not_found`, with
-the machine's name at the start of `text`; any other error the command gave there is `failed`.
-A `machine` command that fails on this machine prints the same object without `machine`.
-On this machine the same miss prints `{"error": "Spawn 'p12' not found", "exit_code": 1,
-"kind": "not_found"}`. For `message`, a connection that ends after the request was written is
-`maybe_delivered`: it may have arrived and was not resent. A message to a cold session is held
-there, as here (`--wake` crosses).
+`refused`, `too_large`. A command that ran there and failed prints its own error, as it does
+there. A `machine` command that fails on this machine prints the same object without
+`machine`. When the request was sent and no whole answer came back (the connection ended, the
+hour limit passed), a command that changes nothing is `unreachable`; any other is
+`maybe_delivered`, with what to check before running it again. A call may take up to an hour
+there; a forwarded `spawn wait` stops before that and reports its own timeout.
 
 **Inside a harness sandbox, only `meridian spawn …`, `meridian message` and `meridian
 inbox` reach another machine.** A harness lets a command out of its sandbox by its first

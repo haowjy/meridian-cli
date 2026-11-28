@@ -135,19 +135,19 @@ machine call (`lib/machines/call.call_machine`, answered there by `meridian mach
 the other machine's own `meridian` runs the same command on its own files. Nothing here reads or writes another machine's directory.
 
 - **Filing.** `<machine>/inbox` is a reference `core/refs.parse_ref` knows (kind `inbox`),
-  so `machine_forward.other_machine` decides which machine it names, as for every
-  reference. `cli/message.py` sends `message inbox - --json` with the five flags; the
-  answer comes back as `Filed` with that machine's name.
-- **The five commands** are on the crossing list (`CommandDescriptor.crosses`) and take
-  `--machine <name>`. A message ID is always bare (`m412`): `<machine>/m412` is not a
-  reference, because `parse_ref`'s machine form is for session IDs. Each handler checks
-  the role, then calls `forward_if_remote`. `take`, `release` and `offer` pass `may_have`:
-  a call that was sent and got no whole answer fails with kind `maybe_delivered`, not
-  `unreachable`, because it may have acted.
-- **The role is checked on the calling side, before it connects.** The request carries
-  who is calling and no role. So `InboxCaller.may_change` is true for every caller from
-  another machine, and a build that crosses must keep `_require_changer` ahead of
-  `_cross` in every handler.
+  and `message`'s address is a `Target` parameter: `main` sends the whole `message
+  <machine>/inbox …` there (`cli/machine_forward.forward_or_parse`), where it files in that
+  machine's own inbox and prints its own answer.
+- **The five commands** take `--machine <name>`, which sends the whole command there
+  before its handler runs. A message ID is always bare (`m412`): `<machine>/m412` is not a
+  reference, because `parse_ref`'s machine form is for session IDs. `take`, `release` and
+  `offer` are `acts` in the catalog, with their `repeat` sentence: a call that was sent and
+  got no whole answer fails with kind `maybe_delivered`, not `unreachable`, because it may
+  have acted.
+- **The role is decided on the receiving side.** The request carries who is calling and no
+  role, and no handler runs on the calling side any more. Until the caller block carries
+  the session's kind, `InboxCaller.may_change` is true for every caller from another
+  machine.
 - **Who is calling, on the receiving side,** is `machines/caller.MachineCaller`
   (`caller._from_machine`): the session's chat ID (`reply_id`) and project
   (`project_id`), or with no session a terminal of that machine. Its `machine_id` is the
@@ -161,26 +161,21 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   one); one whose `project_id` is not a project ID (a session with no project sees
   every project's messages); and one whose `machine_id` is this machine's own (a copied
   home), whose sessions would pass for this machine's.
-- **What the calling side sends** is built from the `InboxCaller` it resolved and
-  checked (`cli/message.py:inbox_caller_block`, from the runtime root the record was
-  found under), through `session_caller_block`, which builds `meridian message`'s block
-  too. Don't build it from the
-  environment: that is a second resolver, and the two disagreed for a session whose
-  working directory was in another project. A session with no record or no usable
-  project is refused before anything connects.
+- **What the calling side sends** is `cli/message.py:machine_caller_block`, the one block
+  of every forwarded command. It finds the session's record as `resolve_caller` does (its
+  own runtime root, then its ID's claim): a resolver from the environment alone disagreed
+  with it for a session whose working directory was in another project. A session with
+  no record is sent as that session, never as a terminal.
 - **A repeat is safe**, which is what makes `maybe_delivered` recoverable: the taker is
   (machine ID, chat ID), the same on every retry, so taking again succeeds; releasing a
   message with no claim succeeds; a repeated offer sends the notice again; and a filing
   with a `via` ref matches `by-origin`. Two repeats are not safe, both in `FUTURE`: a
   filing without a `via` ref can be filed twice, and a terminal's repeated `release` can
-  drop a claim made in between. The handler's `may_have` sentence carries the advice, so
-  `release` from a terminal says to read the message first where the others say "a
-  repeat is safe".
-- **An error kind from the other machine.** `forward_if_remote` keeps the kind a read
-  gives when it is a short word. For `take`, `release` and `offer` (`may_have`), a
-  failure with no kind, or with one outside the message kinds and `taken`, is
-  `maybe_delivered`: a kind this build doesn't know doesn't say whether the command
-  acted. `meridian message` reads its answers from another machine the same way.
+  drop a claim made in between. The descriptor's `repeat` sentence carries the advice, and
+  for `release` it says to read the message first, because from a terminal a repeat may
+  drop such a claim.
+- **An error from the other machine** is what that machine printed, passed back as it is:
+  its own kind in its own JSON.
 - **`offer` runs where the message is.** Its session may be on another machine
   (`<machine>/<id>`): the notice then goes out as an ordinary cross-machine `message`,
   names `m412 on <this machine>` and gives `meridian inbox read m412 --machine <this machine>`
@@ -191,11 +186,11 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   gives the project ID and is asked only when the message has a project, and a session
   missing from it is not running; whether it runs and whether it is cold are that
   machine's `message` to refuse. Those two reads go through
-  `machine_forward.ask_machine`, the one "ask another machine a read" beside
-  `forward_if_remote`; `_remote_target` only checks fields, and keeps a `kind` only when
-  this build knows it. A command another machine sent can't name a third
-  machine (`other_machine`), so `offer <id> <machine>/<id> --machine <holder>` is refused
-  there: run `offer` on the machine that holds the message.
+  `machine_forward.ask_machine`, the one "ask another machine a read" a command running here
+  makes; `_remote_target` only checks fields, and keeps a `kind` only when this build knows
+  it. A command another machine sent can't call a third machine (`call_machine`), so `offer
+  <id> <machine>/<id> --machine <holder>` is refused there: run `offer` on the machine that
+  holds the message.
 - **The hook process drops `_MERIDIAN_MACHINE_CALL`** (`session_free_env`: it is an
   injected handle), so an `inbox.received` row started by a filing from another machine
   runs as this machine, and its own `offer` may cross.
