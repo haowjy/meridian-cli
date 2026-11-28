@@ -24,8 +24,7 @@ eval "$(meridian agy -a <profile>)"   # or agy as usual
 `mars sync` writes two entries into `.agy/`, named `meridian-session` (hooks) and `meridian`
 (MCP server). Nothing else changes; remove them with `meridian mars unlink agy`. If
 `meridian` is not on `agy`'s `PATH`, the hooks do nothing and `agy` works as before.
-`meridian mars sync` writes no `.agy/agents/` unless `custom_agent` is on (see [below](#the-profile-without---agent));
-a Mars that predates `MERIDIAN_DELIVERS_AGENTS` still writes them, and `meridian agy` warns.
+`meridian mars sync` writes no `.agy/agents/` unless `custom_agent` is on (see [below](#the-profile-without---agent)).
 
 ## Start `agy` the Meridian way
 
@@ -99,9 +98,11 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   names `agy` gives a server (`_agy_<server>` for one Mars installs, the bare name for one added
   with `agy mcp add`), so it also stops a same-named server of yours. These rules only apply to the command
   Meridian prints: `agy` run by hand does not apply them.
-- **Agent files are checked.** A launch warns when `.agy/agents/<profile>.md` disagrees with
-  `custom_agent`: on and missing (`agy --agent` fails), or off and present (`agy` can start it
-  as a native subagent, at the custom-agent rate). Either way, run `meridian mars sync`.
+- **Agent files are checked.** With `custom_agent` on, a fresh launch whose
+  `.agy/agents/<profile>.md` is missing is refused (`agy --agent` would fail): run
+  `meridian mars sync`. With it off, a launch warns when the file exists, since `agy` can
+  start it as a native subagent at the custom-agent rate: `meridian mars sync` removes a file
+  Mars wrote, and one you wrote yourself is yours to delete.
 - **Refused, with the reason:** `--fork`, `--fork-fresh`, `-f` (reference files), `--skills`, `--goal`,
   `--sandbox`, `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`, and `--append-system-prompt` after
   `--`. Arguments after `--` go to `agy`.
@@ -124,7 +125,8 @@ hook gives it the profile:
   `.agy/skills/`. It comes after your first message, not before.
 - **Once per context.** A resume finds the block in the transcript and adds nothing. After a
   compaction the hook injects it again, from the current profile, and it does so even for an
-  `agy --conversation <id>` you run without Meridian. A `/clear` starts a new conversation that
+  `agy --conversation <id>` you run without Meridian, as long as you start it from the
+  project directory (the hook finds `.mars/agents/` from there). A `/clear` starts a new conversation that
   gets the profile.
 - **Only for the conversation it started.** A conversation that ran as a custom agent, or had no
   profile, never gains one, and native subagents get none.

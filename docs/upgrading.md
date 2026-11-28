@@ -7,8 +7,7 @@ Gemini quota of the default agent (since `agy` 1.5.17), so the command `meridian
 <profile>` prints no longer passes `--agent`: the plugin's hook gives the default agent the
 profile. See [the profile without `--agent`](antigravity.md#the-profile-without---agent).
 
-- **The first `meridian mars sync` after upgrading removes `.agy/agents/`** (with a Mars that
-  reads `MERIDIAN_DELIVERS_AGENTS`), so `agy` has no Meridian custom agent to run or to start as
+- **The first `meridian mars sync` after upgrading removes `.agy/agents/`**, so `agy` has no Meridian custom agent to run or to start as
   a native subagent. An `agy --agent <profile>` you run by hand then fails: set
   `[harness.agy] custom_agent = true` and sync again to keep the files and the `--agent` launch.
 - **Whole-tool denies are not enforced** in the default mode: the default agent has all of
