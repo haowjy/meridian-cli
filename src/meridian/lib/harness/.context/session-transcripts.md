@@ -34,7 +34,8 @@ through the adapter: a `native_db` source (a store shared by many sessions) open
 `open_session_snapshot`, search checks a shared store's freshness with one
 `session_witnesses` call (`native_store_shared`), and `reopen_projector` gives the view a
 harness reopens its transcript with (Pi's persisted branch). Capture reads a `native_db`
-source through the same `open_session_snapshot`. A file passed by path (`session log
+source with `iter_session_events` instead: a V2 session missing from the store yields no
+events and capture ends `known-incomplete`, where `open_session_snapshot` raises. A file passed by path (`session log
 <file>`) is recognised by `session_detection.detect_transcript_file`, which asks each
 reader's `transcript_file_facts` (header, own store, session ID in the name, or a refusal
 such as OpenCode's database); `native_witness.Witness` is the

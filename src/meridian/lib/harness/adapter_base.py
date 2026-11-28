@@ -72,6 +72,11 @@ class BaseNativeStoreReader:
     ) -> AbstractContextManager[tuple[Witness, Iterator[dict[str, object]]]]:
         raise NotImplementedError(f"{type(self).__name__} reads no native database")
 
+    def iter_session_events(
+        self, path: Path | None, session_id: str
+    ) -> Iterator[dict[str, object]]:
+        raise NotImplementedError(f"{type(self).__name__} reads no native database")
+
     def reopen_projector(self) -> Callable[[str], TranscriptView] | None:
         return None
 

@@ -73,12 +73,12 @@ class NativeCapture:
         observer = self.observer
         if self.status != "complete" or observer is None:
             return
-        if self.path is None:
-            raise FileNotFoundError(f"Session file for '{self.session_id}' not found")
         if self.kind == "native_db":
             assert self.reader is not None
-            yield from self._db_records(self.reader, self.path, observer)
+            yield from self._db_records(self.reader, observer)
             return
+        if self.path is None:
+            raise FileNotFoundError(f"Session file for '{self.session_id}' not found")
         yield from self._jsonl_records(self.path, observer)
 
     def finish(self) -> SnapshotObservation:
@@ -122,22 +122,21 @@ class NativeCapture:
         self._qualify(observer)
 
     def _db_records(
-        self, reader: NativeStoreReader, path: Path, observer: CaptureObserver
+        self, reader: NativeStoreReader, observer: CaptureObserver
     ) -> Iterator[SnapshotRecord]:
-        with reader.open_session_snapshot(path, self.session_id) as (_witness, events):
-            for event in events:
-                observer.observe(event)
-                raw = (
-                    json.dumps(
-                        event,
-                        ensure_ascii=False,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        allow_nan=False,
-                    )
-                    + "\n"
+        for event in reader.iter_session_events(self.path, self.session_id):
+            observer.observe(event)
+            raw = (
+                json.dumps(
+                    event,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
                 )
-                yield self._record(raw)
+                + "\n"
+            )
+            yield self._record(raw)
         self._qualify(observer)
 
     def _qualify(self, observer: CaptureObserver) -> None:

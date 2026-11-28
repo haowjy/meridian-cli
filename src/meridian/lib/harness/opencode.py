@@ -74,6 +74,7 @@ from meridian.lib.harness.opencode_storage import (
 )
 from meridian.lib.harness.opencode_transcript import (
     detect_opencode_db_schema,
+    iter_opencode_db_session_events,
     opencode_db_any_session_exists,
     resolve_opencode_db_path,
 )
@@ -567,6 +568,11 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         self, path: Path, session_id: str
     ) -> AbstractContextManager[tuple[Witness, Iterator[dict[str, object]]]]:
         return read_opencode_snapshot(path, session_id)
+
+    def iter_session_events(
+        self, path: Path | None, session_id: str
+    ) -> Iterator[dict[str, object]]:
+        return iter_opencode_db_session_events(session_id=session_id, db_path=path)
 
     def turn_since(self, key: NativeKey, *, started_at_epoch: float) -> bool | None:
         store = Path(key.native_store)

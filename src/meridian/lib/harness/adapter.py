@@ -462,6 +462,13 @@ class NativeStoreReader(Protocol):
         snapshot; raises ``ValueError`` when the session is not there."""
         ...
 
+    def iter_session_events(
+        self, path: Path | None, session_id: str
+    ) -> Iterator[dict[str, object]]:
+        """One session's raw events from a ``native_db`` source, for capture: a missing
+        session yields nothing; ``path`` None means the harness's default store."""
+        ...
+
     def reopen_projector(self) -> Callable[[str], TranscriptView] | None:
         """What turns a whole stored transcript into the view the harness reopens it with;
         None when the stored events, in order, are that view."""
