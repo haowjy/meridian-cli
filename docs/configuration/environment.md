@@ -59,6 +59,8 @@ retargets the entire project/control root.
 | Variable | Purpose |
 |---|---|
 | `MERIDIAN_PROJECT_DIR` | Inherited project/control root; wins over literal CWD when set |
+| `MERIDIAN_PROJECT_ID` | Project ID, the `project_id` that `meridian context --json` prints: a committed project's ID from `meridian.toml`, or `adhoc.<slug>.<hash>` for a directory with no project marker. Set at launch: a session keeps the value it started with when the ID changes later (`meridian init` in an ad-hoc directory). Dropped by `-C` into another project, which sets its own |
+| `MERIDIAN_MACHINE_ID` | This machine's ID, the `id` in `$MERIDIAN_HOME/machine.json` (created on first need), set at launch. Unset when that file can't be read or created |
 | `MERIDIAN_TASK_DIR` | Source-edit directory: a stable per-chat symlink (`sessions/<chat>/task`) for every execution, primary or spawn. It follows `meridian task-dir`, `meridian work task-dir`, and `work switch`, survives a Claude `/clear` or `/resume` and the session exiting. Set/clear via `meridian task-dir` |
 | `MERIDIAN_CONFIG` | User config overlay path |
 | `MERIDIAN_HOME` | Override user state root (default `~/.meridian/`) |
