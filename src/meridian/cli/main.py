@@ -253,8 +253,9 @@ def root(
             name="--machine",
             help=(
                 "Run the command on a saved machine (`meridian machine list`) as if typed "
-                "there. Put it after the command words. Paths (-C, --prompt-file, -f, "
-                "--config) are paths on that machine."
+                "there. Put it after the command words, but before `mars` (`meridian --machine "
+                "M mars ...`): after `mars` it is mars's own argument. Paths (-C, "
+                "--prompt-file, -f, --config) are paths on that machine."
             ),
         ),
     ] = None,

@@ -509,7 +509,7 @@ in `~/.meridian/machine.json`.
 | `meridian machine rename NEW` | Rename this machine: `[a-z][a-z0-9-]{0,62}`, not `inbox`, not shaped like `p123` or `c123`. Peers correct their saved name on their next call, and a reference written with the old name still resolves. `--json` prints `{"name": ..., "id": ..., "was": [...]}`. |
 
 **Any command runs on a saved machine as if typed there.** Add `--machine NAME` (after the
-command words), or name the session the command acts on as `NAME/ID`, such as
+command words, but before `mars`: `meridian --machine NAME mars list`), or name the session the command acts on as `NAME/ID`, such as
 `jimyao-minibox/c2041`:
 
 ```bash
