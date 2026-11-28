@@ -86,8 +86,9 @@ command in any project finds the session.
 ## run
 
 `meridian machine run` on the other machine, started by `ssh`. It prints a ready line (its ID,
-name and version), reads one request line, checks it (version, caller, a machine ID that isn't
-its own), runs the command as a child and answers with one result line.
+name and version), reads one request line, checks it (version, caller and its limits, a machine
+ID that isn't its own), runs the command as a child bounded by the caller's limits and answers
+with one result line.
 
 - Kind: service
 - Paths: `src/meridian/cli/machine_run.py`

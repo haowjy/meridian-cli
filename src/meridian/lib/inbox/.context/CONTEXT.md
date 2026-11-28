@@ -144,10 +144,13 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   `offer` are `acts` in the catalog, with their `repeat` sentence: a call that was sent and
   got no whole answer fails with kind `maybe_delivered`, not `unreachable`, because it may
   have acted.
-- **The role is decided on the receiving side.** The request carries who is calling and no
-  role, and no handler runs on the calling side any more. Until the caller block carries
-  the session's kind, `InboxCaller.may_change` is true for every caller from another
-  machine.
+- **The role is decided on the receiving side.** The caller block carries the session's
+  `kind`, which the calling side reads from the session's record, not from its environment
+  (a child can't claim `primary` there any more than here). `InboxCaller.may_change` reads it
+  as it reads a local record's: a terminal or a primary may change, and a session with no
+  record has no kind, so it may not. A version-1 request carries no kind and keeps the old
+  trust, that the calling side refused a child before it called (`role_checked_there`), until
+  version 1 is removed in 0.30.0.
 - **Who is calling, on the receiving side,** is `machines/caller.MachineCaller`
   (`caller._from_machine`): the session's chat ID (`reply_id`) and project
   (`project_id`), or with no session a terminal of that machine. Its `machine_id` is the

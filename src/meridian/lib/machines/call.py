@@ -59,7 +59,11 @@ CALLER_GRACE_SECONDS: Final = 5.0
 
 READY_MARKER: Final = b"meridian-ready "
 RESULT_MARKER: Final = b"meridian-result "
-REQUEST_VERSION: Final = 1
+REQUEST_VERSION: Final = 2
+"""What this build sends. Version 2 adds the caller's ``kind`` and ``limits``, which an older
+machine would drop: it must refuse the request instead."""
+ACCEPTED_REQUEST_VERSIONS: Final = (1, 2)
+"""What ``machine run`` reads. Version 1 is read under its old trust until 0.30.0."""
 
 
 def _ready(line: bytes) -> dict[str, object] | None:
@@ -225,9 +229,12 @@ def _exchange(
         return _failed(process, f"{label} sent a ready line that can't be used: {checked}")
     name, ident, version, versions = checked
     if REQUEST_VERSION not in versions:
+        older = all(item < REQUEST_VERSION for item in versions)
         return _failed(
             process,
-            f"{label} reads request versions {versions}, this build writes {REQUEST_VERSION}",
+            f"Meridian on {label} reads request versions {versions} and this build sends "
+            f"{REQUEST_VERSION}: update Meridian on {label if older else 'this machine'} "
+            "(`uv tool install --upgrade meridian-cli`)",
             "version",
         )
     if expect_id is not None and ident != expect_id:
@@ -339,6 +346,7 @@ def missing_text(label: str, found: Discovery) -> str:
 
 
 __all__ = [
+    "ACCEPTED_REQUEST_VERSIONS",
     "CALLER_GRACE_SECONDS",
     "CALL_LIMIT_SECONDS",
     "CONNECT_SECONDS",

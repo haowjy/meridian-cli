@@ -39,8 +39,10 @@ flowchart LR
 
 ## caller
 
-The sending session. Who it is (machine ID, chat ID, project) goes in the request, so the
-receiver can say who wrote and how to answer.
+The sending session. Who it is (machine ID, chat ID, project, and its `kind` from its record)
+goes in the request, so the receiver can say who wrote, how to answer, and whether it may
+change the inbox. Its limits go too: every variable `env_registry` marks a caller limit (its
+spawn depth and caller boundary).
 
 - Kind: client
 
@@ -90,19 +92,23 @@ connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 ## run
 
 `meridian machine run`, the receiving end. Nothing the user typed is on its command line. It
-checks the request's version, the caller's block, and that the caller's machine ID isn't its
-own (a copied home). It runs any command; the child's `_MERIDIAN_MACHINE_CALL` makes
-`call_machine` refuse a third machine. An older build with no `machine run` fails before the ready line, and the caller
-reports both versions.
+checks the request's version (1 or 2; the caller sends 2), the caller's block and its limits,
+and that the caller's machine ID isn't its own (a copied home). It runs any command; the
+child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse a third machine. An older build
+that reads only version 1, or has no `machine run`, fails before the request is sent, and the
+caller says to update Meridian there.
 
 - Kind: module
 - Paths: `src/meridian/cli/machine_run.py`
 
 ## child
 
-The command runs as a child with only selected variables kept. Its `PATH` starts with a directory
-holding only `meridian`. `machine run` ends the child's process group at the request's limit, or
-when stdin closes, and still answers.
+The command runs as a child with only selected variables kept, plus the caller's limits; the
+caller boundary gets this machine's PID namespace. Its `PATH` starts with a directory holding
+only `meridian`, then the `PATH` recorded from the last `meridian` a person typed in a terminal
+here (`~/.meridian/machine/path`), else SSH's. With no `-C`, a command that writes runs in the
+project its spawn or chat ID's claim names, or is refused. `machine run` ends the child's
+process group at the request's limit, or when stdin closes, and still answers.
 
 - Kind: module
 

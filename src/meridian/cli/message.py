@@ -22,6 +22,7 @@ from meridian.cli.app_tree import message_app
 from meridian.cli.invocation import get_global_options
 from meridian.cli.machine_forward import base_caller, other_machine
 from meridian.cli.params import Stdin, Target
+from meridian.env_registry import CALLER_LIMIT_ENV_KEYS
 from meridian.lib.core.caller_boundary import (
     SANDBOX_BLOCKED_SENTENCE,
     SANDBOX_DENIAL_ERRNOS,
@@ -415,6 +416,8 @@ def machine_caller_block() -> dict[str, object]:
     """What the receiving machine needs about who is calling: the one caller block of every
     command sent to another machine. The other machine believes it.
 
+    It carries the session's ``kind``, from its record, and as ``limits`` every variable
+    ``env_registry`` marks a caller limit, which the other machine sets on the command.
     A session's record is found as the inbox finds its caller (``inbox.caller.resolve_caller``):
     in its own runtime root, else where its ID's claim points, so a session working in another
     project's directory is still itself. A session with no record is still that session,
@@ -424,6 +427,10 @@ def machine_caller_block() -> dict[str, object]:
     """
 
     block = base_caller()
+    # A terminal has limits too: a person may run `meridian` in a shell a session started.
+    block["limits"] = {
+        name: value for name, value in os.environ.items() if name in CALLER_LIMIT_ENV_KEYS
+    }
     spawn_id = caller_spawn_id()
     if spawn_id is None:
         return block
@@ -435,6 +442,8 @@ def machine_caller_block() -> dict[str, object]:
             root, record = candidate, found
             break
     reply_id = (record.continue_chat_id or record.id) if record is not None else str(spawn_id)
+    if record is not None:
+        block["kind"] = record.kind
     block.update(
         {
             "spawn_id": str(spawn_id),

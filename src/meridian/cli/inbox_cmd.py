@@ -113,9 +113,11 @@ def _refuse(text: str) -> Never:
 
 def _require_changer(caller: InboxCaller, what: str) -> None:
     if not caller.may_change:
+        who = f"{caller.kind} session" if caller.kind is not None else "session"
+        whose = "" if caller.kind is not None else ", whose role its machine couldn't read"
         _refuse(
-            f"{what} is for a primary session or a terminal; this is {caller.kind} session "
-            f"{caller.spawn_id}. It may run `meridian inbox list` and `read`."
+            f"{what} is for a primary session or a terminal; this is {who} "
+            f"{caller.spawn_id}{whose}. It may run `meridian inbox list` and `read`."
         )
 
 

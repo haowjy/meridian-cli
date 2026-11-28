@@ -42,6 +42,9 @@ class EnvVar:
     # Names something inside one project (an ID, or a path under its state or
     # checkout), so the value means nothing in another project.
     project_scoped: bool = False
+    # Bounds what the session it is set in may do. A command sent to another machine carries
+    # it in the request's caller block, and `machine run` sets it on the command there.
+    caller_limit: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,12 @@ def _hook_payload(name: str, purpose: str, hook_field: str) -> EnvVar:
 
 
 def _internal_handle(
-    name: str, purpose: str, *, child: bool = True, project_scoped: bool = False
+    name: str,
+    purpose: str,
+    *,
+    child: bool = True,
+    project_scoped: bool = False,
+    caller_limit: bool = False,
 ) -> EnvVar:
     return EnvVar(
         name,
@@ -110,6 +118,7 @@ def _internal_handle(
         purpose,
         child=child,
         project_scoped=project_scoped,
+        caller_limit=caller_limit,
     )
 
 
@@ -321,7 +330,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "`meridian machine run` starts, which then has no current project.",
         child=False,
     ),
-    _internal_handle("_MERIDIAN_DEPTH", "Current delegated spawn depth."),
+    _internal_handle("_MERIDIAN_DEPTH", "Current delegated spawn depth.", caller_limit=True),
     _internal_handle("_MERIDIAN_PARENT_SPAWN_ID", "Parent spawn identifier.", project_scoped=True),
     _internal_handle(
         "_MERIDIAN_RUNTIME_DIR", "Resolved per-project runtime directory.", project_scoped=True
@@ -330,6 +339,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _internal_handle(
         "_MERIDIAN_CALLER_BOUNDARY",
         "Launcher-recorded PID namespace, sandbox, network, and spawn CLI guardrail.",
+        caller_limit=True,
     ),
     _internal_handle(
         "_MERIDIAN_GUARDRAIL_RUN_ID", "Guardrail run identifier.", project_scoped=True
@@ -427,6 +437,9 @@ if len(ENV_VAR_BY_NAME) != len(ENV_VARS):  # pragma: no cover - import-time inva
     raise RuntimeError("Duplicate Meridian environment variable registry entry")
 
 ALLOWED_CHILD_ENV_KEYS: frozenset[str] = frozenset(item.name for item in ENV_VARS if item.child)
+CALLER_LIMIT_ENV_KEYS: frozenset[str] = frozenset(
+    item.name for item in ENV_VARS if item.caller_limit
+)
 HOOK_PAYLOAD_ENV_KEYS: dict[str, str] = {
     item.hook_field: item.name for item in ENV_VARS if item.hook_field is not None
 }
@@ -470,6 +483,19 @@ _SESSION_SUBTYPES = frozenset((EnvSubtype.INJECTED_HANDLE, EnvSubtype.HOOK_PAYLO
 _SESSION_ENV_NAMES = frozenset(item.name for item in ENV_VARS if item.subtype in _SESSION_SUBTYPES)
 
 
+def _is_session_env_name(name: str) -> bool:
+    return name in _SESSION_ENV_NAMES or any(
+        family.subtype in _SESSION_SUBTYPES and family.contains(name) for family in ENV_FAMILIES
+    )
+
+
+def has_session_env(environ: Mapping[str, str]) -> bool:
+    """Whether *environ* holds anything a launch or a hook dispatch hands a session: the process
+    runs for a session, an agent's or a hook's, not for a person at a terminal."""
+
+    return any(_is_session_env_name(name) for name in environ)
+
+
 def session_free_env(environ: Mapping[str, str]) -> dict[str, str]:
     """*environ* for a process that acts for no session.
 
@@ -478,14 +504,7 @@ def session_free_env(environ: Mapping[str, str]) -> dict[str, str]:
     stay, so the process reads the state and config its starter did.
     """
 
-    return {
-        name: value
-        for name, value in environ.items()
-        if name not in _SESSION_ENV_NAMES
-        and not any(
-            family.subtype in _SESSION_SUBTYPES and family.contains(name) for family in ENV_FAMILIES
-        )
-    }
+    return {name: value for name, value in environ.items() if not _is_session_env_name(name)}
 
 
 def is_allowed_child_env_name(name: str) -> bool:
@@ -498,6 +517,7 @@ def is_allowed_child_env_name(name: str) -> bool:
 
 __all__ = [
     "ALLOWED_CHILD_ENV_KEYS",
+    "CALLER_LIMIT_ENV_KEYS",
     "ENV_FAMILIES",
     "ENV_VARS",
     "ENV_VAR_BY_NAME",
@@ -507,6 +527,7 @@ __all__ = [
     "EnvTier",
     "EnvVar",
     "env_toward_project",
+    "has_session_env",
     "is_allowed_child_env_name",
     "is_project_scoped_env_name",
     "is_registered_env_name",

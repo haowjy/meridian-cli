@@ -22,6 +22,20 @@ Calls to other machines over plain SSH.
   `repeat` sentence, or "check there before running it again".
 - `machine run` puts a directory holding only `meridian` first on its child's `PATH`, never
   the install's script directory, whose `python3` would shadow the system's in hook rows.
+  After it comes the `PATH` recorded from the last `meridian` a person typed in a terminal
+  (`typed_path.py`), else SSH's. Only a person's command records: render mode `human`, both
+  ends a terminal, no session variable, not a project's environment (`uv run`). Record only
+  `PATH`, never another variable.
+- The caller's limits are the variables `env_registry` marks `caller_limit`; the caller block
+  carries them and `machine run` sets them on its child, so there is no second list. A limit
+  `machine run` can't read refuses the request: dropped, it would leave the command less
+  bound than its caller. The caller boundary gets this side's PID namespace: the caller's
+  means nothing here, and none reads as "can't tell whether this runs in the sandbox".
+  The caller's `kind` comes from its record on the calling side, never its environment.
+- Request version 2 carries `kind` and `limits`: an older machine must refuse it, not drop
+  them. `machine run` still reads version 1, under its old trust, until 0.30.0
+  (`.context/TODO`); it adds the request's `v` to `_MERIDIAN_MACHINE_CALL`, where the
+  caller block can't set it.
 - `machine_forward.other_machine` is the one place that turns references into another
   machine and refuses two machines: for the whole command, for `message`'s library path and
   for `inbox offer`'s session. `call_machine` is the one place that refuses a third machine,

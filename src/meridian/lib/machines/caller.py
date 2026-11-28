@@ -11,7 +11,7 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast, get_args
 
 from meridian.lib.core.refs import (
     is_chat_id,
@@ -22,6 +22,7 @@ from meridian.lib.core.refs import (
     project_is_named,
 )
 from meridian.lib.utils.json_shapes import json_object
+from meridian.plugin_api.types import SpawnKind
 
 MACHINE_CALL_ENV: Final = "_MERIDIAN_MACHINE_CALL"
 
@@ -38,6 +39,12 @@ class MachineCaller:
     can_reply: bool = False
     project_root: str | None = None
     project_id: str | None = None
+    kind: SpawnKind | None = None
+    """The session's kind (``primary``, ``child``, ``streaming``) from its record there;
+    ``None`` for a session with no record, which is not a primary."""
+    request_version: int = 2
+    """The request's ``v``, which ``machine run`` adds: a version-1 request carries no kind
+    and no limits, and keeps the trust it had (``InboxCaller.may_change``)."""
 
 
 def _text(fields: Mapping[str, object], key: str) -> str | None:
@@ -97,6 +104,11 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         return None
     if reply_id is not None and spawn_id is None:
         return None
+    kind, version = fields.get("kind"), fields.get("v", 2)
+    if kind is not None and kind not in get_args(SpawnKind):
+        return None
+    if isinstance(version, bool) or version not in (1, 2):
+        return None
     return MachineCaller(
         machine=machine,
         machine_id=machine_id,
@@ -106,6 +118,8 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         can_reply=fields.get("can_reply") is True,
         project_root=_path(_text(fields, "project_root")),
         project_id=project_id,
+        kind=cast("SpawnKind | None", kind),
+        request_version=1 if version == 1 else 2,
     )
 
 

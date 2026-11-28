@@ -1,4 +1,4 @@
-from typing import Self
+from typing import Self, cast
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
@@ -85,6 +85,15 @@ class HarnessRegistry(BaseModel):
             for harness_id, adapter in self._adapters.items()
             if harness_id.launched_by_meridian
         }
+
+    def programs(self) -> dict[HarnessId, str]:
+        """The program each harness Meridian may exec starts, by the name ``PATH`` finds."""
+        programs: dict[HarnessId, str] = {}
+        for harness_id in self.ids():
+            command: object = getattr(self._adapters[harness_id], "PRIMARY_BASE_COMMAND", ())
+            if isinstance(command, tuple) and command:
+                programs[harness_id] = str(cast("tuple[object, ...]", command)[0])
+        return programs
 
     def ids(self) -> tuple[HarnessId, ...]:
         """The harnesses Meridian may exec."""

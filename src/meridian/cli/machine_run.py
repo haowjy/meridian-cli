@@ -3,12 +3,14 @@
 Three lines go over the SSH channel: this side prints ``meridian-ready``, reads one request
 line, runs the command as a child ``meridian`` process and prints ``meridian-result``. Any
 command runs, as if typed here; the child's ``_MERIDIAN_MACHINE_CALL`` keeps it from calling
-a third machine. The child gets the request's ``stdin`` as its own, because this process's
-stdin is the channel.
+a third machine. The caller's limits (its spawn depth and caller boundary) are the child's
+variables, so it may do here what its caller may do there and no more. The child gets the
+request's ``stdin`` as its own, because this process's stdin is the channel.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import signal
@@ -20,15 +22,23 @@ from pathlib import Path
 from typing import Final
 
 from meridian import __version__
+from meridian.env_registry import CALLER_LIMIT_ENV_KEYS
+from meridian.lib.core.caller_boundary import (
+    CALLER_BOUNDARY_ENV,
+    CallerBoundary,
+    current_pid_namespace,
+)
+from meridian.lib.core.depth import DEPTH_ENV, has_valid_meridian_depth
 from meridian.lib.machines.call import (
+    ACCEPTED_REQUEST_VERSIONS,
     CALL_LIMIT_SECONDS,
     READY_MARKER,
-    REQUEST_VERSION,
     RESULT_MARKER,
 )
 from meridian.lib.machines.caller import MACHINE_CALL_ENV, parse_machine_caller
 from meridian.lib.machines.discover import CHECK_WORD
 from meridian.lib.machines.ssh import CappedReader
+from meridian.lib.machines.typed_path import recorded_path
 from meridian.lib.platform.python_module import installed_executable, module_argv, scripts_dir
 from meridian.lib.state.machine_identity import read_or_create_machine_identity
 from meridian.lib.state.user_paths import get_user_home
@@ -72,15 +82,53 @@ def _meridian_only_dir() -> Path:
     return link.parent
 
 
-def _child_env(caller: object) -> tuple[dict[str, str], str]:
+def _limits(raw: object) -> dict[str, str] | str:
+    """The caller's limits (``env_registry``'s caller limits) as the child's variables, or why
+    the request can't be run. A limit this side can't read refuses the request: dropped, the
+    command would run with less bound than its caller has."""
+
+    if raw is None:
+        return {}  # version 1
+    fields = json_object(raw)
+    if fields is None:
+        return "its `limits` is not an object"
+    limits: dict[str, str] = {}
+    for name, value in fields.items():
+        if name not in CALLER_LIMIT_ENV_KEYS or not isinstance(value, str):
+            return f"its limit {name[:64]!r} is not one this build sets"
+        limits[name] = value
+    depth = limits.get(DEPTH_ENV)
+    if depth is not None and not has_valid_meridian_depth({DEPTH_ENV: depth}):
+        return "its spawn depth is not a whole number"
+    boundary = limits.get(CALLER_BOUNDARY_ENV)
+    if boundary is not None:
+        try:
+            parsed = CallerBoundary.from_env_value(boundary)
+        except ValueError:
+            return "its caller boundary can't be read"
+        # The caller's PID namespace means nothing here. This side's is the child's, which
+        # runs outside the caller's sandbox; with none, a floored boundary would read as "can't
+        # tell" (`inside_launcher_sandbox`) and every message or inbox error would blame it.
+        limits[CALLER_BOUNDARY_ENV] = dataclasses.replace(
+            parsed, pid_namespace=current_pid_namespace()
+        ).to_env_value()
+    return limits
+
+
+def _child_env(
+    caller: dict[str, object], version: int, limits: dict[str, str]
+) -> tuple[dict[str, str], str]:
     """The child's environment, and a warning for the caller when ``PATH`` had to fall back."""
 
     env = {
         key: value for key, value in os.environ.items() if key in _KEPT_ENV or key.startswith("LC_")
     }
-    # An SSH command's PATH is the system's, without the directory Meridian is installed in,
-    # and what the command starts (an `inbox.received` hook row) runs `meridian` by name. The
-    # install's own script directory also holds `python3`, which must not shadow the system's.
+    env.update(limits)
+    # An SSH command's PATH is the system's, without the directory Meridian is installed in
+    # or the harnesses a login shell adds: the command gets the PATH a person's shell gave
+    # `meridian` here, when one was recorded. What it starts (an `inbox.received` hook row)
+    # runs `meridian` by name. The install's own script directory also holds `python3`, which
+    # must not shadow the system's.
     warning = ""
     try:
         first = _meridian_only_dir()
@@ -90,13 +138,23 @@ def _child_env(caller: object) -> tuple[dict[str, str], str]:
             f"warning: can't link `meridian` under the Meridian home ({exc}); PATH for this "
             f"command starts with {first}, so its `python3` comes first too\n"
         )
-    env["PATH"] = os.pathsep.join(filter(None, [str(first), env.get("PATH")]))
-    env[MACHINE_CALL_ENV] = json.dumps(caller if isinstance(caller, dict) else {})
+    env["PATH"] = os.pathsep.join(filter(None, [str(first), recorded_path() or env.get("PATH")]))
+    # The limits are the child's variables, not part of who is calling; `v` is the request's,
+    # which the caller block can't claim.
+    who = {key: value for key, value in caller.items() if key not in {"limits", "v"}}
+    env[MACHINE_CALL_ENV] = json.dumps({**who, "v": version})
     return env, warning
 
 
-def _run_child(argv: list[str], stdin: str | None, limit: int, caller: object) -> dict[str, object]:
-    env, warning = _child_env(caller)
+def _run_child(
+    argv: list[str],
+    stdin: str | None,
+    limit: int,
+    caller: dict[str, object],
+    version: int,
+    limits: dict[str, str],
+) -> dict[str, object]:
+    env, warning = _child_env(caller, version, limits)
     child = subprocess.Popen(
         module_argv("meridian", *argv),
         stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
@@ -167,7 +225,7 @@ def run_machine_call(*, check: bool) -> None:
             "machine": identity.name,
             "id": identity.id,
             "version": __version__,
-            "v": [REQUEST_VERSION],
+            "v": list(ACCEPTED_REQUEST_VERSIONS),
         },
     )
     line = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + _REQUEST_HEADROOM)
@@ -183,15 +241,20 @@ def run_machine_call(*, check: bool) -> None:
             _refused(
                 "the request is over the size limit"
                 if too_big
-                else "the request is not a version-1 request"
+                else "the request is not one this build reads (versions "
+                f"{', '.join(map(str, ACCEPTED_REQUEST_VERSIONS))})"
             ),
         )
         return
-    argv, stdin, limit = parsed
-    caller = request.get("caller")
+    argv, stdin, limit, version = parsed
+    caller = json_object(request.get("caller"))
     parsed_caller = parse_machine_caller(caller)
-    if parsed_caller is None:
+    if caller is None or parsed_caller is None:
         _emit(RESULT_MARKER, _refused("the request names no usable caller"))
+        return
+    limits = _limits(caller.get("limits"))
+    if isinstance(limits, str):
+        _emit(RESULT_MARKER, _refused(f"the request's caller can't be bounded here: {limits}"))
         return
     if parsed_caller.machine_id == identity.id:
         # Two machines with one identity file (a cloned home, a restored backup): the caller's
@@ -204,14 +267,17 @@ def run_machine_call(*, check: bool) -> None:
             ),
         )
         return
-    _emit(RESULT_MARKER, _run_child(argv, stdin, limit, caller))
+    _emit(RESULT_MARKER, _run_child(argv, stdin, limit, caller, version, limits))
 
 
-def _parse_request(request: dict[str, object]) -> tuple[list[str], str | None, int] | None:
+def _parse_request(request: dict[str, object]) -> tuple[list[str], str | None, int, int] | None:
     argv, stdin, limit = request.get("argv"), request.get("stdin"), request.get("limit")
+    version = request.get("v")
     arguments = json_list(argv)
     if (
-        request.get("v") != REQUEST_VERSION
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version not in ACCEPTED_REQUEST_VERSIONS
         or arguments is None
         or not arguments
         or not all(isinstance(item, str) for item in arguments)
@@ -221,7 +287,7 @@ def _parse_request(request: dict[str, object]) -> tuple[list[str], str | None, i
         or not 0 < limit <= CALL_LIMIT_SECONDS
     ):
         return None
-    return [str(item) for item in arguments], stdin, limit
+    return [str(item) for item in arguments], stdin, limit, version
 
 
 def _refused(text: str) -> dict[str, object]:

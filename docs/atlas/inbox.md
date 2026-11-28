@@ -141,7 +141,8 @@ prints it without claiming.
 
 `meridian inbox take m412 --machine <bot host>` claims the message and prints it. Across machines
 it runs on the bot host through `meridian machine run` ([A call to another machine](remote-call.md)).
-Only a primary or a terminal may take, and a repeat by the same taker succeeds.
+Only a primary or a terminal may take: the bot host decides from the `kind` the calling machine
+read from the session's record. A repeat by the same taker succeeds.
 
 - Kind: module
 - Paths: `src/meridian/cli/inbox_cmd.py`, `src/meridian/lib/inbox/store.py`

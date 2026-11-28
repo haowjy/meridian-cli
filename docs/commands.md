@@ -504,9 +504,9 @@ in `~/.meridian/machine.json`.
 | `meridian machine add TARGET` | Save the machine at an SSH target (a `Host` from `~/.ssh/config`, `user@host`, `ssh://user@host:port`). It saves the name the machine gives itself. In a terminal it asks: to install Meridian there with `uv` if there is none (default Yes), to upgrade an old one (default No), and to save this machine there too so its sessions can reply (default Yes). Without a terminal it asks nothing and prints the command to run. `--yes` answers each question with its default. `--json` prints the saved machine as `machine list` shows one, and the sentences go to stderr. |
 | `meridian machine list` | The saved machines: name, target, ID, former names. `--json` prints `{"machines": [{"name": ..., "ssh": ..., "id": ..., "was": [...]}]}`. |
 | `meridian machine remove NAME` | Forget one. Nothing changes on that machine. `--json` prints the machine it forgot, as `machine list` shows one. |
-| `meridian machine status [NAME]` | One call to each machine; prints its Meridian version or what failed, and exits 1 if any call failed. `--json` prints `{"machines": [{"name": ..., "ok": true, "version": ...}, {"name": ..., "ok": false, "error": {"kind": ..., "text": ...}}]}`. |
-| `meridian machine name` | This machine's name. `--json` prints its identity, `{"name": ..., "id": ..., "was": [...]}`: the ID never changes and is the `machine_id` a message's sender carries, and `was` holds the former names. With `--machine NAME` it is that machine's identity. |
-| `meridian machine rename NEW` | Rename this machine: `[a-z][a-z0-9-]{0,62}`, not `inbox`, not shaped like `p123` or `c123`. Peers correct their saved name on their next call, and a reference written with the old name still resolves. `--json` prints the identity as `machine name --json` does. |
+| `meridian machine status [NAME]` | One call to each machine; prints its Meridian version and which harnesses a command sent there finds on its `PATH`, or what failed, and exits 1 if any call failed. `--json` prints `{"machines": [{"name": ..., "ok": true, "version": ..., "harnesses": {"claude": true, ...}}, {"name": ..., "ok": false, "error": {"kind": ..., "text": ...}}]}`; `harnesses` is absent for a machine with an older Meridian. |
+| `meridian machine name` | This machine's name. `--json` prints its identity, `{"name": ..., "id": ..., "was": [...], "harnesses": {...}}`: the ID never changes and is the `machine_id` a message's sender carries, `was` holds the former names, and `harnesses` says for each harness Meridian runs whether its program is on this command's `PATH`. With `--machine NAME` it is that machine's identity. |
+| `meridian machine rename NEW` | Rename this machine: `[a-z][a-z0-9-]{0,62}`, not `inbox`, not shaped like `p123` or `c123`. Peers correct their saved name on their next call, and a reference written with the old name still resolves. `--json` prints `{"name": ..., "id": ..., "was": [...]}`. |
 
 **Any command runs on a saved machine as if typed there.** Add `--machine NAME` (after the
 command words), or name the session the command acts on as `NAME/ID`, such as
@@ -532,9 +532,20 @@ reference the command only reads runs it here: `spawn --from NAME/ID` and `inbox
 session are refused here or looked up there by a read. A message ID is never a reference: name
 another machine's inbox with `--machine`.
 
-There, the command has no current project: a new ID resolves by its claim, an older one needs
-`--machine NAME -C <path on that machine>`, and `spawn list` and `session search` need
-`--global` (or `-C <path on that machine>`). What needs a terminal or a stream there is refused
+There, the command has no current project. A command that takes a spawn or chat ID runs in
+the project the ID's claim names, with no `-C`: reading it (`spawn show`, `session log`,
+`message`), waiting on it, cancelling it, or continuing it. An ID from before 0.28 has no
+claim and needs `--machine NAME -C <path on that machine>`. A command that changes a project
+and names no ID (`spawn`, `work start`, `init`, `config set`, `mars`) needs `-C` and is
+refused without it; `spawn list` and `session search` need `--global` or `-C`. A `-C` to a
+directory that isn't there fails, here as there.
+
+The command there is bounded as its caller is here: the caller's session kind, spawn depth and
+sandbox floor go with it. A child session can't `inbox take` there, a spawn there counts toward
+that machine's `max_depth` from the caller's depth, and a sandboxed caller can't start a less
+sandboxed spawn there. The command gets the `PATH` that a shell there gave the last
+`meridian` a person typed in a terminal, so harnesses a login shell adds are found (`meridian
+machine status` says which); with none recorded it gets SSH's. What needs a terminal or a stream there is refused
 before anything connects: a primary launch (not `--dry-run`), `session browse`, `serve`,
 `streaming serve`, `sync run`, `telemetry tail`, and a spawn without `--bg`, whose supervisor
 would end with the connection (run `meridian spawn wait ID --machine NAME` for a `--bg` one:
@@ -545,7 +556,7 @@ command is an error. Help (`-h`) and `--version` are this build's.
 A call that fails says why in `--json` as `{"ok": false, "machine": ..., "error": {"kind":
 ..., "text": ...}}`. Kinds beyond the message kinds: `unreachable` (nothing was sent, safe to
 run again), `auth`, `host_key` (background calls accept only host keys already known; run
-`meridian machine add` in a terminal), `version` (Meridian there is missing or too old),
+`meridian machine add` in a terminal), `version` (Meridian there is missing or too old: update it there),
 `refused`, `too_large`. A command that ran there and failed prints its own error, as it does
 there. A `machine` command that fails on this machine prints the same object without
 `machine`. When the request was sent and no whole answer came back (the connection ended, the

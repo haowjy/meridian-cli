@@ -85,7 +85,7 @@ from meridian.cli.startup.policy import (
 )
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.cli.utils import parse_csv_list
-from meridian.env_registry import project_scoped_env_names
+from meridian.env_registry import has_session_env, project_scoped_env_names
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.refs import RefNotFound, project_named_scope
@@ -993,6 +993,32 @@ def _run_in_named_project(
         refuse(descriptor, "usage", project_needed_text(f"`{what}`"))
 
 
+def _record_typed_path(render_mode: RenderMode) -> None:
+    """Record ``PATH`` for commands other machines send here (``machines.typed_path``), when a
+    person typed this one: an agent's call, a hook's or a test's is not what a shell on this
+    machine gives, and neither is a ``uv run`` from a checkout, whose environment's scripts
+    come first."""
+
+    if (
+        render_mode != "human"
+        or not (sys.stdin.isatty() and sys.stdout.isatty())
+        or has_session_env(os.environ)
+        or _runs_from_project_environment()
+    ):
+        return
+    from meridian.lib.machines.typed_path import record_path
+
+    record_path(os.environ.get("PATH", ""))
+
+
+def _runs_from_project_environment() -> bool:
+    """This process is the active virtual environment's (``uv run``, an activated venv), not
+    an installed tool's."""
+
+    active = os.environ.get("VIRTUAL_ENV")
+    return active is not None and Path(active).resolve() == Path(sys.prefix).resolve()
+
+
 _PROJECT_WRITE_CLASSES = frozenset(
     {StartupClass.WRITE_RUNTIME, StartupClass.WRITE_PROJECT, StartupClass.PRIMARY_LAUNCH}
 )
@@ -1325,6 +1351,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     _validate_top_level_command(cleaned_args, global_harness=options.harness)
     _validate_workspace_subcommand(cleaned_args)
 
+    _record_typed_path(options.render_mode)
     # Decide the machine before anything is prepared here: a command that runs on another
     # machine changes no directory, state or environment of this one.
     _register_commands_for_invocation(cleaned_args)
