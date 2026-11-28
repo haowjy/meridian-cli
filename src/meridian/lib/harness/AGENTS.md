@@ -106,10 +106,13 @@ The command runs `agy`'s default agent, never `--agent`: Google bills a conversa
 agent runs at about 4x the Gemini quota (since 1.5.17). `[harness.agy] custom_agent = true`
 restores `--agent` on a fresh launch; it reaches bind through the launch env
 (`MERIDIAN_HARNESS_AGY_CUSTOM_AGENT`, as OpenCode's version does) and Mars through
-`plugin_hosted.delivered_agents_env` (`MERIDIAN_DELIVERS_AGENTS=agy` while it is off, so a sync
-writes no `.agy/agents/`). The hook injects the profile, read by name from `.mars/agents/`
-(`guidance.profile_block`), and decides from the conversation's own transcript: a transcript
-holding a profile block gets it again when the context lacks it (after a compaction, even on a
+`plugin_hosted.delivered_agents_env`, which asks `agy/state.py` `delivers_agents`
+(`MERIDIAN_DELIVERS_AGENTS=agy` while it is off, so a sync writes no `.agy/agents/`; only
+`cli/mars_passthrough.py` sets it, for writing subcommands). The hook injects the profile,
+read by name from `.mars/agents/` (`guidance.profile_block`): its body and skills line repeat
+what Mars writes into `.agy/agents/<name>.md` (`compiler/agents/lower.rs`), pinned by
+`tests/integration/harness/test_agy_profile_parity.py` against the pinned Mars. It
+decides from the conversation's own transcript: a transcript holding a profile block gets it again when the context lacks it (after a compaction, even on a
 plain `agy --conversation`); otherwise only a conversation the model has not answered, in a
 process whose command set the flag (a `/clear` included). Never inject on the flag alone: it is
 process-wide, and an older conversation opened in that process, a custom-agent one included,
