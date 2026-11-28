@@ -41,7 +41,11 @@ from meridian.lib.harness.pi_private_state import hold_pi_bash
 from meridian.lib.launch.continue_replay import MODEL_OVERRIDE_WARNING
 from meridian.lib.launch.request import NetworkOverrides
 from meridian.lib.launch.resolve import resolve_agent_launch_input
-from meridian.lib.machines.caller import require_own_session, require_project_or_global
+from meridian.lib.machines.caller import (
+    on_this_machine,
+    require_own_session,
+    require_project_or_global,
+)
 from meridian.lib.ops.spawn.control import (
     spawn_cancel_all_sync,
     spawn_cancel_sync,
@@ -208,7 +212,7 @@ def _read_text_from_file(path: str, *, label: str) -> str:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        raise ValueError(f"{label} file not found: {path}") from exc
+        raise ValueError(f"{label} file not found{on_this_machine()}: {path}") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"{label} file is not valid UTF-8: {path}") from exc
     if not text:

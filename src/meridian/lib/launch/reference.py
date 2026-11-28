@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from meridian.lib.machines.caller import on_this_machine
+
 _TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 
 
@@ -388,7 +390,7 @@ def _ensure_reference_exists(
     if resolved_path.exists():
         return
     raise FileNotFoundError(
-        "Reference path not found.\n"
+        f"Reference path not found{on_this_machine()}.\n"
         f"  Given: {raw_path}\n"
         f"  Reference anchor: {reference_anchor}\n"
         f"  Resolved path: {resolved_path}"

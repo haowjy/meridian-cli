@@ -123,6 +123,18 @@ def machine_call_caller(environ: Mapping[str, str] | None = None) -> MachineCall
         return None
 
 
+def on_this_machine() -> str:
+    """`` on <this machine>`` for a command another machine asked for, else empty: a path in
+    it was typed there and names a path here, and a "not found" must say where it looked."""
+
+    if not is_machine_call():
+        return ""
+    from meridian.lib.state.machine_identity import machine_identity_or_none
+
+    here = machine_identity_or_none()
+    return f" on {here.name}" if here is not None else " on the machine you called"
+
+
 def is_machine_call_without_project() -> bool:
     """A command another machine asked for, with no ``-C``: it has no current project.
 
@@ -158,6 +170,7 @@ __all__ = [
     "is_machine_call",
     "is_machine_call_without_project",
     "machine_call_caller",
+    "on_this_machine",
     "parse_machine_caller",
     "require_own_session",
     "require_project_or_global",

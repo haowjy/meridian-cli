@@ -92,6 +92,7 @@ from meridian.lib.core.refs import RefNotFound, project_named_scope
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
 from meridian.lib.launch.errors import WorkTaskDirMissing
+from meridian.lib.machines.caller import on_this_machine
 from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
 from meridian.lib.telemetry import emit_telemetry
@@ -201,7 +202,7 @@ def _read_primary_prompt_from_file(prompt_file: str) -> str:
     try:
         prompt_text = prompt_path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        raise ValueError(f"prompt file not found: {prompt_file}") from exc
+        raise ValueError(f"prompt file not found{on_this_machine()}: {prompt_file}") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"prompt file is not valid UTF-8: {prompt_file}") from exc
     if not prompt_text:
