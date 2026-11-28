@@ -36,7 +36,7 @@ from meridian.lib.harness.injected_marker import MARKER
 from meridian.lib.inbox.filing import FilingOptions, file_from_command
 from meridian.lib.inbox.store import MESSAGE_ID, InboxError
 from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, call_machine
-from meridian.lib.machines.caller import machine_call_caller
+from meridian.lib.machines.caller import machine_call_caller, on_this_machine
 from meridian.lib.machines.resolve import MachineError
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
 from meridian.lib.message.address import (
@@ -257,7 +257,7 @@ async def _send_to_session(
     except RefAmbiguous as exc:
         return Failed("ambiguous", str(exc), receiver)
     except RefNotFound as exc:
-        return Failed("not_found", str(exc), receiver)
+        return Failed("not_found", exc.text_on(on_this_machine()), receiver)
     except ValueError as exc:
         return Failed("usage", str(exc), receiver)
     runtime_root = target.runtime_root

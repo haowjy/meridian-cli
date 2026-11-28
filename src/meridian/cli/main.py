@@ -989,6 +989,8 @@ def _run_in_named_project(
             directory_explicit=options.directory_explicit,
             unnamed=needs_project,
         )
+    except RefNotFound as exc:
+        refuse(descriptor, "not_found", exc.text_on(on_this_machine()))
     except ValueError as exc:
         refuse(descriptor, "usage", str(exc))
     if needs_project:
@@ -1497,6 +1499,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                         name="work_task_dir_missing",
                     )
                 except RefNotFound as exc:
-                    _emit_error(_operation_error_message(exc), kind="not_found")
+                    _emit_error(exc.text_on(on_this_machine()), kind="not_found")
                 except (KeyError, ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
                     _emit_error(_operation_error_message(exc))

@@ -20,6 +20,7 @@ from pathlib import Path
 from meridian.lib.core.refs import RefNotFound, parse_ref
 from meridian.lib.ops.locate import (
     Untracked,
+    legacy_hint,
     local_ref,
     locate,
     require_project_dir,
@@ -57,12 +58,17 @@ def _owner_project(ref: str, project_root: Path, *, unnamed: bool) -> Path | Non
     # Most references are to the project they run from: one readlink settles that, before
     # any journal is read.
     claimed = claim_root(parsed.value)
+    if claimed is None and unnamed:
+        # With no project named, an ID is found by its claim or not at all.
+        raise RefNotFound(parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, None))
     own = None if unnamed else resolve_runtime_root_for_read(project_root)
     if claimed is None or (own is not None and same_runtime_root(claimed, own)):
         return None
     try:
         hit = locate(project_root, ref)
     except RefNotFound:
+        if unnamed:
+            raise
         return None  # the command reports it, with its own wording
     if isinstance(hit, Untracked) or (own is not None and same_runtime_root(hit.runtime_root, own)):
         return None
@@ -81,7 +87,8 @@ def reenter_owner_project(
     project when *unnamed*: the command must not run in the project at *project_root*.
 
     Returns ``False`` when none does. Raises ``ValueError`` when they name two projects,
-    ``-C`` names a project other than theirs, or their project directory is gone.
+    ``-C`` names a project other than theirs, or their project directory is gone, and
+    ``RefNotFound`` when *unnamed* and one names no session.
     """
 
     owners = {

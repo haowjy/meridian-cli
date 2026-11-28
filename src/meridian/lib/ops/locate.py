@@ -200,14 +200,14 @@ def locate(
     if own is None:
         if parsed.kind == "native":
             return Untracked(parsed.value)
-        raise RefNotFound(parsed.value, parsed.kind, legacy_hint=_legacy_hint(parsed, claimed))
+        raise RefNotFound(parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, claimed))
     located = _locate_in(parsed, own, harness=harness, claimed=claimed)
     if isinstance(located, Untracked):
         return located
     return replace(located, project_root=project_root)
 
 
-def _legacy_hint(ref: Ref, claimed: Path | None) -> str | None:
+def legacy_hint(ref: Ref, claimed: Path | None) -> str | None:
     """How to name the project of an ID that was issued before claims, or ``None`` when the ID
     isn't one: it has a claim, the user already named the project, no claim of its kind
     exists on this machine (nothing says which numbers are old), or its number is above the
@@ -238,7 +238,7 @@ def _locate_in(
             found = _read_id(parsed, root)
             if found is None:
                 raise RefNotFound(
-                    parsed.value, parsed.kind, legacy_hint=_legacy_hint(parsed, claimed)
+                    parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, claimed)
                 )
             return _hit(parsed, root, found)
         case "native":
@@ -348,6 +348,7 @@ __all__ = [
     "SpawnHit",
     "Untracked",
     "chat_spawn",
+    "legacy_hint",
     "local_id",
     "local_ref",
     "locate",
