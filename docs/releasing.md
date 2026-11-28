@@ -120,9 +120,10 @@ On ready-for-review pull requests, `.github/workflows/pr-body.yml` validates the
 `## Changelog` section whenever the body or branch changes and fails when it is
 missing or malformed. Drafts are skipped; the integration PR is opened as a
 draft, so it is validated when marked ready. The same step compares the branch's
-`CHANGELOG.md` with the base branch's copy and fails when the PR adds content
+`CHANGELOG.md` with the base branch's and `main`'s copies and fails when the PR adds content
 under `## [Unreleased]` or a release heading (`## [X]`, including a second
-`## [Unreleased]`); a typo fix inside a released section passes. `CHANGELOG.md`
+`## [Unreleased]`) that neither carries; a typo fix inside a released section passes, and so
+do the release headings a merge of `main` into a release branch brings. `CHANGELOG.md`
 belongs to the release job, so no PR needs to touch it.
 
 On push to `main`, `.github/workflows/release-on-merge.yml`:
