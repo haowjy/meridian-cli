@@ -1,5 +1,38 @@
 # Upgrade notes
 
+## `--machine` runs any command, and every machine needs this release
+
+`--machine <name>`, or a `<name>/<id>` reference that says where a command runs, now runs any
+command on that saved machine as if you had typed it there, and passes back what it printed
+and its exit status. See [Machines](commands.md#machines).
+
+- **Upgrade every saved machine.** A command now carries its caller's limits (the session's
+  kind, its spawn depth and maximum depth, its sandbox floor) as request version 2. A machine
+  running 0.28 refuses it before anything runs, reads included: `spawn list --machine pi`
+  answers "Meridian on pi reads request versions [1] and this build sends 2: update Meridian
+  on pi (`uv tool install --upgrade meridian-cli`)". Run that command on each machine.
+  Upgrading in the other order works: a 0.29 machine still accepts a 0.28 caller's
+  version-1 request, under 0.28's rules, until 0.30.0.
+- **Type `meridian` once in a terminal on each machine.** SSH gives a command the system
+  `PATH`, which often lacks the harnesses a login shell adds (`~/.local/bin`, nvm, Homebrew).
+  When you type `meridian` at a terminal there, it records that `PATH` in
+  `~/.meridian/machine/path`, and commands from other machines run with it. `meridian machine
+  status` shows which harnesses each machine's `PATH` has.
+- **Name a project, or a spawn or chat ID.** A command that runs on another machine starts in
+  your home directory there, which is no project. `spawn cancel pi/p12`, `message pi/c2041`
+  and `spawn --continue pi/p12` find their project through the ID. A command with no ID
+  (`spawn`, `work list`, `work start`) needs `-C <a path on that machine>`, and says so.
+- **What needs a terminal there is refused,** with a pointer: a primary launch,
+  `session browse`, `serve`, `sync run`, `telemetry tail`, and `spawn` without `--bg`. Run
+  those in a terminal on that machine. A `--bg` spawn prints the `spawn wait … --machine`
+  that waits for it, because nothing tells you when it finishes.
+- **`-C` to a directory that doesn't exist is an error,** on every machine, as with `git -C`.
+  `meridian -C newdir init` no longer creates the directory; `meridian init --path newdir`
+  does.
+
+Rollback: install 0.28 again. The `PATH` record is ignored, and 0.28 machines talk to each
+other as before.
+
 ## Mars chooses the root; `~/.meridian/mars` retires
 
 Meridian 0.28.1 already runs Mars 0.41.0, which has a user level: your own packages live in
