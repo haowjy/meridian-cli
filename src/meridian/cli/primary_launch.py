@@ -65,14 +65,6 @@ from meridian.lib.state.work_state import slugify
 from meridian.lib.state.work_store import work_item_exists
 
 
-def _env_display(value: str) -> str:
-    """A one-line value as given; a multi-line one (a profile's text) by its size only."""
-
-    if "\n" not in value:
-        return value
-    return f"<{len(value.splitlines())} lines, {len(value)} chars; --json has the text>"
-
-
 class PrimaryLaunchOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -135,9 +127,7 @@ class PrimaryLaunchOutput(BaseModel):
             lines.append(shlex.join(self.command))
             if self.command_cwd:
                 lines.append(f"cwd: {self.command_cwd}")
-                lines.extend(
-                    f"env: {key}={_env_display(value)}" for key, value in self.command_env.items()
-                )
+                lines.extend(f"env: {key}={value}" for key, value in self.command_env.items())
         elif self.resume_command:
             if self.forked_from:
                 lines.append(f"Session forked from {self.forked_from}.")
