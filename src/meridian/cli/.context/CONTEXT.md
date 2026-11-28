@@ -13,6 +13,16 @@ lock is not an ops invariant: programmatic callers may change identity on a fork
 Help hides generated negation aliases that do not change the default in the
 formatter, preserving those forms in the parser for compatibility.
 
+`meridian mars hook ...` skips all of that: `entrypoint.main` execs Mars before importing
+anything heavy. Mars writes it into agy's `hooks.json` when Meridian ran the sync
+(`MERIDIAN_MANAGED=1`), and agy runs it before every tool call, so its cost is per shell
+command (~20 ms against ~240 ms through the passthrough). `mars hook` opens no project,
+so the passthrough's root and bundled-skill work buys it nothing. Keep `entrypoint.py`'s
+and `lib/mars_launch.py`'s module-level imports stdlib-only for the same reason;
+`meridian.dev.lints` rejects anything else they reach at load. Every Mars subprocess,
+this one included, takes its environment from `mars_launch.mars_env`: a variable Meridian
+passes Mars goes there.
+
 Mars passthrough rejects package mutations in a bare directory unless `--user`
 is given, before injecting a root. This prevents Mars auto-init from writing a
 project marker there; plain `mars init` remains project authoring.

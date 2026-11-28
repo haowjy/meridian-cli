@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from meridian import __version__
 from meridian.lib.catalog.mars_cli import (
     MARS_SYNCING_COMMANDS,
     MARS_UPGRADE_HINT,
@@ -19,8 +18,8 @@ from meridian.lib.catalog.mars_cli import (
     mars_content_args,
     mars_location,
     provided_sync_args,
-    resolve_mars_executable,
 )
+from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 from meridian.lib.platform import get_home_path
 
 # Mars creates a project for these when none encloses the directory; Meridian refuses instead.
@@ -135,6 +134,7 @@ def _refusal(
         probe = run(
             [request.command[0], "--user", "--help"],
             cwd=request.cwd,
+            env=mars_env(),
             check=False,
             capture_output=True,
             text=True,
@@ -147,6 +147,7 @@ def _refusal(
         probe = run(
             [request.command[0], *request.root_args, "--json", "doctor"],
             cwd=request.cwd,
+            env=mars_env(),
             check=False,
             capture_output=True,
             text=True,
@@ -180,14 +181,7 @@ def execute_mars_passthrough(
     """Execute a prepared Mars passthrough request."""
 
     stderr_stream = sys.stderr if stderr is None else stderr
-    run_kwargs: dict[str, object] = {
-        "cwd": request.cwd,
-        "env": {
-            **os.environ,
-            "MERIDIAN_MANAGED": os.environ.get("MERIDIAN_MANAGED", "1"),
-            "MERIDIAN_VERSION": __version__,
-        },
-    }
+    run_kwargs: dict[str, object] = {"cwd": request.cwd, "env": mars_env()}
     try:
         refusal = _refusal(request, run=run)
         if refusal is not None:
@@ -211,10 +205,7 @@ def execute_mars_passthrough(
             result = run(list(request.command), check=False, **run_kwargs)
             outcome = MarsPassthroughResult(request=request, returncode=result.returncode)
     except FileNotFoundError:
-        print(
-            "error: Failed to execute 'mars'. Install meridian with dependencies and retry.",
-            file=stderr_stream,
-        )
+        print(f"error: {MARS_NOT_FOUND}", file=stderr_stream)
         raise SystemExit(1) from None
     return outcome
 
@@ -235,10 +226,7 @@ def run_mars_passthrough(
     stderr_stream = sys.stderr if stderr is None else stderr
     executable = resolve_executable()
     if executable is None:
-        print(
-            "error: Failed to execute 'mars'. Install meridian with dependencies and retry.",
-            file=stderr_stream,
-        )
+        print(f"error: {MARS_NOT_FOUND}", file=stderr_stream)
         raise SystemExit(1)
 
     try:

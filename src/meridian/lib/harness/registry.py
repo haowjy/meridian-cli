@@ -65,6 +65,10 @@ class HarnessRegistry(BaseModel):
             raise KeyError(f"Unknown harness '{harness_id}'")
         return reader
 
+    def readers(self) -> tuple[tuple[HarnessId, NativeStoreReader], ...]:
+        """Every registered reader, launched by Meridian or not, in registration order."""
+        return tuple(self._adapters.items())
+
     def find_reader(self, name: str | None) -> NativeStoreReader | None:
         """``get_reader`` for a name read from stored data; None when unknown."""
         try:

@@ -17,6 +17,25 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
 
 ## Rules
 
+- **Outside `lib/harness/`, a harness is reached through `adapter.py`, the registry and
+  `command_ports.py`.**
+  `adapter.py` is the contract (protocols and the types an adapter returns);
+  `adapter_base.py` holds the defaults adapters build on. Code elsewhere asks the adapter
+  for what it needs (transcript reads, search freshness, which harness a transcript file
+  passed by path belongs to, launch paths) and gets the neutral value from a harness that
+  has none. What short-lived commands (`spawn wait`,
+  `spawn collect`, `idle mod-path`) need, the consumption record, the blocking-command
+  hold and the idle mod, comes from `command_ports.py` instead: a harness declares it in a
+  light module listed there, so those commands load no adapter (building the registry
+  imports every harness, about 100 ms). Either way the caller never imports a harness's
+  own module, `adapter_base` or `legacy_native_stores` (`harness_specific_import_violations`
+  in `dev/lints.py`; its allowlist names who retires each exception). Nor does it branch on
+  a harness name (`== "pi"`, a `.claude` path part, a harness's file header): the lint sees
+  only imports, so review holds this. The branches left are config tables
+  (`config/harness_models.py`), launch policy in `launch/` and old-row readers
+  (`ops/session_repair.py`, `ops/legacy_native_import.py`, `ops/reference.py`'s cwd for
+  legacy Claude child rows), each going with its owner's change.
+
 - **Terminal events are harness-aware.** `event_type` is not globally unique, so qualify
   it by `event.harness_id`. Child Codex threads and OpenCode task sessions reach
   subscribers but never complete or fail the parent (`connection.primary_event_scope`).
@@ -172,7 +191,10 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   Each hold also runs the idle sidecar (`lib/launch/hold_idle.py`: closes the conversation's
   old stretch, then `sidecar.run`) with `AgyIdleSensor` (`lib/harness/agy/idle.py`). The
   sensor asks `TurnState.running()` (same file) whether the turn is live: the `busy` file, plus
-  the cancel read above. On each turn end the sensor reads the transcript past an
+  the cancel read above. Each poll that sees the turn start or stop (an Esc counts as a stop) reports
+  it once through the hold's `record_turn_activity(launch, ...)`, which writes the row's
+  `primary_meta.json` (`activity` only: an agy row has no runner and no other field); a failed
+  write is logged to stderr and retried at the next poll. On each turn end the sensor reads the transcript past an
   in-memory offset (kept on the sensor, not persisted; a transcript that shrank is re-read).
   A step with `type` `USER_INPUT` and `source` `USER_EXPLICIT` is a typed prompt: a return,
   with its `created_at` as `returned_at_ms`. A wake's `SYSTEM_MESSAGE` (and hook-injected

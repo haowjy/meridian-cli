@@ -13,10 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
+from meridian.lib.harness.adapter import NativeStoreReader
 from meridian.lib.harness.capture_qualify import CaptureObserver
-from meridian.lib.harness.opencode_transcript import (
-    iter_opencode_db_session_events,
-)
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.state.event_store import utc_now_iso
 from meridian.lib.state.native_snapshot import (
@@ -52,6 +50,7 @@ class NativeCapture:
     kind: str
     path: Path | None
     observer: CaptureObserver | None
+    reader: NativeStoreReader | None = None
     scope: str = _SCOPE
     status: CaptureStatus = "complete"
     reason: str | None = None
@@ -74,8 +73,9 @@ class NativeCapture:
         observer = self.observer
         if self.status != "complete" or observer is None:
             return
-        if self.kind == "opencode_db":
-            yield from self._opencode_records(observer)
+        if self.kind == "native_db":
+            assert self.reader is not None
+            yield from self._db_records(self.reader, observer)
             return
         if self.path is None:
             raise FileNotFoundError(f"Session file for '{self.session_id}' not found")
@@ -121,8 +121,10 @@ class NativeCapture:
             return
         self._qualify(observer)
 
-    def _opencode_records(self, observer: CaptureObserver) -> Iterator[SnapshotRecord]:
-        for event in iter_opencode_db_session_events(session_id=self.session_id, db_path=self.path):
+    def _db_records(
+        self, reader: NativeStoreReader, observer: CaptureObserver
+    ) -> Iterator[SnapshotRecord]:
+        for event in reader.iter_session_events(self.path, self.session_id):
             observer.observe(event)
             raw = (
                 json.dumps(
@@ -167,13 +169,14 @@ def native_capture(
             if adapter and dialect
             else None
         ),
+        reader=adapter,
     )
     if dialect is None:
         capture.fail(
             "unsupported",
             f"Native capture is unsupported for harness {normalized!r}",
         )
-    elif kind not in {"native_file", "opencode_db"}:
+    elif kind not in {"native_file", "native_db"}:
         capture.fail("unsupported", f"Native capture is unsupported for source kind {kind!r}")
     elif kind == "native_file" and path is None:
         raise FileNotFoundError(f"Session file for '{session_id}' not found")

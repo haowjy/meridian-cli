@@ -32,7 +32,6 @@ from meridian.lib.catalog.mars_cli import (
     MarsLocation,
     mars_content_args,
     mars_location,
-    resolve_mars_executable,
 )
 from meridian.lib.core.domain import AvailableSkillEntry, SkillDeliveryMode
 from meridian.lib.core.permission_policy import (
@@ -53,6 +52,7 @@ from meridian.lib.launch.launch_types import (
     TerminalSurfaceMode,
 )
 from meridian.lib.launch.request import NetworkOverrides
+from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 from meridian.lib.utils.json_shapes import json_object
 
 if TYPE_CHECKING:
@@ -120,10 +120,6 @@ class BundleResult:
     skills_loaded: tuple[LoadedSkillEntry, ...]
     skills_available: tuple[AvailableSkillEntry, ...]
     skills_missing: tuple[str, ...]
-
-
-def _resolve_mars_binary() -> str | None:
-    return resolve_mars_executable()
 
 
 def _normalize_str(value: object) -> str:
@@ -371,7 +367,7 @@ def _parse_harness_id(
 
 
 def _build_bundle_command(request: BundleRequest, location: MarsLocation) -> list[str]:
-    mars_binary = _resolve_mars_binary()
+    mars_binary = resolve_mars_executable()
     if mars_binary is None:
         raise RuntimeError(
             "Mars launch-bundle adapter requires mars >= "
@@ -748,6 +744,7 @@ def request_and_resolve(
             command,
             cwd=location.cwd,
             input=_agent_tool_rules_json(request.agent_tool_rules),
+            env=mars_env(),
             capture_output=True,
             text=True,
             timeout=60,
