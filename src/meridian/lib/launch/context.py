@@ -44,7 +44,6 @@ from meridian.lib.core.permission_policy import (
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
 from meridian.lib.core.types import HarnessId, ModelId, SpawnId
 from meridian.lib.harness.adapter import SpawnParams, SubprocessHarness
-from meridian.lib.harness.agy.state import CUSTOM_AGENT_ENV
 from meridian.lib.harness.bundle import (
     bind_launch_spec,
     get_launch_ports,
@@ -1676,15 +1675,7 @@ def bind_launch_context(
     # Resolve before restoring the environment, then carry the decision to
     # descendants even when direnv originally supplied the setting itself.
     launch_env_overrides["MERIDIAN_IGNORE_DIRENV"] = str(ignore_direnv).lower()
-    if harness.id == HarnessId.OPENCODE:
-        # The config preference reaches the launch env below, where bind resolves it
-        # against the installed binary (``bind_launch_spec``) and descendants inherit it.
-        launch_env_overrides["MERIDIAN_HARNESS_OPENCODE_VERSION"] = str(
-            launch_config.harness.opencode.version
-        )
-    elif harness.id == HarnessId.AGY:
-        # Read at bind (``bind_agy_spec``), like the OpenCode version above.
-        launch_env_overrides[CUSTOM_AGENT_ENV] = str(launch_config.harness.agy.custom_agent).lower()
+    launch_env_overrides.update(harness.launch_env_from_config(launch_config))
     child_context_env = build_child_runtime_env_overrides(
         project_paths=project_paths,
         runtime_root=runtime_root,

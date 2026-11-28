@@ -77,7 +77,7 @@ for every harness, and the hooks and MCP server for agy, the one harness Meridia
 launch. `meridian mars sync` (and `upgrade`, `add`, `remove`, `repair`, `validate`, `doctor`,
 `build`) first registers it with `mars provide meridian@<version>=<dir> --root <root>`, then
 passes the command on, telling Mars which harnesses' agents Meridian delivers itself
-(`MERIDIAN_DELIVERS_AGENTS=agy` unless `[harness.agy] custom_agent`). When that is refused, Meridian falls back to the skills in its wheel. Its `agents/` directory is read in place
+(`MERIDIAN_DELIVERS_AGENTS=agy` unless agy's custom-agent setting is on). When that is refused, Meridian falls back to the skills in its wheel. Its `agents/` directory is read in place
 through `--provided-root` and never copied.
 
 - Kind: files

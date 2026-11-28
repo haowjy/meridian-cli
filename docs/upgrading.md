@@ -8,8 +8,9 @@ Gemini quota of the default agent (since `agy` 1.5.17), so the command `meridian
 profile. See [the profile without `--agent`](antigravity.md#the-profile-without---agent).
 
 - **The first `meridian mars sync` after upgrading removes `.agy/agents/`**, so `agy` has no Meridian custom agent to run or to start as
-  a native subagent. An `agy --agent <profile>` you run by hand then fails: set
-  `[harness.agy] custom_agent = true` and sync again to keep the files and the `--agent` launch.
+  a native subagent. An `agy --agent <profile>` you run by hand then fails: turn the
+  [custom-agent setting](antigravity.md#the-profile-without---agent) on and sync again to keep
+  the files and the `--agent` launch.
 - **Whole-tool denies are not enforced** in the default mode: the default agent has all of
   `agy`'s tools. Scoped `deny` and `ask` rules still are.
 - **Existing conversations keep what they had.** A conversation started with `--agent` keeps

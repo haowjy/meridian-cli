@@ -61,6 +61,7 @@ from meridian.lib.state.native_identity import (
 from meridian.lib.state.paths import LaunchPaths
 
 if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
     from meridian.lib.harness.capture_qualify import CaptureObserver
     from meridian.lib.harness.extractors.base import AttemptFold
     from meridian.lib.harness.transcript import TranscriptEventParser
@@ -398,6 +399,8 @@ class HarnessAdapter(Protocol, Generic[AdapterSpecT]):
         child_env: Mapping[str, str],
         child_cwd: Path,
     ) -> tuple[CompositionWarning, ...]: ...
+
+    def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]: ...
 
 
 class TranscriptView(Protocol):

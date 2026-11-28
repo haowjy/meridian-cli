@@ -25,8 +25,6 @@ AGENT_ENV = "_MERIDIAN_AGY_AGENT"
 DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
-# ``[harness.agy] custom_agent``, carried from the launch's config to bind (``adapter.py``).
-CUSTOM_AGENT_ENV = "MERIDIAN_HARNESS_AGY_CUSTOM_AGENT"
 # The approvals the printed command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
 PRINTED_APPROVALS = frozenset({"auto", "never", "yolo"})
@@ -43,7 +41,7 @@ def native_store() -> Path:
 def delivers_agents(config: MeridianConfig) -> bool:
     """Whether the hook delivers the profile, so Mars writes no ``.agy/agents/``: Google bills
     a conversation a custom agent runs, its subagents included, at about 4x the default
-    agent's rate. ``[harness.agy] custom_agent = true`` keeps the files."""
+    agent's rate. The custom-agent setting keeps the files."""
 
     return not config.harness.agy.custom_agent
 
@@ -220,7 +218,6 @@ __all__ = [
     "AGENT_ENV",
     "APPROVAL_ENV",
     "CONVERSATION_ID_KEY",
-    "CUSTOM_AGENT_ENV",
     "DELIVER_PROFILE_ENV",
     "PRINTED_APPROVALS",
     "PROJECT_ENV",

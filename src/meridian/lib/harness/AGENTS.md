@@ -103,9 +103,11 @@ file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnaps
 model selection, which is what a continue replays; a row without them still continues with `-m`.
 
 The command runs `agy`'s default agent, never `--agent`: Google bills a conversation a custom
-agent runs at about 4x the Gemini quota (since 1.5.17). `[harness.agy] custom_agent = true`
-restores `--agent` on a fresh launch; it reaches bind through the launch env
-(`MERIDIAN_HARNESS_AGY_CUSTOM_AGENT`, as OpenCode's version does) and Mars through
+agent runs at about 4x the Gemini quota (since 1.5.17). The custom-agent setting
+(`AgyHarnessProfileBase`; its name may still change, so name it only there, in the docs that
+tell people to set it and in the refusal) restores `--agent` on a fresh launch. It reaches
+bind through the launch env (`launch_env_from_config`, as OpenCode's version does, under the
+field's declared env var) and Mars through
 `plugin_hosted.delivered_agents_env`, which asks `agy/state.py` `delivers_agents`
 (`MERIDIAN_DELIVERS_AGENTS=agy` while it is off, so a sync writes no `.agy/agents/`; only
 `cli/mars_passthrough.py` sets it, for writing subcommands). The hook injects the profile,

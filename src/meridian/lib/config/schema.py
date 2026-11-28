@@ -77,6 +77,15 @@ def config_field(
     )
 
 
+def declared_env_var(model: type[BaseModel], field_name: str) -> str:
+    """The env var a config field declares first (``config_field(env_vars=...)``)."""
+
+    for item in model.model_fields[field_name].metadata:
+        if isinstance(item, ConfigOptionMeta) and item.env_vars:
+            return item.env_vars[0]
+    raise ValueError(f"{model.__name__}.{field_name} declares no env var.")
+
+
 def parse_toml_scalar(*, value_kind: ValueKind, raw_value: object, source: str) -> object:
     if value_kind == "bool":
         if not isinstance(raw_value, bool):

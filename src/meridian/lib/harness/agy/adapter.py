@@ -13,16 +13,18 @@ model.
 The session runs as ``agy``'s default agent: Google bills a conversation a custom agent runs
 at about 4x the Gemini quota (since 1.5.17). The command names the profile only in its
 environment (``AGENT_ENV``, ``DELIVER_PROFILE_ENV``) and the plugin's hook injects its text
-(``hook.py`` ``_profile``). ``[harness.agy] custom_agent = true`` passes ``--agent`` on a fresh
-launch instead; the custom agent's file carries the profile and the flag is unset.
+(``hook.py`` ``_profile``). The custom-agent setting passes ``--agent`` on a fresh launch
+instead; the custom agent's file carries the profile and the flag is unset.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
+from meridian.lib.config.harness_models import AgyHarnessProfileBase
+from meridian.lib.config.schema import declared_env_var
 from meridian.lib.core.permission_policy import (
     EnforcementReport,
     ReportLine,
@@ -42,7 +44,6 @@ from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_per
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
-    CUSTOM_AGENT_ENV,
     DELIVER_PROFILE_ENV,
     PROJECT_ENV,
     launch_script_dir,
@@ -63,9 +64,14 @@ from meridian.lib.launch.composition import (
 )
 from meridian.lib.launch.launch_types import CompositionWarning, ResolvedLaunchSpec
 
+if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
+
 # A directory with either holds customizations ``agy`` would load: its hooks and MCP servers
 # would run beside the control root's, and a second Meridian plugin runs Meridian's hooks twice.
 _OWN_CUSTOMIZATIONS = (".agy", ".agents")
+# The custom-agent setting, carried from the launch's config to bind and to descendants.
+_CUSTOM_AGENT_ENV = declared_env_var(AgyHarnessProfileBase, "custom_agent")
 
 
 class AgyLaunchSpec(ResolvedLaunchSpec):
@@ -75,7 +81,7 @@ class AgyLaunchSpec(ResolvedLaunchSpec):
     # Resolved once at bind (``bind_agy_spec``): the one ``--settings`` value and the report
     # lines for it. ``None`` on a spec that did not pass through bind.
     permissions: AgyPermissions | None = None
-    # ``[harness.agy] custom_agent``, read at bind: the profile runs as an ``agy`` custom agent
+    # The custom-agent setting, read at bind: the profile runs as an ``agy`` custom agent
     # (``--agent``) instead of the hook delivering it to the default agent.
     custom_agent: bool = False
 
@@ -84,14 +90,14 @@ def bind_agy_spec(
     spec: ResolvedLaunchSpec, env: Mapping[str, str], child_cwd: Path
 ) -> AgyLaunchSpec:
     """Compile the agent's rules and the person's own settings once for argv and the report;
-    read ``[harness.agy] custom_agent``, which the launch put in the env.
+    read the custom-agent setting, which the launch put in the env.
 
     Refuses a fresh custom-agent launch whose agent file is missing: the printed
     ``agy --agent`` would fail.
     """
 
     assert isinstance(spec, AgyLaunchSpec)
-    custom_agent = env.get(CUSTOM_AGENT_ENV) == "true"
+    custom_agent = env.get(_CUSTOM_AGENT_ENV) == "true"
     if custom_agent and spec.agent_name and not spec.continue_session_id:
         agent_file = _agent_file(child_cwd, spec.agent_name)
         if not agent_file.is_file():
@@ -219,6 +225,9 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             ),
         )
 
+    def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
+        return {_CUSTOM_AGENT_ENV: str(config.harness.agy.custom_agent).lower()}
+
     def launch_environment_warnings(
         self,
         *,
@@ -227,13 +236,13 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
     ) -> tuple[CompositionWarning, ...]:
         """Whether an agent file lets ``agy`` run the profile at the custom-agent rate.
 
-        With ``[harness.agy] custom_agent`` off, ``agy`` can still start
+        With the custom-agent setting off, ``agy`` can still start
         ``.agy/agents/<name>.md`` as a native subagent. A file Mars wrote goes at the next
         ``meridian mars sync`` (``MERIDIAN_DELIVERS_AGENTS``); a printed launch never syncs.
         """
 
         agent = child_env.get("MERIDIAN_SESSION_AGENT", "").strip()
-        if not agent or child_env.get(CUSTOM_AGENT_ENV) == "true":
+        if not agent or child_env.get(_CUSTOM_AGENT_ENV) == "true":
             return ()
         agent_file = _agent_file(child_cwd, agent)
         if not agent_file.is_file():

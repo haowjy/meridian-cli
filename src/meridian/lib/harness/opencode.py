@@ -12,6 +12,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import ClassVar, Literal, cast
 
+from meridian.lib.config.models import MeridianConfig
 from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.core.types import HarnessId, SpawnId, TransportId
 from meridian.lib.harness.adapter import (
@@ -496,6 +497,10 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 task_context="user-turn",
             ),
         )
+
+    def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
+        # Bind resolves the preference against the installed binary (``bind_launch_spec``).
+        return {OPENCODE_VERSION_ENV: config.harness.opencode.version}
 
     def project_launch_env(
         self,

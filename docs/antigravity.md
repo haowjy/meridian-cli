@@ -24,7 +24,7 @@ eval "$(meridian agy -a <profile>)"   # or agy as usual
 `mars sync` writes two entries into `.agy/`, named `meridian-session` (hooks) and `meridian`
 (MCP server). Nothing else changes; remove them with `meridian mars unlink agy`. If
 `meridian` is not on `agy`'s `PATH`, the hooks do nothing and `agy` works as before.
-`meridian mars sync` writes no `.agy/agents/` unless `custom_agent` is on (see [below](#the-profile-without---agent)).
+`meridian mars sync` writes no `.agy/agents/` unless the custom-agent setting is on (see [below](#the-profile-without---agent)).
 
 ## Start `agy` the Meridian way
 
@@ -98,7 +98,7 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   names `agy` gives a server (`_agy_<server>` for one Mars installs, the bare name for one added
   with `agy mcp add`), so it also stops a same-named server of yours. These rules only apply to the command
   Meridian prints: `agy` run by hand does not apply them.
-- **Agent files are checked.** With `custom_agent` on, a fresh launch whose
+- **Agent files are checked.** With the custom-agent setting on, a fresh launch whose
   `.agy/agents/<profile>.md` is missing is refused (`agy --agent` would fail): run
   `meridian mars sync`. With it off, a launch warns when the file exists, since `agy` can
   start it as a native subagent at the custom-agent rate: `meridian mars sync` removes a file
@@ -134,7 +134,7 @@ hook gives it the profile:
   tools, so a profile's whole-tool denies (`edit: deny` on a reviewer) are not enforced. Its
   scoped `deny` and `ask` rules still are (`--settings`, above).
 
-`[harness.agy] custom_agent = true` (or `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT=true`) goes back to
+`[harness.agy] custom_agent = true` ([configuration](configuration.md)) goes back to
 the custom agent: `meridian mars sync` writes `.agy/agents/` again and a fresh launch prints
 `--agent <profile>`. Run `meridian mars sync` after changing it. The setting never changes a
 conversation that already exists: whether a conversation gets its profile from the hook is read
