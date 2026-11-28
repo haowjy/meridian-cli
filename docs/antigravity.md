@@ -48,7 +48,8 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   stdout is `sh <path>`. Expect that for nearly every real command: the work directory, the
   archive and the knowledge base are workspace roots, and each adds a `--add-dir <path>` that
   pushes the line past the limit. A short one looks like `(cd /path/to/project &&
-  _MERIDIAN_AGY_AGENT=coder _MERIDIAN_AGY_DELIVER_PROFILE=1 agy --model gemini-3.8-flash-high)`. Scripts older than 7 days are removed on the next run. Stdout is only
+  _MERIDIAN_AGY_PROJECT=/path/to/project _MERIDIAN_AGY_AGENT=coder
+  _MERIDIAN_AGY_DELIVER_PROFILE=1 agy --model gemini-3.8-flash-high)`. Scripts older than 7 days are removed on the next run. Stdout is only
   the command; the hint that `eval` runs it, and any warnings, go to stderr. `--json` prints
   `{command, argv, cwd, env, script, warnings}`, where `env` is only what the command sets.
   `meridian agy --dry-run` prints the usual dry-run report, plus the directory and environment the command sets.
