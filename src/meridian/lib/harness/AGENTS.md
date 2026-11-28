@@ -108,9 +108,11 @@ agent runs at about 4x the Gemini quota (since 1.5.17). The custom-agent setting
 tell people to set it and in the refusal) restores `--agent` on a fresh launch. It reaches
 bind through the launch env (`launch_env_from_config`, as OpenCode's version does, under the
 field's declared env var) and Mars through
-`plugin_hosted.delivered_agents_env`, which asks `agy/state.py` `delivers_agents`
-(`MERIDIAN_DELIVERS_AGENTS=agy` while it is off, so a sync writes no `.agy/agents/`; only
-`cli/mars_passthrough.py` sets it, for writing subcommands). The hook injects the profile,
+`plugin_hosted.delivered_agents`, which asks `agy/state.py` `delivers_agents`
+(`MERIDIAN_DELIVERS_AGENTS=agy` while it is off, so a sync writes no `.agy/agents/`).
+`lib/mars_launch.mars_env(delivers_agents=...)` sets or clears the variable; only
+`cli/mars_passthrough.py` passes it, for writing subcommands, since `mars_launch` loads no
+config. The hook injects the profile,
 read by name from `.mars/agents/` (`guidance.profile_block`): its body and skills line repeat
 what Mars writes into `.agy/agents/<name>.md` (`compiler/agents/lower.rs`), pinned by
 `tests/integration/harness/test_agy_profile_parity.py` against the pinned Mars. It

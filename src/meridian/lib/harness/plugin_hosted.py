@@ -62,20 +62,19 @@ def native_store(name: str) -> str | None:
     return str(importlib.import_module(f"{_PACKAGES[name]}.state").native_store())
 
 
-def delivered_agents_env(config: MeridianConfig) -> dict[str, str | None]:
-    """What Mars is told about the plugin-hosted harnesses whose plugin delivers the profile.
+def delivered_agents(config: MeridianConfig) -> tuple[str, ...]:
+    """The plugin-hosted harnesses whose plugin delivers the agent profile, sorted.
 
-    ``MERIDIAN_DELIVERS_AGENTS`` is their comma-separated IDs, so a sync writes no native
-    agent files for them; each package's ``state.delivers_agents(config)`` answers for its
-    harness. ``None`` when none does: the config decides, so an inherited value is removed.
+    A writing Mars command takes them as ``mars_env(delivers_agents=...)``, so a sync writes
+    no native agent files for them; each package's ``state.delivers_agents(config)`` answers
+    for its harness.
     """
 
-    names = [
+    return tuple(
         name
         for name, package in sorted(_PACKAGES.items())
         if importlib.import_module(f"{package}.state").delivers_agents(config)
-    ]
-    return {"MERIDIAN_DELIVERS_AGENTS": ",".join(names) or None}
+    )
 
 
 def send_owed_notices() -> None:
@@ -86,7 +85,7 @@ def send_owed_notices() -> None:
 
 
 __all__ = [
-    "delivered_agents_env",
+    "delivered_agents",
     "is_plugin_hosted",
     "native_store",
     "run_command",

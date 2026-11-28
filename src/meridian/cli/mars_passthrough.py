@@ -19,7 +19,7 @@ from meridian.lib.catalog.mars_roots import (
 )
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
-from meridian.lib.harness.plugin_hosted import delivered_agents_env
+from meridian.lib.harness.plugin_hosted import delivered_agents
 from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 
 _MUTATING_COMMANDS = frozenset(
@@ -54,10 +54,9 @@ class MarsPassthroughRequest:
     mars_args: tuple[str, ...]
     wants_json: bool
     provide_root: Path | None
-    # What Mars is told beyond ``MERIDIAN_MANAGED``, ``None`` removing an inherited value: set
-    # only for a command that writes, so a malformed Meridian config cannot break the
-    # read-only ones used to repair it.
-    env: dict[str, str | None]
+    # ``mars_env(delivers_agents=...)``: from config only for a command that writes, so a
+    # malformed Meridian config cannot break the read-only ones used to repair it.
+    delivers_agents: tuple[str, ...] | None
     user_scope: bool = False
 
 
@@ -159,8 +158,8 @@ def parse_mars_passthrough(
             and not any(argument in {"-h", "--help"} for argument in mars_args)
             else None
         ),
-        env=(
-            delivered_agents_env(load_config(project_root)) if _is_mars_mutation(mars_args) else {}
+        delivers_agents=(
+            delivered_agents(load_config(project_root)) if _is_mars_mutation(mars_args) else None
         ),
         user_scope=selected_root == user_mars_root(),
     )
@@ -191,10 +190,7 @@ def execute_mars_passthrough(
             stderr=stderr_stream,
         )
 
-    env = {**mars_env(), **request.env}
-    run_kwargs: dict[str, object] = {
-        "env": {key: value for key, value in env.items() if value is not None},
-    }
+    run_kwargs: dict[str, object] = {"env": mars_env(delivers_agents=request.delivers_agents)}
     try:
         if request.wants_json:
             result = run(
