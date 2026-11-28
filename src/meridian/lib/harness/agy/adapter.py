@@ -84,17 +84,33 @@ def bind_agy_spec(
     spec: ResolvedLaunchSpec, env: Mapping[str, str], child_cwd: Path
 ) -> AgyLaunchSpec:
     """Compile the agent's rules and the person's own settings once for argv and the report;
-    read ``[harness.agy] custom_agent``, which the launch put in the env."""
+    read ``[harness.agy] custom_agent``, which the launch put in the env.
+
+    Refuses a fresh custom-agent launch whose agent file is missing: the printed
+    ``agy --agent`` would fail.
+    """
 
     assert isinstance(spec, AgyLaunchSpec)
+    custom_agent = env.get(CUSTOM_AGENT_ENV) == "true"
+    if custom_agent and spec.agent_name and not spec.continue_session_id:
+        agent_file = _agent_file(child_cwd, spec.agent_name)
+        if not agent_file.is_file():
+            raise ValueError(
+                f"{agent_file} is missing, so `agy --agent {spec.agent_name}` would fail: "
+                "run `meridian mars sync`, or set `[harness.agy] custom_agent = false`."
+            )
     compiled = compile_agy_permissions(spec, child_cwd)
     return spec.model_copy(
         update={
             "permissions": compiled,
             "extra_args": compiled.extra_args,
-            "custom_agent": env.get(CUSTOM_AGENT_ENV) == "true",
+            "custom_agent": custom_agent,
         }
     )
+
+
+def _agent_file(child_cwd: Path, agent: str) -> Path:
+    return child_cwd / ".agy" / "agents" / f"{agent}.md"
 
 
 def _split_roots(spec: ResolvedLaunchSpec) -> tuple[list[Path], list[Path]]:
@@ -209,27 +225,25 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         child_env: Mapping[str, str],
         child_cwd: Path,
     ) -> tuple[CompositionWarning, ...]:
-        """Whether ``.agy/agents/`` agrees with ``[harness.agy] custom_agent``.
+        """Whether an agent file lets ``agy`` run the profile at the custom-agent rate.
 
-        The setting reaches Mars at ``meridian mars sync`` (``MERIDIAN_DELIVERS_AGENTS``), and
-        a printed launch never syncs, so a flip since the last sync shows here.
+        With ``[harness.agy] custom_agent`` off, ``agy`` can still start
+        ``.agy/agents/<name>.md`` as a native subagent. A file Mars wrote goes at the next
+        ``meridian mars sync`` (``MERIDIAN_DELIVERS_AGENTS``); a printed launch never syncs.
         """
 
         agent = child_env.get("MERIDIAN_SESSION_AGENT", "").strip()
-        if not agent:
+        if not agent or child_env.get(CUSTOM_AGENT_ENV) == "true":
             return ()
-        agent_file = child_cwd / ".agy" / "agents" / f"{agent}.md"
-        custom_agent = child_env.get(CUSTOM_AGENT_ENV) == "true"
-        if custom_agent and not agent_file.is_file():
-            message = f"`agy --agent {agent}` fails until you run `meridian mars sync`."
-        elif not custom_agent and agent_file.is_file():
-            message = (
-                f"{agent_file} exists, so agy can start synced agents as native subagents at "
-                "the custom-agent rate; run `meridian mars sync` to remove them."
-            )
-        else:
+        agent_file = _agent_file(child_cwd, agent)
+        if not agent_file.is_file():
             return ()
-        return (CompositionWarning(code="agy_agent_files_stale", message=message),)
+        message = (
+            f"{agent_file} exists, so agy can start it as a native subagent at the "
+            "custom-agent rate. If Mars wrote it, `meridian mars sync` removes it; if you "
+            "wrote it, delete or rename it."
+        )
+        return (CompositionWarning(code="agy_agent_file_present", message=message),)
 
     def project_launch_env(
         self,
