@@ -433,20 +433,20 @@ def execute_spawn_background(
                 session_log_available=False,
             )
 
+        caller_wait_command = None
         if is_machine_call():
             # No session here is the caller's: no completion notice reaches it.
             here = machine_identity_or_none()
-            woken = (
-                "nothing will tell the calling machine when this spawn finishes: run "
-                f"`meridian spawn wait {spawn_id_text} --machine "
-                f"{here.name if here is not None else '<this machine>'}` there"
+            caller_wait_command = (
+                f"meridian spawn wait {spawn_id_text} --machine "
+                f"{here.name if here is not None else '<this machine>'}"
             )
-            warning = f"{warning}; {woken}" if warning else woken
         # The detached worker outlives this invocation, so returning must not wait for it.
         return SpawnActionOutput(
             command="spawn.create",
             status="running",
             spawn_id=spawn_id_text,
+            caller_wait_command=caller_wait_command,
             message=_BACKGROUND_SUBMIT_MESSAGE,
             model=request.model or "",
             harness_id=request.harness or "",
