@@ -2,7 +2,7 @@
 
 ``_MERIDIAN_MACHINE_CALL`` holds the request's ``caller`` block as JSON. Its presence is the
 whole of "this command arrived from another machine": it is where the message frame gets its
-sender, and it is what gives the command no current project. Import-cheap: startup reads it.
+sender. Import-cheap: startup reads it.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from meridian.lib.core.refs import (
     is_machine_name,
     is_project_id_form,
     is_spawn_id,
-    project_is_named,
 )
 from meridian.lib.utils.json_shapes import json_object
 from meridian.plugin_api.types import SpawnKind
@@ -149,17 +148,6 @@ def on_this_machine() -> str:
     return f" on {here.name}" if here is not None else " on the machine you called"
 
 
-def is_machine_call_without_project() -> bool:
-    """A command another machine asked for, with no ``-C``: it has no current project.
-
-    ``ssh`` starts the command in the home directory, whose project is never what the caller
-    meant. Readers of the runtime root answer "none", which ``ops/locate.py`` already treats
-    as a project with no state: a claimed ID resolves by its claim, anything else needs ``-C``.
-    """
-
-    return is_machine_call() and not project_is_named()
-
-
 def project_needed_text(what: str) -> str:
     """Why *what*, in a command another machine asked for, can't run without ``-C``."""
 
@@ -167,16 +155,6 @@ def project_needed_text(what: str) -> str:
         f"{what} has no current project on the machine you called: "
         "add `-C <a path on that machine>`"
     )
-
-
-def require_project_or_global(what: str) -> None:
-    """Stop a command that would list "the current project" when another machine called it."""
-
-    if is_machine_call_without_project():
-        raise ValueError(
-            f"{what} has no current project on the machine you called: add `--global`, or "
-            "`-C <a path on that machine>`"
-        )
 
 
 def require_own_session(what: str) -> None:
@@ -191,11 +169,9 @@ __all__ = [
     "MACHINE_CALL_ENV",
     "MachineCaller",
     "is_machine_call",
-    "is_machine_call_without_project",
     "machine_call_caller",
     "on_this_machine",
     "parse_machine_caller",
     "project_needed_text",
     "require_own_session",
-    "require_project_or_global",
 ]

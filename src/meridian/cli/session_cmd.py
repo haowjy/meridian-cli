@@ -21,7 +21,6 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.depth import is_managed_meridian_session
 from meridian.lib.core.util import FormatContext
 from meridian.lib.extensions.registry import get_command_registry
-from meridian.lib.machines.caller import require_project_or_global
 from meridian.lib.platform.python_module import module_argv
 
 if TYPE_CHECKING:
@@ -414,8 +413,6 @@ def _session_search(
 ) -> None:
     from meridian.lib.ops.session_search import SessionSearchInput, session_search_sync
 
-    if not (ref or file_path or workspace or global_scope):
-        require_project_or_global("`session search`")
     with _hint_gone_directory(file_path):
         output = session_search_sync(
             SessionSearchInput(

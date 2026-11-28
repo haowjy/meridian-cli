@@ -88,12 +88,12 @@ from meridian.cli.utils import parse_csv_list
 from meridian.env_registry import has_session_env, project_scoped_env_names
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
-from meridian.lib.core.refs import RefNotFound, project_named_scope
+from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
 from meridian.lib.launch.errors import WorkTaskDirMissing
 from meridian.lib.machines.caller import (
-    is_machine_call_without_project,
+    is_machine_call,
     on_this_machine,
     project_needed_text,
 )
@@ -956,9 +956,11 @@ def _run_in_named_project(
     """Before anything is prepared, re-run the command in the project its references belong
     to (``project_reentry``).
 
-    In a command another machine sent with no ``-C``, which has no project, a command that
-    writes runs in the project its ``Target`` references name by their claims, or is refused:
-    run where ``ssh`` starts it, it would make a project of the home directory.
+    In a command another machine sent with no ``-C``, the current directory is that
+    machine's home, which is no project of the caller's. A form whose descriptor needs a
+    project (``needs_project``) runs in the project its ``Target`` references name by their
+    claims, or is refused: run there, a read would answer for the home directory as if it were
+    the caller's project, and a write would make a project of it.
     """
 
     from meridian.cli.project_reentry import continue_ref, reenter_owner_project
@@ -966,11 +968,11 @@ def _run_in_named_project(
 
     descriptor = parsed.descriptor
     command_path = descriptor.command_path if descriptor is not None else None
-    startup_class = (
-        descriptor.startup_class if descriptor is not None else StartupClass.PRIMARY_LAUNCH
-    )
-    needs_project = is_machine_call_without_project() and (
-        startup_class in _PROJECT_WRITE_CLASSES or (cleaned_args[:1] == ["mars"])
+    # `-C` names a project. `--project` will too, once it exists.
+    needs_project = (
+        is_machine_call()
+        and not project_is_named()
+        and (descriptor is None or descriptor.needs_project(parsed.arguments))
     )
     if needs_project:
         refs: Sequence[str] = parsed.targets
@@ -1017,11 +1019,6 @@ def _runs_from_project_environment() -> bool:
 
     active = os.environ.get("VIRTUAL_ENV")
     return active is not None and Path(active).resolve() == Path(sys.prefix).resolve()
-
-
-_PROJECT_WRITE_CLASSES = frozenset(
-    {StartupClass.WRITE_RUNTIME, StartupClass.WRITE_PROJECT, StartupClass.PRIMARY_LAUNCH}
-)
 
 
 def _launch_prints(

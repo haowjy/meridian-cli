@@ -532,12 +532,14 @@ reference the command only reads runs it here: `spawn --from NAME/ID` and `inbox
 session are refused here or looked up there by a read. A message ID is never a reference: name
 another machine's inbox with `--machine`.
 
-There, the command has no current project. A command that takes a spawn or chat ID runs in
-the project the ID's claim names, with no `-C`: reading it (`spawn show`, `session log`,
-`message`), waiting on it, cancelling it, or continuing it. An ID from before 0.28 has no
-claim and needs `--machine NAME -C <path on that machine>`. A command that changes a project
-and names no ID (`spawn`, `work start`, `init`, `config set`, `mars`) needs `-C` and is
-refused without it; `spawn list` and `session search` need `--global` or `-C`. A `-C` to a
+There, the command starts in that machine's home directory, which is no project. A command
+that takes a spawn or chat ID runs in the project the ID's claim names, with no `-C`: reading
+it (`spawn show`, `session log`, `message`), waiting on it, cancelling it, or continuing it.
+An ID from before 0.28 has no claim and needs `--machine NAME -C <path on that machine>`. Any
+other command that works in a project (`spawn`, `work list`, `spawn stats`, `config show`,
+`doctor`, `hooks run`, `init`, `mars`) needs `-C` and is refused without it; `spawn list` and
+`session search` take `--global` instead. Commands about the machine itself need neither:
+`machine`, `inbox`, a message to `NAME/inbox`, `skills`, `ext list`, `artifact list`. A `-C` to a
 directory that isn't there fails, here as there.
 
 The command there is bounded as its caller is here: the caller's session kind, spawn depth and

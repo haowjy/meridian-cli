@@ -44,7 +44,6 @@ from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import (
     on_this_machine,
     require_own_session,
-    require_project_or_global,
 )
 from meridian.lib.ops.spawn.control import (
     spawn_cancel_all_sync,
@@ -937,8 +936,6 @@ def _spawn_list(
         ),
     ] = False,
 ) -> None:
-    if not all_projects:
-        require_project_or_global("`spawn list`")
     if limit is not None and limit < 1:
         raise ValueError("--limit must be at least 1")
     normalized_status: SpawnStatus | None = None

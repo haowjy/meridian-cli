@@ -113,8 +113,8 @@ collects no result, as `-C` does.
 ## remote
 
 A reference with a machine name runs on that machine, which reads its own name in the reference as
-itself ([A call to another machine](remote-call.md)). There is no current project there, so the ID
-resolves by its claim, and a command that writes re-runs under `-C` of the project the claim
-names (`cli/project_reentry.py`). An older ID needs `--machine <name> -C <path there>`.
+itself ([A call to another machine](remote-call.md)). There is no current project there, so a
+command that needs one re-runs under `-C` of the project the ID's claim names
+(`cli/project_reentry.py`). An older ID needs `--machine <name> -C <path there>`.
 
 - Kind: service

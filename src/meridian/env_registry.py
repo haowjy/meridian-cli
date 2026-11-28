@@ -338,7 +338,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _internal_handle(
         "_MERIDIAN_MACHINE_CALL",
         "JSON `caller` block of a request from another machine; set only on the command "
-        "`meridian machine run` starts, which then has no current project.",
+        "`meridian machine run` starts.",
         child=False,
     ),
     _internal_handle("_MERIDIAN_DEPTH", "Current delegated spawn depth.", caller_limit=True),

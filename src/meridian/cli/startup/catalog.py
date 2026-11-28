@@ -16,6 +16,14 @@ from meridian.cli.startup.policy import (
 )
 
 
+def _always(_arguments: Mapping[str, object]) -> bool:
+    return True
+
+
+def _never(_arguments: Mapping[str, object]) -> bool:
+    return False
+
+
 @dataclass(frozen=True)
 class CommandDescriptor:
     """Import-cheap metadata needed to classify a CLI command before dispatch."""
@@ -43,6 +51,12 @@ class CommandDescriptor:
     live_text: str = (
         "this needs a terminal on {machine}: run it there, for example in a herdr pane on {machine}"
     )
+    # True, over the parsed arguments, when this form works in a project: the one ``-C`` names,
+    # else the current directory's. Set by hand, as ``effect`` is: a ``*_rootless`` class says
+    # what startup prepares, not what the command reads (``config show``, ``models list``). Sent
+    # from another machine with no ``-C``, the current directory is that machine's home, so
+    # such a form runs in the project its ``Target`` IDs' claims name, or is refused.
+    needs_project: Callable[[Mapping[str, object]], bool] = _always
 
 
 class CommandCatalog:
@@ -96,6 +110,7 @@ def _descriptor(
     root_source: RootSource = RootSource.CWD,
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     bootstrap_plan = BootstrapPlan(
         StateRequirement.NONE if root_source == RootSource.ARGV else state_requirement
@@ -110,6 +125,7 @@ def _descriptor(
         root_source=root_source,
         startup_error=startup_error,
         effect=effect,
+        needs_project=needs_project,
     )
 
 
@@ -135,6 +151,7 @@ def _read_rootless(
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     """Path- or user-level read commands that do not require a Meridian project."""
 
@@ -147,6 +164,7 @@ def _read_rootless(
         summary,
         startup_error=startup_error,
         effect=effect,
+        needs_project=needs_project,
     )
 
 
@@ -157,6 +175,7 @@ def _write_rootless(
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     """Path- or user-level write commands that do not require a Meridian project."""
 
@@ -169,6 +188,7 @@ def _write_rootless(
         summary,
         startup_error=startup_error,
         effect=effect,
+        needs_project=needs_project,
     )
 
 
@@ -209,6 +229,7 @@ def _read_runtime(
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     return _descriptor(
         path,
@@ -219,6 +240,7 @@ def _read_runtime(
         summary,
         startup_error=startup_error,
         effect=effect,
+        needs_project=needs_project,
     )
 
 
@@ -242,8 +264,32 @@ def _write_runtime(
     )
 
 
-def _always(_arguments: Mapping[str, object]) -> bool:
-    return True
+def _unless_global(arguments: Mapping[str, object]) -> bool:
+    return not arguments.get("all_projects")
+
+
+def _search_needs_project(arguments: Mapping[str, object]) -> bool:
+    """A search of all runtime roots or of one file needs none; one by ID finds its own."""
+
+    return not (arguments.get("global_scope") or arguments.get("file_path"))
+
+
+def _unless_named(parameter: str) -> Callable[[Mapping[str, object]], bool]:
+    """A command over a path that defaults to the current directory needs a project only when
+    the path isn't given."""
+
+    def needs(arguments: Mapping[str, object]) -> bool:
+        return parameter not in arguments
+
+    return needs
+
+
+def _message_needs_project(arguments: Mapping[str, object]) -> bool:
+    """A message to a session finds its project through the session; one to an inbox or a
+    person needs none."""
+
+    ref = arguments.get("ref")
+    return not (isinstance(ref, str) and (ref.startswith("@") or ref.rpartition("/")[2] == "inbox"))
 
 
 def _launch_is_live(arguments: Mapping[str, object]) -> bool:
@@ -303,7 +349,10 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         effect="none",
     ),
     _read_rootless(
-        ("skills",), "Read a bundled Meridian skill or list their triggers.", effect="none"
+        ("skills",),
+        "Read a bundled Meridian skill or list their triggers.",
+        effect="none",
+        needs_project=_never,
     ),
     _descriptor(
         ("completion", "bash"),
@@ -313,6 +362,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "text",
         "Emit bash completion script.",
         effect="none",
+        needs_project=_never,
     ),
     _descriptor(
         ("completion", "zsh"),
@@ -322,6 +372,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "text",
         "Emit zsh completion script.",
         effect="none",
+        needs_project=_never,
     ),
     _descriptor(
         ("completion", "fish"),
@@ -331,6 +382,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "text",
         "Emit fish completion script.",
         effect="none",
+        needs_project=_never,
     ),
     _descriptor(
         ("completion", "install"),
@@ -339,6 +391,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         TelemetryMode.NONE,
         "text",
         "Install shell completion.",
+        needs_project=_never,
     ),
     replace(
         _descriptor(
@@ -360,6 +413,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "List spawns.",
         default_output_mode="text",
         effect="none",
+        needs_project=_unless_global,
     ),
     # `show`, `status --full`, `wait` and `report show` consume the result they show.
     replace(
@@ -431,7 +485,12 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     ),
     _read_runtime(("session", "log"), "Show session log.", effect="none"),
     _read_runtime(("session", "export"), "Export session log.", effect="none"),
-    _read_runtime(("session", "search"), "Search session logs.", effect="none"),
+    _read_runtime(
+        ("session", "search"),
+        "Search session logs.",
+        effect="none",
+        needs_project=_search_needs_project,
+    ),
     _write_runtime(
         ("session", "repair"),
         "Repair stored session metadata from explicit harness-session detection.",
@@ -493,10 +552,12 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     replace(_read_runtime(("telemetry", "tail"), "Tail telemetry events."), live=_always),
     _read_runtime(("telemetry", "query"), "Query telemetry events.", effect="none"),
     _write_project(("init",), "Initialize meridian in a project.", root_source=RootSource.ARGV),
-    _read_runtime(("ext",), "List extension commands.", effect="none"),
-    _read_rootless(("ext", "list"), "List extensions.", effect="none"),
-    _read_runtime(("ext", "show"), "Show extension.", effect="none"),
-    _read_rootless(("ext", "commands"), "List extension commands.", effect="none"),
+    _read_runtime(("ext",), "List extension commands.", effect="none", needs_project=_never),
+    _read_rootless(("ext", "list"), "List extensions.", effect="none", needs_project=_never),
+    _read_runtime(("ext", "show"), "Show extension.", effect="none", needs_project=_never),
+    _read_rootless(
+        ("ext", "commands"), "List extension commands.", effect="none", needs_project=_never
+    ),
     _read_runtime(("ext", "run"), "Run extension command."),
     _read_project(("hooks", "list"), "List hooks.", effect="none"),
     _read_project(("hooks", "check"), "Check hook configuration.", effect="none"),
@@ -511,50 +572,97 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Clear spawn-scope source-edit directory override.",
     ),
     replace(
-        _read_rootless(("sync", "run"), "Run the sync daemon in the foreground."), live=_always
+        _read_rootless(
+            ("sync", "run"), "Run the sync daemon in the foreground.", needs_project=_never
+        ),
+        live=_always,
     ),
     _read_project(("sync", "now"), "Sync this project's git contexts now."),
     _read_project(
         ("sync", "status"), "Show the sync daemon and git context states.", effect="none"
     ),
-    _write_rootless(("sync", "service", "install"), "Install the sync daemon's user service."),
-    _write_rootless(("sync", "service", "uninstall"), "Remove the sync daemon's user service."),
+    _write_rootless(
+        ("sync", "service", "install"),
+        "Install the sync daemon's user service.",
+        needs_project=_never,
+    ),
+    _write_rootless(
+        ("sync", "service", "uninstall"),
+        "Remove the sync daemon's user service.",
+        needs_project=_never,
+    ),
     _read_project(("workspace", "list"), "List workspaces.", effect="none"),
     _author_project(
         ("workspace", "init"),
         "Initialize workspace config.",
     ),
-    _read_rootless(("kg", "graph"), "Render knowledge graph.", effect="none"),
-    _read_rootless(("kg", "check"), "Check knowledge graph links.", effect="none"),
-    _read_rootless(("mermaid", "check"), "Check Mermaid diagrams.", effect="none"),
-    _write_rootless(("artifact", "serve"), "Serve a directory over tailscale."),
-    _read_rootless(("artifact", "list"), "List active artifact serves.", effect="none"),
-    _write_rootless(("artifact", "stop"), "Stop an artifact serve."),
-    _write_rootless(("artifact", "gc"), "Garbage-collect expired artifact serves."),
+    _read_rootless(
+        ("kg", "graph"),
+        "Render knowledge graph.",
+        effect="none",
+        needs_project=_unless_named("root"),
+    ),
+    _read_rootless(
+        ("kg", "check"),
+        "Check knowledge graph links.",
+        effect="none",
+        needs_project=_unless_named("path"),
+    ),
+    _read_rootless(
+        ("mermaid", "check"),
+        "Check Mermaid diagrams.",
+        effect="none",
+        needs_project=_unless_named("path"),
+    ),
+    _write_rootless(
+        ("artifact", "serve"),
+        "Serve a directory over tailscale.",
+        needs_project=_unless_named("directory"),
+    ),
+    _read_rootless(
+        ("artifact", "list"),
+        "List active artifact serves.",
+        effect="none",
+        needs_project=_never,
+    ),
+    _write_rootless(("artifact", "stop"), "Stop an artifact serve.", needs_project=_never),
+    _write_rootless(
+        ("artifact", "gc"), "Garbage-collect expired artifact serves.", needs_project=_never
+    ),
     _write_rootless(("notify",), "Send a notification through its hook routes."),
     _read_runtime(
         ("message",),
         "Send a message to a running session or a person.",
         startup_error=StartupErrorShape.MESSAGE,
+        needs_project=_message_needs_project,
     ),
     _read_rootless(
-        ("inbox",), "Show inbox help.", startup_error=StartupErrorShape.MESSAGE, effect="none"
+        ("inbox",),
+        "Show inbox help.",
+        startup_error=StartupErrorShape.MESSAGE,
+        needs_project=_never,
+        effect="none",
     ),
     _read_rootless(
         ("inbox", "list"),
         "List the machine inbox's waiting messages.",
         startup_error=StartupErrorShape.MESSAGE,
+        needs_project=_never,
         effect="none",
     ),
     _read_rootless(
         ("inbox", "read"),
         "Print one inbox message.",
         startup_error=StartupErrorShape.MESSAGE,
+        needs_project=_never,
         effect="none",
     ),
     replace(
         _write_rootless(
-            ("inbox", "take"), "Claim an inbox message.", startup_error=StartupErrorShape.MESSAGE
+            ("inbox", "take"),
+            "Claim an inbox message.",
+            startup_error=StartupErrorShape.MESSAGE,
+            needs_project=_never,
         ),
         repeat=_REPEAT_IS_SAFE,
     ),
@@ -563,6 +671,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
             ("inbox", "release"),
             "Give an inbox claim back.",
             startup_error=StartupErrorShape.MESSAGE,
+            needs_project=_never,
         ),
         # A session releases only its own claim; a terminal releases anyone's.
         repeat=(
@@ -575,20 +684,33 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
             ("inbox", "offer"),
             "Tell a running session an inbox message looks like its own.",
             startup_error=StartupErrorShape.MESSAGE,
+            needs_project=_never,
         ),
         repeat="Run it again: a repeat sends the notice again.",
     ),
-    _read_rootless(("machine",), "Machines this one can reach.", effect="none"),
-    _write_rootless(("machine", "add"), "Save a machine."),
-    _read_rootless(("machine", "list"), "List saved machines.", effect="none"),
-    _write_rootless(("machine", "remove"), "Forget a saved machine."),
     _read_rootless(
-        ("machine", "status"), "Call each saved machine and report its state.", effect="none"
+        ("machine",), "Machines this one can reach.", effect="none", needs_project=_never
     ),
-    _read_rootless(("machine", "name"), "Print this machine's name.", effect="none"),
-    _write_rootless(("machine", "rename"), "Rename this machine."),
+    _write_rootless(("machine", "add"), "Save a machine.", needs_project=_never),
+    _read_rootless(
+        ("machine", "list"), "List saved machines.", effect="none", needs_project=_never
+    ),
+    _write_rootless(("machine", "remove"), "Forget a saved machine.", needs_project=_never),
+    _read_rootless(
+        ("machine", "status"),
+        "Call each saved machine and report its state.",
+        effect="none",
+        needs_project=_never,
+    ),
+    _read_rootless(
+        ("machine", "name"), "Print this machine's name.", effect="none", needs_project=_never
+    ),
+    _write_rootless(("machine", "rename"), "Rename this machine.", needs_project=_never),
     replace(
-        _read_rootless(("machine", "run"), "Receive a call from another machine."), live=_always
+        _read_rootless(
+            ("machine", "run"), "Receive a call from another machine.", needs_project=_never
+        ),
+        live=_always,
     ),
     _read_rootless(
         ("idle",),
