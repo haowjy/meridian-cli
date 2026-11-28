@@ -84,14 +84,14 @@ its `--json` output are its contract with every script and tool that calls it.
 ## mars
 
 The Mars binary, a separate Rust program. Meridian finds it in its own install environment
-first, then on `PATH`. It runs `mars build launch-bundle` for every launch, and `mars agents`,
-`mars models` and `mars provide` for catalogs and its bundled skills. `meridian mars ...` passes
-the command straight through.
+first, then on `PATH`. It runs `mars build launch-bundle` for every launch, and `mars agents`
+and `mars models` for catalogs, in the working directory: Mars chooses the root (a project's
+`mars.toml`, else `~/.mars`). Meridian's own skills are read in place from its wheel and handed
+to Mars as `--provided-root`. `meridian mars ...` passes the command straight through.
 
 - Kind: service
 - Paths: `src/meridian/lib/catalog`, `src/meridian/lib/launch/bundle_adapter.py`
 - Opens: [Mars](mars.md)
-- Drift: Meridian 0.29.0 (`release/v0.29.0`) moves Mars's user level from `~/.meridian/mars` to `~/.mars` and puts how Meridian calls Mars (where it runs, what a lookup or sync adds) in one module, `lib/catalog/mars_cli.py`.
 
 ## project
 

@@ -31,8 +31,8 @@ flowchart LR
   sync -->|"4. writes the canonical store"| store
   sync -->|"5. copies into"| targets
   sync -->|"6. records ownership in"| lock
-  meridian -->|"mars provide, before a sync"| provided
-  provided -->|"provided skills land in"| store
+  meridian -->|"names it as --provided-root"| provided
+  sync -->|"reads it in place"| provided
   meridian -->|"mars build launch-bundle --json"| bundlecmd
   bundlecmd -->|"reads agents, skills, models"| store
   %% at person 0 0
@@ -58,10 +58,12 @@ Whoever changes the project's packages, usually through `meridian mars sync`, `a
 
 `mars.toml` (and an optional `mars.local.toml`): the dependencies, by git `url` or local `path`,
 with filters, renames, the managed targets, model aliases and settings. Layers merge as user <
-project < local < command line. A project with no `mars.toml` uses the user level.
+project < local < command line. Mars chooses the root: the nearest `mars.toml` above where it
+runs, else its user level `~/.mars` (`MARS_HOME` moves it). Home's own `mars.toml` is never a
+project. Meridian's old user root `~/.meridian/mars` is still read through 0.29.x while it exists,
+with a warning; the next minor stops reading it.
 
 - Kind: files
-- Drift: Meridian 0.28.3 gives a project with no `mars.toml` the root `~/.meridian/mars`, set up with `mars init --root`. Mars 0.41.0 has its own user level at `~/.mars` (`MARS_HOME`), and Meridian 0.29.0 moves to it.
 
 ## sources
 
@@ -74,10 +76,11 @@ package's manifest says what it holds: agents, skills, hooks, MCP servers, boots
 
 The Mars package Meridian ships inside its own install, `src/meridian/mars/`: Meridian's skills
 for every harness, and the hooks and MCP server for agy, the one harness Meridian doesn't
-launch. `meridian mars sync` (and `upgrade`, `add`, `remove`, `repair`, `validate`, `doctor`,
-`build`) first registers it with `mars provide meridian@<version>=<dir> --root <root>`, then
-passes the command on. When that is refused, Meridian falls back to the skills in its wheel. Its `agents/` directory is read in place
-through `--provided-root` and never copied.
+launch. Nothing copies or registers it: Mars reads it in place. Every passthrough command that
+syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
+`--provided-root meridian@<version>=<dir>`, so `.agy` gets Meridian's skills. Agent and skill
+lookups and the launch bundle pass the directory as `--provided-root` too, where it answers only
+a name no installed agent or skill claims. `meridian skills` reads the skills from the wheel.
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`
@@ -111,10 +114,10 @@ Code (mars-agents): `src/build/bundle.rs`.
 
 ## store
 
-`.mars/` in the project: the compiled agents and skills, `models-merged.json`, staging and the
-write journal. Meridian reads `.mars/agents`, `.mars/skills` and `.mars/models-merged.json`
-directly when the binary is missing, and `.mars/native-agents.json` for the agents copied into
-a harness's own format.
+`.mars/` in the project, or `~/.mars` itself at the user level: the compiled agents and skills,
+`models-merged.json`, staging and the write journal. Meridian learns which store from the `root`
+in Mars's `--json` output and reads only skills' `resources/BOOTSTRAP.md` there. It never reads
+Mars's state files: agents, skills and models come from Mars commands.
 
 - Kind: store
 - Paths: `src/meridian/lib/catalog`
@@ -138,10 +141,15 @@ Mars's.
 ## meridian
 
 Meridian's side, which runs `mars`: the catalog (`mars agents show`, `mars agents list`,
-`mars models`, `mars models resolve`) and the launch (`mars build launch-bundle`), with
-`--root`, `--fallback-root` and `--provided-root`. It finds the binary in its own install
-environment, then on `PATH`. `meridian mars ...` passes any command straight through.
+`mars models`, `mars models resolve`) and the launch (`mars build launch-bundle`), listing agents
+once per launch. It runs Mars in the working directory and lets Mars choose the root. It passes
+`--root` only as where Mars's walk-up starts, when Meridian's project is one the working
+directory is not inside (an agent in a worktree), and `--fallback-root ~/.meridian/mars` only
+while that legacy folder exists. `lib/catalog/mars_cli.py` holds where Mars runs and what a
+lookup or sync adds. `lib/mars_launch.py` finds the binary (its own install environment, then
+`PATH`) and builds the environment every Mars command runs with (`mars_env()`:
+`MERIDIAN_MANAGED`, `MERIDIAN_VERSION`). `meridian mars ...` passes any command straight
+through; `meridian mars hook` execs Mars before the CLI loads.
 
 - Kind: service
-- Paths: `src/meridian/lib/catalog`, `src/meridian/lib/ops/mars.py`, `src/meridian/cli/mars_passthrough.py`
-- Drift: Meridian 0.29.0 replaces `lib/catalog/mars_roots.py` and `agent_copy.py` with one module, `lib/catalog/mars_cli.py`, and lists agents once per launch. Finding `mars` and the environment every Mars command runs with (`MERIDIAN_MANAGED`, `MERIDIAN_VERSION`) move to one light module, `lib/mars_launch.py`, which `meridian mars hook` also uses: it execs Mars before the CLI loads.
+- Paths: `src/meridian/lib/catalog`, `src/meridian/lib/mars_launch.py`, `src/meridian/lib/ops/mars.py`, `src/meridian/cli/mars_passthrough.py`
