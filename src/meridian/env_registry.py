@@ -156,6 +156,13 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_FORMAT", "CLI output format override."),
     _public_config("MERIDIAN_GUARDRAIL_TIMEOUT_MINUTES", "Guardrail execution timeout."),
     *_HARNESS_IDLE_VARS,
+    EnvVar(
+        "MERIDIAN_HARNESS_AGY_CUSTOM_AGENT",
+        EnvTier.PUBLIC,
+        EnvSubtype.CONFIG_INPUT,
+        "Run a printed `meridian agy` launch's profile as an agy custom agent (`--agent`).",
+        child=True,
+    ),
     _public_config("MERIDIAN_HARNESS_MODEL_CLAUDE", "Claude harness model mapping."),
     _public_config("MERIDIAN_HARNESS_MODEL_CODEX", "Codex harness model mapping."),
     _public_config("MERIDIAN_HARNESS_MODEL_OPENCODE", "OpenCode harness model mapping."),
@@ -253,6 +260,12 @@ ENV_VARS: tuple[EnvVar, ...] = (
         child=False,
     ),
     _internal_handle(
+        "_MERIDIAN_AGY_DELIVER_PROFILE",
+        "Set by a printed `meridian agy` command that runs agy's default agent: the agy hook "
+        "injects the profile `_MERIDIAN_AGY_AGENT` names into a fresh conversation.",
+        child=False,
+    ),
+    _internal_handle(
         "_MERIDIAN_AGY_PROJECT",
         "Directory a printed `meridian agy` command launches from (the control root); the agy "
         "hook records it because agy's payload names only its sorted workspace paths.",
@@ -301,6 +314,13 @@ ENV_VARS: tuple[EnvVar, ...] = (
         EnvTier.PUBLIC,
         EnvSubtype.INTER_TOOL,
         "Marks invocation through Meridian for mars-agents.",
+    ),
+    EnvVar(
+        "MERIDIAN_DELIVERS_AGENTS",
+        EnvTier.PUBLIC,
+        EnvSubtype.INTER_TOOL,
+        "Harnesses whose agents Meridian delivers itself, for mars-agents: a sync writes no "
+        "native agent files for them.",
     ),
     EnvVar(
         "MERIDIAN_VERSION",

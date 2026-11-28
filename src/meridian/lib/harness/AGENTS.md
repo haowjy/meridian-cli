@@ -90,8 +90,9 @@ bootstrap, no background repairs, autosync or telemetry maintenance), and `run_p
 runs it as a dry run and returns `PrimaryLaunchOutput.printed` (`printed.py`). Mars may name a
 harness Meridian may not exec only for a pin (`bundle_adapter._parse_harness_id`); any other
 launch naming one is an error. Everything the command needs reaches it through the adapter:
-`project_launch_env` is the printed environment overlay (`_MERIDIAN_AGY_AGENT`, `_MERIDIAN_AGY_PROJECT`, approval),
-`project_content` drops Meridian's guidance (the hook delivers it), and workspace roots come
+`project_launch_env` is the printed environment overlay (`_MERIDIAN_AGY_AGENT`, `_MERIDIAN_AGY_PROJECT`, approval,
+and `_MERIDIAN_AGY_DELIVER_PROFILE`), `project_content` drops the profile and Meridian's guidance (the
+hook delivers both), and workspace roots come
 from `SpawnParams.workspace_roots` (the spec's `AgyLaunchSpec.workspace_roots`: projected roots
 minus Meridian's runtime, temp and socket roots and the control root). What printing needs of a
 harness (options it cannot honour and why, the `--work`/`--task-dir` note, where scripts spill)
@@ -100,6 +101,20 @@ is its `LaunchPorts.printed` (`PrintedLaunchPorts`), required exactly for plugin
 or `.agents/` is not added (a warning says so). The hook copies the overlay into the request
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
+
+The command runs `agy`'s default agent, never `--agent`: Google bills a conversation a custom
+agent runs at about 4x the Gemini quota (since 1.5.17). `[harness.agy] custom_agent = true`
+restores `--agent` on a fresh launch; it reaches bind through the launch env
+(`MERIDIAN_HARNESS_AGY_CUSTOM_AGENT`, as OpenCode's version does) and Mars through
+`plugin_hosted.delivered_agents_env` (`MERIDIAN_DELIVERS_AGENTS=agy` while it is off, so a sync
+writes no `.agy/agents/`). The hook injects the profile, read by name from `.mars/agents/`
+(`guidance.profile_block`), and decides from the conversation's own transcript: a transcript
+holding a profile block gets it again when the context lacks it (after a compaction, even on a
+plain `agy --conversation`); otherwise only a conversation the model has not answered, in a
+process whose command set the flag (a `/clear` included). Never inject on the flag alone: it is
+process-wide, and an older conversation opened in that process, a custom-agent one included,
+must not gain a profile. Profile blocks are kept out of `Segment.texts`, so a profile that
+quotes a guidance heading cannot suppress the guidance.
 
 `agy/permissions.py` turns the bundle's uncovered `deny`/`ask` rules that carry `native_permission`
 (Mars's `agy` permission strings; read as given, no shape filter) into one inline

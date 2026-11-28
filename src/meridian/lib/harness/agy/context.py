@@ -4,7 +4,7 @@
 ``PreInvocation``, ``PostInvocation``, ``PreToolUse``, ``PostToolUse`` and ``Stop``), and a
 compaction keeps neither of Meridian's injected blocks. The model's context is the
 transcript's steps after its last ``CHECKPOINT`` (``agy`` 1.5.14 appends; nothing earlier is
-rewritten), so a block is held when an injected message after that step carries it.
+rewritten), so a block is held when an injected message after that step opens with it.
 
 ``guard.sh`` greps the bytes after a recorded offset for ``CHECKPOINT``, and ``transcript.py``
 documents the format for the session log reader. A format change for a newer ``agy`` updates
@@ -18,8 +18,18 @@ import re
 from pathlib import Path
 from typing import NamedTuple, cast
 
+from meridian.lib.harness.agy.guidance import PROFILE_HEADING
+
 CHECKPOINT = b'"type":"CHECKPOINT"'
 _SYSTEM_MESSAGE = b'"type":"SYSTEM_MESSAGE"'
+_MODEL_STEP = b'"type":"PLANNER_RESPONSE"'
+# ``agy`` wraps what a hook injected in a preamble, ``<SYSTEM_MESSAGE>`` tags on lines of their
+# own, and a line naming the hook (1.5.19).
+_INJECTED = re.compile(
+    r"^<SYSTEM_MESSAGE>\n(?:The following system message was injected by an? \w+ hook:\n)?"
+    r"(.*?)\n?^</SYSTEM_MESSAGE>",
+    re.DOTALL | re.MULTILINE,
+)
 # What ``InboxEntry.render`` opens a queued message with. Such a message quotes whatever its
 # sender wrote, including a block's heading, so it never counts as the block itself.
 _QUEUED = re.compile(r"\[meridian:[^\]\s]+\]")
@@ -28,11 +38,19 @@ _QUEUED = re.compile(r"\[meridian:[^\]\s]+\]")
 class Segment(NamedTuple):
     """The injected messages in the model's current context, and where this read ended.
 
-    ``end`` is the offset after the last complete line: the transcript is written
-    mid-turn, so an unfinished last line is left for the next read.
+    ``texts`` are the injected texts after the last ``CHECKPOINT``, without queued messages and
+    profile blocks: a profile's body is free text and may quote any block, so ``holds`` never
+    searches it. ``held_profile`` is whether a profile block is after that ``CHECKPOINT``;
+    ``profile`` is the name in the last one anywhere in the transcript, compacted away or not.
+    ``answered`` is whether the model has answered yet. ``end`` is the offset after the last
+    complete line: the transcript is written mid-turn, so an unfinished last line is left for
+    the next read.
     """
 
     texts: list[str]
+    held_profile: bool
+    profile: str | None
+    answered: bool
     end: int
 
     def holds(self, text: str) -> bool:
@@ -43,20 +61,38 @@ def read_segment(path: str | None) -> Segment:
     data = _read(path, 0)
     end = data.rfind(b"\n") + 1
     texts: list[str] = []
+    held_profile = False
+    profile: str | None = None
+    answered = False
     for line in data[:end].split(b"\n"):
         if CHECKPOINT in line:
-            texts = []
+            texts, held_profile = [], False
+        elif _MODEL_STEP in line:
+            answered = True
         elif _SYSTEM_MESSAGE in line:
-            try:
-                step = json.loads(line)
-            except ValueError:
+            text = _injected_text(line)
+            # A queued message is matched by where it starts, so one a profile quotes is
+            # still part of the profile.
+            if text is None or _QUEUED.match(text):
                 continue
-            content = (
-                cast("dict[str, object]", step).get("content") if isinstance(step, dict) else None
-            )
-            if isinstance(content, str) and not _QUEUED.search(content):
-                texts.append(content)
-    return Segment(texts, end)
+            if text.startswith(PROFILE_HEADING):
+                held_profile = True
+                profile = text[len(PROFILE_HEADING) :].partition("\n")[0].strip() or None
+            else:
+                texts.append(text)
+    return Segment(texts, held_profile, profile, answered, end)
+
+
+def _injected_text(line: bytes) -> str | None:
+    try:
+        step = json.loads(line)
+    except ValueError:
+        return None
+    content = cast("dict[str, object]", step).get("content") if isinstance(step, dict) else None
+    if not isinstance(content, str):
+        return None
+    found = _INJECTED.search(content)
+    return found.group(1) if found else content
 
 
 class Scan(NamedTuple):

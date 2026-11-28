@@ -18,6 +18,7 @@ from meridian.lib.catalog.mars_roots import (
     user_mars_root,
 )
 from meridian.lib.config.project_root import resolve_project_root_resolution
+from meridian.lib.harness.plugin_hosted import delivered_agents_env
 from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 
 _MUTATING_COMMANDS = frozenset(
@@ -52,6 +53,8 @@ class MarsPassthroughRequest:
     mars_args: tuple[str, ...]
     wants_json: bool
     provide_root: Path | None
+    # Whose Meridian config the run's environment reflects (``delivered_agents_env``).
+    project_root: Path
     user_scope: bool = False
 
 
@@ -153,6 +156,7 @@ def parse_mars_passthrough(
             and not any(argument in {"-h", "--help"} for argument in mars_args)
             else None
         ),
+        project_root=project_root,
         user_scope=selected_root == user_mars_root(),
     )
 
@@ -182,7 +186,9 @@ def execute_mars_passthrough(
             stderr=stderr_stream,
         )
 
-    run_kwargs: dict[str, object] = {"env": mars_env()}
+    run_kwargs: dict[str, object] = {
+        "env": {**mars_env(), **delivered_agents_env(request.project_root)},
+    }
     try:
         if request.wants_json:
             result = run(

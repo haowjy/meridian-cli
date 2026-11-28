@@ -17,12 +17,11 @@ from meridian.lib.config.context_config import (
     ContextConfig,
     ContextSourceType,
 )
-from meridian.lib.config.harness_models import PiHarnessProfileConfig
+from meridian.lib.config.harness_models import HarnessProfileConfig, PiHarnessProfileConfig
 from meridian.lib.config.loader import (
     load_config,
-    resolve_allow_builtin_agents_for_launch,
-    resolve_opencode_version_for_launch,
-    resolve_pi_harness_profile_for_launch,
+    load_config_for_launch,
+    resolve_pi_harness_profile,
 )
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.config.project_paths import ProjectConfigPaths
@@ -45,6 +44,7 @@ from meridian.lib.core.permission_policy import (
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
 from meridian.lib.core.types import HarnessId, ModelId, SpawnId
 from meridian.lib.harness.adapter import SpawnParams, SubprocessHarness
+from meridian.lib.harness.agy.state import CUSTOM_AGENT_ENV
 from meridian.lib.harness.bundle import (
     bind_launch_spec,
     get_launch_ports,
@@ -1587,10 +1587,13 @@ def bind_launch_context(
     if model_selection is not None and model_selection.harness_model_id is not None:
         effective_model = model_selection.harness_model_id
 
-    allow_builtin_agents = resolve_allow_builtin_agents_for_launch(
-        harness_id=harness.id.value,
+    launch_config = load_config_for_launch(
         config_snapshot=runtime.config_snapshot,
         project_root=project_paths.project_root,
+    )
+    harness_profile = getattr(launch_config.harness, harness.id.value, None)
+    allow_builtin_agents = (
+        isinstance(harness_profile, HarnessProfileConfig) and harness_profile.allow_builtin_agents
     )
     native_agent_copy = agent_copy_enabled(project_paths.project_root, harness.id)
     platform_tool_rules, platform_rules = launch_permission_rules(
@@ -1627,10 +1630,7 @@ def bind_launch_context(
 
     is_primary_launch = runtime.composition_surface == LaunchCompositionSurface.PRIMARY
     pi_harness_profile = (
-        resolve_pi_harness_profile_for_launch(
-            config_snapshot=runtime.config_snapshot,
-            project_root=project_paths.project_root,
-        )
+        resolve_pi_harness_profile(base_profile=launch_config.harness.pi)
         if harness.id == HarnessId.PI
         else None
     )
@@ -1679,12 +1679,12 @@ def bind_launch_context(
     if harness.id == HarnessId.OPENCODE:
         # The config preference reaches the launch env below, where bind resolves it
         # against the installed binary (``bind_launch_spec``) and descendants inherit it.
-        launch_env_overrides["MERIDIAN_HARNESS_OPENCODE_VERSION"] = (
-            resolve_opencode_version_for_launch(
-                config_snapshot=runtime.config_snapshot,
-                project_root=project_paths.project_root,
-            )
+        launch_env_overrides["MERIDIAN_HARNESS_OPENCODE_VERSION"] = str(
+            launch_config.harness.opencode.version
         )
+    elif harness.id == HarnessId.AGY:
+        # Read at bind (``bind_agy_spec``), like the OpenCode version above.
+        launch_env_overrides[CUSTOM_AGENT_ENV] = str(launch_config.harness.agy.custom_agent).lower()
     child_context_env = build_child_runtime_env_overrides(
         project_paths=project_paths,
         runtime_root=runtime_root,

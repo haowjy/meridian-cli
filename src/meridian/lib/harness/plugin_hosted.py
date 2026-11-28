@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Sequence
+from pathlib import Path
 
 from meridian.lib.core.types import PLUGIN_HOSTED
 
@@ -57,6 +58,21 @@ def native_store(name: str) -> str | None:
     return str(importlib.import_module(f"{_PACKAGES[name]}.state").native_store())
 
 
+def delivered_agents_env(project_root: Path) -> dict[str, str]:
+    """What Mars is told about the plugin-hosted harnesses whose profiles the plugin delivers.
+
+    ``MERIDIAN_DELIVERS_AGENTS`` names them, so a sync writes no native agent files for them:
+    ``agy`` bills a conversation a custom agent runs, its subagents included, at about 4x the
+    default agent's rate. ``[harness.agy] custom_agent = true`` keeps the files.
+    """
+
+    from meridian.lib.config.loader import load_config
+
+    if load_config(project_root).harness.agy.custom_agent:
+        return {}
+    return {"MERIDIAN_DELIVERS_AGENTS": "agy"}
+
+
 def send_owed_notices() -> None:
     """Tell the senders of messages that closed sessions never showed their model."""
 
@@ -65,6 +81,7 @@ def send_owed_notices() -> None:
 
 
 __all__ = [
+    "delivered_agents_env",
     "is_plugin_hosted",
     "native_store",
     "run_command",

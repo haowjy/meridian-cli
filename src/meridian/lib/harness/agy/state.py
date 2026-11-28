@@ -16,8 +16,14 @@ from meridian.lib.state.user_paths import get_user_home
 # environment when it registers the conversation and the server writes them onto the row
 # (``agy`` has no flag that names either).
 AGENT_ENV = "_MERIDIAN_AGY_AGENT"
+# Set when the command runs ``agy``'s default agent: the hook injects the profile
+# ``AGENT_ENV`` names into a fresh conversation (``hook.py`` ``_profile``). Unset when the
+# profile runs as a custom agent (``--agent``), whose file carries it.
+DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
+# ``[harness.agy] custom_agent``, carried from the launch's config to bind (``adapter.py``).
+CUSTOM_AGENT_ENV = "MERIDIAN_HARNESS_AGY_CUSTOM_AGENT"
 # The approvals the printed command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
 PRINTED_APPROVALS = frozenset({"auto", "never", "yolo"})
@@ -203,6 +209,8 @@ __all__ = [
     "AGENT_ENV",
     "APPROVAL_ENV",
     "CONVERSATION_ID_KEY",
+    "CUSTOM_AGENT_ENV",
+    "DELIVER_PROFILE_ENV",
     "PRINTED_APPROVALS",
     "PROJECT_ENV",
     "ROOT_CONVERSATION_ID_KEY",

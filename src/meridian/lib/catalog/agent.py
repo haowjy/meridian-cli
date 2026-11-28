@@ -26,6 +26,9 @@ class AgentProfile(BaseModel):
     meridian_capabilities: MeridianCapabilities | None = None
     model_invocable: bool = True
     resident_rearm_budget: int | None = None
+    # ``skills:``: a flat list is all ``load``; a skill in both is loaded (Mars's rule).
+    load_skills: tuple[str, ...] = ()
+    available_skills: tuple[str, ...] = ()
     body: str
     path: Path
     raw_content: str
@@ -81,6 +84,19 @@ def _parse_meridian_capabilities(value: object) -> MeridianCapabilities | None:
     return MeridianCapabilities(spawn=spawn_value)
 
 
+def _parse_skills(value: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    if not isinstance(value, dict):
+        return tuple(dict.fromkeys(_normalize_string_list(value))), ()
+    spec = cast("dict[object, object]", value)
+    load = tuple(dict.fromkeys(_normalize_string_list(spec.get("load"))))
+    available = tuple(
+        skill
+        for skill in dict.fromkeys(_normalize_string_list(spec.get("available")))
+        if skill not in load
+    )
+    return load, available
+
+
 def parse_agent_profile(path: Path) -> AgentProfile:
 
     markdown = path.read_text(encoding="utf-8")
@@ -94,6 +110,7 @@ def parse_agent_profile(path: Path) -> AgentProfile:
     resident_rearm_budget_value = meridian_overrides.get("resident-rearm-budget")
 
     profile_name = str(name_value).strip() if name_value is not None else path.stem
+    load_skills, available_skills = _parse_skills(frontmatter.get("skills"))
     model_invocable = model_invocable_value if isinstance(model_invocable_value, bool) else True
     mode = str(mode_value).strip() if mode_value is not None else "subagent"
     if mode not in {"primary", "subagent"}:
@@ -112,6 +129,8 @@ def parse_agent_profile(path: Path) -> AgentProfile:
             and not isinstance(resident_rearm_budget_value, bool)
             else None
         ),
+        load_skills=load_skills,
+        available_skills=available_skills,
         body=body,
         path=path.resolve(),
         raw_content=markdown,

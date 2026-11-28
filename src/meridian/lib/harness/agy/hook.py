@@ -23,10 +23,11 @@ from typing import Any
 
 from meridian.lib.harness.agy import guidance, inbox
 from meridian.lib.harness.agy.commands import HOOK_EVENTS
-from meridian.lib.harness.agy.context import read_segment, scan_since
+from meridian.lib.harness.agy.context import Segment, read_segment, scan_since
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
+    DELIVER_PROFILE_ENV,
     PRINTED_APPROVALS,
     PROJECT_ENV,
     agy_root,
@@ -229,6 +230,12 @@ def _guidance(
     write_seen(proc_dir, conversation, segment.end, transcript)
 
     texts: list[str] = []
+    if registered or recheck:
+        try:
+            if (profile := _profile(cwd, segment)) is not None:
+                texts.append(profile)
+        except Exception:
+            _log_error("profile")
     # Capabilities differ across a project's first calls (its state ID appears with its
     # first row), so the static block is matched by its heading, the facts by their text.
     if (registered or recheck) and not segment.holds(guidance.STATIC_HEADING):
@@ -244,6 +251,30 @@ def _guidance(
         except Exception:
             _log_error("PreInvocation facts")
     return texts
+
+
+def _profile(cwd: Path, segment: Segment) -> str | None:
+    """The profile block the context lacks, or None.
+
+    A conversation whose transcript holds a profile block got its profile from the hook and
+    keeps getting it: after a compaction it is injected again, by the name the transcript
+    holds, even from an ``agy --conversation`` run without Meridian. Otherwise only a fresh
+    conversation (the model has not answered) of a printed command that asks for it gets one:
+    the flag is set for the whole ``agy`` process, and an older conversation opened in it,
+    one that ran as a custom agent included, must not gain a profile it never had.
+    """
+
+    if segment.held_profile:
+        return None
+    name = segment.profile
+    if name is None and not segment.answered and os.environ.get(DELIVER_PROFILE_ENV):
+        name = os.environ.get(AGENT_ENV) or None
+    if name is None or not is_safe_id(name):
+        return None
+    block = guidance.profile_block(cwd, name)
+    if block is None:
+        _log_error(f"profile {name!r}: no installed profile has that name")
+    return block
 
 
 def _register(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -262,8 +293,10 @@ def _register(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> dic
         "workspace_paths": payload.get("workspacePaths"),
         "transcript_path": payload.get("transcriptPath"),
         "model": payload.get("modelName"),
-        # What ``meridian agy`` printed into the command's environment, if the person ran it.
-        "agent": os.environ.get(AGENT_ENV) or None,
+        # What ``meridian agy`` printed into the command's environment, if the person ran it;
+        # on a plain ``agy --conversation``, the profile the hook gave the conversation, so
+        # the next ``meridian agy --continue`` replays it.
+        "agent": os.environ.get(AGENT_ENV) or _transcript_profile(payload.get("transcriptPath")),
         "approval": approval,
         "registered_at": time.time(),
     }
@@ -271,13 +304,19 @@ def _register(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> dic
     return request
 
 
+def _transcript_profile(transcript: object) -> str | None:
+    name = read_segment(transcript if isinstance(transcript, str) else None).profile
+    return name if is_safe_id(name) else None
+
+
 def _is_subagent(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> bool:
     """A conversation is a subagent when a conversation of this ``agy`` process lists it.
 
     Neither the payload nor the environment says so, but ``agy`` writes the parent's
     ``subagents/<child>.json`` before the child's first hook (probe-native-hooks-3). This
-    reads ``agy``'s undocumented store; a miss makes a subagent look like a short-lived
-    primary, which is untidy but harmless.
+    reads ``agy``'s undocumented store. A miss makes a subagent look like a short-lived
+    primary, and, in a process whose command asked for the profile, gives it the parent's
+    profile (``_profile``): nothing cheaper says a conversation is a subagent.
     """
 
     artifact_dir = payload.get("artifactDirectoryPath")  # <store>/brain/<conversation>
