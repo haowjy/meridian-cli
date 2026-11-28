@@ -121,14 +121,15 @@ def extract_global_options(
     cleaned: list[str] = []
     taken: list[tuple[str, int, int]] = []
 
+    # The `mars` command's arguments are its own. Found over the whole argv, which knows the
+    # value flags: `mars` as a value (`-p mars`) is no command.
+    command = _first_positional_token_with_index(argv)
+    mars_at = command[0] if command is not None and command[1] == "mars" else None
+
     index = 0
     while index < len(argv):
         arg = argv[index]
-        if arg == "--":
-            cleaned.extend(argv[index:])
-            break
-        if arg == "mars" and _first_positional_token(cleaned) is None:
-            # The `mars` command: what follows is its own. `mars` as a value (`-p mars`) is not.
+        if arg == "--" or index == mars_at:
             cleaned.extend(argv[index:])
             break
         if arg == "--json":
