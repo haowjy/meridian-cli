@@ -14,7 +14,11 @@ The sender for `message` is carried separately, not restored to the environment.
 A claimed ID reaches another project without `-C`, so nothing clears the caller's variables
 for a command that only reads, waits on or signals it: code that keys state by the caller
 goes through `lib/state/caller.py`, never `os.environ`, and a launch into another project
-(`--continue`) re-runs under `-C` in `continue_reentry.py`.
+(`--continue`) re-runs under `-C` in `project_reentry.py`. So does a command another machine
+sent with no `-C` whose descriptor `needs_project` (the default; set `_never` by hand, or a
+hook over the arguments such as `--global`): its current directory is that machine's home, so
+it runs in the project its `Target` IDs' claims name, or is refused before bootstrap, whose
+errors are swallowed. A `-C` that names no directory fails.
 
 A command that prints a JSON error of its own for failures raised before its handler
 (`idle`, `message`) names the shape in its catalog descriptor's `startup_error`; `main`
@@ -22,14 +26,18 @@ asks the catalog, never the command name. A reply line or help text that sends a
 message begins `meridian message`, with global options after the address: a harness lets
 a command out of its sandbox by its first words.
 
-`--machine` is a global option: `main` resolves it before `-C` and, for another machine,
-refuses a command that doesn't cross (`CommandDescriptor.crosses`, the one list, read again
-by `machine run` on arrival) and applies neither `-C` nor startup preparation. A crossing
-handler calls `forward_if_remote(refs)` first; `message` has its own route. Don't add a
-command to the list that has any form that writes. The exceptions are `message` and
-`inbox take|release|offer`. Each inbox handler checks the caller's role before
-`forward_if_remote` (the request carries no role) and passes `may_have`, and the command
-must be safe to repeat, because a call that got no answer may have acted.
+Any command may run on another machine. `main` calls `machine_forward.forward_or_parse` once,
+right after global options and the `--` split and before `mars`, `-C`'s `chdir`, re-entry,
+bootstrap, autosync and repairs: it parses without running the handler, reads `--machine`
+and the values of `Target`-marked parameters (`params.py`), and either sends the raw argv
+there and exits, or returns the parse. Nothing is prepared here for a command that runs
+there, and no handler checks for another machine. Mark a parameter `Target` only when its
+reference says where the command runs; a reference the command resolves here (`spawn
+--from`, `inbox offer`'s session) stays plain. Mark `Stdin` the parameters whose `-` reads
+stdin. A new descriptor sets `effect="none"` only when no form of it changes anything (a
+`_read_*` class says what startup prepares, not what the command does), `repeat` when
+repeating a lost call needs other advice, and `live` when a form needs a terminal or a
+stream that lives as long as the command.
 
 Session browse returns a re-entry decision; the handler execs it only after the
 full-screen app closes. Build help profiles per invocation rather than mutating

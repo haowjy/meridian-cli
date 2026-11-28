@@ -52,11 +52,6 @@ class FilingOptions:
 
         return list(self._flags())
 
-    def argv(self) -> list[str]:
-        """The flags as the same command on another machine takes them."""
-
-        return [f"{name}={value}" for name, value in self._flags().items()]
-
 
 def via_from_flags(program: str | None, ref: str | None, sender: str | None) -> Via | None:
     """The claim an outside program makes, from the ``--via-…`` flags."""

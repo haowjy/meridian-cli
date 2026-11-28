@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 
 DEPTH_ENV = "_MERIDIAN_DEPTH"
+CALLER_MAX_DEPTH_ENV = "_MERIDIAN_CALLER_MAX_DEPTH"
 MERIDIAN_SPAWN_ID_ENV = "MERIDIAN_SPAWN_ID"
 
 
@@ -28,6 +29,35 @@ def has_valid_meridian_depth(env: Mapping[str, str] | None = None) -> bool:
     except (TypeError, ValueError):
         return False
     return value >= 0
+
+
+def depth_from_caller(value: str) -> str:
+    """A calling machine's depth as this machine sets it (``env_registry`` caller limit)."""
+
+    if not value.strip() or not has_valid_meridian_depth({DEPTH_ENV: value}):
+        raise ValueError("its spawn depth is not a whole number")
+    return value.strip()
+
+
+def caller_max_depth(env: Mapping[str, str] | None = None) -> int | None:
+    """The ``max_depth`` a caller on another machine set for this session, if any."""
+
+    raw = (os.environ if env is None else env).get(CALLER_MAX_DEPTH_ENV, "").strip()
+    with suppress(ValueError):
+        return max(0, int(raw))
+    return None
+
+
+def max_depth_from_caller(value: str) -> str:
+    """A calling machine's ``max_depth`` as this machine sets it (``env_registry``)."""
+
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        parsed = -1
+    if parsed < 0:
+        raise ValueError("its max depth is not a whole number")
+    return str(parsed)
 
 
 def child_meridian_depth(parent_depth: int, *, increment_depth: bool = True) -> int:
@@ -78,15 +108,19 @@ def max_depth_reached(current_depth: int, max_depth: int) -> bool:
 
 
 __all__ = [
+    "CALLER_MAX_DEPTH_ENV",
     "DEPTH_ENV",
     "MERIDIAN_SPAWN_ID_ENV",
+    "caller_max_depth",
     "child_meridian_depth",
     "current_meridian_depth",
+    "depth_from_caller",
     "has_valid_meridian_depth",
     "is_managed_meridian_session",
     "is_nested_meridian_depth",
     "is_nested_meridian_process",
     "is_root_side_effect_process",
+    "max_depth_from_caller",
     "max_depth_reached",
     "parse_meridian_depth",
 ]

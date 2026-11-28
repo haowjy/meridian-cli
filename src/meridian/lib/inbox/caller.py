@@ -4,7 +4,7 @@ visibility all come from.
 The check shows that the session ID in the caller's environment has a record, not that
 the caller is that session: it stops a confused child, not one that forges its identity.
 A command another machine sent has no record here: its caller is what the request says,
-and the machine that sent it has checked the role.
+its role the ``kind`` the calling machine read from the session's record.
 """
 
 from __future__ import annotations
@@ -52,6 +52,9 @@ class InboxCaller:
     """The address that answers a session on another machine from here, when there is one."""
     runtime_root: Path | None = None
     """Where a session of this machine has its record."""
+    role_checked_there: bool = False
+    """A version-1 request from another machine, which carried no role: the calling machine
+    refused a child before it called. Removed with version 1 in 0.30.0."""
 
     @property
     def is_terminal(self) -> bool:
@@ -59,10 +62,10 @@ class InboxCaller:
 
     @property
     def may_change(self) -> bool:
-        """``take``, ``release``, ``offer`` and ``--all``: a primary or a terminal. A request
-        from another machine carries no role: that machine refused a child before it called."""
+        """``take``, ``release``, ``offer`` and ``--all``: a primary or a terminal, here or on
+        the machine that sent the command. A session with no record has no kind: no primary."""
 
-        return self.is_terminal or self.kind == "primary" or self.machine is not None
+        return self.is_terminal or self.kind == "primary" or self.role_checked_there
 
     def may_see(self, project: str | None, *, all_projects: bool = False) -> bool:
         """Whether a message filed under ``project`` is this caller's to list, read or take."""
@@ -136,10 +139,12 @@ def _from_machine(caller: MachineCaller | None) -> InboxCaller:
     return InboxCaller(
         spawn_id=caller.spawn_id,
         chat_id=caller.reply_id or caller.spawn_id,
+        kind=caller.kind,
         project=project,
         machine=machine,
         machine_id=caller.machine_id,
         reply_to=tokens[0] if len(tokens) == 1 else None,
+        role_checked_there=caller.request_version == 1,
     )
 
 

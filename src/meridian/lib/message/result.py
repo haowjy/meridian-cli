@@ -57,8 +57,8 @@ class Delivered:
 
 @dataclass(frozen=True)
 class Filed:
-    """The message waits in a machine's inbox as ``message`` (``m412``); no session has it.
-    ``machine`` names the other machine whose inbox it is, ``None`` for this one's.
+    """The message waits in ``receiver.machine``'s inbox as ``message`` (``m412``); no
+    session has it.
 
     Its own variant, so ``inbox`` stays out of ``DeliveryKind``, which the control socket
     and the harness adapters share.
@@ -66,7 +66,6 @@ class Filed:
 
     message: str
     receiver: Receiver = field(default_factory=Receiver)
-    machine: str | None = None
 
 
 @dataclass(frozen=True)
@@ -143,7 +142,7 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         if result.note is not None:
             print(result.note)
     elif isinstance(result, Filed):
-        where = f"{result.machine}'s" if result.machine else "this machine's"
+        where = f"{result.receiver.machine}'s" if result.receiver.machine else "this machine's"
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)

@@ -12,7 +12,6 @@ from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.caller_boundary import CallerBoundaryCheck
 from meridian.lib.core.context_ref import context_ref_values
-from meridian.lib.core.depth import max_depth_reached
 from meridian.lib.core.sink import NullSink, OutputSink
 from meridian.lib.harness.bundle import project_effective_policy
 from meridian.lib.launch.continue_launch import (
@@ -33,11 +32,10 @@ from meridian.lib.telemetry.observers import register_debug_trace_observer
 from meridian.lib.telemetry.router import emit_telemetry
 
 from .execute import (
-    depth_exceeded_output,
-    depth_limits,
     execute_spawn_background,
     execute_spawn_blocking,
 )
+from .execute_init import depth_exceeded
 from .models import (
     SpawnActionOutput,
     SpawnContinueInput,
@@ -210,8 +208,8 @@ def _prepare_spawn_create(
             )
 
     if not payload.dry_run:
-        current_depth, max_depth = depth_limits(config.max_depth, ctx=resolved_context)
-        if max_depth_reached(current_depth, max_depth):
+        refused = depth_exceeded(config.max_depth, ctx=resolved_context)
+        if refused is not None:
             return SpawnCreatePreparation(
                 payload=payload,
                 resolved_context=resolved_context,
@@ -219,7 +217,7 @@ def _prepare_spawn_create(
                 planning_runtime=None,
                 artifacts=None,
                 dry_run_work_warning=dry_run_work_warning,
-                depth_exceeded=depth_exceeded_output(current_depth, max_depth),
+                depth_exceeded=refused,
             )
 
     from meridian.lib.harness.registry import get_default_harness_registry

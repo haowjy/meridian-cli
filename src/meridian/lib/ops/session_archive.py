@@ -14,6 +14,7 @@ from meridian.lib.config.history_models import HistoryArchiveConfig
 from meridian.lib.config.loader import load_config
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
 from meridian.lib.core.types import SpawnId
+from meridian.lib.ops.locate import local_id
 from meridian.lib.ops.runner_history_prune import (
     PRUNE_AFTER_DAYS,
     RunnerHistoryPrune,
@@ -568,7 +569,7 @@ def session_archive_sync(payload: SessionArchiveInput) -> SessionArchiveOutput:
     return archive_history(
         roots.runtime_root,
         destination=Path(destination),
-        refs=payload.refs,
+        refs=tuple(local_id(ref) for ref in payload.refs),
         eligible=payload.eligible,
         apply=payload.apply,
         after_days=payload.after_days,

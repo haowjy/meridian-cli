@@ -2,7 +2,7 @@
 
 ``_MERIDIAN_MACHINE_CALL`` holds the request's ``caller`` block as JSON. Its presence is the
 whole of "this command arrived from another machine": it is where the message frame gets its
-sender, and it is what gives the command no current project. Import-cheap: startup reads it.
+sender. Import-cheap: startup reads it.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast, get_args
 
 from meridian.lib.core.refs import (
     is_chat_id,
@@ -19,9 +19,9 @@ from meridian.lib.core.refs import (
     is_machine_name,
     is_project_id_form,
     is_spawn_id,
-    project_is_named,
 )
 from meridian.lib.utils.json_shapes import json_object
+from meridian.plugin_api.types import SpawnKind
 
 MACHINE_CALL_ENV: Final = "_MERIDIAN_MACHINE_CALL"
 
@@ -38,6 +38,12 @@ class MachineCaller:
     can_reply: bool = False
     project_root: str | None = None
     project_id: str | None = None
+    kind: SpawnKind | None = None
+    """The session's kind (``primary``, ``child``, ``streaming``) from its record there;
+    ``None`` for a session with no record, which is not a primary."""
+    request_version: int = 2
+    """The request's ``v``, which ``machine run`` adds: a version-1 request carries no kind
+    and no limits, and keeps the trust it had (``InboxCaller.may_change``)."""
 
 
 def _text(fields: Mapping[str, object], key: str) -> str | None:
@@ -97,6 +103,11 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         return None
     if reply_id is not None and spawn_id is None:
         return None
+    kind, version = fields.get("kind"), fields.get("v", 2)
+    if kind is not None and kind not in get_args(SpawnKind):
+        return None
+    if isinstance(version, bool) or version not in (1, 2):
+        return None
     return MachineCaller(
         machine=machine,
         machine_id=machine_id,
@@ -106,6 +117,8 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         can_reply=fields.get("can_reply") is True,
         project_root=_path(_text(fields, "project_root")),
         project_id=project_id,
+        kind=cast("SpawnKind | None", kind),
+        request_version=1 if version == 1 else 2,
     )
 
 
@@ -123,25 +136,45 @@ def machine_call_caller(environ: Mapping[str, str] | None = None) -> MachineCall
         return None
 
 
-def is_machine_call_without_project() -> bool:
-    """A command another machine asked for, with no ``-C``: it has no current project.
+def on_this_machine() -> str:
+    """`` on <this machine>`` for a command another machine asked for, else empty: a path in
+    it was typed there and names a path here, and a "not found" must say where it looked."""
 
-    ``ssh`` starts the command in the home directory, whose project is never what the caller
-    meant. Readers of the runtime root answer "none", which ``ops/locate.py`` already treats
-    as a project with no state: a claimed ID resolves by its claim, anything else needs ``-C``.
-    """
-
-    return is_machine_call() and not project_is_named()
+    return f" on {this_machine()}" if is_machine_call() else ""
 
 
-def require_project_or_global(what: str) -> None:
-    """Stop a command that would list "the current project" when another machine called it."""
+def this_machine() -> str:
+    """This machine as text a caller reads: "this machine" here, its name in a command another
+    machine asked for, whose caller would read "this machine" as its own."""
 
-    if is_machine_call_without_project():
-        raise ValueError(
-            f"{what} has no current project on the machine you called: add `--global`, or "
-            "`-C <a path on that machine>`"
-        )
+    if not is_machine_call():
+        return "this machine"
+    from meridian.lib.state.machine_identity import machine_identity_or_none
+
+    here = machine_identity_or_none()
+    return here.name if here is not None else "the machine you called"
+
+
+def max_depth_to_send() -> str:
+    """The ``max_depth`` that binds a session here, for a command it sends to another
+    machine (``env_registry`` caller limit): this project's, or a lower one its own caller
+    set."""
+
+    from meridian.lib.config.loader import load_launch_config
+    from meridian.lib.core.depth import caller_max_depth
+
+    here = load_launch_config().max_depth
+    ceiling = caller_max_depth()
+    return str(here if ceiling is None else min(here, ceiling))
+
+
+def project_needed_text(what: str) -> str:
+    """Why *what*, in a command another machine asked for, can't run without ``-C``."""
+
+    return (
+        f"{what} has no current project on the machine you called: "
+        "add `-C <a path on that machine>`"
+    )
 
 
 def require_own_session(what: str) -> None:
@@ -156,9 +189,11 @@ __all__ = [
     "MACHINE_CALL_ENV",
     "MachineCaller",
     "is_machine_call",
-    "is_machine_call_without_project",
     "machine_call_caller",
+    "max_depth_to_send",
+    "on_this_machine",
     "parse_machine_caller",
+    "project_needed_text",
     "require_own_session",
-    "require_project_or_global",
+    "this_machine",
 ]
