@@ -12,7 +12,6 @@ from meridian.lib.config.loader import resolve_pi_harness_profile
 from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.core.types import HarnessId, SpawnId, TransportId
 from meridian.lib.harness.adapter import (
-    BaseHarnessAdapter,
     BootstrapMode,
     HarnessCapabilities,
     HarnessContract,
@@ -22,7 +21,10 @@ from meridian.lib.harness.adapter import (
     NativeRelocationResult,
     RecordConfigDirFn,
     SpawnParams,
+    TranscriptFileFacts,
+    TranscriptView,
 )
+from meridian.lib.harness.adapter_base import BaseHarnessAdapter
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -38,6 +40,7 @@ from meridian.lib.harness.model_observation import iter_json_objects, nested_str
 from meridian.lib.harness.pi_boundary import read_boundary
 from meridian.lib.harness.pi_identity import mint_session_id, resolve_session_file, verify_identity
 from meridian.lib.harness.pi_idle import detect_ttl
+from meridian.lib.harness.pi_journal import project_pi_reopen_default
 from meridian.lib.harness.pi_lifecycle_events import (
     PI_PHASE_EVENT_TYPE,
     redact_pi_command_for_history,
@@ -311,6 +314,14 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def assign_session_id(self, intent: LaunchIntent, *, store: Path) -> str | None:
         return intent.source_session_id if intent.operation == "resume" else mint_session_id(store)
 
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = path, prefix
+        return TranscriptFileFacts(
+            header=header is not None and header.get("type") == "session" and bool(header.get("id"))
+        )
+
     def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
         _ = kind, path
         return "pi.session"
@@ -318,6 +329,9 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def capture_observer(self, *, session_id: str, dialect: str) -> CaptureObserver:
         _ = dialect
         return PiObserver(session_id)
+
+    def reopen_projector(self) -> Callable[[str], TranscriptView] | None:
+        return project_pi_reopen_default
 
     def resolve_native_session_file(self, *, session_id: str, native_store: Path) -> Path | None:
         return resolve_session_file(native_store, session_id, pending=True)
@@ -371,6 +385,12 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         plans: Sequence[NativeRelocation],
     ) -> tuple[NativeRelocationResult, ...]:
         return apply_pi_relocations(plans)
+
+    def bind_launch_paths(
+        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths, dry_run: bool
+    ) -> ResolvedLaunchSpec:
+        _ = dry_run
+        return spec.model_copy(update={"prompt_file_path": launch.system_prompt.as_posix()})
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None

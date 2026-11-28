@@ -17,8 +17,8 @@ from meridian.lib.catalog.mars_cli import (
     mars_content_args,
     mars_location,
     parse_mars_root,
-    resolve_mars_executable,
 )
+from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 
 _logger = logging.getLogger(__name__)
 
@@ -83,6 +83,7 @@ def check_upgrade_availability(project_root: Path | None = None) -> UpgradeAvail
             capture_output=True,
             text=True,
             timeout=60,
+            env=mars_env(),
         )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         return None
@@ -177,6 +178,7 @@ def mars_resolve_agent(project_root: Path, name: str) -> Path:
             capture_output=True,
             text=True,
             timeout=60,
+            env=mars_env(),
         )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"mars agents show failed: {exc}") from exc
@@ -233,6 +235,7 @@ def mars_agent_inventory(project_root: Path | None) -> MarsAgentInventory:
             capture_output=True,
             text=True,
             timeout=60,
+            env=mars_env(),
         )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"mars agents list failed: {exc}") from exc

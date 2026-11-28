@@ -129,7 +129,7 @@ def test_init_link_creates_nested_project_below_ancestor_mars_root(
 @pytest.mark.integration
 @posix_only
 def test_writes_outside_a_project_need_user_and_reach_the_user_level(tmp_path: Path) -> None:
-    from meridian.lib.catalog.mars_cli import resolve_mars_executable
+    from meridian.lib.mars_launch import resolve_mars_executable
 
     if resolve_mars_executable() is None:
         pytest.skip("mars binary not available")

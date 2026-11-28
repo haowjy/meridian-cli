@@ -397,6 +397,73 @@ def state_spawn_import_violations(sources: Sources) -> list[Violation]:
     )
 
 
+# Outside `lib/harness/`, a harness is reached through the adapter contract, the registry
+# and `command_ports`: a module named for one harness, the adapters' shared defaults, or the legacy
+# store layouts is the harness's own. Each exception names who retires it.
+_HARNESS_PACKAGE = "meridian.lib.harness"
+_HARNESS_NAMED_SEGMENT = re.compile(r"(?:^|_)(?:claude|codex|opencode|pi|cursor|agy)(?:_|$)")
+_HARNESS_INTERNAL_SEGMENTS = frozenset({"adapter_base", "legacy_native_stores"})
+HARNESS_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("meridian/lib/ops/legacy_native_import.py", "meridian.lib.harness.legacy_native_stores"): (
+        "The one-time import of chats older builds wrote; it goes when the readers of "
+        "old-format rows are deleted."
+    ),
+    ("meridian/lib/ops/session_repair.py", "meridian.lib.harness.legacy_native_stores"): (
+        "Candidate listing without --native reads the legacy store layouts; it moves "
+        "behind the adapter when legacy_native_stores is deleted with the old-row readers."
+    ),
+}
+
+
+def _harness_owned(name: str) -> bool:
+    if not name.startswith(_HARNESS_PACKAGE + "."):
+        return False
+    return any(
+        segment in _HARNESS_INTERNAL_SEGMENTS or _HARNESS_NAMED_SEGMENT.search(segment)
+        for segment in name.removeprefix(_HARNESS_PACKAGE + ".").split(".")
+    )
+
+
+def _harness_owned_imports(sources: Sources) -> list[tuple[str, int, str]]:
+    found: list[tuple[str, int, str]] = []
+    for module in sources.python_modules:
+        # `harness`, not the dotted package: a relative import never spells the package.
+        if module.path.startswith(_HARNESS_PREFIX) or not module.mentions("harness"):
+            continue
+        for line, names in _imported_modules(module):
+            # ``from a import b`` names ``a`` and ``a.b``; the shortest owned name is the module.
+            owned = next((name for name in names if _harness_owned(name)), None)
+            if owned is not None:
+                found.append((module.path, line, owned))
+    return found
+
+
+def harness_specific_import_violations(sources: Sources) -> list[Violation]:
+    """Reject importing a harness's own module from outside `lib/harness/`."""
+
+    return [
+        Violation(
+            path,
+            line,
+            f"{name} is internal to lib/harness/: reach a harness through the adapter "
+            "contract (harness/adapter.py) and the registry, or list the import in "
+            "HARNESS_IMPORT_ALLOWLIST with who retires it.",
+        )
+        for path, line, name in _harness_owned_imports(sources)
+        if (path, name) not in HARNESS_IMPORT_ALLOWLIST
+    ]
+
+
+def stale_harness_import_allowlist(sources: Sources) -> list[Violation]:
+    """Reject allowlist entries that no longer excuse an import."""
+
+    used = {(path, name) for path, _line, name in _harness_owned_imports(sources)}
+    return [
+        Violation(path, 0, f"stale harness-import allowlist entry {name}: delete it")
+        for path, name in sorted(HARNESS_IMPORT_ALLOWLIST.keys() - used)
+    ]
+
+
 def _call_name(function: ast.expr) -> str | None:
     if isinstance(function, ast.Name):
         return function.id
@@ -826,11 +893,119 @@ def version_location_violations(sources: Sources) -> list[Violation]:
     ]
 
 
+# `meridian mars hook`, run before every agy tool call, imports these modules (the
+# entrypoint at load, `mars_launch` in the fast path) and must stay at stdlib cost: one
+# module-level pydantic import adds ~50 ms to every shell command.
+_HOOK_FAST_PATH_ROOTS = ("meridian/cli/entrypoint.py", "meridian/lib/mars_launch.py")
+
+
+def _module_level_imports(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
+    """Imports that run when the module loads: not in a function, not under TYPE_CHECKING."""
+
+    found: list[ast.Import | ast.ImportFrom] = []
+    pending: list[ast.stmt] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            found.append(node)
+        elif isinstance(node, ast.If):
+            test = node.test
+            name = test.id if isinstance(test, ast.Name) else getattr(test, "attr", None)
+            if name != "TYPE_CHECKING":
+                pending.extend(node.body)
+            pending.extend(node.orelse)
+        elif isinstance(node, ast.Try):
+            pending.extend([*node.body, *node.orelse, *node.finalbody])
+            for handler in node.handlers:
+                pending.extend(handler.body)
+        elif isinstance(node, ast.With):
+            pending.extend(node.body)
+    return found
+
+
+def _module_path(dotted: str, paths: frozenset[str]) -> str | None:
+    base = dotted.replace(".", "/")
+    return next((p for p in (f"{base}.py", f"{base}/__init__.py") if p in paths), None)
+
+
+def _package_dotted(path: str) -> str:
+    parts = path.removesuffix(".py").split("/")
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def hook_fast_path_import_violations(sources: Sources) -> list[Violation]:
+    """Reject a non-stdlib import reachable at load time from the `mars hook` fast path."""
+
+    modules = {module.path: module for module in sources.python_modules}
+    paths = frozenset(modules)
+    if not all(root in paths for root in _HOOK_FAST_PATH_ROOTS):
+        return []
+    stdlib = sys.stdlib_module_names
+    violations: dict[tuple[str, str], Violation] = {}
+    importer: dict[str, str | None] = dict.fromkeys(_HOOK_FAST_PATH_ROOTS)
+    pending: list[str] = list(_HOOK_FAST_PATH_ROOTS)
+    seen: set[str] = set()
+
+    def reach(found: str, by: str) -> None:
+        importer.setdefault(found, by)
+        pending.append(found)
+
+    def chain(path: str) -> str:
+        links = [path]
+        while (up := importer[links[-1]]) is not None:
+            links.append(up)
+        return " <- ".join(links)
+
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        dotted = _package_dotted(path)
+        # Importing a module first imports every package above it.
+        parents = dotted.split(".")
+        for depth in range(1, len(parents)):
+            parent = _module_path(".".join(parents[:depth]), paths)
+            if parent is not None:
+                reach(parent, path)
+        package = dotted if path.endswith("__init__.py") else dotted.rpartition(".")[0]
+        for node in _module_level_imports(modules[path].tree):
+            if isinstance(node, ast.Import):
+                targets = [alias.name for alias in node.names]
+            elif node.level:
+                anchor = package.rsplit(".", node.level - 1)[0] if node.level > 1 else package
+                base = f"{anchor}.{node.module}" if node.module else anchor
+                targets = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            else:
+                base = node.module or ""
+                targets = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            for target in targets:
+                top = target.partition(".")[0]
+                if top == "meridian":
+                    found = _module_path(target, paths)
+                    if found is not None:
+                        reach(found, path)
+                elif top not in stdlib and top != "__future__":
+                    violations.setdefault(
+                        (path, top),
+                        Violation(
+                            path,
+                            node.lineno,
+                            f"`{top}` loads on the `meridian mars hook` fast path, which runs "
+                            f"before every agy tool call ({chain(path)}): import it inside the "
+                            "function that uses it.",
+                        ),
+                    )
+    return list(violations.values())
+
+
 CHECKS: tuple[Check, ...] = (
     raw_write_violations,
     stale_raw_write_allowlist,
     unregistered_env_violations,
     harness_idle_import_violations,
+    harness_specific_import_violations,
+    stale_harness_import_allowlist,
     core_layer_violations,
     state_spawn_import_violations,
     import_time_bootstrap_violations,
@@ -841,6 +1016,7 @@ CHECKS: tuple[Check, ...] = (
     stale_context_env_allowlist,
     caller_env_read_violations,
     version_location_violations,
+    hook_fast_path_import_violations,
 )
 
 

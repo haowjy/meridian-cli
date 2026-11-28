@@ -6,6 +6,23 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.28.5] - 2026-11-28
+
+### Changed
+- `meridian mars hook ...` execs Mars before loading Meridian's CLI, so the agy hook command Mars writes under Meridian (`meridian mars hook run ...`) adds about 20 ms to each agy tool call instead of 250 ms.
+
+### Fixed
+- agy hooks synced by `meridian mars sync` no longer break when the venv that ran the sync is removed: Meridian now pins mars-agents 0.41.2, which writes `meridian mars hook run ...` instead of that venv's `mars` path. Run `meridian mars sync` once to rewrite existing hooks.
+- Every Mars command Meridian runs gets `MERIDIAN_MANAGED` and `MERIDIAN_VERSION`. `mars provide`, `mars init` of the user root, `mars outdated`, `mars agents show`/`list`, the models queries and the launch bundle used to inherit only `MERIDIAN_MANAGED`.
+
+## [0.28.4] - 2026-11-28
+
+### Added
+- `meridian idle activity turn_active|idle --harness <h>`: the call a harness runtime makes to record a primary's turn edge. `idle arm` records `idle` too; a failure to record it never fails the arm and shows as `activity_error` in the arm's reply.
+
+### Fixed
+- `meridian spawn list --json` and `spawn show --json` now say whether every running primary is mid-turn: `activity` is `turn_active` from the start of each turn to its end, whatever started it (a typed prompt, a wake, a peer message, a task notification), and `idle` between turns. Claude and agy primaries reported nothing before, and a Pi primary read `idle` even while it worked. A running primary whose harness has reported nothing yet (one an older build launched) shows `unknown`. Turning idle notifications off no longer turns this off.
+
 ## [0.28.3] - 2026-11-28
 
 ### Fixed

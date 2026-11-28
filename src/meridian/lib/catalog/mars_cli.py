@@ -1,4 +1,4 @@
-"""How Meridian calls Mars: which binary, where it runs, and what it adds to a lookup or a sync.
+"""How Meridian calls Mars: where it runs, and what it adds to a lookup or a sync.
 
 Mars chooses the root. Meridian runs it in the caller's working directory, so a relative path
 the caller typed means what they meant, and names Meridian's project only as where Mars's
@@ -9,7 +9,6 @@ prints says which root it used (``MarsRoot``).
 
 from __future__ import annotations
 
-import shutil
 import sys
 from dataclasses import dataclass
 from functools import cache
@@ -22,7 +21,6 @@ import meridian
 from meridian import __version__
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.platform import get_home_path
-from meridian.lib.platform.python_module import installed_executable
 from meridian.lib.state.user_paths import get_user_home
 
 # 0.41.0 added the user level: Mars chooses the root, takes ``--user`` and
@@ -210,11 +208,6 @@ def mars_content_args() -> tuple[str, ...]:
     return (*fallback, "--provided-root", provided_dir().as_posix())
 
 
-def resolve_mars_executable() -> str | None:
-    """Prefer the Mars binary from this install environment over ``PATH``."""
-    return installed_executable("mars") or shutil.which("mars")
-
-
 __all__ = [
     "MARS_AGENT_NOT_FOUND_CODES",
     "MARS_MIN_VERSION",
@@ -232,5 +225,4 @@ __all__ = [
     "parse_mars_root",
     "provided_dir",
     "provided_sync_args",
-    "resolve_mars_executable",
 ]

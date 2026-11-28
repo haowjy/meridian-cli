@@ -144,4 +144,4 @@ environment, then on `PATH`. `meridian mars ...` passes any command straight thr
 
 - Kind: service
 - Paths: `src/meridian/lib/catalog`, `src/meridian/lib/ops/mars.py`, `src/meridian/cli/mars_passthrough.py`
-- Drift: Meridian 0.29.0 replaces `lib/catalog/mars_roots.py` and `agent_copy.py` with one module, `lib/catalog/mars_cli.py`, and lists agents once per launch.
+- Drift: Meridian 0.29.0 replaces `lib/catalog/mars_roots.py` and `agent_copy.py` with one module, `lib/catalog/mars_cli.py`, and lists agents once per launch. Finding `mars` and the environment every Mars command runs with (`MERIDIAN_MANAGED`, `MERIDIAN_VERSION`) move to one light module, `lib/mars_launch.py`, which `meridian mars hook` also uses: it execs Mars before the CLI loads.

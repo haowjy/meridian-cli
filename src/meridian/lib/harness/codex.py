@@ -12,14 +12,15 @@ from uuid import uuid4
 from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.core.types import HarnessId, SpawnId, TransportId
 from meridian.lib.harness.adapter import (
-    BaseHarnessAdapter,
     BootstrapMode,
     HarnessCapabilities,
     HarnessContract,
     PreExecSessionRequest,
     SpawnParams,
+    TranscriptFileFacts,
     WorkspaceRoots,
 )
+from meridian.lib.harness.adapter_base import BaseHarnessAdapter
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -85,6 +86,7 @@ from meridian.lib.launch.composition import (
     render_system_instruction_blocks,
     render_task_context,
 )
+from meridian.lib.launch.constants import DRY_RUN_REPORT_PATH
 from meridian.lib.launch.launch_types import (
     CompositionWarning,
     ResolvedLaunchSpec,
@@ -349,6 +351,18 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def pin_native_store(self, child_env: dict[str, str], store: str) -> None:
         child_env["CODEX_HOME"] = str(Path(store).parent)
 
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = prefix
+        rollout = CODEX_ROLLOUT_FILENAME_RE.match(path.name)
+        return TranscriptFileFacts(
+            header=header is not None
+            and header.get("type") in {"session_meta", "event_msg", "response_item"},
+            in_store=".codex" in path.parts,
+            session_id=rollout.group("session_id") if rollout else None,
+        )
+
     def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
         _ = kind, path
         return "codex.rollout"
@@ -399,6 +413,14 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def build_adhoc_agent_payload(self, *, name: str, description: str, prompt: str) -> str:
         _ = name, description
         return prompt.strip()
+
+    def bind_launch_paths(
+        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths, dry_run: bool
+    ) -> ResolvedLaunchSpec:
+        if spec.interactive:
+            return spec
+        report = DRY_RUN_REPORT_PATH if dry_run else launch.report.as_posix()
+        return spec.model_copy(update={"report_output_path": report})
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None

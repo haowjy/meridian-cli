@@ -91,7 +91,7 @@ the command straight through.
 - Kind: service
 - Paths: `src/meridian/lib/catalog`, `src/meridian/lib/launch/bundle_adapter.py`
 - Opens: [Mars](mars.md)
-- Drift: Meridian 0.29.0 (`release/v0.29.0`) moves Mars's user level from `~/.meridian/mars` to `~/.mars` and puts every Mars call in one module, `lib/catalog/mars_cli.py`.
+- Drift: Meridian 0.29.0 (`release/v0.29.0`) moves Mars's user level from `~/.meridian/mars` to `~/.mars` and puts how Meridian calls Mars (where it runs, what a lookup or sync adds) in one module, `lib/catalog/mars_cli.py`.
 
 ## project
 
