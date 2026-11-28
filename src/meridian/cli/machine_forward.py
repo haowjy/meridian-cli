@@ -244,26 +244,41 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
             stdin = sys.stdin.read()
         except UnicodeDecodeError as exc:
             refuse(descriptor, "usage", f"stdin is not UTF-8 text: {exc}")
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
     try:
         caller = _caller_block()
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
     except ValueError as exc:  # this side's config, read for the caller's `max_depth`
         refuse(descriptor, "usage", str(exc))
-    result = call_machine(
-        target.ssh,
-        request_argv(raw_args, get_global_options().output.format),
-        stdin,
-        CALL_LIMIT_SECONDS,
-        target.id,
-        caller=caller,
-        label=target.name,
-    )
+    effect = descriptor.effect if descriptor is not None else "acts"
+    try:
+        result = call_machine(
+            target.ssh,
+            request_argv(raw_args, get_global_options().output.format),
+            stdin,
+            CALL_LIMIT_SECONDS,
+            target.id,
+            caller=caller,
+            label=target.name,
+        )
+    except KeyboardInterrupt:
+        # As a local command ends on Ctrl-C (Cyclopts exits 130). `call_machine` has stopped
+        # its `ssh`, and `machine run` there ends the command when its stdin closes; what that
+        # command started on its own, such as a background spawn, can outlive it.
+        if effect == "acts":
+            what = " ".join(["meridian", *(descriptor.command_path if descriptor else ())])
+            sys.stderr.write(
+                f"Interrupted: `{what}` may have acted on {target.name} already, and what it "
+                "started may still be running there.\n"
+            )
+        raise SystemExit(130) from None
     failure = _failure(
         result,
         target.name,
         CALL_LIMIT_SECONDS,
-        effect=descriptor.effect if descriptor is not None else "acts",
+        effect=effect,
         repeat=descriptor.repeat if descriptor is not None else None,
     )
     if failure is not None:
