@@ -217,6 +217,6 @@ def _consumed_launches(
     return read_pi_delivery_consumption(runtime_root, parent_spawn_id, on_read=on_read).consumed_ids
 
 
-COMMAND_PORTS = CommandPorts(
+COMMAND_PORTS: CommandPorts = CommandPorts(
     consumed_launches=_consumed_launches, blocking_command_hold=hold_pi_bash
 )

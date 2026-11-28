@@ -397,20 +397,20 @@ def state_spawn_import_violations(sources: Sources) -> list[Violation]:
     )
 
 
-# Outside `lib/harness/`, a harness is reached through the adapter contract and the
-# registry: a module named for one harness, the adapters' shared defaults, or the legacy
+# Outside `lib/harness/`, a harness is reached through the adapter contract, the registry
+# and `command_ports`: a module named for one harness, the adapters' shared defaults, or the legacy
 # store layouts is the harness's own. Each exception names who retires it.
 _HARNESS_PACKAGE = "meridian.lib.harness"
 _HARNESS_NAMED_SEGMENT = re.compile(r"(?:^|_)(?:claude|codex|opencode|pi|cursor|agy)(?:_|$)")
 _HARNESS_INTERNAL_SEGMENTS = frozenset({"adapter_base", "legacy_native_stores"})
 HARNESS_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
     ("meridian/lib/ops/legacy_native_import.py", "meridian.lib.harness.legacy_native_stores"): (
-        "The one-time import of chats older builds wrote; goes with the old-row readers "
-        "(simplicity sweep move 2)."
+        "The one-time import of chats older builds wrote; it goes when the readers of "
+        "old-format rows are deleted."
     ),
     ("meridian/lib/ops/session_repair.py", "meridian.lib.harness.legacy_native_stores"): (
         "Candidate listing without --native reads the legacy store layouts; it moves "
-        "behind the adapter when move 2 retires legacy_native_stores."
+        "behind the adapter when legacy_native_stores is deleted with the old-row readers."
     ),
 }
 
@@ -427,7 +427,8 @@ def _harness_owned(name: str) -> bool:
 def _harness_owned_imports(sources: Sources) -> list[tuple[str, int, str]]:
     found: list[tuple[str, int, str]] = []
     for module in sources.python_modules:
-        if module.path.startswith(_HARNESS_PREFIX) or not module.mentions(_HARNESS_PACKAGE):
+        # `harness`, not the dotted package: a relative import never spells the package.
+        if module.path.startswith(_HARNESS_PREFIX) or not module.mentions("harness"):
             continue
         for line, names in _imported_modules(module):
             # ``from a import b`` names ``a`` and ``a.b``; the shortest owned name is the module.

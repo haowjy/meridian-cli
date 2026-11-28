@@ -20,6 +20,7 @@ from meridian.lib.harness.adapter import (
     RecordConfigDirFn,
     RunPromptPolicy,
     SpawnParams,
+    TranscriptFileFacts,
     TranscriptView,
 )
 from meridian.lib.harness.connections.base import RawHarnessEvent, ServerRequestHandler
@@ -73,6 +74,12 @@ class BaseNativeStoreReader:
 
     def reopen_projector(self) -> Callable[[str], TranscriptView] | None:
         return None
+
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = path, prefix, header
+        return TranscriptFileFacts()
 
     def transcript_parser(self) -> TranscriptEventParser:
         from meridian.lib.harness.transcript import DefaultTranscriptEventParser

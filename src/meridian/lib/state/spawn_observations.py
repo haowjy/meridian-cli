@@ -86,11 +86,13 @@ class LegacyObservations(VersionedPrivateDoc):
     wait_reservations: dict[str, LegacyLease] = Field(default_factory=dict)
 
 
-def _read(path: Path, parent_spawn_id: str) -> LaunchObservations | None:
-    observations = read_model(path, LaunchObservations)
-    if observations is None or observations.spawn_id != parent_spawn_id:
-        return None
-    return observations
+def _read(
+    path: Path,
+    parent_spawn_id: str,
+    on_read: Callable[[Path, str | None], None] | None = None,
+) -> LaunchObservations | None:
+    """The parent's record; None when missing, damaged or another spawn's."""
+    return read_owned_doc(path, LaunchObservations, owner=parent_spawn_id, on_read=on_read)
 
 
 def legacy_view(legacy: LegacyObservations) -> LaunchObservations:
@@ -131,12 +133,7 @@ def observed_launches(
     A damaged record is skipped; ``on_read`` receives its diagnostic (``read_owned_doc``).
     """
 
-    current = read_owned_doc(
-        observed_launches_path(runtime_root, parent_spawn_id),
-        LaunchObservations,
-        owner=parent_spawn_id,
-        on_read=on_read,
-    )
+    current = _read(observed_launches_path(runtime_root, parent_spawn_id), parent_spawn_id, on_read)
     legacy = read_legacy(runtime_root, parent_spawn_id)
     return frozenset(
         launch

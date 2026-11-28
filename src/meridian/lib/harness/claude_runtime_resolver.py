@@ -60,4 +60,4 @@ def _idle_mod_dir() -> str | None:
     return resolution.plugin_dirs[0] if resolution.plugin_dirs else None
 
 
-COMMAND_PORTS = CommandPorts(idle_mod_dir=_idle_mod_dir)
+COMMAND_PORTS: CommandPorts = CommandPorts(idle_mod_dir=_idle_mod_dir)

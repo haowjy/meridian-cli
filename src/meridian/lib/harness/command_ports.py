@@ -2,14 +2,13 @@
 
 ``spawn wait``, ``spawn collect`` and ``idle mod-path`` run in short-lived processes that
 load no adapter: building the registry imports every harness. So a harness that has an
-answer declares it here as ``COMMAND_PORTS`` in a light module of its own, listed in
-``_MODULES``; only the listed modules are imported, and a harness not listed answers with
-the neutral value. Callers use this module and never name a harness module.
+answer declares ``COMMAND_PORTS`` in a light module of its own and a loader for it in
+``_LOADERS``; only those modules are imported, when asked, and a harness not listed
+answers with the neutral value. Callers use this module and never name a harness module.
 """
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
@@ -20,11 +19,6 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.state.spawn_observations import observed_launches
 
 OnRead = Callable[[Path, str | None], None]
-
-_MODULES: dict[HarnessId, str] = {
-    HarnessId.CLAUDE: "meridian.lib.harness.claude_runtime_resolver",
-    HarnessId.PI: "meridian.lib.harness.pi_private_state",
-}
 
 
 @dataclass(frozen=True)
@@ -42,18 +36,33 @@ class CommandPorts:
 _NONE = CommandPorts()
 
 
+def _claude() -> CommandPorts:
+    from meridian.lib.harness.claude_runtime_resolver import COMMAND_PORTS
+
+    return COMMAND_PORTS
+
+
+def _pi() -> CommandPorts:
+    from meridian.lib.harness.pi_private_state import COMMAND_PORTS
+
+    return COMMAND_PORTS
+
+
+_LOADERS: dict[HarnessId, Callable[[], CommandPorts]] = {
+    HarnessId.CLAUDE: _claude,
+    HarnessId.PI: _pi,
+}
+
+
 @cache
 def get_command_ports(harness_id: HarnessId) -> CommandPorts:
     """The harness's declared ports, or empty ones."""
-    module = _MODULES.get(harness_id)
-    if module is None:
-        return _NONE
-    ports: CommandPorts = importlib.import_module(module).COMMAND_PORTS
-    return ports
+    loader = _LOADERS.get(harness_id)
+    return _NONE if loader is None else loader()
 
 
 def _declared() -> tuple[CommandPorts, ...]:
-    return tuple(get_command_ports(harness_id) for harness_id in _MODULES)
+    return tuple(get_command_ports(harness_id) for harness_id in _LOADERS)
 
 
 def consumed_launches(

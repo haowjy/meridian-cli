@@ -17,6 +17,7 @@ from meridian.lib.harness.adapter import (
     HarnessContract,
     PreExecSessionRequest,
     SpawnParams,
+    TranscriptFileFacts,
     WorkspaceRoots,
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
@@ -349,6 +350,18 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def pin_native_store(self, child_env: dict[str, str], store: str) -> None:
         child_env["CODEX_HOME"] = str(Path(store).parent)
+
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = prefix
+        rollout = CODEX_ROLLOUT_FILENAME_RE.match(path.name)
+        return TranscriptFileFacts(
+            header=header is not None
+            and header.get("type") in {"session_meta", "event_msg", "response_item"},
+            in_store=".codex" in path.parts,
+            session_id=rollout.group("session_id") if rollout else None,
+        )
 
     def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
         _ = kind, path

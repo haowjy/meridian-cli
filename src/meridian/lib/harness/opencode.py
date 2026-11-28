@@ -21,6 +21,7 @@ from meridian.lib.harness.adapter import (
     NativeRelocation,
     NativeRelocationResult,
     SpawnParams,
+    TranscriptFileFacts,
     WorkspaceRoots,
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
@@ -531,6 +532,17 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             return SessionSeed()
         # Resume and fork both seed from an existing harness session id.
         return SessionSeed(session_id=normalized_harness_session_id)
+
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = path, header
+        if prefix != b"SQLite format 3\x00":
+            return TranscriptFileFacts()
+        return TranscriptFileFacts(
+            refusal="OpenCode native history is stored in its database; "
+            "use `meridian session log cN`."
+        )
 
     def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
         if kind == "native_db" and _opencode_db_is_v2(path):

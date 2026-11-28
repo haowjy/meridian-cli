@@ -33,7 +33,11 @@ that a complete empty rendering. Raw storage remains unchanged.
 through the adapter: a `native_db` source (a store shared by many sessions) opens with
 `open_session_snapshot`, search checks a shared store's freshness with one
 `session_witnesses` call (`native_store_shared`), and `reopen_projector` gives the view a
-harness reopens its transcript with (Pi's persisted branch); `native_witness.Witness` is the
+harness reopens its transcript with (Pi's persisted branch). Capture reads a `native_db`
+source through the same `open_session_snapshot`. A file passed by path (`session log
+<file>`) is recognised by `session_detection.detect_transcript_file`, which asks each
+reader's `transcript_file_facts` (header, own store, session ID in the name, or a refusal
+such as OpenCode's database); `native_witness.Witness` is the
 shared freshness type. OpenCode session existence and the complete row read share one read-only
 transaction. Missing sources and database errors must not become empty iteration;
 a present DB session wins over legacy JSON even when empty.

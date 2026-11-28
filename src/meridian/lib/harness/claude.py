@@ -29,6 +29,7 @@ from meridian.lib.harness.adapter import (
     RunPromptPolicy,
     SpawnParams,
     SpawnUsageContractVariants,
+    TranscriptFileFacts,
     WorkspaceRoots,
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
@@ -654,6 +655,17 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         state: HarnessPrelaunchState,
     ) -> None:
         _ = runtime_root, spawn_id, chat_id, state
+
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = prefix
+        return TranscriptFileFacts(
+            header=header is not None
+            and isinstance(header.get("sessionId"), str)
+            and isinstance(header.get("type"), str),
+            in_store=".claude" in path.parts,
+        )
 
     def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
         _ = kind, path

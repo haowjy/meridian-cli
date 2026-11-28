@@ -44,9 +44,10 @@ HARNESS_EXTENSION_TOUCHPOINTS: tuple[str, ...] = (
         "take roots)"
     ),
     (
-        "adapter read_last_model() and native_session_evidence() "
-        "(override to read the model from, and to repair, a native session file; the "
-        "defaults read nothing and refuse `session repair --native`)"
+        "adapter read_last_model(), native_session_evidence() and transcript_file_facts() "
+        "(override to read the model from, to repair, and to recognise passed by path, a "
+        "native session file; the defaults read nothing, refuse `session repair --native` "
+        "and recognise no file)"
     ),
     (
         "src/meridian/lib/config/harness_models.py::HarnessConfig "
@@ -58,7 +59,7 @@ HARNESS_EXTENSION_TOUCHPOINTS: tuple[str, ...] = (
         "system prompt file, settings file, report output path)"
     ),
     (
-        "src/meridian/lib/harness/command_ports.py::_MODULES and a light COMMAND_PORTS "
+        "src/meridian/lib/harness/command_ports.py::_LOADERS and a light COMMAND_PORTS "
         "module (only when the harness delivers child results itself, runs Meridian "
         "commands in shell tasks it can background, or ships an idle mod, as Pi and "
         "Claude do; short-lived commands read these without loading any adapter)"

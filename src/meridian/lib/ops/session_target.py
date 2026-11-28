@@ -12,20 +12,20 @@ binding whose native source is missing never falls back to a snapshot.
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import or_, select
 
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.harness.session_detection import infer_harness_from_untracked_session_ref
+from meridian.lib.harness.session_detection import (
+    detect_transcript_file,
+    infer_harness_from_untracked_session_ref,
+)
 from meridian.lib.harness.transcript import reject_runner_history
 from meridian.lib.ops.locate import ChatHit, SpawnHit, Untracked, locate
 from meridian.lib.ops.run_boundary import spawn_view_label
@@ -42,10 +42,6 @@ from meridian.lib.state.retention_archive import (
     selected_snapshot_receipts,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
-
-_CODEX_FILENAME_RE = re.compile(
-    r"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(?P<session_id>[0-9a-fA-F-]{36})\.jsonl$"
-)
 
 
 def native_source_label(harness: str) -> str:
@@ -103,61 +99,18 @@ class SessionLogTarget(NamedTuple):
     view_label: str | None = None
 
 
-def _extract_session_id_from_path(path: Path) -> str:
-    if path.suffix == ".jsonl" and path.stem:
-        codex_match = _CODEX_FILENAME_RE.match(path.name)
-        if codex_match is not None:
-            return codex_match.group("session_id")
-        return path.stem
-    return path.name
-
-
 def _resolve_file_target(file_path: str) -> SessionLogTarget:
     resolved = Path(file_path).expanduser().resolve()
     if not resolved.is_file():
         raise FileNotFoundError(f"Session file '{resolved.as_posix()}' not found")
 
     reject_runner_history(resolved)
-    with resolved.open("rb") as handle:
-        prefix = handle.read(16)
-    if prefix == b"SQLite format 3\x00":
-        raise ValueError(
-            "OpenCode native history is stored in its database; use `meridian session log cN`."
-        )
-    if resolved.suffix.lower() != ".jsonl":
-        raise ValueError("not a native transcript")
-
-    with resolved.open("rb") as handle:
-        first = handle.readline(64 * 1024 + 1)
-    try:
-        header = TypeAdapter(dict[str, object]).validate_python(json.loads(first))
-    except (UnicodeDecodeError, ValueError, ValidationError):
-        header = None
-    is_claude = (
-        header is not None
-        and isinstance(header.get("sessionId"), str)
-        and isinstance(header.get("type"), str)
-    )
-    is_codex = header is not None and header.get("type") in {
-        "session_meta",
-        "event_msg",
-        "response_item",
-    }
-    is_pi = header is not None and header.get("type") == "session" and bool(header.get("id"))
-    if not (is_claude or is_codex or is_pi):
-        raise ValueError("not a native transcript")
-
-    harness: str | None = None
-    parts = set(resolved.parts)
-    if ".claude" in parts:
-        harness = "claude"
-    elif ".codex" in parts:
-        harness = "codex"
+    harness, session_id = detect_transcript_file(resolved)
 
     return SessionLogTarget(
         TranscriptSource(
             kind="file",
-            session_id=_extract_session_id_from_path(resolved),
+            session_id=session_id,
             harness=harness,
             path=resolved,
             source_label="file",

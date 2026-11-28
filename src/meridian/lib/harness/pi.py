@@ -21,6 +21,7 @@ from meridian.lib.harness.adapter import (
     NativeRelocationResult,
     RecordConfigDirFn,
     SpawnParams,
+    TranscriptFileFacts,
     TranscriptView,
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
@@ -312,6 +313,14 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def assign_session_id(self, intent: LaunchIntent, *, store: Path) -> str | None:
         return intent.source_session_id if intent.operation == "resume" else mint_session_id(store)
+
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = path, prefix
+        return TranscriptFileFacts(
+            header=header is not None and header.get("type") == "session" and bool(header.get("id"))
+        )
 
     def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
         _ = kind, path

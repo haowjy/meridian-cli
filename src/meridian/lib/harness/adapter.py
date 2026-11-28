@@ -415,6 +415,22 @@ class TranscriptView(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class TranscriptFileFacts:
+    """What one harness recognises in a transcript file passed by path (``session log <file>``).
+
+    ``refusal`` says the file is this harness's but is not read by path (OpenCode's
+    database); ``header`` that its first line is this harness's transcript header;
+    ``in_store`` that the path lies in this harness's own store, which names the file's
+    harness; ``session_id`` the session ID its file name carries.
+    """
+
+    refusal: str | None = None
+    header: bool = False
+    in_store: bool = False
+    session_id: str | None = None
+
+
 @runtime_checkable
 class NativeStoreReader(Protocol):
     """Reading a harness's native sessions: the part of an adapter that needs no launch.
@@ -449,6 +465,13 @@ class NativeStoreReader(Protocol):
     def reopen_projector(self) -> Callable[[str], TranscriptView] | None:
         """What turns a whole stored transcript into the view the harness reopens it with;
         None when the stored events, in order, are that view."""
+        ...
+
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        """What this harness recognises in ``path``, given its first 16 bytes and its first
+        line parsed as a JSON object (None when it is not one)."""
         ...
 
     def transcript_parser(self) -> TranscriptEventParser:
