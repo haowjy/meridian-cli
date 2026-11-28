@@ -7,7 +7,7 @@ Pi runtime so their ownership and propagation rules stay explicit.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -42,9 +42,10 @@ class EnvVar:
     # Names something inside one project (an ID, or a path under its state or
     # checkout), so the value means nothing in another project.
     project_scoped: bool = False
-    # Bounds what the session it is set in may do. A command sent to another machine carries
-    # it in the request's caller block, and `machine run` sets it on the command there.
-    caller_limit: bool = False
+    # Bounds what the session it is set in may do: a command sent to another machine carries
+    # it in the request's caller block, and `machine run` sets what this returns on the
+    # command there. Raises `ValueError` with the reason for a value that side can't read.
+    caller_limit: Callable[[str], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,7 @@ def _internal_handle(
     *,
     child: bool = True,
     project_scoped: bool = False,
-    caller_limit: bool = False,
+    caller_limit: Callable[[str], str] | None = None,
 ) -> EnvVar:
     return EnvVar(
         name,
@@ -120,6 +121,18 @@ def _internal_handle(
         project_scoped=project_scoped,
         caller_limit=caller_limit,
     )
+
+
+def _depth_from_caller(value: str) -> str:
+    from meridian.lib.core.depth import depth_from_caller
+
+    return depth_from_caller(value)
+
+
+def _boundary_from_caller(value: str) -> str:
+    from meridian.lib.core.caller_boundary import boundary_from_caller
+
+    return boundary_from_caller(value)
 
 
 # One per ``[harness.<h>.idle]`` key and harness: the names ``harness_idle_model`` generates.
@@ -341,7 +354,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "`meridian machine run` starts.",
         child=False,
     ),
-    _internal_handle("_MERIDIAN_DEPTH", "Current delegated spawn depth.", caller_limit=True),
+    _internal_handle(
+        "_MERIDIAN_DEPTH", "Current delegated spawn depth.", caller_limit=_depth_from_caller
+    ),
     _internal_handle("_MERIDIAN_PARENT_SPAWN_ID", "Parent spawn identifier.", project_scoped=True),
     _internal_handle(
         "_MERIDIAN_RUNTIME_DIR", "Resolved per-project runtime directory.", project_scoped=True
@@ -350,7 +365,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _internal_handle(
         "_MERIDIAN_CALLER_BOUNDARY",
         "Launcher-recorded PID namespace, sandbox, network, and spawn CLI guardrail.",
-        caller_limit=True,
+        caller_limit=_boundary_from_caller,
     ),
     _internal_handle(
         "_MERIDIAN_GUARDRAIL_RUN_ID", "Guardrail run identifier.", project_scoped=True
@@ -449,7 +464,7 @@ if len(ENV_VAR_BY_NAME) != len(ENV_VARS):  # pragma: no cover - import-time inva
 
 ALLOWED_CHILD_ENV_KEYS: frozenset[str] = frozenset(item.name for item in ENV_VARS if item.child)
 CALLER_LIMIT_ENV_KEYS: frozenset[str] = frozenset(
-    item.name for item in ENV_VARS if item.caller_limit
+    item.name for item in ENV_VARS if item.caller_limit is not None
 )
 HOOK_PAYLOAD_ENV_KEYS: dict[str, str] = {
     item.hook_field: item.name for item in ENV_VARS if item.hook_field is not None

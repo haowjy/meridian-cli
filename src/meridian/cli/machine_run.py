@@ -10,7 +10,6 @@ request's ``stdin`` as its own, because this process's stdin is the channel.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import signal
@@ -22,13 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from meridian import __version__
-from meridian.env_registry import CALLER_LIMIT_ENV_KEYS
-from meridian.lib.core.caller_boundary import (
-    CALLER_BOUNDARY_ENV,
-    CallerBoundary,
-    current_pid_namespace,
-)
-from meridian.lib.core.depth import DEPTH_ENV, has_valid_meridian_depth
+from meridian.env_registry import ENV_VAR_BY_NAME
 from meridian.lib.machines.call import (
     ACCEPTED_REQUEST_VERSIONS,
     CALL_LIMIT_SECONDS,
@@ -94,24 +87,13 @@ def _limits(raw: object) -> dict[str, str] | str:
         return "its `limits` is not an object"
     limits: dict[str, str] = {}
     for name, value in fields.items():
-        if name not in CALLER_LIMIT_ENV_KEYS or not isinstance(value, str):
+        entry = ENV_VAR_BY_NAME.get(name)
+        if entry is None or entry.caller_limit is None or not isinstance(value, str):
             return f"its limit {name[:64]!r} is not one this build sets"
-        limits[name] = value
-    depth = limits.get(DEPTH_ENV)
-    if depth is not None and not has_valid_meridian_depth({DEPTH_ENV: depth}):
-        return "its spawn depth is not a whole number"
-    boundary = limits.get(CALLER_BOUNDARY_ENV)
-    if boundary is not None:
         try:
-            parsed = CallerBoundary.from_env_value(boundary)
-        except ValueError:
-            return "its caller boundary can't be read"
-        # The caller's PID namespace means nothing here. This side's is the child's, which
-        # runs outside the caller's sandbox; with none, a floored boundary would read as "can't
-        # tell" (`inside_launcher_sandbox`) and every message or inbox error would blame it.
-        limits[CALLER_BOUNDARY_ENV] = dataclasses.replace(
-            parsed, pid_namespace=current_pid_namespace()
-        ).to_env_value()
+            limits[name] = entry.caller_limit(value)
+        except ValueError as exc:
+            return str(exc)
     return limits
 
 

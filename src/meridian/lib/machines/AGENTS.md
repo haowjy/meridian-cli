@@ -26,11 +26,12 @@ Calls to other machines over plain SSH.
   (`typed_path.py`), else SSH's. Only a person's command records: render mode `human`, both
   ends a terminal, no session variable, not a project's environment (`uv run`). Record only
   `PATH`, never another variable.
-- The caller's limits are the variables `env_registry` marks `caller_limit`; the caller block
-  carries them and `machine run` sets them on its child, so there is no second list. A limit
-  `machine run` can't read refuses the request: dropped, it would leave the command less
-  bound than its caller. The caller boundary gets this side's PID namespace: the caller's
-  means nothing here, and none reads as "can't tell whether this runs in the sandbox".
+- The caller's limits are the variables with a `caller_limit` in `env_registry`; the caller
+  block carries them and `machine run` sets on its child what that function returns, so the
+  registry entry is the only list and `machine run` names no variable. A limit it can't read
+  refuses the request: dropped, it would leave the command less bound than its caller. The
+  caller boundary gets this side's PID namespace: the caller's means nothing here, and none
+  reads as "can't tell whether this runs in the sandbox".
   The caller's `kind` comes from its record on the calling side, never its environment.
 - Request version 2 carries `kind` and `limits`: an older machine must refuse it, not drop
   them. `machine run` still reads version 1, under its old trust, until 0.30.0

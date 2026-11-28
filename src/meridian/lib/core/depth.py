@@ -30,6 +30,14 @@ def has_valid_meridian_depth(env: Mapping[str, str] | None = None) -> bool:
     return value >= 0
 
 
+def depth_from_caller(value: str) -> str:
+    """A calling machine's depth as this machine sets it (``env_registry`` caller limit)."""
+
+    if not value.strip() or not has_valid_meridian_depth({DEPTH_ENV: value}):
+        raise ValueError("its spawn depth is not a whole number")
+    return value.strip()
+
+
 def child_meridian_depth(parent_depth: int, *, increment_depth: bool = True) -> int:
     normalized = max(0, parent_depth)
     return normalized + 1 if increment_depth else normalized
@@ -82,6 +90,7 @@ __all__ = [
     "MERIDIAN_SPAWN_ID_ENV",
     "child_meridian_depth",
     "current_meridian_depth",
+    "depth_from_caller",
     "has_valid_meridian_depth",
     "is_managed_meridian_session",
     "is_nested_meridian_depth",
