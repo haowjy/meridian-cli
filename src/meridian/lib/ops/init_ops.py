@@ -268,16 +268,14 @@ def run_init_flow(
     output_format: str = "text",
 ) -> InitResult | dict[str, Any]:
 
+    from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
     from meridian.lib.ops.config import ConfigInitInput, config_init_sync
-    from meridian.lib.platform.python_module import resolve_mars_executable
 
     config_result = config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
 
     executable = resolve_mars_executable()
     if executable is None:
-        sys.stderr.write(
-            "error: Failed to execute 'mars'. Install meridian with dependencies and retry.\n"
-        )
+        sys.stderr.write(f"error: {MARS_NOT_FOUND}\n")
         raise SystemExit(1)
 
     diagnostics: list[str] = []

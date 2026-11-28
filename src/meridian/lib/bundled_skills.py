@@ -15,6 +15,7 @@ from meridian import __version__
 from meridian.lib.catalog.agent import AgentMode
 from meridian.lib.catalog.mars_roots import provided_dir
 from meridian.lib.core.domain import SkillContent
+from meridian.lib.mars_launch import mars_env
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,7 @@ def provide_bundled_skills(
     try:
         result = run(
             command,
+            env=mars_env(),
             check=False,
             capture_output=True,
             text=True,

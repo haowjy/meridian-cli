@@ -20,7 +20,7 @@ from meridian.lib.bundled_skills import (
 )
 from meridian.lib.catalog.mars_roots import resolve_mars_roots
 from meridian.lib.launch.prompt_context import render_skill_block
-from meridian.lib.platform.python_module import resolve_mars_executable
+from meridian.lib.mars_launch import resolve_mars_executable
 
 
 def cmd_skills(

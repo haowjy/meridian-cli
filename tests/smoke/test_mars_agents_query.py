@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from meridian.lib.platform.python_module import resolve_mars_executable
+from meridian.lib.mars_launch import resolve_mars_executable
 from meridian.lib.ops.mars import mars_list_agents
 
 pytestmark = pytest.mark.slow

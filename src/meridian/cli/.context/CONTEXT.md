@@ -18,7 +18,10 @@ anything heavy. Mars writes it into agy's `hooks.json` when Meridian ran the syn
 (`MERIDIAN_MANAGED=1`), and agy runs it before every tool call, so its cost is per shell
 command (~20 ms against ~240 ms through the passthrough). `mars hook` opens no project,
 so the passthrough's root and bundled-skill work buys it nothing. Keep `entrypoint.py`'s
-module-level imports light for the same reason.
+and `lib/mars_launch.py`'s module-level imports stdlib-only for the same reason;
+`meridian.dev.lints` rejects anything else they reach at load. Every Mars subprocess,
+this one included, takes its environment from `mars_launch.mars_env`: a variable Meridian
+passes Mars goes there.
 
 Mars passthrough rejects package mutations in a bare directory unless `--user`
 is given, before injecting a root. This prevents Mars auto-init from writing a

@@ -10,8 +10,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 import meridian
+from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 from meridian.lib.platform.locking import lock_file
-from meridian.lib.platform.python_module import resolve_mars_executable
 from meridian.lib.state.user_paths import get_user_home
 
 
@@ -123,6 +123,7 @@ def ensure_user_mars_root(
             run_command = run or subprocess.run
             result = run_command(
                 [mars, "init", "--root", root.as_posix()],
+                env=mars_env(),
                 check=False,
                 capture_output=True,
                 text=True,

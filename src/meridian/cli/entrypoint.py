@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 
 # Import only what the `mars hook` fast path needs here: the rest pulls in pydantic, which
-# that path, run before every shell command, must not pay for.
+# that path, run before every shell command, must not pay for. `meridian.dev.lints` checks.
 from meridian.lib.core.process_start import capture_process_start
 
 
@@ -47,19 +47,13 @@ def _exec_mars_hook(mars_args: Sequence[str]) -> None:
     skips the passthrough's root resolution and bundled-skill provide and becomes Mars.
     """
 
-    from meridian import __version__
-    from meridian.lib.platform.python_module import resolve_mars_executable
+    from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 
     executable = resolve_mars_executable()
     if executable is None:
-        print(
-            "error: Failed to execute 'mars'. Install meridian with dependencies and retry.",
-            file=sys.stderr,
-        )
+        print(f"error: {MARS_NOT_FOUND}", file=sys.stderr)
         raise SystemExit(1)
-    os.environ.setdefault("MERIDIAN_MANAGED", "1")
-    os.environ["MERIDIAN_VERSION"] = __version__
-    os.execv(executable, [executable, *mars_args])
+    os.execve(executable, [executable, *mars_args], mars_env())
 
 
 def _main_impl() -> None:
