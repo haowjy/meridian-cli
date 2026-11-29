@@ -153,6 +153,17 @@ lifetime gates sit outside the deletable project root and are never unlinked.
 Real-launch materialization pre-creates the exact lock inode;
 launch bind only projects that path and remains write-free.
 
+It also records where this machine holds each project, for `--project <id>`
+(`find_project_root`). A committed project gets `projects/<id>/roots/<sha16(path)>.json`,
+one write-once file per folder (clones and worktrees share an ID), from
+`ensure_project_identity` and startup's read preparations; an ad-hoc one has
+`origin.json`. Both are written under the lifetime lock held shared, so they don't race
+the prune that holds it exclusive. The writer never raises: an exception there would drop
+the command's project root or fail a spawn. The record is a hint: a reader keeps a folder
+only while it exists and its own config gives the ID (ad-hoc: no marker and the path still
+hashes to it, the rule pruning shares through `adhoc_origin_state`), skips git linked
+worktrees, and refuses two folders rather than pick one.
+
 Work items live under the configured `[context.work]` root. Marked projects may
 use project-relative paths; ad-hoc read resolution does not fall back to them.
 See `docs/configuration.md` for context-path resolution.
