@@ -62,7 +62,7 @@ def _warn_unknown_work_state_fields(path: str, fields: tuple[str, ...]) -> None:
 
 
 def warn_missing_work_item(work_id: str, *, chat_id: str = "") -> None:
-    """Say once that a name from a session or `--from` source is no item any more."""
+    """Say once that the item a session names is no item any more."""
 
     warn_once(
         ("missing-work-item", work_id),
@@ -213,6 +213,21 @@ class StoredWorkItemState(BaseModel):
         return value
 
 
+def is_work_slug(name: str) -> bool:
+    return bool(name) and slugify(name) == name
+
+
+def validate_work_slug(raw_name: str) -> str:
+
+    normalized = slugify(raw_name)
+    if not normalized or normalized != raw_name:
+        raise ValueError(
+            f"Invalid work item name '{raw_name}'. "
+            f"Use a slug (lowercase, hyphens, no spaces) — e.g. '{normalized or 'my-feature'}'."
+        )
+    return normalized
+
+
 def slugify(label: str) -> str:
 
     normalized = label.strip().lower()
@@ -242,24 +257,35 @@ def project_root_for_work_store(project_state_dir: Path) -> Path:
     return project_state_dir.parent if project_state_dir.name == ".meridian" else project_state_dir
 
 
+# A work ID becomes a path here, and some come from outside (another machine's `--from`
+# answer, a session record): only a slug may be joined, never `..` or an absolute path.
 def active_work_dir(paths: ProjectPaths, work_id: str) -> Path:
     if paths.work_dir is None:
         raise ValueError("Project work path is unresolved.")
-    return paths.work_dir / work_id
+    return paths.work_dir / validate_work_slug(work_id)
+
+
+def resolve_work_scratch_dir_for_project(project_root: Path, work_id: str) -> Path:
+    paths = resolve_project_paths(project_root)
+    if paths.work_dir is None:
+        raise ValueError("Project has no identity; work path is unresolved.")
+    return active_work_dir(paths, work_id)
 
 
 def archived_work_dir(paths: ProjectPaths, work_id: str) -> Path:
     if paths.work_archive_dir is None:
         raise ValueError("Project work archive path is unresolved.")
-    return paths.work_archive_dir / work_id
+    return paths.work_archive_dir / validate_work_slug(work_id)
 
 
 def locate_work_dirs(paths: ProjectPaths, work_id: str) -> tuple[Path | None, Path | None]:
     """Return the item's directories that exist, as (active, archived).
 
-    An unconfigured archive root has nothing to find.
+    An unconfigured archive root, or a name that is no slug, has nothing to find.
     """
 
+    if not is_work_slug(work_id):
+        return None, None
     active = active_work_dir(paths, work_id)
     archived = archived_work_dir(paths, work_id) if paths.work_archive_dir is not None else None
     return (

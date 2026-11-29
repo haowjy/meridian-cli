@@ -26,12 +26,9 @@ from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.spawn.lifecycle import SpawnReservation
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
-from meridian.lib.state.paths import (
-    LaunchPaths,
-    resolve_project_paths,
-    resolve_work_scratch_dir_for_project,
-)
+from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
 from meridian.lib.state.spawn.model import LaunchMode
+from meridian.lib.state.work_state import resolve_work_scratch_dir_for_project
 
 from ..runtime import OperationRuntime, resolve_chat_id, resolve_runtime_root, runtime_context
 from .models import SpawnActionOutput, SpawnCreateInput

@@ -45,11 +45,18 @@ Calls to other machines over plain SSH.
   last, where a harness's sandbox grant still matches the command's first words, except before
   `mars`, whose arguments are Mars's. No lint guards this: most literal `meridian …` text is
   help or a session's prompt, which a syntactic rule can't tell from a reader's output.
-- `machine_forward.other_machine` is the one place that turns references into another
-  machine and refuses two machines: for the whole command, for `message`'s library path and
-  for `inbox offer`'s session. `call_machine` is the one place that refuses a third machine,
+- `resolve.other_machine` is the one place that turns references into another
+  machine and refuses two machines: for the whole command, for `message`'s library path,
+  for `inbox offer`'s session and for each `--from` source. `call_machine` is the one place that refuses a third machine,
   from a command another machine asked for. A `--bg` spawn's worker starts without
   `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere.
+- A command that needs a fact from another machine to go on here asks it through
+  `ask.ask_machine`: one read, its JSON object back, `effect="none"`. `--from <machine>/<id>`
+  asks `meridian spawn context <id>` (hidden, internal to the call), which resolves the source
+  there as a local `--from` would and returns its payload, never its transcript. A read that
+  fails there for anything but "not found", on an older build than this one, says to update it
+  there, then what it said, with its kind kept: a new read must be one an older build refuses
+  without acting.
 - Way back (`cli/machine_back.py`): candidate targets are tested from the other machine over
   `/bin/sh -s` (script and candidates on stdin, none on the command line), then the other side
   runs `<path> machine add <target>` and the saved list is read again to say what happened.

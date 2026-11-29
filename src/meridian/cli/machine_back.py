@@ -21,8 +21,8 @@ import time
 from contextlib import suppress
 from typing import Final
 
-from meridian.cli.machine_forward import base_caller
 from meridian.cli.machine_prompt import ask, ask_text, say
+from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
 from meridian.lib.machines.results import Answered
 from meridian.lib.machines.ssh import TIMED_OUT, SshProcess

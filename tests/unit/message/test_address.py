@@ -57,9 +57,8 @@ def test_address_that_is_refused_has_a_kind(raw: str, kind: str) -> None:
 def test_unknown_machine_and_third_machine_are_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from meridian.cli.machine_forward import other_machine
     from meridian.lib.machines.call import call_machine
-    from meridian.lib.machines.resolve import MachineError
+    from meridian.lib.machines.resolve import MachineError, other_machine
     from meridian.lib.machines.results import NotSent
 
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path))

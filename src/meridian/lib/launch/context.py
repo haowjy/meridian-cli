@@ -152,7 +152,7 @@ from .spawn_guidance import (
     build_spawn_usage_contract,
     has_spawn_capability,
 )
-from .text_utils import sanitize_prior_output, strip_stale_report_paths
+from .text_utils import strip_stale_report_paths
 from .workspace import resolve_workspace_snapshot_for_launch
 
 if TYPE_CHECKING:
@@ -398,10 +398,9 @@ def resolve_task_context_inputs(
         reference_anchor=resolved_reference_anchor,
         kb_dir=resolve_kb_dir(resolved_authority_root),
     )
-    prior_output = render_context_refs(context_refs)
     return TaskContextInputs(
         reference_items=loaded_references,
-        prior_output=sanitize_prior_output(prior_output) if prior_output.strip() else "",
+        prior_output=render_context_refs(context_refs),
     )
 
 

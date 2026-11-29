@@ -1,21 +1,32 @@
 import re
 from pathlib import Path
+from typing import Final
+
+from pydantic import TypeAdapter, ValidationError
 
 from meridian.lib.core.context_ref import (
     ContextRef,
     SessionContextRef,
     SpawnContextRef,
 )
-from meridian.lib.core.refs import RefNotFound, parse_ref
+from meridian.lib.core.refs import RefNotFound, is_chat_id, is_spawn_id, parse_ref
+from meridian.lib.machines.ask import ask_machine
+from meridian.lib.machines.caller import is_machine_call, machine_label
+from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.work_attachment import resolve_active_work_id
 from meridian.lib.state import session_store, spawn_store, work_store
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
+from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.work_state import is_work_slug
 
 from .query import read_report, read_spawn_row
 
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_CONTEXT_REF: Final = TypeAdapter[ContextRef](ContextRef)
+_CONTEXT_READ: Final = ("spawn", "context")
+"""The read that resolves a ``--from`` source on its own machine, for one on another."""
 
 
 def _is_machine_ref(value: str) -> bool:
@@ -44,7 +55,7 @@ def _reject_filesystem_path_context_ref(value: str) -> None:
         return
     raise ValueError(
         f"--from does not accept filesystem paths ({value!r}). "
-        "Use a spawn id (p123), chat id (c123), `<this machine>/<id>`, or harness session id. "
+        "Use a spawn id (p123), chat id (c123), `<machine>/<id>`, or harness session id. "
         "To include file contents in the prompt, use --file/-f instead."
     )
 
@@ -58,7 +69,8 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
 
     A spawn ref (or selector) names that spawn's report; a chat ref, a primary's
     spawn ref or a native ID names that chat's session, with the report of the spawn
-    that ran it when it has one.
+    that ran it when it has one. ``<machine>/<id>`` for another machine is resolved
+    there, by ``meridian spawn context``.
     """
 
     normalized = ref.strip()
@@ -66,6 +78,16 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
         raise ValueError("context reference is required")
 
     _reject_filesystem_path_context_ref(normalized)
+    try:
+        machine = other_machine([normalized], option_machine=None)
+    except MachineError as exc:
+        if exc.kind == "not_found" and is_machine_call():
+            raise ValueError(_sent_here(normalized)) from exc
+        raise ValueError(exc.text) from exc
+    if machine is not None:
+        if is_machine_call():
+            raise ValueError(_sent_here(normalized))
+        return _remote_context_ref(machine, parse_ref(normalized).value, project_root)
 
     located = locate(project_root, normalized)
     if isinstance(located, Untracked):
@@ -98,6 +120,62 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
             "(no harness session id recorded)."
         )
     return _session_context_ref_from_record(chat, project_root)
+
+
+def _sent_here(ref: str) -> str:
+    """Why a command another machine sent here can't read *ref*, which names a machine."""
+
+    here = machine_label()
+    return (
+        f"--from {ref}: this command was sent to {here} (`--machine`), and a command sent to "
+        f"another machine can't call one itself. Drop `--machine` to launch where you are, or "
+        f"run the command on {here}."
+    )
+
+
+def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) -> ContextRef:
+    """What ``--from`` shows for *ref_id* on *machine*, resolved there: its report, its session
+    pointer and the steps to catch up, never its transcript."""
+
+    shown = f"{machine.name}/{ref_id}"
+    try:
+        answer = ask_machine(machine, [*_CONTEXT_READ, ref_id])
+    except MachineError as exc:
+        # Its own "not found" hints at `--machine` and `-C`, and "too large" at `--tail`,
+        # none of which `--from` can pass.
+        if exc.kind == "not_found":
+            why = f"{machine.name} has no session `{ref_id}`"
+        elif exc.kind == "too_large":
+            why = (
+                f"what {machine.name} sends for it is over the size limit, likely a very large "
+                f"report: read it with `meridian spawn show {shown}` instead"
+            )
+        else:
+            why = exc.text
+        raise ValueError(f"--from {shown}: {why}") from exc
+    unreadable = f"--from {shown}: {machine.name} sent an answer this build can't read"
+    try:
+        found = _CONTEXT_REF.validate_python(answer)
+    except ValidationError as exc:
+        raise ValueError(unreadable) from exc
+    # The IDs go into commands the block names: only ID-shaped text is used. The other
+    # fields are rendered as one line each (`core/context_ref.py`).
+    if found.ref_kind == "session":
+        ids = (found.chat_id, found.primary_spawn_id)
+    else:
+        ids = (found.spawn_id, found.chat_id)
+    if not all(value is None or is_chat_id(value) or is_spawn_id(value) for value in ids):
+        raise ValueError(unreadable)
+    # Its work item is looked up here by name, and named in a command.
+    if found.work_id is not None and not is_work_slug(found.work_id):
+        raise ValueError(unreadable)
+    # An item by that name here is the one the new session attaches to: show its goal.
+    # Whether it is inherited is decided with the other sources (`resolve_launch_inputs`).
+    here = found.work_id is not None and work_store.work_item_exists(
+        resolve_project_paths(project_root).root_dir, found.work_id
+    )
+    goal = _work_goal(project_root, found.work_id) if here else found.work_goal
+    return found.model_copy(update={"machine": machine.name, "work_goal": goal, "work_here": here})
 
 
 def _work_goal(project_root: Path, work_id: str | None) -> str | None:

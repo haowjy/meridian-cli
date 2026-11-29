@@ -12,27 +12,21 @@ from meridian.lib.state.work_state import (
     WorkItem,
     active_work_dir,
     archived_work_dir,
+    is_work_slug,
     load_work_item_from_dir,
     locate_work_dirs,
     project_paths_for_work_store,
     serialize_work_item_state,
-    slugify,
     status_path,
     stored_state_from_item,
     warn_both_locations,
 )
 
 
-def _is_valid_work_slug(name: str) -> bool:
-    return bool(name) and slugify(name) == name
-
-
 def _list_work_item_dirs(root_dir: Path) -> list[Path]:
     if not root_dir.is_dir():
         return []
-    return [
-        child for child in root_dir.iterdir() if child.is_dir() and _is_valid_work_slug(child.name)
-    ]
+    return [child for child in root_dir.iterdir() if child.is_dir() and is_work_slug(child.name)]
 
 
 def work_item_needs_repair(runtime_root: Path, work_id: str) -> bool:

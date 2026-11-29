@@ -527,7 +527,10 @@ def run_primary_launch(
     context_sources = tuple(
         resolve_context_ref(project_root, ref) for ref in fork_resolution.resolved_context_from
     )
-    context_source = context_sources[0] if context_sources else None
+    # Lineage names a chat in this machine's records; another machine's is no such chat.
+    context_source = (
+        context_sources[0] if context_sources and context_sources[0].machine is None else None
+    )
     resolved_goal = normalize_goal(goal) or normalize_goal(source_goal)
 
     launch_harness = (
