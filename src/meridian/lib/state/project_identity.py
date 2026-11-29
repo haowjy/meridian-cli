@@ -9,6 +9,7 @@ import os
 import re
 import time
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -234,23 +235,39 @@ def mint_committed_identity(
         return Committed(id=candidate)
 
 
+def _write_root_record(
+    record: Path,
+    root: Path,
+    runtime_root: Path,
+    *,
+    if_present: Callable[[Path], None] | None = None,
+) -> None:
+    """Write *record* naming *root* once, under *runtime_root*'s lifetime lock held shared: a
+    prune of the runtime root holds it exclusive. *if_present* runs on a record already there,
+    under the same lock."""
+
+    with lock_file(
+        project_lifetime_lock_path(runtime_root), mode="shared", read_only_existing=True
+    ):
+        if record.is_file():
+            if if_present is not None:
+                if_present(record)
+            return
+        write_model_once(
+            record, RootRecord(path=root.as_posix(), created_at=datetime.now(UTC).isoformat())
+        )
+
+
+def _touch_stale(origin_path: Path) -> None:
+    if time.time() - origin_path.stat().st_mtime >= ADHOC_TOUCH_INTERVAL_SECONDS:
+        os.utime(origin_path, None)
+
+
 def _materialize_adhoc_identity(project_root: Path, identity: AdHoc) -> AdHoc:
     runtime_root = get_project_home(identity.id)
-    lifetime_lock = project_lifetime_lock_path(runtime_root)
-    origin_path = runtime_root / "origin.json"
-    with lock_file(lifetime_lock, mode="shared", read_only_existing=True):
-        if not origin_path.is_file():
-            runtime_root.mkdir(parents=True, exist_ok=True)
-            write_model_once(
-                origin_path,
-                RootRecord(
-                    path=project_root.as_posix(),
-                    created_at=datetime.now(UTC).isoformat(),
-                ),
-            )
-        else:
-            if time.time() - origin_path.stat().st_mtime >= ADHOC_TOUCH_INTERVAL_SECONDS:
-                os.utime(origin_path, None)
+    _write_root_record(
+        runtime_root / "origin.json", project_root, runtime_root, if_present=_touch_stale
+    )
     return AdHoc(id=identity.id, materialized=True)
 
 
@@ -268,36 +285,31 @@ def ensure_project_identity(project_root: Path) -> ProjectIdentity:
     return identity
 
 
-def _root_record_path(project_id: str, root: Path) -> Path:
-    key = hashlib.sha256(root.as_posix().encode("utf-8")).hexdigest()[:16]
-    return get_project_home(project_id) / "roots" / f"{key}.json"
-
-
 def record_project_root(project_root: Path, project_id: str) -> None:
     """Record that this machine holds committed project *project_id* in *project_root*, once.
 
-    Never raises: a home that can't be written records nothing and warns. An exception here
-    would cost the command its project root (bootstrap) or fail a spawn.
+    Never raises: an exception here would cost the command its project root (bootstrap) or
+    fail a spawn. A home that can't be written records nothing and warns; a path the record
+    can't hold as text (not UTF-8) records nothing, and stays reachable by ``-C``.
     """
 
     root = project_root.expanduser().resolve()
-    record = _root_record_path(project_id, root)
     try:
-        if record.is_file():
-            return
-        lifetime_lock = project_lifetime_lock_path(get_project_home(project_id))
-        # Shared, as for `origin.json`: a prune of the runtime root holds it exclusive.
-        with lock_file(lifetime_lock, mode="shared", read_only_existing=True):
-            write_model_once(
-                record,
-                RootRecord(path=root.as_posix(), created_at=datetime.now(UTC).isoformat()),
-            )
+        root.as_posix().encode("utf-8")
+    except UnicodeEncodeError:
+        return
+    runtime_root = get_project_home(project_id)
+    try:
+        key = hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+        record = runtime_root / "roots" / f"{key}.json"
+        if not record.is_file():
+            _write_root_record(record, root, runtime_root)
     except OSError as exc:
         text = (
             f"meridian: could not record {root} as a folder of project {project_id}: "
             f"{exc.strerror or exc}"
         )
-        warn_once(("project-root-record", record), lambda: _logger.warning(text))
+        warn_once(("project-root-record", root), lambda: _logger.warning(text))
 
 
 def adhoc_origin_state(
