@@ -8,12 +8,13 @@ read-only, which cannot write the spawn's runtime state: its `meridian spawn don
 on macOS), so it could not keep itself open or confirm it was done. An explicit
 `sandbox: read-only` failed the same way unless its profile could spawn.
 
-- **`meridian spawn done` and `rearm` take a spawn only from itself or from whoever started
-  it**: the caller's own `MERIDIAN_SPAWN_ID` or a spawn below it, or, for a caller with no
-  spawn ID, a spawn of its `MERIDIAN_CHAT_ID`. Before, any session could close or rearm any
+- **`meridian spawn done` and `rearm` take a spawn only from itself or from a spawn or
+  session above it**: the caller's own `MERIDIAN_SPAWN_ID` or a spawn below it, or, for a
+  caller with no spawn ID, a spawn of its `MERIDIAN_CHAT_ID`, in the caller's own project.
+  Before, any session could close or rearm any
   running spawn on the machine. A shell with neither variable set (a terminal Meridian did
-  not start) is now refused; use `meridian spawn cancel` there, or run the command from the
-  session that started the spawn.
+  not start) is now refused; use `meridian spawn cancel` there, or run the command from a
+  session above the spawn.
 - **Codex gets two more rules files**, `$CODEX_HOME/rules/meridian-spawn-done.rules` and
   `meridian-spawn-rearm.rules`, written before every `read-only` Codex launch and every one
   with `sandbox` unset (`workspace-write` can already write runtime state). Like the other

@@ -720,7 +720,7 @@ them:
   (`spawn done` / `rearm`) is control-plane liveness and a profile cannot restrict it. It
   writes only the spawn's runtime state, which the sandbox can write, except under Codex
   `read-only` or an unset Codex sandbox, where a rules file lets it out (below). A spawn
-  accepts it only from itself or from the session or spawn that started it.
+  accepts it only from itself or from a spawn or session above it, in the same project.
   Pi, Codex and OpenCode decide these grants before any profile rule, so no profile rule
   restricts them; the report marks a deny or ask that reaches a grant `partial` and names the grants that still run. Claude checks every deny and ask before any allow, so there a profile
   `deny`/`ask` that matches a grant still wins, and the report marks the grant `partial`.

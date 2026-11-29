@@ -109,6 +109,26 @@ def _row_in_caller_scope(
     return spawn_matches_owner_chat(row, caller_chat_id or "")
 
 
+def _caller_anchors(
+    context: RuntimeContext, *, own_root: Path, root: Path
+) -> tuple[str | None, str | None]:
+    """The caller's spawn ID and chat ID as they apply to spawns kept in ``root``.
+
+    Both name the caller only in its own project, so another project's root gets neither.
+    """
+
+    caller_root = context.runtime_root or own_root
+    if not same_runtime_root(caller_root, root):
+        return None, None
+    return (
+        str(context.spawn_id or "").strip() or None,
+        (context.chat_id or "").strip() or None,
+    )
+
+
+_SIGNAL_SCOPE = "a spawn can be signalled only by itself or by a spawn or session above it."
+
+
 def _resolve_signal_spawn(
     *,
     project_root: Path,
@@ -119,17 +139,15 @@ def _resolve_signal_spawn(
     """The spawn to signal and the runtime root it lives in.
 
     The target must be the caller itself or a spawn below it (a caller with no spawn ID: a
-    spawn of its chat). Sandboxes let these commands write outside them, so this scope, not
-    the sandbox, keeps a session from closing or rearming spawns it doesn't own.
+    spawn of its chat), in the caller's own project. Sandboxes let these commands write
+    outside them, so this scope, not the sandbox, keeps a session from closing or rearming
+    spawns it doesn't own.
     """
 
     resolved_context = runtime_context(ctx)
-    caller_spawn_id = str(resolved_context.spawn_id or "").strip() or None
-    caller_chat_id = (resolved_context.chat_id or "").strip() or None
-    if caller_spawn_id is None and caller_chat_id is None:
+    if resolved_context.spawn_id is None and not (resolved_context.chat_id or "").strip():
         raise ValueError(
-            "No session context (MERIDIAN_SPAWN_ID and MERIDIAN_CHAT_ID not set): a spawn can "
-            "be signalled only by itself or by the session or spawn that started it."
+            f"No session context (MERIDIAN_SPAWN_ID and MERIDIAN_CHAT_ID not set): {_SIGNAL_SCOPE}"
         )
     candidate = resolve_caller_spawn_id(spawn_id, ctx)
     target = resolve_spawn_target(project_root, candidate, runtime_root=runtime_root)
@@ -138,6 +156,11 @@ def _resolve_signal_spawn(
         raise RefNotFound(target.spawn_id, "spawn")
     if record.record_mode == "historical":
         raise ValueError("Historical records have no live process ownership")
+    caller_spawn_id, caller_chat_id = _caller_anchors(
+        resolved_context, own_root=runtime_root, root=target.runtime_root
+    )
+    if caller_spawn_id is None and caller_chat_id is None:
+        raise ValueError(f"Spawn {record.id} is in another project; {_SIGNAL_SCOPE}")
     if record.id != caller_spawn_id and not _row_in_caller_scope(
         record,
         include_others=False,
@@ -149,10 +172,7 @@ def _resolve_signal_spawn(
         caller_chat_id=caller_chat_id,
     ):
         caller = caller_spawn_id or f"chat {caller_chat_id}"
-        raise ValueError(
-            f"Spawn {record.id} is not {caller} or a spawn it started; a spawn can be "
-            "signalled only by itself or by the session or spawn that started it."
-        )
+        raise ValueError(f"Spawn {record.id} is not {caller} or a spawn below it; {_SIGNAL_SCOPE}")
     return record, target.runtime_root
 
 
@@ -399,8 +419,9 @@ def spawn_cancel_all_sync(
         project_root, _ = resolve_runtime_root_and_config(payload.project_root)
         runtime_root = resolve_runtime_root(project_root)
     work_id = (payload.work or "").strip() or None
-    caller_chat_id = (resolved_context.chat_id or "").strip() or None
-    caller_spawn_id = str(resolved_context.spawn_id) if resolved_context.spawn_id else None
+    caller_spawn_id, caller_chat_id = _caller_anchors(
+        resolved_context, own_root=runtime_root, root=runtime_root
+    )
     # Descendant-scope doesn't need chat_id; only raise when we have neither anchor.
     if caller_chat_id is None and caller_spawn_id is None and not payload.include_others:
         raise ValueError(
