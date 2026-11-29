@@ -271,9 +271,10 @@ they already cannot read any row a later build wrote.
 
 New in this release. `meridian message <address> "..."` sends to a running session by its
 spawn ID or chat ID, or to a person by `@name`. `meridian spawn message <ref> --message "..."`
-still works through 0.28.x through the same code, prints one line on stderr naming the new
-command, and is gone from `meridian spawn -h`. From 0.29.0 it fails with one line that names
-`meridian message`.
+still works through 0.29.x through the same code, prints one line on stderr naming the new
+command, and is gone from `meridian spawn -h`. From 0.30.0 it fails with one line that names
+`meridian message`. (The 0.28.0 release notes said 0.29.0; a deprecated command keeps working
+for one minor release after the one that deprecates it.)
 
 - **`--json` works and has a shape.** One line on stdout for every outcome: `{"ok": true,
   "delivery": ...}` or `{"ok": false, "error": {"kind": ..., "text": ...}}`, exit 0 exactly
