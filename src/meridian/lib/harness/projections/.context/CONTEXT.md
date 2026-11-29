@@ -84,10 +84,23 @@ network policy remains authoritative.
 Codex network restrictions apply only under `workspace-write`; proxy-based restrictions
 are partial because local services remain reachable. `read-only` stays offline. Unset
 network denies access in constrained Claude and Codex sandboxes. Pi and OpenCode
-report restrictions unenforced. Under Codex's constrained sandboxes, Meridian-owned
-user rules files grant the launch's outside-sandbox prefixes (`codex_rules_files`: `meridian
-spawn` only with spawn capability, `meridian message` and `meridian inbox` for a primary too)
-for every session using that Codex home; a write failure is reported without blocking launch.
+report restrictions unenforced. Meridian-owned user rules files grant Codex launches
+commands outside the sandbox, for every session using that Codex home (`codex_rules_files`);
+a write failure is reported without blocking launch. A command gets a file only where the
+sandbox can't write what it writes:
+
+- `meridian spawn` (with spawn capability), `meridian message` and `meridian inbox` (a
+  primary too) under a sandbox the profile set, `read-only` or `workspace-write`.
+- `meridian spawn done` and `rearm` under `read-only` and an unset sandbox (Codex's own
+  default is read-only); they write only runtime state, which `workspace-write` gets as
+  writable roots.
+
+An unset sandbox gets only the rules a child needs to close itself. That is interim: writing
+the launch grants there would let every Codex session on a machine that never set a sandbox
+run all of `meridian spawn …` outside it, so a spawn-capable child with no sandbox set still
+can't spawn until per-project permissions through Mars decide where such grants live. The
+runner declares completion signals only when the completion files are in place
+(`completion_signals_reach_runtime`).
 
 ## OpenCode
 

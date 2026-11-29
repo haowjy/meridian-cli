@@ -23,10 +23,14 @@ def _prefix(command: str, *, runs_outside_sandbox: bool = False) -> PlatformComm
 
 # What a child runs inside itself to answer Meridian's completion confirmation (the inherited
 # spawn id targets it). A child without these commands cannot reject a premature completion; it
-# closes only when its completion window runs out.
-_COMPLETION_COMMANDS: tuple[PlatformCommand, ...] = (
-    _prefix("meridian spawn done"),
-    _prefix("meridian spawn rearm"),
+# closes only when its completion window runs out. They write only the spawn's runtime state,
+# which a launch's sandbox can write wherever its harness can make the runtime roots writable;
+# a harness that can't (Codex read-only) lets them out of its sandbox itself.
+SPAWN_DONE_PLATFORM_COMMAND = _prefix("meridian spawn done")
+SPAWN_REARM_PLATFORM_COMMAND = _prefix("meridian spawn rearm")
+COMPLETION_COMMANDS: tuple[PlatformCommand, ...] = (
+    SPAWN_DONE_PLATFORM_COMMAND,
+    SPAWN_REARM_PLATFORM_COMMAND,
 )
 
 # Commands whose registered behavior reads or reports without mutating project/runtime authority.
@@ -189,7 +193,7 @@ def launch_permission_rules(
     rules: list[PlatformRule] = []
     if not allow_builtin_agents:
         rules.append(PlatformRule(kind="builtin-agents"))
-    commands = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS)
+    commands = (*COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS)
     if has_spawn_capability:
         commands = (*commands, _SPAWN_WORK_PATH_COMMAND, SPAWN_PLATFORM_COMMAND)
     if primary or has_spawn_capability:
@@ -199,8 +203,11 @@ def launch_permission_rules(
 
 
 __all__ = [
+    "COMPLETION_COMMANDS",
     "INBOX_PLATFORM_COMMAND",
     "MESSAGE_PLATFORM_COMMAND",
+    "SPAWN_DONE_PLATFORM_COMMAND",
     "SPAWN_PLATFORM_COMMAND",
+    "SPAWN_REARM_PLATFORM_COMMAND",
     "launch_permission_rules",
 ]

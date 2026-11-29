@@ -1,5 +1,36 @@
 # Upgrade notes
 
+## Codex children can run `spawn done` and `rearm` in their sandbox
+
+New in this release. A Codex spawn left with `sandbox` unset runs in Codex's own default,
+read-only, which cannot write the spawn's runtime state: its `meridian spawn done` and
+`meridian spawn rearm` failed (`Read-only file system` on Linux, `Operation not permitted`
+on macOS), so it could not keep itself open or confirm it was done. An explicit
+`sandbox: read-only` failed the same way unless its profile could spawn.
+
+- **`meridian spawn done` and `rearm` take a spawn only from itself or from a spawn or
+  session above it**: the caller's own `MERIDIAN_SPAWN_ID` or a spawn below it, or, for a
+  caller with no spawn ID, a spawn of its `MERIDIAN_CHAT_ID`, in the caller's own project.
+  Before, any session could close or rearm any
+  running spawn on the machine. A shell with neither variable set (a terminal Meridian did
+  not start) is now refused; use `meridian spawn cancel` there, or run the command from a
+  session above the spawn.
+- **Codex gets two more rules files**, `$CODEX_HOME/rules/meridian-spawn-done.rules` and
+  `meridian-spawn-rearm.rules`, written before every `read-only` Codex launch and every one
+  with `sandbox` unset (`workspace-write` can already write runtime state). Like the other
+  three, each applies to every Codex session using that `$CODEX_HOME`, sessions Meridian
+  did not start included: once written, any of them runs `meridian spawn done` and
+  `meridian spawn rearm` outside its sandbox, limited to the spawns above.
+- **A Codex launch with `sandbox` unset writes only those two files**, never
+  `meridian.rules`, `meridian-message.rules` or `meridian-inbox.rules`. So on a machine
+  whose Codex home has no Meridian rules yet, a spawn-capable Codex child with no sandbox
+  set still can't run `meridian spawn`, `message` or `inbox` from inside Codex's sandbox:
+  set `sandbox:` in its profile. Its error says so on Linux and macOS alike. Existing files
+  in `$CODEX_HOME/rules/` are left as they are.
+- **Rollback:** an older build ignores the two new files and never rewrites them. Delete
+  them by hand to withdraw the grant. It also drops the caller check on `spawn done` and
+  `rearm`.
+
 ## `meridian agy` runs agy's default agent
 
 New in this release. Google bills a conversation an `agy` custom agent runs at about 4x the

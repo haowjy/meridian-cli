@@ -8,6 +8,7 @@ from meridian.lib.bootstrap import project_state, runtime_state
 from meridian.lib.bootstrap.project_state import ProjectLayoutSnapshot
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.models import MeridianConfig
+from meridian.lib.core.caller_boundary import sandboxed_state_write_error
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import (
     RuntimeAuthoritySnapshot,
@@ -140,12 +141,17 @@ def prepare_for_runtime_write(
 ) -> RuntimeWriteContext:
 
     authority = resolve_runtime_authority_for_write(project_root)
-    project_state.ensure_project_dirs(authority.project_root)
-    runtime_root = runtime_state.ensure_runtime_root(
-        authority.project_root,
-        authority=authority,
-    )
-    runtime_state.ensure_runtime_dirs(runtime_root)
+    try:
+        project_state.ensure_project_dirs(authority.project_root)
+        runtime_root = runtime_state.ensure_runtime_root(
+            authority.project_root,
+            authority=authority,
+        )
+        runtime_state.ensure_runtime_dirs(runtime_root)
+    except OSError as error:
+        if (explained := sandboxed_state_write_error(error)) is not None:
+            raise explained from error
+        raise
     return RuntimeWriteContext(
         authority=authority.model_copy(update={"runtime_root": runtime_root}),
         project_root=authority.project_root,
