@@ -6,7 +6,13 @@ path to Pi. Missing/empty files cannot be resumed: Pi would silently create a ne
 identity there. Post-exit verification checks only the assigned entry (including
 the fork parent); an unmaterialized create stays bound and pending. It never
 selects a newest/cwd-matching journal. Meridian writes no Pi native journal; relocate
-rewrites only its header `cwd`.
+rewrites only its header `cwd` and links it into the moved project's folder.
+
+Relocate converges on rerun because the chat's old directory comes from the store, not
+the header: in a store Pi keys by cwd, the recorded directory (launch cwd or control
+root) whose folder name is the store's is where the chat was. The header is rewritten
+first, so reading it would make a rerun after a crash see the move as done and never
+link or record the new folder.
 
 A new session's store is Pi's own folder for the launch cwd (`resolve_pi_session_dir`),
 so plain `pi -r` lists it. A resume keeps its recorded store, including the

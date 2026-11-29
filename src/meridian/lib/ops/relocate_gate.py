@@ -53,7 +53,15 @@ def harness_cwd(generations: Sequence[SessionRecord], *, skip: Path | None = Non
     adapter = adapter_for(generations[-1].harness) if generations else None
     if adapter is None:
         return None
-    roots = tuple(root for root in _control_roots(generations) if root != skip)
+    # A harness keys its store by the launch cwd, which a task folder makes differ from
+    # the control root.
+    recorded = (
+        Path(path)
+        for g in reversed(generations)
+        for path in (g.execution_cwd, g.control_root)
+        if path
+    )
+    roots = tuple(root for root in dict.fromkeys(recorded) if root != skip)
     return adapter.native_cwd(chat_key(generations), recorded_roots=roots)
 
 

@@ -1,5 +1,26 @@
 # Upgrade notes
 
+## `session relocate` links a Pi session into the moved project's folder
+
+New in this release. Relocating a Pi chat whose session is in Pi's folder for the old
+project (`<agent dir>/sessions/--<old path>--/`) now also creates a symlink to the file
+in Pi's folder for the new project and records that folder, so plain `pi -r` in the
+moved project lists the session. Before, only the header `cwd` changed and the session
+stayed listed under the old project.
+
+- **Nothing to do.** A chat an earlier build already relocated keeps its session where
+  it was, listed under the original project; relocating it again rewrites only the
+  header, because its records no longer name the folder its store is in.
+- **The file is not moved**, because fork headers name its path. `pi -r` in the old
+  project, if that folder still exists, and Pi's all-projects view list it too.
+- **A file already at the link's path** that isn't the session refuses Pi's part of the
+  relocate (Meridian's own paths still move). Move that file aside, then rerun the same
+  command with `--ref <chat>`, as the message says.
+- **Interrupted:** rerun the same `meridian session relocate` command; it finishes the
+  header, the link and the record from wherever it stopped.
+- **Rollback works.** An older build resumes the chat from the recorded link; the link
+  stays.
+
 ## Pi sessions Meridian starts go in Pi's own store
 
 New in this release. Meridian used to put every Pi session it started under

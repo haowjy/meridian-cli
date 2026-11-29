@@ -367,8 +367,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         *,
         recorded_roots: Sequence[Path] = (),
     ) -> Path | None:
-        _ = recorded_roots
-        return pi_native_cwd(identity)
+        return pi_native_cwd(identity, recorded_roots=recorded_roots)
 
     def _plan_native_relocate(
         self,
