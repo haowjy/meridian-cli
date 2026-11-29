@@ -84,8 +84,8 @@ says how to move it. The migration script below does those steps for you.
 - **Move what `~/.meridian/mars` holds with the migration script.** Meridian never deletes or
   writes that folder. While it exists, this release still reads it (as Mars's deprecated
   `--fallback-root`), and every command that asks Mars for agents or skills (launches,
-  `config show`, `context`, `doctor`, `meridian mars agents`) warns once that the next minor
-  release stops reading it; the `meridian mars` lookups also print Mars's own line that
+  `config show`, `context`, `doctor`, `meridian mars agents`), and every `meridian mars --user`
+  command, warns once that the next minor release stops reading it; the `meridian mars` lookups also print Mars's own line that
   `--fallback-root` is deprecated. Run the script that moves an old setup into the Mars user
   level:
 

@@ -194,6 +194,17 @@ def mark_legacy_user_root_reported() -> None:
     _legacy_user_root_told = True
 
 
+def warn_legacy_user_root() -> Path | None:
+    """``legacy_user_root``, warning once per run while it exists."""
+
+    global _legacy_user_root_told
+    legacy = legacy_user_root()
+    if legacy is not None and not _legacy_user_root_told:
+        _legacy_user_root_told = True
+        print(f"warning: {legacy_user_root_message(legacy)}", file=sys.stderr)
+    return legacy
+
+
 def mars_content_args() -> tuple[str, ...]:
     """The content layers after the root Mars chose, for a by-name agent or skill lookup.
 
@@ -201,11 +212,7 @@ def mars_content_args() -> tuple[str, ...]:
     directory, which answers only a name no installed agent or skill claims.
     """
 
-    global _legacy_user_root_told
-    legacy = legacy_user_root()
-    if legacy is not None and not _legacy_user_root_told:
-        _legacy_user_root_told = True
-        print(f"warning: {legacy_user_root_message(legacy)}", file=sys.stderr)
+    legacy = warn_legacy_user_root()
     fallback = () if legacy is None else ("--fallback-root", legacy.as_posix())
     return (*fallback, "--provided-root", provided_dir().as_posix())
 
@@ -227,4 +234,5 @@ __all__ = [
     "parse_mars_root",
     "provided_dir",
     "provided_sync_args",
+    "warn_legacy_user_root",
 ]
