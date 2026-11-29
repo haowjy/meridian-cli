@@ -132,6 +132,21 @@ class WorktreeMetadata(BaseModel):
         return value
 
 
+class TaskDirMachine(BaseModel):
+    """The machine a ``task_dir`` names a path on. The work store syncs to every machine, and
+    the same path elsewhere is another folder or none.
+
+    It repeats the path it was written for: a build without this field rewrites ``task_dir``
+    and keeps the record as an unknown field, and a record for an older path says nothing.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    id: str
+    name: str
+    task_dir: str
+
+
 class WorkItem(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -142,6 +157,7 @@ class WorkItem(BaseModel):
     created_at: str
     archived_at: str | None = None
     task_dir: str | None = None
+    task_dir_machine: TaskDirMachine | None = None
     worktree: WorktreeMetadata = Field(default_factory=WorktreeMetadata)
     stored_state_extras: dict[str, object] = Field(default_factory=dict, exclude=True)
     metadata_requires_newer_meridian: bool = Field(default=False, exclude=True)
@@ -151,6 +167,16 @@ class WorkItem(BaseModel):
         if self.metadata_requires_newer_meridian:
             return REQUIRES_NEWER_MERIDIAN_STATUS
         return self.status
+
+    @property
+    def task_dir_owner(self) -> TaskDirMachine | None:
+        """The machine ``task_dir`` is on; ``None`` when nothing says (no record, or one for
+        another path), and the path is taken to be on whichever machine reads it."""
+
+        record = self.task_dir_machine
+        if self.task_dir is None or record is None or record.task_dir != self.task_dir:
+            return None
+        return record
 
     @property
     def worktree_path(self) -> str | None:
@@ -174,7 +200,20 @@ class StoredWorkItemState(BaseModel):
     created_at: str
     archived_at: str | None
     task_dir: str | None
+    # Absent, not null, when unset: a build without the field warns about each file that has it.
+    task_dir_machine: TaskDirMachine | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     worktree: WorktreeMetadata
+
+    @field_validator("task_dir_machine", mode="before")
+    @classmethod
+    def _task_dir_machine(cls, value: object) -> object:
+        # A record that doesn't parse is no record; the item keeps its other fields.
+        try:
+            return None if value is None else TaskDirMachine.model_validate(value)
+        except ValidationError:
+            return None
 
     @field_validator("status")
     @classmethod
@@ -263,6 +302,7 @@ def stored_state_from_item(item: WorkItem) -> StoredWorkItemState:
             "created_at": item.created_at,
             "archived_at": item.archived_at,
             "task_dir": item.task_dir,
+            "task_dir_machine": item.task_dir_machine,
             "worktree": item.worktree,
         }
     )
@@ -364,6 +404,7 @@ def load_work_item_from_dir(
         created_at=stored.created_at,
         archived_at=archived_at,
         task_dir=stored.task_dir,
+        task_dir_machine=stored.task_dir_machine,
         worktree=stored.worktree,
         stored_state_extras=dict(stored.model_extra or {}),
         metadata_requires_newer_meridian=requires_newer_meridian,

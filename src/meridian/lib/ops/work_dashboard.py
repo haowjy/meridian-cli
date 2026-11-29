@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
@@ -266,6 +266,8 @@ class WorkShowOutput(BaseModel):
     worktree_path: str | None = None  # full absolute path; None = no worktree
     worktree_exists: bool | None = None  # None = no worktree; True/False = exists/missing
     worktree_pending: bool = False  # creation interrupted
+    # Why task_dir is unset here though one is recorded; the command prints it on stderr.
+    note: str | None = Field(default=None, exclude=True)
 
     def to_cli_wire(self) -> dict[str, object]:
         wire: dict[str, object] = {
@@ -458,12 +460,13 @@ def work_dashboard_sync(
         if wt_path is not None:
             wt_display = _display_worktree_path(wt_path, project_root)
             wt_exists = Path(wt_path).is_dir()
+        task_dir = work_store.task_dir_here(item).path if item is not None else None
         items.append(
             WorkDashboardItem(
                 name=work_id,
                 status=item.display_status if item is not None else "missing",
                 goal=item.goal if item is not None else None,
-                task_dir=item.task_dir if item is not None else None,
+                task_dir=task_dir.as_posix() if task_dir is not None else None,
                 spawns=tuple(
                     sorted(grouped[work_id], key=lambda spawn: _spawn_id_sort_key(spawn.id))
                 ),
@@ -549,6 +552,7 @@ def work_show_sync(
     wt_exists: bool | None = None
     if wt_path is not None:
         wt_exists = Path(wt_path).is_dir()
+    task_dir = work_store.task_dir_here(item)
 
     return WorkShowOutput(
         name=item.name,
@@ -557,7 +561,8 @@ def work_show_sync(
         description=item.description,
         created_at=item.created_at,
         work_dir=work_dir_display(project_root, project_state_dir, item.name),
-        task_dir=item.task_dir,
+        task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
+        note=task_dir.note(project_root),
         spawns=tuple(active_rows),
         spawn_counts=dict(sorted(spawn_counts.items())),
         sessions=_work_sessions_for_work_id(

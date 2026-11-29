@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import structlog
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.autosync.clones import require_outside_clone
 from meridian.lib.context.runtime import RuntimeContext
@@ -358,6 +358,8 @@ class WorkTaskDirOutput(BaseModel):
 
     task_dir: str
     warning: str | None = None
+    # Why task_dir is the project root though one is recorded; the command prints it on stderr.
+    note: str | None = Field(default=None, exclude=True)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
@@ -455,7 +457,7 @@ def work_start_sync(
             task_dir_warning,
             leave_warning,
         ),
-        task_dir=item.task_dir,
+        task_dir=(here.path.as_posix() if (here := work_store.task_dir_here(item)).path else None),
     )
 
 
@@ -730,10 +732,14 @@ def work_task_dir_sync(
     if payload.task_dir is None and not payload.clear:
         if not active_work_id:
             return WorkTaskDirOutput(task_dir=project_root.as_posix(), warning=warning)
-        item = work_store.get_work_item(project_state_dir, active_work_id)
-        if item is None or item.task_dir is None:
-            return WorkTaskDirOutput(task_dir=project_root.as_posix(), warning=warning)
-        return WorkTaskDirOutput(task_dir=item.task_dir, warning=warning)
+        here = work_store.item_task_dir(project_state_dir, active_work_id)
+        if here.path is None:
+            return WorkTaskDirOutput(
+                task_dir=project_root.as_posix(),
+                warning=warning,
+                note=here.note(project_root),
+            )
+        return WorkTaskDirOutput(task_dir=here.path.as_posix(), warning=warning)
 
     if not active_work_id:
         raise ValueError("No active work item. Start or switch to a work item first.")

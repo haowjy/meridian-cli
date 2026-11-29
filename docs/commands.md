@@ -653,6 +653,12 @@ of the item needs no write to any session:
   execution that follows its item or the project root inherits no pin, so it follows
   `work task-dir` and `work switch` too.
 
+An item's checkout is a path on the machine that set it, and the work store syncs to
+other machines. On any other machine the item has no checkout: commands there run as if
+none were set, and `meridian task-dir`, `work task-dir`, `work show` and a spawn print a
+one-line note naming the machine it is on. An item set by a release before 0.29 says
+nothing about its machine, and its path is used wherever it exists.
+
 The chat in the path is the execution's own: a primary's entry chat (the one its
 launch named, which survives a `/clear` rotation) and a spawn's own chat. A primary
 launch names its links in the system prompt; a spawn names them in its first user

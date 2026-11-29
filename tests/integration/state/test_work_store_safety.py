@@ -111,6 +111,27 @@ def test_work_status_preserves_unknown_fields_through_mutation(tmp_path: Path) -
     )
 
 
+def test_task_dir_counts_only_on_the_machine_that_recorded_it(tmp_path: Path) -> None:
+    runtime_root = _state_root(tmp_path)
+    task_dir = tmp_path / "checkout"
+    task_dir.mkdir()
+    item = work_repository.create_work_item(runtime_root, "synced")
+    work_repository.update_work_item_task_dir(runtime_root, item.name, task_dir=str(task_dir))
+    assert work_store.item_task_dir(runtime_root, item.name).path == task_dir.resolve()
+
+    status_path = runtime_root / "work" / item.name / "__status.json"
+    payload = json.loads(status_path.read_text(encoding="utf-8"))
+    payload["task_dir_machine"]["id"] = "aaaaaaaaaaaa"
+    status_path.write_text(json.dumps(payload), encoding="utf-8")
+    elsewhere = work_store.item_task_dir(runtime_root, item.name)
+    assert (elsewhere.path, elsewhere.elsewhere) == (None, payload["task_dir_machine"]["name"])
+
+    # A build without the field moves task_dir and keeps the record: it no longer applies.
+    payload["task_dir"] = (tmp_path / "moved").as_posix()
+    status_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert work_store.item_task_dir(runtime_root, item.name).path == tmp_path / "moved"
+
+
 def test_newer_work_status_is_visible_and_refused_for_mutation(tmp_path: Path) -> None:
     runtime_root = _state_root(tmp_path)
     item = work_repository.create_work_item(

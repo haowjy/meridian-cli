@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
+from meridian.lib.state.machine_identity import machine_identity_or_none
+from meridian.lib.state.saved_machines import SavedMachinesError, read_saved_machines
 from meridian.lib.state.work_state import (
     UnsupportedWorkStateVersion,
     WorkItem,
@@ -54,17 +57,54 @@ def work_item_exists(runtime_root: Path, work_id: str) -> bool:
     return paths.work_dir is not None and any(locate_work_dirs(paths, work_id))
 
 
-def _recorded_task_dir(item: WorkItem) -> Path | None:
-    return Path(item.task_dir).expanduser().resolve() if item.task_dir else None
+@dataclass(frozen=True)
+class TaskDirHere:
+    """A work item's task folder on this machine: ``path`` is ``None`` when the item has none
+    here, and ``elsewhere`` names the machine when the recorded one is on another."""
+
+    work_id: str
+    path: Path | None = None
+    elsewhere: str | None = None
+
+    def note(self, destination: Path) -> str | None:
+        if self.elsewhere is None:
+            return None
+        return (
+            f"Work item '{self.work_id}' task folder is on {self.elsewhere}; "
+            f"using {destination.as_posix()} here."
+        )
 
 
-def item_task_dir(runtime_root: Path, work_id: str) -> Path | None:
+def _machine_name(machine_id: str, recorded_name: str) -> str:
+    """The name this machine saved the other under, else the one it had when it wrote."""
+
+    try:
+        saved = read_saved_machines()
+    except SavedMachinesError:
+        return recorded_name
+    return next((entry.name for entry in saved if entry.id == machine_id), recorded_name)
+
+
+def task_dir_here(item: WorkItem) -> TaskDirHere:
+    """The one answer to "which task folder does *item* have on this machine"."""
+
+    if item.task_dir is None:
+        return TaskDirHere(item.name)
+    owner = item.task_dir_owner
+    # Without a usable identity here there is nothing to compare: the path stands.
+    here = machine_identity_or_none() if owner is not None else None
+    if owner is not None and here is not None and owner.id != here.id:
+        return TaskDirHere(item.name, elsewhere=_machine_name(owner.id, owner.name))
+    return TaskDirHere(item.name, Path(item.task_dir).expanduser().resolve())
+
+
+def item_task_dir(runtime_root: Path, work_id: str) -> TaskDirHere:
     item = get_work_item(runtime_root, work_id)
-    return _recorded_task_dir(item) if item is not None else None
+    return task_dir_here(item) if item is not None else TaskDirHere(work_id)
 
 
 def item_checkout(item: WorkItem, project_root: Path) -> Path:
-    recorded = _recorded_task_dir(item)
+    recorded = task_dir_here(item).path
     return recorded if recorded is not None and recorded.is_dir() else project_root
 
 
