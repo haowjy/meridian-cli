@@ -20,12 +20,12 @@ on macOS), so it could not keep itself open or confirm it was done. An explicit
   three, each applies to every Codex session using that `$CODEX_HOME`, sessions Meridian
   did not start included: once written, any of them runs `meridian spawn done` and
   `meridian spawn rearm` outside its sandbox, limited to the spawns above.
-- **A Codex launch with `sandbox` unset now writes the rules files it was granted**, as
-  `read-only` and `workspace-write` launches already did. On a machine where only
-  unset-sandbox launches have run, the first primary writes `meridian-message.rules` and
-  `meridian-inbox.rules`, and the first spawn-capable launch writes `meridian.rules`: from
-  then on every Codex session of the user runs all of `meridian spawn …` (creating spawns,
-  `cancel`, `--prompt-file` reads) outside its sandbox.
+- **A Codex launch with `sandbox` unset writes only those two files**, never
+  `meridian.rules`, `meridian-message.rules` or `meridian-inbox.rules`. So on a machine
+  whose Codex home has no Meridian rules yet, a spawn-capable Codex child with no sandbox
+  set still can't run `meridian spawn`, `message` or `inbox` from inside Codex's sandbox:
+  set `sandbox:` in its profile. Existing files in `$CODEX_HOME/rules/` are left as they
+  are.
 - **Rollback:** an older build ignores the two new files and never rewrites them. Delete
   them by hand to withdraw the grant. It also drops the caller check on `spawn done` and
   `rearm`.

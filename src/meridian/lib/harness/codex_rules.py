@@ -6,7 +6,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from meridian.lib.core.permission_policy import PermissionPolicy, SandboxMode
+from meridian.lib.core.permission_policy import (
+    CONSTRAINED_SANDBOX_MODES,
+    PermissionPolicy,
+    SandboxMode,
+)
 from meridian.lib.harness.codex_rollout import resolve_codex_home
 from meridian.lib.launch.launch_types import CodexRuntimeResolution
 from meridian.lib.launch.permissions import (
@@ -60,17 +64,23 @@ _RUNTIME_UNWRITABLE_SANDBOXES: frozenset[SandboxMode] = frozenset({"default", "r
 def codex_rules_files(policy: PermissionPolicy) -> tuple[RulesFile, ...]:
     """The rules files a launch writes: one per command it may run outside its sandbox.
 
-    Codex has no per-launch rule, so a launch writes only the grants it was given, and none
-    when Meridian turns Codex's sandbox off. An unset sandbox is Codex's own default, which
-    is read-only unless the user's Codex config says otherwise, so it needs them too. A
-    command needs its file only where the sandbox can't write what it writes: the completion
-    commands write only runtime state, which ``workspace-write`` gets as writable roots and
-    read-only cannot write.
+    Codex has no per-launch rule, so a launch writes only the grants it was given, and a
+    command needs its file only where the sandbox can't write what it writes. The launch
+    commands (``meridian spawn``, ``message``, ``inbox``) get theirs under a sandbox the
+    profile set (``read-only``, ``workspace-write``). The completion commands write only
+    runtime state, which ``workspace-write`` gets as writable roots and read-only cannot
+    write, so they get theirs under ``read-only`` and an unset sandbox (Codex's own
+    default, read-only unless the user's Codex config says otherwise).
+
+    An unset sandbox gets only the rules a child needs to close itself. This is interim:
+    each file applies to every Codex session of the user, and writing the launch grants
+    from unset-sandbox launches would widen every session on a machine that never set a
+    sandbox, until per-project permissions through Mars decide where such grants live.
     """
 
-    if policy.sandbox == "danger-full-access":
-        return ()
-    granted = {command.command for command in policy.outside_sandbox_commands}
+    granted: set[str] = set()
+    if policy.sandbox in CONSTRAINED_SANDBOX_MODES:
+        granted |= {command.command for command in policy.outside_sandbox_commands}
     if policy.sandbox in _RUNTIME_UNWRITABLE_SANDBOXES:
         completion = {command.command for command in COMPLETION_COMMANDS}
         granted |= {
@@ -80,6 +90,21 @@ def codex_rules_files(policy: PermissionPolicy) -> tuple[RulesFile, ...]:
             if command.command in completion
         }
     return tuple(file for file in RULES_FILES if file.command in granted)
+
+
+def completion_signals_reach_runtime(
+    policy: PermissionPolicy, runtime: CodexRuntimeResolution
+) -> bool:
+    """Whether this launch's ``spawn done``/``rearm`` can write the spawn's runtime state.
+
+    Under a sandbox that can't write it, only when their rules files are in place.
+    """
+
+    if policy.sandbox not in _RUNTIME_UNWRITABLE_SANDBOXES:
+        return True
+    completion = {command.command for command in COMPLETION_COMMANDS}
+    needed = {file.name for file in RULES_FILES if file.command in completion}
+    return needed <= set(runtime.rules_files_in_place)
 
 
 def _and_join(names: list[str]) -> str:
@@ -141,10 +166,12 @@ def ensure_codex_meridian_rules(
             rules_file_error=str(error),
         )
     rules_dir = resolved_home / "rules"
-    errors = [error for file in files if (error := _ensure_rules_file(rules_dir, file)) is not None]
+    results = [(file.name, _ensure_rules_file(rules_dir, file)) for file in files]
+    errors = [error for _, error in results if error is not None]
     return CodexRuntimeResolution(
         rules_file_path=(rules_dir / files[0].name).as_posix(),
         rules_file_error=errors[0] if errors else None,
+        rules_files_in_place=tuple(name for name, error in results if error is None),
     )
 
 
@@ -152,6 +179,7 @@ __all__ = [
     "MERIDIAN_RULES_FILE_CONTENT",
     "RULES_FILES",
     "codex_rules_files",
+    "completion_signals_reach_runtime",
     "ensure_codex_meridian_rules",
     "escaping_commands_text",
     "rules_files_text",

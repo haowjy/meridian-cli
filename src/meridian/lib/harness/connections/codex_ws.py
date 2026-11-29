@@ -36,6 +36,7 @@ from meridian.lib.harness.codex_rollout import (
     find_attachable_rollout_session_id,
     resolve_codex_home,
 )
+from meridian.lib.harness.codex_rules import completion_signals_reach_runtime
 from meridian.lib.harness.codex_tool_hook import check_hooks_list
 from meridian.lib.harness.connections.base import (
     MAX_HARNESS_MESSAGE_BYTES,
@@ -253,19 +254,10 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
     @property
     def completion_signals_available(self) -> bool:
 
-        # `spawn done`/`rearm` write runtime state: only their rules files let them out of a
-        # read-only sandbox, and an unset sandbox is Codex's default, read-only
-        # (`codex_rules_files`).
         spec = self._launch_spec
-        if spec is None or spec.permission_policy.sandbox in {
-            "workspace-write",
-            "danger-full-access",
-        }:
+        if spec is None:
             return True
-        return (
-            spec.codex_runtime.rules_file_path is not None
-            and spec.codex_runtime.rules_file_error is None
-        )
+        return completion_signals_reach_runtime(spec.permission_policy, spec.codex_runtime)
 
     @property
     def observer_endpoint(self) -> ObserverEndpoint | None:
