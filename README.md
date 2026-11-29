@@ -98,8 +98,8 @@ Agents route to their configured model and harness automatically. Each spawn get
 `uv tool uninstall meridian-cli` removes only the command. Meridian can also leave a sync
 service, Codex rule files, a rule in Antigravity's settings, files in your projects' harness
 folders and its state in `~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
-harness's own store (`~/.claude`, `~/.codex`, …) and remain resumable without Meridian;
-Pi sessions are the exception, kept under `~/.meridian` (step 8 below).
+harness's own store (`~/.claude`, `~/.codex`, `~/.pi`, …) and remain resumable without
+Meridian, except Pi sessions older builds started, kept under `~/.meridian` (step 8 below).
 
 To remove the rest, paste this prompt into a coding agent. Start that agent in its harness
 directly (`claude`, `codex`, …), not through `meridian`, because the last steps delete the
