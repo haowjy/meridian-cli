@@ -22,10 +22,6 @@ from meridian.lib.harness.claude_boundary import (
 )
 
 _SOCKET_TIMEOUT_SECONDS = 3.0
-_ROUTE_NOTE = (
-    "Claude may hold it for approval when that session bypasses permission prompts; "
-    'set crossSessionInbound to "accept" in Claude settings to skip the prompt.'
-)
 
 
 def _post(inbox: Path, text: str) -> None:
@@ -81,4 +77,4 @@ def claude_primary_message_route(context: PrimaryRouteContext) -> MessageRoute |
         await asyncio.to_thread(_post, inbox, text)
         return DeliveryKind.POSTED
 
-    return MessageRoute(deliver, note=_ROUTE_NOTE)
+    return MessageRoute(deliver)
