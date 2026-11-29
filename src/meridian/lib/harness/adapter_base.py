@@ -50,6 +50,7 @@ from meridian.lib.state.native_identity import (
 from meridian.lib.state.paths import LaunchPaths
 
 if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
     from meridian.lib.harness.capture_qualify import CaptureObserver
     from meridian.lib.harness.transcript import TranscriptEventParser
 
@@ -356,6 +357,13 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
 
         _ = child_env, child_cwd
         return ()
+
+    def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
+        """The launch's config values bind reads from the child env, which descendants
+        inherit."""
+
+        _ = config
+        return {}
 
     def reject_removed_native_config(self, native_config: Mapping[str, object]) -> None:
 

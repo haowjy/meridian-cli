@@ -54,7 +54,7 @@ skills:
 Read-only review agent. Reports findings with severity, does not edit.
 ```
 
-The frontmatter controls Meridian's routing and policy behavior. The markdown body is the agent's system prompt — it replaces Claude's default system prompt when passed via `--agent`.
+The frontmatter controls Meridian's routing and policy behavior. The markdown body is the agent's system prompt — it replaces Claude's default system prompt when passed via `--agent`. On `agy` the body reaches the session as a system message the plugin's hook injects, after agy's own system prompt, with a line naming the profile's skills ([Antigravity](antigravity.md#the-profile-without---agent)).
 
 ## Frontmatter Fields
 

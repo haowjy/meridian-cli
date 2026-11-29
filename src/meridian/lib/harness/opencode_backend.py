@@ -7,6 +7,8 @@ from typing import Literal
 
 import structlog
 
+from meridian.lib.config.harness_models import OpenCodeHarnessProfileBase
+from meridian.lib.config.schema import declared_env_var
 from meridian.lib.utils.json_shapes import json_object
 
 logger = structlog.get_logger(__name__)
@@ -15,7 +17,7 @@ OpenCodeVersion = Literal["v1", "v2"]
 OpenCodeVersionPreference = Literal["auto", "v1", "v2"]
 
 VERSION_PREFERENCES: tuple[OpenCodeVersionPreference, ...] = ("auto", "v1", "v2")
-OPENCODE_VERSION_ENV = "MERIDIAN_HARNESS_OPENCODE_VERSION"
+OPENCODE_VERSION_ENV = declared_env_var(OpenCodeHarnessProfileBase, "version")
 VALID_VERSION_VALUES: tuple[str, ...] = VERSION_PREFERENCES
 
 DEFAULT_OPENCODE_VERSION: OpenCodeVersion = "v2"

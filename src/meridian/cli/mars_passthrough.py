@@ -19,6 +19,9 @@ from meridian.lib.catalog.mars_cli import (
     mars_location,
     provided_sync_args,
 )
+from meridian.lib.config.loader import load_config
+from meridian.lib.config.project_root import resolve_project_root_resolution
+from meridian.lib.harness.plugin_hosted import delivered_agents
 from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 from meridian.lib.platform import get_home_path
 
@@ -38,6 +41,9 @@ class MarsPassthroughRequest:
     wants_json: bool
     # The caller's working directory, where a relative path they typed resolves.
     cwd: Path
+    # ``mars_env(delivers_agents=...)``: from config only for a command that syncs, so a
+    # malformed Meridian config cannot break the read-only ones used to repair it.
+    delivers_agents: tuple[str, ...] | None = None
     user_scope: bool = False
     # Where Mars's walk-up starts (``--root X``, typed or Meridian's project), for the probe.
     root_args: tuple[str, ...] = ()
@@ -119,6 +125,11 @@ def parse_mars_passthrough(
         user_scope=user_scope,
         root_args=root_args,
         needs_project=not user_scope and not wants_help and subcommand in _AUTO_INIT_COMMANDS,
+        delivers_agents=(
+            delivered_agents(load_config(resolve_project_root_resolution().project_root))
+            if not wants_help and subcommand in MARS_SYNCING_COMMANDS
+            else None
+        ),
     )
 
 
@@ -181,7 +192,10 @@ def execute_mars_passthrough(
     """Execute a prepared Mars passthrough request."""
 
     stderr_stream = sys.stderr if stderr is None else stderr
-    run_kwargs: dict[str, object] = {"cwd": request.cwd, "env": mars_env()}
+    run_kwargs: dict[str, object] = {
+        "cwd": request.cwd,
+        "env": mars_env(delivers_agents=request.delivers_agents),
+    }
     try:
         refusal = _refusal(request, run=run)
         if refusal is not None:

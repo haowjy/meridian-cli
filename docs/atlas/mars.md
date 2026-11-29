@@ -84,6 +84,7 @@ a name no installed agent or skill claims. `meridian skills` reads the skills fr
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`
+- Drift: Meridian 0.29.0 also tells each passthrough command that syncs which harnesses' agents Meridian delivers itself (`MERIDIAN_DELIVERS_AGENTS=agy` unless agy's custom-agent setting is on), so Mars writes no `.agy/agents/`.
 
 ## sync
 

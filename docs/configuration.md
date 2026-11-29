@@ -122,6 +122,7 @@ Canonical keys accepted by `meridian config set/get/reset`:
 | `harness.codex` | str | Default model for Codex harness |
 | `harness.opencode` | str | Default model for OpenCode harness |
 | `harness.opencode.version` | `auto` \| `v1` \| `v2` | OpenCode backend version (default `auto`) |
+| `harness.agy.custom_agent` | bool | Run the profile as an agy custom agent (`--agent`). Off by default because Google bills custom-agent conversations at about 4x the Gemini quota since agy 1.5.17; off, the session runs agy's default agent and Meridian's plugin delivers the profile ([Antigravity](antigravity.md#the-profile-without---agent)). Takes effect at the next `meridian mars sync` and fresh `meridian agy` launch. Env: `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |
 | `output.show` | array[str] | Stream categories shown |
 | `output.verbosity` | str\|null | `quiet\|normal\|verbose\|debug` |
 | `state.retention_days` | int | TTL for stale state pruning (`-1` = never, `0` = immediate, default `30`) |

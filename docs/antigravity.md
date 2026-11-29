@@ -18,12 +18,13 @@ Antigravity needs Meridian's Mars 0.39.0 or newer (0.38.0 for the plugin alone; 
 ```bash
 meridian mars link agy     # once per project: adds the .agy target
 meridian mars sync         # installs the hooks, the MCP server and Meridian's skills into .agy
-agy --agent <profile>      # as usual
+eval "$(meridian agy -a <profile>)"   # or agy as usual
 ```
 
 `mars sync` writes two entries into `.agy/`, named `meridian-session` (hooks) and `meridian`
 (MCP server). Nothing else changes; remove them with `meridian mars unlink agy`. If
 `meridian` is not on `agy`'s `PATH`, the hooks do nothing and `agy` works as before.
+`meridian mars sync` writes no `.agy/agents/` unless the custom-agent setting is on (see [below](#the-profile-without---agent)).
 
 ## Start `agy` the Meridian way
 
@@ -46,21 +47,24 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   or with a newline (a multi-line `-p`) is written to `~/.meridian/agy/launch/<id>.sh` and
   stdout is `sh <path>`. Expect that for nearly every real command: the work directory, the
   archive and the knowledge base are workspace roots, and each adds a `--add-dir <path>` that
-  pushes the line past the limit. A short one looks like `(cd /path/to/project && agy --model
-  gemini-3.8-flash-high --agent coder)`. Scripts older than 7 days are removed on the next run. Stdout is only
+  pushes the line past the limit. A short one looks like `(cd /path/to/project &&
+  _MERIDIAN_AGY_PROJECT=/path/to/project _MERIDIAN_AGY_AGENT=coder
+  _MERIDIAN_AGY_DELIVER_PROFILE=1 agy --model gemini-3.8-flash-high)`. Scripts older than 7 days are removed on the next run. Stdout is only
   the command; the hint that `eval` runs it, and any warnings, go to stderr. `--json` prints
   `{command, argv, cwd, env, script, warnings}`, where `env` is only what the command sets.
   `meridian agy --dry-run` prints the usual dry-run report, plus the directory and environment the command sets.
 - **The session registers when you run the command.** The plugin's hook and server create the
   row, as for any `agy` you start. The command sets `_MERIDIAN_AGY_AGENT`,
-  `_MERIDIAN_AGY_PROJECT` (the directory it launches from) and, when it isn't the default,
+  `_MERIDIAN_AGY_PROJECT` (the directory it launches from), `_MERIDIAN_AGY_DELIVER_PROFILE`
+  (the hook gives a new conversation the profile) and, when it isn't the default,
   `_MERIDIAN_AGY_APPROVAL` (internal, don't export them) so the row knows the profile,
-  project and approval; a continue replays the agent and approval and omits `--agent`, as `agy`
-  keeps the conversation's own. `agy`'s hook payload names no launch directory: its `cwd` is the
-  first of its sorted workspace paths. A plain `agy` run with several workspaces can therefore land
-  in the wrong project; the printed command avoids it. An `agy --conversation <id>` you run yourself, without
-  them, records no agent or approval, and the next `meridian --continue` replays that: it is
-  what the resumed session ran.
+  project and approval; a continue replays the agent and approval and never passes `--agent`,
+  as `agy` keeps the conversation's own. `agy`'s hook payload names no launch directory (its `cwd` is the
+  first of its sorted workspace paths, usually a context root), so an `agy` run without
+  `_MERIDIAN_AGY_PROJECT` belongs to the project whose `.agy/` plugin runs the hook, from wherever
+  you start it. An `agy --conversation <id>` you run yourself, without
+  them, records no approval, and the agent only when the hook gave the conversation its
+  profile; the next `meridian --continue` replays that: it is what the resumed session ran.
 - **Model and effort are one choice.** Mars folds `--effort` into the model slug (`-m
   gemini-3.8-flash --effort high` is `--model gemini-3.8-flash-high`), because `agy` fails when
   given a tiered slug and `--effort`. An effort the model's tiers lack moves to the nearest one
@@ -96,12 +100,49 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   names `agy` gives a server (`_agy_<server>` for one Mars installs, the bare name for one added
   with `agy mcp add`), so it also stops a same-named server of yours. These rules only apply to the command
   Meridian prints: `agy` run by hand does not apply them.
+- **Agent files are checked.** With the custom-agent setting on, a fresh launch whose
+  `.agy/agents/<profile>.md` is missing is refused (`agy --agent` would fail): run
+  `meridian mars sync`. With it off, a launch warns when the file exists, since `agy` can
+  start it as a native subagent at the custom-agent rate: `meridian mars sync` removes a file
+  Mars wrote, and one you wrote yourself is yours to delete.
 - **Refused, with the reason:** `--fork`, `--fork-fresh`, `-f` (reference files), `--skills`, `--goal`,
   `--sandbox`, `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`, and `--append-system-prompt` after
   `--`. Arguments after `--` go to `agy`.
 - **`spawn` never routes to `agy`** (`spawn --harness agy`, `spawn --continue <agy chat>`), and
   a profile's `harness: agy` without `meridian agy` falls through to another harness.
 - **A chat open in another `agy`** is refused: close that `agy` first. There is no fork.
+
+## The profile without `--agent`
+
+Since `agy` 1.5.17 Google bills a conversation run by a custom agent (`--agent`, an agent in
+`.agents/agents/` or a plugin, and the subagents they start) at about 4x the Gemini quota of
+the default agent ([antigravity-cli#1890](https://github.com/google-antigravity/antigravity-cli/issues/1890)).
+So the command `meridian agy -a <profile>` prints runs the default agent, and the plugin's
+hook gives it the profile:
+
+- **What the model gets.** On the first hook call of a new conversation, before the first
+  model call, a system message headed `# Agent Profile: <profile>` with the body of the
+  profile Mars resolves, the one a launch reads (the project's, which includes your `~/.mars`
+  user level after a sync; outside a project, the user level's; Meridian's own last), and one
+  line naming its skills (`Load these skills before starting…`), the text the custom agent's
+  file carried. `agy` lists the skills itself from
+  `.agy/skills/`. It comes after your first message, not before.
+- **Once per context.** A resume finds the block in the transcript and adds nothing. After a
+  compaction the hook injects it again, from the current profile, and it does so even for an
+  `agy --conversation <id>` you run without Meridian, as long as you start it from the
+  project directory (the hook asks Mars from there). A `/clear` starts a new conversation that
+  gets the profile.
+- **Only for the conversation it started.** A conversation that ran as a custom agent, or had no
+  profile, never gains one, and native subagents get none.
+- **What is lost.** The custom agent's `tools:` list: the default agent has all of `agy`'s
+  tools, so a profile's whole-tool denies (`edit: deny` on a reviewer) are not enforced. Its
+  scoped `deny` and `ask` rules still are (`--settings`, above).
+
+`[harness.agy] custom_agent = true` ([configuration](configuration.md)) goes back to
+the custom agent: `meridian mars sync` writes `.agy/agents/` again and a fresh launch prints
+`--agent <profile>`. Run `meridian mars sync` after changing it. The setting never changes a
+conversation that already exists: whether a conversation gets its profile from the hook is read
+from its own transcript.
 
 ## What the session can do
 
@@ -120,9 +161,9 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   injected only when the model's current context lacks it: a conversation resumed in a new
   `agy` process keeps the copies it has, and one `agy` compacted gets both again at its next
   model call (the hook reads the transcript for the last compaction). Both are
-  built at run time by the same builders a launch uses, so they never go stale. The hook
-  payload names no agent, so the session is treated as able to spawn and `meridian spawn
-  subagents` lists what it may start. Native subagents get nothing.
+  built at run time by the same builders a launch uses, so they never go stale. The
+  session is treated as able to spawn, whatever its profile, and `meridian spawn subagents`
+  lists what it may start. Native subagents get nothing.
 - **A row in `spawn list --primary`.** The first prompt of a conversation registers it;
   the row stays running until `agy` exits. Children the session spawns are its children,
   and a no-argument `spawn wait` works.

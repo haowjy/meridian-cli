@@ -21,7 +21,8 @@ so the passthrough's walk-up start and `--provided-root` work buys it nothing. K
 and `lib/mars_launch.py`'s module-level imports stdlib-only for the same reason;
 `meridian.dev.lints` rejects anything else they reach at load. Every Mars subprocess,
 this one included, takes its environment from `mars_launch.mars_env`: a variable Meridian
-passes Mars goes there.
+passes Mars goes there. A value that needs the Meridian config (`MERIDIAN_DELIVERS_AGENTS`)
+is a `mars_env` argument the caller computes, so `mars_launch` never imports the loader.
 
 The passthrough runs Mars in the working directory and lets Mars choose the root.
 It adds `--root` only as the walk-up start when Meridian's project is one the

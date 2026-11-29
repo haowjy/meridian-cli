@@ -133,6 +133,22 @@ class OpenCodeHarnessProfileBase(HarnessProfileConfig):
         return normalized
 
 
+class AgyHarnessProfileBase(HarnessProfileConfig):
+    """agy-only profile fields used by the generated harness model."""
+
+    # Off while Google bills a conversation an agy custom agent runs at about 4x the Gemini
+    # quota of the default agent (since agy 1.5.17).
+    custom_agent: Annotated[
+        bool,
+        config_field(
+            "harness.agy.custom_agent",
+            value_kind="bool",
+            file_aliases=(file_alias(("harness", "agy"), "custom_agent"),),
+            env_vars=("MERIDIAN_HARNESS_AGY_CUSTOM_AGENT",),
+        ),
+    ] = False
+
+
 class BundleToggleConfig(ConfigModel):
     """Enable switch shared by harness-owned runtime bundles."""
 
@@ -234,7 +250,7 @@ if TYPE_CHECKING:
     CodexHarnessProfileConfig = HarnessProfileConfig
     OpenCodeHarnessProfileConfig = OpenCodeHarnessProfileBase
     PiHarnessProfileConfig = PiHarnessProfileBase
-    AgyHarnessProfileConfig = HarnessProfileConfig
+    AgyHarnessProfileConfig = AgyHarnessProfileBase
 else:
     ClaudeHarnessProfileConfig = harness_profile_model("claude", base=ClaudeHarnessProfileBase)
     CodexHarnessProfileConfig = harness_profile_model(
@@ -249,6 +265,7 @@ else:
     PiHarnessProfileConfig = harness_profile_model("pi", base=PiHarnessProfileBase)
     AgyHarnessProfileConfig = harness_profile_model(
         "agy",
+        base=AgyHarnessProfileBase,
         idle_only=True,
         idle_defaults={"ttl_seconds": 1800},
     )

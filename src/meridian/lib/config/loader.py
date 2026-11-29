@@ -19,7 +19,7 @@ from meridian.lib.config.errors import (
     warn_config,
     warn_unknown_model_keys,
 )
-from meridian.lib.config.harness_models import HarnessProfileConfig, PiHarnessProfileConfig
+from meridian.lib.config.harness_models import PiHarnessProfileConfig
 from meridian.lib.config.layers import iter_config_layers, read_config_payload
 from meridian.lib.config.model_base import ConfigModel
 from meridian.lib.config.models import (
@@ -430,52 +430,16 @@ def resolve_pi_harness_profile(
     return profile
 
 
-def resolve_pi_harness_profile_for_launch(
+def load_config_for_launch(
     *,
     config_snapshot: dict[str, object] | None,
     project_root: Path,
-) -> PiHarnessProfileConfig:
-
-    base_profile: PiHarnessProfileConfig | None = None
-    if config_snapshot:
-        try:
-            base_profile = MeridianConfig.model_validate(config_snapshot).harness.pi
-        except Exception:
-            base_profile = None
-    return resolve_pi_harness_profile(
-        base_profile=base_profile,
-        project_root=project_root if base_profile is None else None,
-    )
-
-
-def resolve_allow_builtin_agents_for_launch(
-    *,
-    harness_id: str,
-    config_snapshot: dict[str, object] | None,
-    project_root: Path,
-) -> bool:
-
-    def _from(config: MeridianConfig) -> bool:
-        profile = getattr(config.harness, harness_id, None)
-        return isinstance(profile, HarnessProfileConfig) and profile.allow_builtin_agents
+) -> MeridianConfig:
+    """The config a launch was prepared with: its snapshot, else the project's config now."""
 
     if config_snapshot:
         try:
-            return _from(MeridianConfig.model_validate(config_snapshot))
+            return MeridianConfig.model_validate(config_snapshot)
         except Exception:
             pass
-    return _from(load_config(project_root))
-
-
-def resolve_opencode_version_for_launch(
-    *,
-    config_snapshot: dict[str, object] | None,
-    project_root: Path,
-) -> str:
-
-    if config_snapshot:
-        try:
-            return str(MeridianConfig.model_validate(config_snapshot).harness.opencode.version)
-        except Exception:
-            pass
-    return str(load_config(project_root).harness.opencode.version)
+    return load_config(project_root)

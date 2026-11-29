@@ -6,16 +6,23 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from meridian.lib.platform import get_home_path
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
 
+if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
+
 # What the command Meridian prints sets for the session: the hook reads them from its own
 # environment when it registers the conversation and the server writes them onto the row
 # (``agy`` has no flag that names either).
 AGENT_ENV = "_MERIDIAN_AGY_AGENT"
+# Set when the command runs ``agy``'s default agent: the hook injects the profile
+# ``AGENT_ENV`` names into a fresh conversation (``hook.py`` ``_profile``). Unset when the
+# profile runs as a custom agent (``--agent``), whose file carries it.
+DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
 # The approvals the printed command can set (the non-default ``ApprovalMode`` values); the
@@ -29,6 +36,14 @@ def native_store() -> Path:
     """Where ``agy`` keeps its conversations: ``<store>/<conversation>/.system_generated/``."""
 
     return get_home_path() / ".gemini" / "antigravity-cli" / "brain"
+
+
+def delivers_agents(config: MeridianConfig) -> bool:
+    """Whether the hook delivers the profile, so Mars writes no ``.agy/agents/``: Google bills
+    a conversation a custom agent runs, its subagents included, at about 4x the default
+    agent's rate. The custom-agent setting keeps the files."""
+
+    return not config.harness.agy.custom_agent
 
 
 def user_settings_path() -> Path:
@@ -203,6 +218,7 @@ __all__ = [
     "AGENT_ENV",
     "APPROVAL_ENV",
     "CONVERSATION_ID_KEY",
+    "DELIVER_PROFILE_ENV",
     "PRINTED_APPROVALS",
     "PROJECT_ENV",
     "ROOT_CONVERSATION_ID_KEY",
@@ -211,6 +227,7 @@ __all__ = [
     "asked_path",
     "briefed_path",
     "busy_path",
+    "delivers_agents",
     "inbox_path",
     "inflight_path",
     "is_safe_id",
