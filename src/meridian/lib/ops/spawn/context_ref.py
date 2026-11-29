@@ -171,12 +171,11 @@ def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) 
         raise ValueError(unreadable)
     # An item by that name here is the one the new session attaches to: show its goal.
     # Whether it is inherited is decided with the other sources (`resolve_launch_inputs`).
-    goal = found.work_goal
-    if found.work_id is not None and work_store.work_item_exists(
+    here = found.work_id is not None and work_store.work_item_exists(
         resolve_project_paths(project_root).root_dir, found.work_id
-    ):
-        goal = _work_goal(project_root, found.work_id)
-    return found.model_copy(update={"machine": machine.name, "work_goal": goal})
+    )
+    goal = _work_goal(project_root, found.work_id) if here else found.work_goal
+    return found.model_copy(update={"machine": machine.name, "work_goal": goal, "work_here": here})
 
 
 def _work_goal(project_root: Path, work_id: str | None) -> str | None:

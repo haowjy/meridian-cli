@@ -5,10 +5,8 @@ from pathlib import Path
 from typing import Literal
 
 from meridian.lib.core.types import SpawnId
-from meridian.lib.state.paths import (
-    resolve_ambient_work_dir,
-    resolve_work_scratch_dir_for_project,
-)
+from meridian.lib.state.paths import resolve_ambient_work_dir
+from meridian.lib.state.work_state import resolve_work_scratch_dir_for_project
 
 _SCOPE_STATUS_FILENAME = "__status.json"
 SCOPE_PROMPTS_DIRNAME = "prompts"

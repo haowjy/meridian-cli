@@ -265,6 +265,13 @@ def active_work_dir(paths: ProjectPaths, work_id: str) -> Path:
     return paths.work_dir / validate_work_slug(work_id)
 
 
+def resolve_work_scratch_dir_for_project(project_root: Path, work_id: str) -> Path:
+    paths = resolve_project_paths(project_root)
+    if paths.work_dir is None:
+        raise ValueError("Project has no identity; work path is unresolved.")
+    return active_work_dir(paths, work_id)
+
+
 def archived_work_dir(paths: ProjectPaths, work_id: str) -> Path:
     if paths.work_archive_dir is None:
         raise ValueError("Project work archive path is unresolved.")

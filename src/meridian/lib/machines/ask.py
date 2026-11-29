@@ -31,8 +31,8 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
     the caller makes fit to print.
 
     A read that fails there for any reason but "not found", on a build older than this one,
-    is a ``version`` error: that build may not know the read. A read added in a release must
-    be one an older build refuses without acting."""
+    says to update it there before what it said, with its kind kept: that build may not know
+    the read. A read added in a release must be one an older build refuses without acting."""
 
     from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
 
@@ -54,9 +54,10 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
         kind, text = _error(result)
         if kind != "not_found" and _release(result.version) < _release(__version__):
             raise MachineError(
-                "version",
+                kind,
                 f"{target.name} runs Meridian {result.version}, this machine {__version__}: "
-                "update it there (`uv tool install --upgrade meridian-cli`)",
+                f"update it there (`uv tool install --upgrade meridian-cli`). {command} said: "
+                f"{text[:300]}",
             )
         raise MachineError(kind, f"{command} failed: {text[:300]}")
     try:

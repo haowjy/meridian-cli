@@ -55,7 +55,8 @@ Calls to other machines over plain SSH.
   asks `meridian spawn context <id>` (hidden, internal to the call), which resolves the source
   there as a local `--from` would and returns its payload, never its transcript. A read that
   fails there for anything but "not found", on an older build than this one, says to update it
-  there: a new read must be one an older build refuses without acting.
+  there, then what it said, with its kind kept: a new read must be one an older build refuses
+  without acting.
 - Way back (`cli/machine_back.py`): candidate targets are tested from the other machine over
   `/bin/sh -s` (script and candidates on stdin, none on the command line), then the other side
   runs `<path> machine add <target>` and the saved list is read again to say what happened.
