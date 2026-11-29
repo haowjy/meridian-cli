@@ -73,7 +73,8 @@ def mutate_project_config[T](
 
 
 def set_project_id(text: str, project_id: str, *, config_path: Path) -> str:
-    """Append a precedence-exempt project identity without reformatting TOML."""
+    """Add the project ID without reformatting TOML: a `[project]` table already there keeps
+    its other keys (`name`)."""
 
     normalized = project_id.strip()
     if not normalized:
@@ -89,7 +90,12 @@ def set_project_id(text: str, project_id: str, *, config_path: Path) -> str:
             raise ValueError(f"Invalid [project] table in '{config_path.as_posix()}'.")
         existing = cast("dict[str, object]", project).get("id")
         if existing is None:
-            raise ValueError("Existing [project] table has no valid id.")
+            document = _parse_document(text)
+            table = cast("_Container", document["project"])
+            encoded = tomlkit.string(normalized)
+            encoded.comment(_PROJECT_ID_COMMENT.removeprefix("# "))
+            table["id"] = encoded
+            return _render_document(document, original_text=text)
         if not isinstance(existing, str) or not existing.strip():
             raise ValueError(f"Invalid [project] id in '{config_path.as_posix()}'.")
         if existing.strip() != normalized:

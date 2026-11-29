@@ -45,6 +45,7 @@ from meridian.lib.state.paths import (
 )
 from meridian.lib.state.project_identity import (
     AdHoc,
+    ProjectNames,
     mint_committed_identity,
     resolve_project_identity,
 )
@@ -98,6 +99,7 @@ class ConfigShowOutput(BaseModel):
     project_root: str
     project_root_source: str
     project_identity: str | None
+    project_name: str
     project_identity_source: Literal["meridian.toml", "path", "unminted"]
     # The root Mars chooses here, as Mars reports it; None when Mars cannot answer.
     mars: MarsRoot | None
@@ -124,6 +126,7 @@ class ConfigShowOutput(BaseModel):
         lines.append(f"project_root: {self.project_root}")
         lines.append(f"project_root.source = {self.project_root_source}")
         lines.append(f"project_identity: {self.project_identity or '(unminted)'}")
+        lines.append(f"project_name: {self.project_name}")
         lines.append(f"project_identity_source: {self.project_identity_source}")
         lines.append(f"mars_root: {self.mars_root or '(unknown: Mars did not answer)'}")
         lines.append(f"mars_scope: {self.mars_scope or '(unknown: Mars did not answer)'}")
@@ -599,6 +602,7 @@ def config_show_sync(payload: ConfigShowInput) -> ConfigShowOutput:
         project_root=surface.project_root.as_posix(),
         project_root_source=surface.authority.project_root_source,
         project_identity=surface.authority.project_id,
+        project_name=ProjectNames().of(surface.authority.project_id, surface.project_root),
         project_identity_source=surface.authority.project_identity_source,
         mars=mars.root,
         mars_root=mars.root.path.as_posix() if mars.root is not None else None,

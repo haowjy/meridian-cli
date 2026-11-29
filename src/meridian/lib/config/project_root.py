@@ -67,6 +67,24 @@ def git_layout(root: Path) -> Literal["none", "checkout", "worktree", "broken"]:
     return "worktree" if is_worktree_git_dir(directory) else "checkout"
 
 
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout of the linked worktree at *root*: the folder whose ``.git`` is the
+    git directory the worktree's ``commondir`` names. ``None`` when *root* is no linked
+    worktree, or no folder holds that directory as its ``.git`` (a bare repository, or one
+    cloned with ``--separate-git-dir``)."""
+
+    directory = git_dir(root)
+    if directory is None or not is_worktree_git_dir(directory):
+        return None
+    try:
+        common = directory / (directory / "commondir").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    common = common.resolve()
+    checkout = common.parent
+    return checkout if common.name == ".git" and git_dir(checkout) == common else None
+
+
 def resolve_project_root_resolution(
     explicit: Path | None = None,
     *,
