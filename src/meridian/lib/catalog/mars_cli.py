@@ -25,8 +25,10 @@ from meridian.lib.state.user_paths import get_user_home
 
 # 0.41.0 added the user level: Mars chooses the root, takes ``--user`` and
 # ``mars sync --provided-root``, and reports ``agent_not_found`` and ``agent_renamed``.
-# 0.41.1 is the first whose ``validate`` takes ``--provided-root``.
-MARS_MIN_VERSION = "0.41.1"
+# 0.41.1 is the first whose ``validate`` takes ``--provided-root``. 0.41.3 is the first that
+# honours ``MERIDIAN_DELIVERS_AGENTS``; an older one ignores it, so a sync with agy's custom
+# agent off still writes ``.agy/agents/`` and no error says why.
+MARS_MIN_VERSION = "0.41.3"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
@@ -192,6 +194,17 @@ def mark_legacy_user_root_reported() -> None:
     _legacy_user_root_told = True
 
 
+def warn_legacy_user_root() -> Path | None:
+    """``legacy_user_root``, warning once per run while it exists."""
+
+    global _legacy_user_root_told
+    legacy = legacy_user_root()
+    if legacy is not None and not _legacy_user_root_told:
+        _legacy_user_root_told = True
+        print(f"warning: {legacy_user_root_message(legacy)}", file=sys.stderr)
+    return legacy
+
+
 def mars_content_args() -> tuple[str, ...]:
     """The content layers after the root Mars chose, for a by-name agent or skill lookup.
 
@@ -199,11 +212,7 @@ def mars_content_args() -> tuple[str, ...]:
     directory, which answers only a name no installed agent or skill claims.
     """
 
-    global _legacy_user_root_told
-    legacy = legacy_user_root()
-    if legacy is not None and not _legacy_user_root_told:
-        _legacy_user_root_told = True
-        print(f"warning: {legacy_user_root_message(legacy)}", file=sys.stderr)
+    legacy = warn_legacy_user_root()
     fallback = () if legacy is None else ("--fallback-root", legacy.as_posix())
     return (*fallback, "--provided-root", provided_dir().as_posix())
 
@@ -225,4 +234,5 @@ __all__ = [
     "parse_mars_root",
     "provided_dir",
     "provided_sync_args",
+    "warn_legacy_user_root",
 ]

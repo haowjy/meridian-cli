@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,10 +46,12 @@ def work_item_needs_repair(runtime_root: Path, work_id: str) -> bool:
         item = load_work_item_from_dir(work_dir, archived=active_dir is None)
     except UnsupportedWorkStateVersion:
         return False
-    expected = serialize_work_item_state(stored_state_from_item(item))
+    # Content, not bytes: an older build writes the fields it doesn't know last, and a context
+    # synced between machines on both builds would be rewritten by each doctor run.
+    expected = json.loads(serialize_work_item_state(stored_state_from_item(item)))
     try:
-        return status_path(work_dir).read_text(encoding="utf-8") != expected
-    except OSError:
+        return json.loads(status_path(work_dir).read_text(encoding="utf-8")) != expected
+    except (OSError, ValueError):
         return True
 
 

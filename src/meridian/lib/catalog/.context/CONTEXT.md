@@ -30,8 +30,9 @@ init` reports content from `mars list --json` and runs `mars init`, a no-op on a
 project, instead of checking for `mars.toml` itself.
 
 `~/.meridian/mars` (`legacy_user_root`) is the one exception for one minor release: while the
-folder exists, lookups pass it as `--fallback-root` and warn once per process, and doctor
-reports it as `legacy_user_mars_root`, both with `legacy_user_root_message`, which names the
+folder exists, lookups pass it as `--fallback-root` and warn once per process, a `meridian mars
+--user` command warns the same (it addresses only `~/.mars`, so the old items would look gone),
+and doctor reports it as `legacy_user_mars_root`, both with `legacy_user_root_message`, which names the
 migration script (`scripts/migrate-to-dot-mars.py`, run by `uv` from its URL on `main`).
 Meridian doesn't read the folder: Mars ignores a fallback with no `mars.toml` and turns an
 unloadable lock into a warning. Moving it is the script's job, not Meridian's, so the product

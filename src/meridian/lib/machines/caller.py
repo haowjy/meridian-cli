@@ -140,10 +140,10 @@ def on_this_machine() -> str:
     """`` on <this machine>`` for a command another machine asked for, else empty: a path in
     it was typed there and names a path here, and a "not found" must say where it looked."""
 
-    return f" on {this_machine()}" if is_machine_call() else ""
+    return f" on {machine_label()}" if is_machine_call() else ""
 
 
-def this_machine() -> str:
+def machine_label() -> str:
     """This machine as text a caller reads: "this machine" here, its name in a command another
     machine asked for, whose caller would read "this machine" as its own."""
 
@@ -190,10 +190,10 @@ __all__ = [
     "MachineCaller",
     "is_machine_call",
     "machine_call_caller",
+    "machine_label",
     "max_depth_to_send",
     "on_this_machine",
     "parse_machine_caller",
     "project_needed_text",
     "require_own_session",
-    "this_machine",
 ]

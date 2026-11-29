@@ -94,9 +94,9 @@ from meridian.lib.harness.printed import PrintedLaunch, eval_hint
 from meridian.lib.launch.errors import WorkTaskDirMissing
 from meridian.lib.machines.caller import (
     is_machine_call,
+    machine_label,
     on_this_machine,
     project_needed_text,
-    this_machine,
 )
 from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
@@ -1027,7 +1027,7 @@ def _resolve_named_project(
         root = find_project_root(
             project_id,
             current_root=resolve_project_root_resolution().project_root,
-            machine=this_machine(),
+            machine=machine_label(),
         )
     except ProjectLookupError as exc:
         refuse(descriptor, exc.kind, str(exc))

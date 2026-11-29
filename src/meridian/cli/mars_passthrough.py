@@ -18,6 +18,7 @@ from meridian.lib.catalog.mars_cli import (
     mars_content_args,
     mars_location,
     provided_sync_args,
+    warn_legacy_user_root,
 )
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
@@ -109,8 +110,11 @@ def parse_mars_passthrough(
     if wants_json and not mars_requested_json(mars_args):
         mars_args = ["--json", *mars_args]
     if not wants_help:
-        # A --user listing shows only the user level: no old user root, no host bundle.
-        if not user_scope and subcommand in {"agents", "skills"}:
+        # A --user command addresses only the user level: no old user root, no host bundle.
+        # Lookups still read the old root, so say it exists, or its items look gone.
+        if user_scope:
+            warn_legacy_user_root()
+        elif subcommand in {"agents", "skills"}:
             mars_args.extend(mars_content_args())
         if subcommand in MARS_SYNCING_COMMANDS and not any(
             token == "--provided-root" or token.startswith("--provided-root=")
