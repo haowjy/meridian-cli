@@ -55,7 +55,13 @@ class GlobalOptions(BaseModel):
     sink: OutputSink | None = None
     explicit_format: OutputFormat | None = None
     project_root: Path | None = None
-    directory_explicit: bool = False
+    """The root to install (``chdir``, ``MERIDIAN_PROJECT_DIR``): ``-C``'s, or the folder
+    ``--project`` found when it is not the current project."""
+    project_named: bool = False
+    """The user named the project, by ``-C`` or ``--project``, whether or not a root is
+    installed."""
+    project_id: str | None = None
+    """``--project`` as typed, until ``main`` resolves it."""
     caller: Caller | None = None
     # Startup's decision that a primary launch prints a command (``launch_prints``).
     prints_launch: bool = False

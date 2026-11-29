@@ -23,6 +23,7 @@ flowchart LR
     journal["sessions.jsonl<br/><small>every chat's events</small>"]:::store
     work["work/ and archive/work/<br/><small>work items</small>"]:::store
     index["history index<br/><small>SQLite, rebuilt from the rows</small>"]:::store
+    roots["roots/ and origin.json<br/><small>the folders this machine holds it in</small>"]:::files
   end
   sockets["/tmp/meridian-UID/<br/><small>control sockets, one per running spawn</small>"]:::files
   native["harness stores<br/><small>the transcripts</small>"]:::store
@@ -132,6 +133,17 @@ the root's `spawns/` directory. Deleting it loses nothing.
 
 - Kind: store
 - Paths: `src/meridian/lib/state/history_index.py`, `src/meridian/lib/state/native_search_index.py`
+
+## roots
+
+`roots/<key>.json`, `{path, created_at}`: one file per folder a committed project was run in,
+keyed by the first 16 hex characters of the SHA-256 of the resolved path, written once by
+any command run there. An ad-hoc project's one folder is `origin.json`. `--project <id>` reads
+them; a hint only, since a folder counts while its own `meridian.toml` gives the ID. Nothing
+deletes an entry but pruning the runtime root.
+
+- Kind: files
+- Paths: `src/meridian/lib/state/project_identity.py`
 
 ## sockets
 

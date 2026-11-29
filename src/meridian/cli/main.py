@@ -74,7 +74,7 @@ from meridian.cli.output import (
     normalize_output_format,
 )
 from meridian.cli.params import Stdin, Target
-from meridian.cli.startup.catalog import COMMAND_CATALOG
+from meridian.cli.startup.catalog import COMMAND_CATALOG, CommandDescriptor
 from meridian.cli.startup.classify import classify_invocation
 from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.help import render_root_help
@@ -96,6 +96,7 @@ from meridian.lib.machines.caller import (
     is_machine_call,
     on_this_machine,
     project_needed_text,
+    this_machine,
 )
 from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
@@ -144,7 +145,8 @@ def _extract_global_options(
         render_mode=render_mode,
         explicit_format=explicit_format,
         project_root=project_root,
-        directory_explicit=parsed.directory_explicit,
+        project_named=project_root is not None,
+        project_id=parsed.project_id,
     )
     return cleaned, options, parsed.machine
 
@@ -244,7 +246,22 @@ def root(
         str | None,
         Parameter(
             name=["-C", "--directory"],
-            help="Resolve project root from this path instead of CWD.",
+            help=(
+                "Run in the project at this path instead of the working directory, as "
+                "`git -C` does. To name a project by its ID, use --project."
+            ),
+        ),
+    ] = None,
+    project: Annotated[
+        str | None,
+        Parameter(
+            name="--project",
+            help=(
+                "Run in the project with this ID, as -C <the folder this machine holds it "
+                "in> would. The folder is one a command has run in; git worktrees are never "
+                "picked, and two clones are refused (use -C). Not `message inbox "
+                "--project-id`, which labels a message with the project it is for."
+            ),
         ),
     ] = None,
     machine: Annotated[
@@ -956,8 +973,8 @@ def _run_in_named_project(
     """Before anything is prepared, re-run the command in the project its references belong
     to (``project_reentry``).
 
-    In a command another machine sent with no ``-C``, the current directory is that
-    machine's home, which is no project of the caller's. A form whose descriptor needs a
+    In a command another machine sent with no ``-C`` or ``--project``, the current directory
+    is that machine's home, which is no project the caller named. A form whose descriptor needs a
     project (``needs_project``) runs in the project its ``Target`` references name by their
     claims, or is refused: run there, a read would answer for the home directory as if it were
     the caller's project, and a write would make a project of it.
@@ -968,7 +985,6 @@ def _run_in_named_project(
 
     descriptor = parsed.descriptor
     command_path = descriptor.command_path if descriptor is not None else None
-    # `-C` names a project. `--project` will too, once it exists.
     needs_project = (
         is_machine_call()
         and not project_is_named()
@@ -986,7 +1002,7 @@ def _run_in_named_project(
             args,
             refs,
             project_root=resolve_cli_project_root(),
-            directory_explicit=options.directory_explicit,
+            project_named=options.project_named,
             unnamed=needs_project,
         )
     except RefNotFound as exc:
@@ -996,6 +1012,28 @@ def _run_in_named_project(
     if needs_project:
         what = " ".join(["meridian", *(cleaned_args[:1] if command_path is None else command_path)])
         refuse(descriptor, "usage", project_needed_text(f"`{what}`"))
+
+
+def _resolve_named_project(
+    options: GlobalOptions, project_id: str, descriptor: CommandDescriptor | None
+) -> GlobalOptions:
+    """*options* with ``--project`` resolved: named, and with the folder it found as the root
+    to install, or none when it is the current project's ID (``find_project_root``)."""
+
+    from meridian.lib.config.project_root import resolve_project_root_resolution
+    from meridian.lib.state.project_identity import ProjectLookupError, find_project_root
+
+    try:
+        root = find_project_root(
+            project_id,
+            current_root=resolve_project_root_resolution().project_root,
+            machine=this_machine(),
+        )
+    except ProjectLookupError as exc:
+        refuse(descriptor, exc.kind, str(exc))
+    return options.model_copy(
+        update={"project_named": True, "project_root": root, "project_id": None}
+    )
 
 
 def _record_typed_path(render_mode: RenderMode) -> None:
@@ -1230,7 +1268,7 @@ def _inherited_project_is(project_root: Path) -> bool:
 @contextmanager
 def _directory_env_scope(
     project_root: Path | None,
-    directory_explicit: bool,
+    project_named: bool,
 ) -> Generator[Caller | None, None, None]:
     """Set ``MERIDIAN_PROJECT_DIR`` and restore on exit.
 
@@ -1243,7 +1281,7 @@ def _directory_env_scope(
     """
 
     other_project = (
-        directory_explicit and project_root is not None and not _inherited_project_is(project_root)
+        project_named and project_root is not None and not _inherited_project_is(project_root)
     )
     dropped = project_scoped_env_names(os.environ) if other_project else []
     caller_spawn = caller_spawn_id()
@@ -1355,7 +1393,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     # Decide the machine before anything is prepared here: a command that runs on another
     # machine changes no directory, state or environment of this one.
     _register_commands_for_invocation(cleaned_args)
-    with invocation_scope(options), project_named_scope(options.directory_explicit):
+    with invocation_scope(options), project_named_scope(options.project_named):
         parsed = forward_or_parse(raw_args, cleaned_args, descriptor, machine_name)
         # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
         # directory the command started in, which on a call from another machine is its home.
@@ -1365,7 +1403,12 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 "not_found",
                 f"-C {options.project_root}: no such directory{on_this_machine()}",
             )
-        if parsed is not None:
+        # Here, not before the parse: a command sent to another machine resolves its
+        # `--project` there. Help resolves nothing.
+        if parsed is not None and options.project_id is not None:
+            options = _resolve_named_project(options, options.project_id, descriptor)
+    if parsed is not None:
+        with invocation_scope(options), project_named_scope(options.project_named):
             _run_in_named_project(args, cleaned_args, parsed, options)
 
     # Like ``git -C``: the -C directory is the process's cwd from here until exit,
@@ -1377,7 +1420,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
 
     if cleaned_args and cleaned_args[0] == "mars":
         _emit_usage_command_invoked(cleaned_args)
-        with _directory_env_scope(options.project_root, options.directory_explicit):
+        with _directory_env_scope(options.project_root, options.project_named):
             _run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
 
     startup_class = (
@@ -1402,7 +1445,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     prints_launch = False
     with (
         invocation_scope(options),
-        project_named_scope(options.directory_explicit),
+        project_named_scope(options.project_named),
         manual_hook_authority_scope(
             suppress=should_suppress_manual_hook_authority(argv=cleaned_args)
         ),
@@ -1424,7 +1467,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     project_root = (
         bootstrap_project_root if bootstrap_project_root is not None else options.project_root
     )
-    with _directory_env_scope(project_root, options.directory_explicit) as caller:
+    with _directory_env_scope(project_root, options.project_named) as caller:
         _install_cli_telemetry(
             telemetry_mode=(
                 StartupTelemetryMode.NONE
@@ -1463,7 +1506,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         )
         with ExitStack() as invocation_stack:
             invocation_stack.enter_context(invocation_scope(options))
-            invocation_stack.enter_context(project_named_scope(options.directory_explicit))
+            invocation_stack.enter_context(project_named_scope(options.project_named))
             invocation_stack.callback(flush_sink, active_sink)
             from meridian.cli.agent_help import (
                 leaf_help_rendering_scope,

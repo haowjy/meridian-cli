@@ -1332,7 +1332,7 @@ def _spawn_ack(
         Parameter(name="spawn_id", show=False),
     ],
 ) -> None:
-    if get_global_options().directory_explicit and caller_spawn_id() is None:
+    if get_global_options().project_named and caller_spawn_id() is None:
         raise ValueError("Spawn acknowledgement must run in the caller's project")
     result = ack_owed_sync(
         SpawnAckInput(spawn_ids=spawn_ids),

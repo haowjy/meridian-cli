@@ -169,11 +169,11 @@ def max_depth_to_send() -> str:
 
 
 def project_needed_text(what: str) -> str:
-    """Why *what*, in a command another machine asked for, can't run without ``-C``."""
+    """Why *what*, in a command another machine asked for, can't run without a project."""
 
     return (
         f"{what} has no current project on the machine you called: "
-        "add `-C <a path on that machine>`"
+        "add `-C <a path on that machine>` or `--project <id>`"
     )
 
 
