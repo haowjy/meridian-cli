@@ -176,7 +176,8 @@ from its own transcript.
   arrives, while its Meridian watcher runs. The watcher is a background command,
   `meridian harness-watch agy ...`, that the model starts when the plugin's `Stop` hook asks
   it to at the end of a turn; the TUI shows it as `1 task(s)` and your prompt stays usable.
-  The hook asks when no watcher runs. If the model or you decline twice in a row, it asks
+  The hook asks when no watcher runs, except in `agy -p` (print mode), which runs one turn
+  and would wait for the watcher before exiting. If the model or you decline twice in a row, it asks
   less often (after 2 more turns, then 4, up to every 32), and asks every turn again once a
   watcher has run. A session that is in the middle of a turn is never woken.
 

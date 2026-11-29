@@ -8,8 +8,8 @@ is swallowed: a broken hook must not break the person's session.
 
 ``Stop`` marks where a turn ends. It confirms the messages the turn showed the model
 (``inbox.confirm``), asks the model once per turn to start the watcher (``watch.py``) when
-none runs, and otherwise removes the turn's ``busy`` and ``asked`` marks. ``guard.sh``
-creates ``busy`` on every ``PreInvocation``.
+none runs and ``agy`` is not in print mode, and otherwise removes the turn's ``busy`` and
+``asked`` marks. ``guard.sh`` creates ``busy`` on every ``PreInvocation``.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from meridian.lib.harness.agy.state import (
     read_seen_offset,
     request_path,
     row_path,
+    runs_print_mode,
     write_private_json,
     write_seen,
 )
@@ -129,7 +130,9 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
     continuation fires no ``Stop``, and a batch that came back would wait for the next typed
     turn. The ask keeps the turn going, so ``busy`` stays and ``asked`` is what stops a second
     ask on the continuation's own ``Stop``. A subagent is never asked (its model would
-    start a watcher the person's session does not own) and a cancelled turn is not nagged.
+    start a watcher the person's session does not own), a cancelled turn is not nagged, and
+    a print-mode ``agy`` is never asked: it exits after its turn, and a running watcher would
+    hold it open until its ``--print-timeout``.
     A model or person that declines is asked again next turn. After two asks in a row ended
     with no watcher, the hook skips 2 turn ends, then asks again, then skips 4, 8 and so on
     up to 32, so a person who always declines pays little and a model that only forgot is
@@ -157,7 +160,9 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                     else 0
                 )
                 _write_backoff(backoff, misses, skips)
-            elif payload.get("terminationReason") != "USER_CANCELED":
+            elif payload.get("terminationReason") != "USER_CANCELED" and not runs_print_mode(
+                agy_pid
+            ):
                 if skips > 0:
                     _write_backoff(backoff, misses, skips - 1)
                 else:
