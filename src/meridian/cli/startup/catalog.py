@@ -288,7 +288,7 @@ def _unless_named(parameter: str) -> Unless:
     """A command over a path that defaults to the current directory needs a project only when
     the path isn't given."""
 
-    return Unless((parameter,), "a path on that machine")
+    return Unless((parameter,), f"`--{parameter} <a path on that machine>`")
 
 
 def _message_needs_project(arguments: Mapping[str, object]) -> bool:

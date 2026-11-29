@@ -123,7 +123,9 @@ def release_managed_primary_scopes(
     )
 
 
-def require_managed_processes_gone(metadata: PrimaryMetadata | None, spawn_id: str) -> None:
+def require_managed_processes_gone(
+    metadata: PrimaryMetadata | None, spawn_id: str, *, project: Path | None
+) -> None:
     """The backend and TUI were signalled by exact birth; the next launch needs them gone."""
     if metadata is None or not metadata.managed_backend:
         return
@@ -140,7 +142,7 @@ def require_managed_processes_gone(metadata: PrimaryMetadata | None, spawn_id: s
         time.sleep(0.05)
     raise ValueError(
         f"{spawn_id} has processes from its last run that could not be stopped; "
-        f"run `{command_for_reader('meridian doctor', needs_project=True)}`"
+        f"run `{command_for_reader('meridian doctor', project=project)}`"
     )
 
 

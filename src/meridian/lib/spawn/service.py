@@ -551,19 +551,20 @@ class SpawnApplicationService:
             if not isinstance(outcome, Applied):
                 raise ValueError(f"{spawn_id} changed while it was being continued; retry")
             row = outcome.after
+        project = Path(row.control_root) if row.control_root else None
         # A claim records processes of the last launch whatever ended it; none may reach the next.
         if read_cleanup_claim(self._runtime_root, spawn_id):
             resolve_cleanup_claim(self._runtime_root, row)
             if read_cleanup_claim(self._runtime_root, spawn_id):
                 raise ValueError(
                     f"{spawn_id} has processes from its last run that could not be stopped; "
-                    f"run `{command_for_reader('meridian doctor', needs_project=True)}`"
+                    f"run `{command_for_reader('meridian doctor', project=project)}`"
                 )
         # A managed primary's backend and TUI belong to its session, whose runner is dead.
         metadata = read_primary_metadata(launch)
         terminate_managed_primary_processes(metadata, include_launcher=False)
         sweep_unreleased_scopes(launch, spawn_id)
-        require_managed_processes_gone(metadata, spawn_id)
+        require_managed_processes_gone(metadata, spawn_id, project=project)
         return row
 
     async def complete_execution(

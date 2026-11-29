@@ -535,8 +535,9 @@ def _resolve(payload: SessionRelocateInput) -> _Request:
     if chat is None and old.exists():
         raise ValueError(
             f"{old} still exists, so the chats under it belong to a live checkout. "
-            "Relocate one chat with "
-            f"`{command_for_reader('meridian session relocate c123', needs_project=True)}` instead."
+            "Relocate one chat with `"
+            + command_for_reader("meridian session relocate c123", project=project_root)
+            + "` instead."
         )
     native = Path(payload.native).expanduser() if payload.native else None
     return _Request(chat, project_root, runtime_root, state_dir, old, new, native, generations)
@@ -584,7 +585,7 @@ def _output(
     old, new = request.old, request.new
     reverse = command_for_reader(
         f"{request.command}--from {shlex.quote(str(new))} --to {shlex.quote(str(old))}",
-        needs_project=True,
+        project=request.project_root,
     )
     undo = (
         None
@@ -656,6 +657,6 @@ def session_relocate_sync(payload: SessionRelocateInput) -> SessionRelocateOutpu
     rerun = f"{request.command}--from {shlex.quote(str(old))} --to {shlex.quote(str(new))}"
     if payload.native:
         rerun += f" --native {shlex.quote(payload.native)}"
-    rerun = command_for_reader(rerun, needs_project=True)
+    rerun = command_for_reader(rerun, project=request.project_root)
     refusals = _apply(request, plan, move, rerun)
     return _output(request, plan, refusals, dry_run=False, bare=bare)

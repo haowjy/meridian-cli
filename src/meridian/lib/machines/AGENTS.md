@@ -40,8 +40,11 @@ Calls to other machines over plain SSH.
   (`.context/TODO`); it adds the request's `v` to `_MERIDIAN_MACHINE_CALL`, where the
   caller block can't set it.
 - A `meridian …` command printed for the reader to run goes through
-  `caller.command_for_reader`: on a call from another machine it gets `--machine <this machine>`
-  (and `-C` for one that needs a project), since the reader is over there.
+  `caller.command_for_reader`: on a call from another machine it gets `--machine <this machine>`,
+  and `-C` with the project the caller passes, since the reader is over there. The options go
+  last, where a harness's sandbox grant still matches the command's first words, except before
+  `mars`, whose arguments are Mars's. No lint guards this: most literal `meridian …` text is
+  help or a session's prompt, which a syntactic rule can't tell from a reader's output.
 - `machine_forward.other_machine` is the one place that turns references into another
   machine and refuses two machines: for the whole command, for `message`'s library path and
   for `inbox offer`'s session. `call_machine` is the one place that refuses a third machine,

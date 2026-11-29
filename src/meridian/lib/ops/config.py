@@ -234,7 +234,7 @@ def _resolve_project_config_state(project_root: Path) -> ProjectConfigState:
 
 def _require_project_config_path(state: ProjectConfigState) -> Path:
     if state.path is None:
-        init = command_for_reader("meridian init", needs_project=True)
+        init = command_for_reader("meridian init", project=state.write_path.parent)
         raise ValueError(f"no project config here; run '{init}'")
     return state.path
 

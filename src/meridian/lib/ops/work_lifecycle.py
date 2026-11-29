@@ -409,6 +409,7 @@ def work_start_sync(
             payload.label,
             requested_description,
             payload.goal,
+            project=project_root,
         )
         created = True
     task_dir_warning: str | None = None
@@ -455,7 +456,7 @@ def work_start_sync(
             slug_warning,
             reattach_warning,
             task_dir_warning,
-            here.note(project_root),
+            here.note(project_root, project=project_root),
             leave_warning,
         ),
         task_dir=here.path.as_posix() if here.path is not None else None,
@@ -484,11 +485,10 @@ def work_update_sync(
             warning=warning,
         )
     if current.status == "done" and payload.status is not None:
-        raise ValueError(
-            f"Work item '{current.name}' is done. Use "
-            f"`{command_for_reader(f'meridian work reopen {current.name}', needs_project=True)}` "
-            "first."
+        reopen = command_for_reader(
+            f"meridian work reopen {current.name}", project=roots.project_root
         )
+        raise ValueError(f"Work item '{current.name}' is done. Use `{reopen}` first.")
     item = work_repository.update_work_item(
         project_state_dir,
         current.name,
@@ -739,7 +739,7 @@ def work_task_dir_sync(
         if here.path is None:
             return WorkTaskDirOutput(
                 task_dir=project_root.as_posix(),
-                warning=_merge_warnings(warning, here.note(project_root)),
+                warning=_merge_warnings(warning, here.note(project_root, project=project_root)),
             )
         return WorkTaskDirOutput(task_dir=here.path.as_posix(), warning=warning)
 

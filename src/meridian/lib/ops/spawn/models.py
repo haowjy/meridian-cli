@@ -1,5 +1,6 @@
 import shlex
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_serializer
@@ -1445,10 +1446,11 @@ class SpawnSubagentsOutput(BaseModel):
     agents: tuple[SpawnSubagentEntry, ...]
     # Why the default view is empty, so the caller learns `--all` instead of seeing nothing.
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
+    # The project listed, for the `--all` command a reader on another machine runs.
+    project_root: Path | None = Field(default=None, exclude=True)
 
-    @staticmethod
-    def _all_command() -> str:
-        return command_for_reader("meridian spawn subagents --all", needs_project=True)
+    def _all_command(self) -> str:
+        return command_for_reader("meridian spawn subagents --all", project=self.project_root)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx

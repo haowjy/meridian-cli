@@ -194,7 +194,7 @@ def mars_resolve_agent(project_root: Path, name: str) -> Path:
         message = str(error_row.get("message") or f"agent `{name}` not found")
         code = str(error_row.get("code"))
         if code in MARS_AGENT_NOT_FOUND_CODES:
-            raise MarsAgentNotFoundError(code, message)
+            raise MarsAgentNotFoundError(code, message, project=project_root)
         raise ValueError(f"mars agents show failed: {message}")
     source_path = row.get("source_path")
     if result.returncode != 0 or not isinstance(source_path, str) or not source_path.strip():
@@ -355,6 +355,7 @@ def _string_tuple(value: object) -> tuple[str, ...]:
 def format_upgrade_availability(
     availability: UpgradeAvailability,
     *,
+    project: Path,
     style: Literal["hint", "warning"] = "hint",
 ) -> tuple[str, ...]:
 
@@ -372,7 +373,7 @@ def format_upgrade_availability(
             f"{prefix}{within_count} {within_noun} available within your pinned "
             f"constraint: {within_deps}."
         )
-        upgrade = command_for_reader("meridian mars upgrade", needs_project=True)
+        upgrade = command_for_reader("meridian mars upgrade", project=project)
         lines.append(f"      Run `{upgrade}` to apply.")
     if availability.beyond_constraint:
         beyond_count = len(availability.beyond_constraint)
@@ -386,7 +387,7 @@ def format_upgrade_availability(
             f"{prefix}{beyond_count} newer {beyond_noun} available beyond your pinned "
             f"constraint: {beyond_deps}."
         )
-        sync = command_for_reader("meridian mars sync", needs_project=True)
+        sync = command_for_reader("meridian mars sync", project=project)
         lines.append(f"      Edit mars.toml to bump the version, then run `{sync}`.")
     return tuple(lines)
 

@@ -80,10 +80,10 @@ def _stale_work_task_dir_message(
     return f"Work item '{work_id}' task_dir no longer exists: {task_dir}."
 
 
-def _fallback_warning(message: str | None, destination: Path) -> str | None:
+def _fallback_warning(message: str | None, destination: Path, project: Path) -> str | None:
     if message is None:
         return None
-    update = command_for_reader("meridian work task-dir <dir>", needs_project=True)
+    update = command_for_reader("meridian work task-dir <dir>", project=project)
     return f"{message} Using {destination} instead; run '{update}' to update it."
 
 
@@ -134,8 +134,9 @@ class _ItemTaskDirs:
             self._set_aside = here
         return here.path
 
-    def warning(self, warning: str | None, destination: Path) -> str | None:
-        note = self._set_aside.note(destination) if self._set_aside is not None else None
+    def warning(self, warning: str | None, destination: Path, project: Path) -> str | None:
+        here = self._set_aside
+        note = here.note(destination, project=project) if here is not None else None
         return "\n".join(part for part in (note, warning) if part) or None
 
 
@@ -164,7 +165,9 @@ def resolve_effective_task_dir(
         inherited_task_dir=inherited_task_dir,
         work_id=work_id,
     )
-    return replace(effective, warning=recorded.warning(effective.warning, effective.task_dir))
+    return replace(
+        effective, warning=recorded.warning(effective.warning, effective.task_dir, project_root)
+    )
 
 
 def _resolve_effective_task_dir(
@@ -210,7 +213,7 @@ def _resolve_effective_task_dir(
             return EffectiveTaskDir(
                 task_dir=resolved_inherited,
                 source="inherited",
-                warning=_fallback_warning(stale_message, resolved_inherited),
+                warning=_fallback_warning(stale_message, resolved_inherited, resolved_project_root),
             )
 
     return EffectiveTaskDir(
@@ -220,7 +223,7 @@ def _resolve_effective_task_dir(
             else resolved_project_root
         ),
         source="project-root",
-        warning=_fallback_warning(stale_message, resolved_project_root),
+        warning=_fallback_warning(stale_message, resolved_project_root, resolved_project_root),
     )
 
 
@@ -272,7 +275,10 @@ def resolve_task_cwd(
         ambient_work_id=ambient_work_id,
         caller_cwd=caller_cwd,
     )
-    return replace(resolution, warning=recorded.warning(resolution.warning, resolution.task_cwd))
+    return replace(
+        resolution,
+        warning=recorded.warning(resolution.warning, resolution.task_cwd, authority_root),
+    )
 
 
 def _resolve_task_cwd(
@@ -338,7 +344,7 @@ def _resolve_task_cwd(
                 task_cwd=inherited_path,
                 source="inherited-task-dir",
                 work_item=selected_work_id or ambient_selected_work_id,
-                warning=_fallback_warning(stale_message, inherited_path),
+                warning=_fallback_warning(stale_message, inherited_path, resolved_authority_root),
             )
 
     if selected_work_id is None and ambient_selected_work_id is not None:
@@ -369,7 +375,7 @@ def _resolve_task_cwd(
             task_cwd=inferred_caller_cwd,
             source="ambient-cwd",
             work_item=selected_work_id or ambient_selected_work_id,
-            warning=_fallback_warning(stale_message, inferred_caller_cwd),
+            warning=_fallback_warning(stale_message, inferred_caller_cwd, resolved_authority_root),
         )
 
     return TaskCwdResolution(
@@ -388,5 +394,5 @@ def _resolve_task_cwd(
             )
         ),
         work_item=selected_work_id or ambient_selected_work_id,
-        warning=_fallback_warning(stale_message, resolved_authority_root),
+        warning=_fallback_warning(stale_message, resolved_authority_root, resolved_authority_root),
     )

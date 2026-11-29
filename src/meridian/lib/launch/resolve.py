@@ -52,7 +52,7 @@ class ResolvedSkills(BaseModel):
     missing_skills: tuple[str, ...]
 
 
-def format_missing_skills_warning(missing_skills: tuple[str, ...]) -> str:
+def format_missing_skills_warning(missing_skills: tuple[str, ...], *, project: Path) -> str:
 
     if not missing_skills:
         return ""
@@ -60,7 +60,7 @@ def format_missing_skills_warning(missing_skills: tuple[str, ...]) -> str:
     return "\n".join(
         (
             f"Skipped unavailable skills: {', '.join(missing_skills)}",
-            f"Run `{command_for_reader('meridian mars sync', needs_project=True)}` to install "
+            f"Run `{command_for_reader('meridian mars sync', project=project)}` to install "
             "missing skills.",
         )
     )

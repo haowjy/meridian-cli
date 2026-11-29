@@ -218,10 +218,8 @@ class GlobalReport:
     repaired: tuple[str, ...] = ()
 
 
-def _doctor(options: str = "") -> str:
-    return command_for_reader(
-        f"meridian doctor{' ' if options else ''}{options}", needs_project=True
-    )
+def _doctor(project: Path, options: str = "") -> str:
+    return command_for_reader(f"meridian doctor{' ' if options else ''}{options}", project=project)
 
 
 def _telemetry_cleanup_stats(stats: RetentionStats) -> TelemetryCleanupStats:
@@ -503,7 +501,7 @@ def _doctor_local(
                 message=(
                     f"{len(legacy.deferred)} spawn row(s) without a launch lock (mostly from "
                     "before 0.10.18) may still have a runner from an older Meridian; run "
-                    f"`{_doctor()}` again after it exits to finish them: "
+                    f"`{_doctor(project_root)}` again after it exits to finish them: "
                     + ", ".join(row.spawn_id for row in legacy.deferred)
                 ),
                 payload={"spawn_ids": [row.spawn_id for row in legacy.deferred]},
@@ -518,7 +516,7 @@ def _doctor_local(
                     "before 0.10.18) are still active with no outcome, and their runner is "
                     "gone; Meridian does not record an outcome for them on its own. "
                     f"`{command_for_reader('meridian spawn cancel <id>')}` records it, and the "
-                    f"next `{_doctor()}` finishes the rewrite: "
+                    f"next `{_doctor(project_root)}` finishes the rewrite: "
                     + ", ".join(row.spawn_id for row in legacy.unsettled)
                 ),
                 payload={"spawn_ids": [row.spawn_id for row in legacy.unsettled]},
@@ -670,8 +668,8 @@ def _doctor_local(
                 code="dead_spawns_unfinalized",
                 message=(
                     "Spawns whose runner is gone have no persisted outcome; "
-                    f"`{_doctor('--kill-orphans')}` records it and reaps their processes: "
-                    + ", ".join(unpersisted)
+                    f"`{_doctor(project_root, '--kill-orphans')}` records it and reaps their "
+                    "processes: " + ", ".join(unpersisted)
                 ),
                 payload={"spawn_ids": unpersisted},
             )
@@ -858,13 +856,16 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
                 DoctorWarning(
                     code="updates_check_failed",
                     message=(
-                        "Could not check for dependency updates "
-                        "(`meridian mars outdated --json` failed)."
+                        "Could not check for dependency updates (`"
+                        + command_for_reader("meridian mars outdated --json", project=project_root)
+                        + "` failed)."
                     ),
                 )
             )
         elif availability.count > 0:
-            warning_lines = format_upgrade_availability(availability, style="warning")
+            warning_lines = format_upgrade_availability(
+                availability, project=project_root, style="warning"
+            )
             warnings.append(
                 DoctorWarning(
                     code="outdated_dependencies",

@@ -109,9 +109,7 @@ class SessionRepairOutput(BaseModel):
             lines.append("No candidate native sessions found.")
             lines.append(
                 "Bind a file you located yourself: "
-                + command_for_reader(
-                    f"meridian session repair {self.chat_id} --native <path>", needs_project=True
-                )
+                + command_for_reader(f"meridian session repair {self.chat_id} --native <path>")
             )
             return "\n".join(lines)
         lines.append(f"{len(self.candidates)} candidate native session(s):")

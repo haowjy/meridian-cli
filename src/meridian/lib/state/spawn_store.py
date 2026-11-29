@@ -763,7 +763,7 @@ def quarantine_hint(reports: Sequence[SpawnStateQuarantineReport]) -> str:
         for version, ids in sorted(newer.items())
     ]
     if broken:
-        doctor = command_for_reader("meridian doctor", needs_project=True)
+        doctor = command_for_reader("meridian doctor")
         parts.append(f"{len(broken)} spawns; run `{doctor}`: {', '.join(broken)}")
     return "; ".join(parts)
 

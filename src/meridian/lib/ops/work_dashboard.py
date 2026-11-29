@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
@@ -268,6 +268,8 @@ class WorkShowOutput(BaseModel):
     worktree_exists: bool | None = None  # None = no worktree; True/False = exists/missing
     worktree_pending: bool = False  # creation interrupted
     warning: str | None = None
+    # The item's project, for the commands a reader on another machine runs.
+    project_root: Path | None = Field(default=None, exclude=True)
 
     def to_cli_wire(self) -> dict[str, object]:
         wire: dict[str, object] = {
@@ -353,7 +355,7 @@ class WorkShowOutput(BaseModel):
                 hint_limit = sum(self.spawn_counts.values())
                 command = command_for_reader(
                     f"meridian spawn list --work {self.name} --view all --limit {hint_limit}",
-                    needs_project=True,
+                    project=self.project_root,
                 )
                 lines.append(f"  {finished_total} finished ({breakdown}): {command}")
         lines.append("")
@@ -557,6 +559,7 @@ def work_show_sync(
     task_dir = work_store.task_dir_here(item)
 
     return WorkShowOutput(
+        project_root=project_root,
         name=item.name,
         status=item.display_status,
         goal=item.goal,
@@ -564,7 +567,7 @@ def work_show_sync(
         created_at=item.created_at,
         work_dir=work_dir_display(project_root, project_state_dir, item.name),
         task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
-        warning=task_dir.note(project_root),
+        warning=task_dir.note(project_root, project=project_root),
         spawns=tuple(active_rows),
         spawn_counts=dict(sorted(spawn_counts.items())),
         sessions=_work_sessions_for_work_id(

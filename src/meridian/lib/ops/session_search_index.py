@@ -258,7 +258,7 @@ class SearchProjection:
             )
             if before and not rebuild and before.size > LAZY_SOURCE_BYTES:
                 self.errors[key] = "over lazy source cap — run " + command_for_reader(
-                    "meridian session index rebuild", needs_project=True
+                    "meridian session index rebuild", project=self.project_root
                 )
                 return None
             budget = None if rebuild else TranscriptBudget(deadline, LAZY_SOURCE_BYTES)

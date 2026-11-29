@@ -183,7 +183,7 @@ def maybe_set_primary_agent(
             if current_agent_raw == declared_primary_agent:
                 return PrimaryAgentAction(action="already_set", agent=declared_primary_agent)
             set_default = command_for_reader(
-                f"meridian config set primary.agent {declared_primary_agent}", needs_project=True
+                f"meridian config set primary.agent {declared_primary_agent}", project=project_root
             )
             return PrimaryAgentAction(
                 action="differs",

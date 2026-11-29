@@ -17,6 +17,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.types import SpawnId
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_target,
 )
@@ -165,7 +166,8 @@ def _signal_refusal(
         if budget is not None and row.resident_rearm_count >= budget:
             return (
                 f"Spawn {label} has used its rearm budget ({row.resident_rearm_count}/{budget}), "
-                "so its completion window can't be extended. Run `meridian spawn done` to finish."
+                "so its completion window can't be extended. Run "
+                f"`{command_for_reader(f'meridian spawn done {row.id}')}` to finish."
             )
     return None
 

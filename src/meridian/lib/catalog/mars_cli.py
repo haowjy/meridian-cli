@@ -113,13 +113,13 @@ MARS_AGENT_NOT_FOUND_CODES = frozenset({"agent_not_found", "agent_renamed"})
 class MarsAgentNotFoundError(FileNotFoundError):
     """No content layer Mars reads has the agent, or only its renamed copies."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, project: Path) -> None:
         if code == "agent_not_found":
             message = (
                 f"{message}\nList the agents Mars finds: "
-                f"{command_for_reader('meridian spawn subagents --all', needs_project=True)}\n"
+                f"{command_for_reader('meridian spawn subagents --all', project=project)}\n"
                 "Install one for every project: "
-                f"{command_for_reader('meridian mars --user add <source>')}"
+                f"{command_for_reader('meridian mars --user add <source>', project=project)}"
             )
         super().__init__(message)
 

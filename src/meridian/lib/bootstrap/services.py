@@ -57,7 +57,7 @@ class RuntimeWriteContext(RuntimeReadContext):
 def _materialization_notice(authority: RuntimeAuthoritySnapshot) -> str | None:
     if authority.identity_tier != "adhoc" or not authority.identity_created:
         return None
-    init = command_for_reader("meridian init", needs_project=True)
+    init = command_for_reader("meridian init", project=authority.project_root)
     notice = (
         f"meridian: {authority.project_root.as_posix()} has no meridian.toml; "
         f"state is kept for this path only. Run '{init}' to share it."

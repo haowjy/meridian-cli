@@ -117,7 +117,7 @@ class SpawnStateQuarantined(ValueError):
     def __init__(self, report: SpawnStateQuarantineReport) -> None:
         self.report = report
         hint = (
-            f"; run `{command_for_reader('meridian doctor', needs_project=True)}` to migrate it"
+            f"; run `{command_for_reader('meridian doctor')}` to migrate it"
             if report.dogfood_row
             else ""
         )

@@ -222,11 +222,15 @@ def unclaimed_hint(ref: Ref, claimed: Path | None) -> str | None:
     if ref.kind not in ("spawn", "chat") or claimed is not None or project_is_named():
         return None
     hints: list[str] = []
-    if is_machine_call() or _has_saved_machines():
+    named = f"`<machine>/{ref.value}` (`meridian machine list` names them)"
+    if is_machine_call():
+        # `--machine` beside a reference that names another machine is two machines.
         hints.append(
-            f"If another machine issued it, put that machine's name in front: "
-            f"`<machine>/{ref.value}` (`meridian machine list` names them)"
+            f"If another machine issued it, run the command without `--machine`, with that "
+            f"machine's name in front of the ID: {named}"
         )
+    elif _has_saved_machines():
+        hints.append(f"If another machine issued it, put that machine's name in front: {named}")
     lowest = lowest_claim("p" if ref.kind == "spawn" else "c")
     if lowest is not None and int(ref.value[1:]) < lowest:
         if is_machine_call():

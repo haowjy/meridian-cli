@@ -30,8 +30,8 @@ def resolve_workspace_snapshot_for_launch(project_root: Path) -> WorkspaceSnapsh
     )
     raise ValueError(
         f"Invalid workspace config in {path}. {details} "
-        f"Run `{command_for_reader('meridian config show', needs_project=True)}` or "
-        f"`{command_for_reader('meridian doctor', needs_project=True)}` for details."
+        f"Run `{command_for_reader('meridian config show', project=project_root)}` or "
+        f"`{command_for_reader('meridian doctor', project=project_root)}` for details."
     )
 
 

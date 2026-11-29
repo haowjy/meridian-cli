@@ -70,10 +70,10 @@ class TaskDirHere:
     path: Path | None = None
     elsewhere: str | None = None
 
-    def note(self, destination: Path) -> str | None:
+    def note(self, destination: Path, *, project: Path) -> str | None:
         if self.elsewhere is None:
             return None
-        update = command_for_reader("meridian work task-dir <dir>", needs_project=True)
+        update = command_for_reader("meridian work task-dir <dir>", project=project)
         return (
             f"Work item '{self.work_id}' task folder is {self.elsewhere}; using "
             f"{destination.as_posix()} here; run '{update}' to update it."

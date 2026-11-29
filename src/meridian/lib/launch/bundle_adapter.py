@@ -592,6 +592,7 @@ def _raise_bundle_error(
     *,
     stdout: str,
     stderr: str,
+    project: Path,
     returncode: int | None = None,
     models_readonly: bool = False,
 ) -> None:
@@ -603,7 +604,9 @@ def _raise_bundle_error(
     if payload is not None and json_object(payload.get("error")) is not None:
         envelope = _MarsErrorEnvelope.model_validate(payload)
         if envelope.error.code in MARS_AGENT_NOT_FOUND_CODES:
-            raise MarsAgentNotFoundError(str(envelope.error.code), str(envelope.error.message))
+            raise MarsAgentNotFoundError(
+                str(envelope.error.code), str(envelope.error.message), project=project
+            )
         raise MarsSelectionError(
             str(envelope.error.code),
             _describe_read_only_model_resolution(
@@ -766,6 +769,7 @@ def request_and_resolve(
         _raise_bundle_error(
             stdout=result.stdout,
             stderr=result.stderr,
+            project=request.project_root,
             returncode=result.returncode,
             models_readonly=request.no_refresh_models,
         )

@@ -71,8 +71,8 @@ def _relocations(runtime_root: Path, chat_id: str) -> list[PathMove]:
     ]
 
 
-def _relocate(arguments: str) -> str:
-    return command_for_reader(f"meridian session relocate {arguments}", needs_project=True)
+def _relocate(arguments: str, project: Path) -> str:
+    return command_for_reader(f"meridian session relocate {arguments}", project=project)
 
 
 def _pinned_dir(generations: Sequence[SessionRecord]) -> Path | None:
@@ -115,7 +115,7 @@ def refused_relocation(
     )
     if plan is None:
         return None
-    reason = plan.refusal or f"rerun `{_relocate(chat_id)}` to finish"
+    reason = plan.refusal or f"rerun `{_relocate(chat_id, target)}` to finish"
     return (
         f"{chat_id} was relocated to {move.new}, but {adapter.id} still records "
         f"{move.old}: {reason}"
@@ -210,18 +210,18 @@ def relocate_hint(
     if old is not None and old.exists():
         lines.append(
             f"{chat_id} is recorded in {old}, you're in {target}: continue from there, or "
-            f"run `{_relocate(chat_id)}` to move it here."
+            f"run `{_relocate(chat_id, target)}` to move it here."
         )
     elif old is not None:
         lines.append(
             f"{old} is gone: "
-            + _relocate(f"--from {shlex.quote(str(old))} --to {shlex.quote(str(target))}")
+            + _relocate(f"--from {shlex.quote(str(old))} --to {shlex.quote(str(target))}", target)
         )
     elif (gone := _gone_dir(generations)) is not None:
         # Only one end is known, so print the explicit form with a blank for the other.
         lines.append(
             f"{chat_id}'s directory {gone} is gone; if it moved: "
-            + _relocate(f"{chat_id} --from {shlex.quote(str(gone))} --to <where it is now>")
+            + _relocate(f"{chat_id} --from {shlex.quote(str(gone))} --to <where it is now>", target)
         )
     elif store_move is not None and store_move.fix is not None:
         lines.pop()  # the header promised a move this hint cannot name
@@ -253,7 +253,7 @@ def copy_checkout_note(
         return None
     return (
         f"{chat_id} resumes in {recorded} (recorded); you're in {project_root}. "
-        f"To move it here: {_relocate(chat_id)}"
+        f"To move it here: {_relocate(chat_id, project_root)}"
     )
 
 

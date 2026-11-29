@@ -618,7 +618,7 @@ nothing tells you when it finishes). A call can't reach a third machine: a comma
 another machine started and that calls yet another machine is refused. Two machines in one
 command is an error. Help (`-h`) is this build's; `--version` is the other machine's. A
 `meridian …` command the output names for you to run next carries `--machine NAME` (and `-C`
-when it needs a project), so it runs there too. What the command printed to stderr comes
+with the project it is about), so it runs there too. What the command printed to stderr comes
 before what it printed to stdout.
 
 A call that fails says why in `--json` as `{"ok": false, "machine": ..., "error": {"kind":

@@ -84,7 +84,7 @@ QUERY_TIMEOUT = 2.0
 
 
 def _rebuild_command() -> str:
-    return command_for_reader("meridian session index rebuild --metadata-only", needs_project=True)
+    return command_for_reader("meridian session index rebuild --metadata-only")
 
 
 INDEX_SCHEMA = MetaData()

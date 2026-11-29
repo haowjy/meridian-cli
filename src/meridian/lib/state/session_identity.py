@@ -162,7 +162,7 @@ def live_observer_for_chat(
                     f"spawn {report.spawn_id} was written by a newer Meridian "
                     f"(state v{report.newer_version}); use that build to inspect or continue it"
                 )
-            doctor = command_for_reader("meridian doctor", needs_project=True)
+            doctor = command_for_reader("meridian doctor")
             raise ValueError(f"Cannot establish current-chat ownership; run `{doctor}`")
         records = scan.records
     for row in records:

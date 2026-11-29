@@ -659,4 +659,4 @@ def spawn_subagents_sync(
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
     if not agents and not payload.all:
         empty = "no_current_agent" if agent is None else "no_declared_agents"
-    return SpawnSubagentsOutput(agents=agents, empty=empty)
+    return SpawnSubagentsOutput(agents=agents, empty=empty, project_root=project_root)

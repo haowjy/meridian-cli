@@ -9,6 +9,7 @@ from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.harness.plugin_hosted import native_store
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.harness.session_detection import infer_harness_from_untracked_session_ref
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.reference_recovery import (
     RecoveryResult,
@@ -309,7 +310,11 @@ def _other_project_message(
         return (
             f"{ref} is in {where}. A fork copies the harness's own session, and harnesses "
             "keep sessions per directory, so run the fork there"
-            + (f": meridian -C {project_root} ... --fork {ref}" if project_root else ".")
+            + (
+                ": " + command_for_reader(f"meridian -C {project_root} ... --fork {ref}")
+                if project_root
+                else "."
+            )
         )
     return f"{ref} is in {where}; a session is continued in its own project" + (
         f" (-C {project_root})." if project_root else "."

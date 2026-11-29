@@ -149,10 +149,6 @@ class SessionSearchOutput(BaseModel):
         return "\n".join(lines)
 
 
-def _rebuild() -> str:
-    return command_for_reader("meridian session index rebuild", needs_project=True)
-
-
 def _normalize_content(value: str) -> str:
     return " ".join(value.split())
 
@@ -195,7 +191,14 @@ def iter_session_subset_search(
             f"unbound: no verified native session for {chat_id}"
             if key is None
             else projection.errors.get(key)
-            or (f"index refreshing — run {_rebuild()}" if key not in projection.fresh else None)
+            or (
+                "index refreshing — run "
+                + command_for_reader(
+                    "meridian session index rebuild", project=projection.project_root
+                )
+                if key not in projection.fresh
+                else None
+            )
         )
         yield SubsetSearchStep(chat_id, chat_id in matched, error)
 

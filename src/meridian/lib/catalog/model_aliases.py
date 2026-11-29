@@ -66,8 +66,8 @@ class AliasEntry(BaseModel):
         return kv_block(pairs)
 
 
-def _doctor() -> str:
-    return command_for_reader("meridian doctor", needs_project=True)
+def _doctor(project: Path | None) -> str:
+    return command_for_reader("meridian doctor", project=project)
 
 
 def entry(
@@ -369,7 +369,7 @@ def run_mars_models_resolve(
     if mars_bin is None:
         raise RuntimeError(
             "Mars binary not found. Mars is required for model resolution. "
-            f"Run '{_doctor()}' to diagnose."
+            f"Run '{_doctor(project_root)}' to diagnose."
         )
     location = mars_location(project_root)
     cmd = location.command(mars_bin, "models", "resolve", name, "--json")
@@ -384,11 +384,13 @@ def run_mars_models_resolve(
     except FileNotFoundError as exc:
         raise RuntimeError(
             "Mars binary not found. Mars is required for model resolution. "
-            f"Run '{_doctor()}' to diagnose."
+            f"Run '{_doctor(project_root)}' to diagnose."
         ) from exc
     except (subprocess.TimeoutExpired, OSError) as exc:
         logger.debug("mars models resolve failed: %s", exc, exc_info=True)
-        raise RuntimeError(f"Mars model resolution failed. Run '{_doctor()}' to diagnose.") from exc
+        raise RuntimeError(
+            f"Mars model resolution failed. Run '{_doctor(project_root)}' to diagnose."
+        ) from exc
     if result.returncode != 0:
         stderr_message = _extract_mars_error_message(result.stderr)
         stdout_message = _extract_mars_error_message(result.stdout)

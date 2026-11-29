@@ -12,6 +12,7 @@ import os
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final, cast, get_args
 
 from meridian.lib.core.refs import (
@@ -156,24 +157,28 @@ def machine_label() -> str:
     return here.name if here is not None else "the machine you called"
 
 
-def command_for_reader(command: str, *, needs_project: bool = False) -> str:
-    """*command*, a ``meridian`` command printed for whoever reads the output to run, as they
+def command_for_reader(command: str, *, project: Path | None = None) -> str:
+    """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
     run it. In a command another machine asked for, that reader is on the other machine: the
-    command gets ``--machine <this machine>`` and, when it *needs_project*, ``-C`` with this
-    command's project, since a command sent here has no current project. Global options go
-    last, so it still begins with its command words."""
+    command gets ``--machine <this machine>``, and ``-C`` with *project*, the project it is
+    about, when there is one: a command sent here has no current project.
+
+    The options go as late as Meridian reads them. That is the end, so the command still
+    begins with its command words, which a harness lets out of its sandbox. For ``mars``,
+    whose arguments are all Mars's, it is before ``mars``."""
 
     if not is_machine_call():
         return command
-    from meridian.lib.config.project_root import resolve_project_root_resolution
     from meridian.lib.state.machine_identity import machine_identity_or_none
 
     here = machine_identity_or_none()
-    command += f" --machine {here.name if here is not None else '<this machine>'}"
-    if needs_project:
-        root = resolve_project_root_resolution().project_root
-        command += f" -C {shlex.quote(root.as_posix())}"
-    return command
+    options = f"--machine {here.name if here is not None else '<this machine>'}"
+    if project is not None:
+        options += f" -C {shlex.quote(project.as_posix())}"
+    words = command.removeprefix("meridian ")
+    if words.startswith("mars "):
+        return f"meridian {options} {words}"
+    return f"{command} {options}"
 
 
 def max_depth_to_send() -> str:

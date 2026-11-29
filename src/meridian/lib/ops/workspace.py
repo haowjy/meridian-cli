@@ -103,7 +103,7 @@ def workspace_init_sync(payload: WorkspaceInitInput) -> WorkspaceInitOutput:
     authority = resolve_project_authority(payload.project_root)
     project_root = authority.project_root
     if not has_project_marker(project_root):
-        init = command_for_reader("meridian init", needs_project=True)
+        init = command_for_reader("meridian init", project=project_root)
         raise ValueError(f"no project config here; run '{init}'")
     project_paths = authority.project_config_paths
 

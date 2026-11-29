@@ -247,6 +247,8 @@ def create_work_item(
     label: str,
     description: str = "",
     goal: str | None = None,
+    *,
+    project: Path | None = None,
 ) -> WorkItem:
     slug = slugify(label)
     normalized_goal = _normalize_goal(goal)
@@ -261,7 +263,7 @@ def create_work_item(
         if active_dir is not None or archived_dir is not None:
             raise ValueError(
                 f"Work item '{slug}' already exists. Use "
-                f"`{command_for_reader(f'meridian work switch {slug}', needs_project=True)}`."
+                f"`{command_for_reader(f'meridian work switch {slug}', project=project)}`."
             )
         active = active_work_dir(paths, slug)
         active.mkdir(parents=True, exist_ok=False)
