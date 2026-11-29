@@ -29,6 +29,7 @@ from meridian.lib.ops.runtime import (
     resolve_runtime_authority_for_write,
 )
 from meridian.lib.state.paths import load_context_config
+from meridian.lib.state.project_identity import ProjectNames
 from meridian.lib.state.spawn_scope import write_spawn_scope_task_dir
 from meridian.lib.state.work_scope import WorkScope
 
@@ -95,6 +96,7 @@ class ContextOutput(BaseModel):
     work_path: str
     identity_tier: Literal["committed", "adhoc"]
     project_id: str | None
+    project_name: str
     project_identity_source: Literal["meridian.toml", "path", "unminted"]
     work_resolved: str | None
     work_source: str
@@ -146,6 +148,7 @@ class ContextOutput(BaseModel):
             lines = [
                 f"identity_tier: {self.identity_tier}",
                 f"project_id: {self.project_id or '(unminted)'}",
+                f"project_name: {self.project_name}",
                 f"project_identity_source: {self.project_identity_source}",
             ]
             lines.append("work:")
@@ -172,6 +175,7 @@ class ContextOutput(BaseModel):
             lines = [
                 f"identity_tier: {self.identity_tier}",
                 f"project_id: {self.project_id or '(unminted)'}",
+                f"project_name: {self.project_name}",
                 f"project_identity_source: {self.project_identity_source}",
                 *render_context_lines(
                     self._to_resolved_paths(),
@@ -461,6 +465,7 @@ def context_sync(input: ContextInput) -> ContextOutput:
     return ContextOutput(
         identity_tier=authority.identity_tier,
         project_id=authority.project_id,
+        project_name=ProjectNames().of(authority.project_id, authority.project_root),
         project_identity_source=authority.project_identity_source,
         work_path=context_config.work.path,
         work_resolved=(

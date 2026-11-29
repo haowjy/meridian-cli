@@ -85,6 +85,7 @@ class _ProjectTable(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     id: object | None = None
+    name: object | None = None
 
 
 class _CommittedConfig(BaseModel):
@@ -350,6 +351,46 @@ def _current_project_is(current_root: Path, project_id: str) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class _Folders:
+    """The folders this machine's records name for one project, sorted by what they are now:
+    ``live`` ones hold it and are no git worktree."""
+
+    adhoc: bool
+    live: list[Path]
+    worktrees: list[Path]
+    unusable: list[Path]
+    gone: list[Path]
+
+
+def _known_folders(project_id: str) -> _Folders:
+    runtime_root = get_project_home(project_id)
+    if project_id.startswith(ADHOC_PROJECT_ID_PREFIX):
+        state, path = adhoc_origin_state(read_model(runtime_root / "origin.json", RootRecord))
+        live = (
+            [path]
+            if state == "live" and path is not None and _adhoc_project_id(path) == project_id
+            else []
+        )
+        gone = [path] if path is not None and not live else []
+        return _Folders(adhoc=True, live=live, worktrees=[], unusable=[], gone=gone)
+    recorded = sorted(
+        {
+            Path(record.path)
+            for entry in sorted((runtime_root / "roots").glob("*.json"))
+            if (record := read_model(entry, RootRecord)) is not None
+        }
+    )
+    held = {path: git_layout(path) for path in recorded if _holds_committed(path, project_id)}
+    return _Folders(
+        adhoc=False,
+        live=[path for path, layout in held.items() if layout in ("none", "checkout")],
+        worktrees=[path for path, layout in held.items() if layout == "worktree"],
+        unusable=[path for path, layout in held.items() if layout == "broken"],
+        gone=[path for path in recorded if path not in held],
+    )
+
+
 def find_project_root(project_id: str, *, current_root: Path, machine: str) -> Path | None:
     """The folder ``--project <id>`` names on this machine: ``None`` when it is the project at
     *current_root* (nothing to install), else its one live folder that is no git worktree.
@@ -367,31 +408,8 @@ def find_project_root(project_id: str, *, current_root: Path, machine: str) -> P
         )
     if _current_project_is(current_root, project_id):
         return None
-    runtime_root = get_project_home(project_id)
-    adhoc = project_id.startswith(ADHOC_PROJECT_ID_PREFIX)
-    worktrees: list[Path] = []
-    unusable: list[Path] = []
-    if adhoc:
-        state, path = adhoc_origin_state(read_model(runtime_root / "origin.json", RootRecord))
-        live = (
-            [path]
-            if state == "live" and path is not None and _adhoc_project_id(path) == project_id
-            else []
-        )
-        gone = [path] if path is not None and not live else []
-    else:
-        recorded = sorted(
-            {
-                Path(record.path)
-                for entry in sorted((runtime_root / "roots").glob("*.json"))
-                if (record := read_model(entry, RootRecord)) is not None
-            }
-        )
-        held = {path: git_layout(path) for path in recorded if _holds_committed(path, project_id)}
-        live = [path for path, layout in held.items() if layout in ("none", "checkout")]
-        worktrees = [path for path, layout in held.items() if layout == "worktree"]
-        unusable = [path for path, layout in held.items() if layout == "broken"]
-        gone = [path for path in recorded if path not in held]
+    folders = _known_folders(project_id)
+    live = folders.live
     if len(live) == 1:
         return live[0]
     if live:
@@ -400,23 +418,67 @@ def find_project_root(project_id: str, *, current_root: Path, machine: str) -> P
             f"{machine} holds project {project_id} in {len(live)} folders "
             f"({', '.join(map(str, live))}): use -C <one of them>",
         )
-    raise ProjectLookupError(
-        "not_found",
-        _not_found_text(
-            machine, project_id, adhoc=adhoc, worktrees=worktrees, unusable=unusable, gone=gone
-        ),
+    raise ProjectLookupError("not_found", _not_found_text(machine, project_id, folders))
+
+
+class ProjectNames:
+    """Projects' display names, each read once: one instance serves one command.
+
+    A display name is for people: it resolves nothing and need not be unique. It is read from
+    the folder ``--project`` would pick (so a worktree's folder name is never shown), else the
+    caller's own folder for the project: ``[project] name`` in its ``meridian.toml``, else the
+    folder's name.
+    """
+
+    def __init__(self) -> None:
+        self._picked: dict[str, Path | None] = {}
+        self._names: dict[Path, str] = {}
+
+    def of(self, project_id: str | None, own_root: Path | None) -> str:
+        """*project_id*'s name, *own_root* being the folder this row or command runs in; the ID
+        itself when neither gives a folder."""
+
+        picked = None
+        if project_id is not None and is_project_id_form(project_id):
+            if project_id not in self._picked:
+                live = _known_folders(project_id).live
+                self._picked[project_id] = live[0] if len(live) == 1 else None
+            picked = self._picked[project_id]
+        root = picked or own_root
+        if root is None:
+            return project_id or ""
+        if root not in self._names:
+            self._names[root] = _configured_name(root) or root.name or root.as_posix()
+        return self._names[root]
+
+
+def _configured_name(root: Path) -> str | None:
+    """``[project] name`` in *root*'s ``meridian.toml``; ``None`` when it is unset or unusable.
+    A config that can't be read is left to the readers that fail on it."""
+
+    config_path = root / "meridian.toml"
+    try:
+        document = _CommittedConfig.model_validate(
+            tomllib.loads(config_path.read_text(encoding="utf-8"))
+        )
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValidationError):
+        return None
+    raw = document.project.name if document.project is not None else None
+    if raw is None:
+        return None
+    name = raw.strip() if isinstance(raw, str) else ""
+    if name and name.isprintable():
+        return name
+    text = (
+        f"meridian: [project] name in '{config_path.as_posix()}' is not a non-empty line of "
+        f"text ({raw!r}); showing the folder name instead"
     )
+    warn_once(("project-name", config_path), lambda: _logger.warning(text))
+    return None
 
 
-def _not_found_text(
-    machine: str,
-    project_id: str,
-    *,
-    adhoc: bool,
-    worktrees: list[Path],
-    unusable: list[Path],
-    gone: list[Path],
-) -> str:
+def _not_found_text(machine: str, project_id: str, folders: _Folders) -> str:
+    worktrees, unusable, gone = folders.worktrees, folders.unusable, folders.gone
     text = f"{machine} has no known folder for project {project_id}"
     if worktrees:
         text += f"; its git worktrees, which it never picks: {', '.join(map(str, worktrees))}"
@@ -427,7 +489,7 @@ def _not_found_text(
         )
     if gone:
         text += f"; recorded folders that no longer hold it: {', '.join(map(str, gone))}"
-    if adhoc and gone:
+    if folders.adhoc and gone:
         step = (
             "An ad-hoc project's ID is made from its folder's path, so a moved folder, or one "
             "that has since gained a meridian.toml, is a different project: use -C <path> or "
@@ -447,6 +509,7 @@ __all__ = [
     "Committed",
     "ProjectIdentity",
     "ProjectLookupError",
+    "ProjectNames",
     "RootRecord",
     "adhoc_origin_state",
     "ensure_project_identity",

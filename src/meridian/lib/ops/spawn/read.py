@@ -36,6 +36,7 @@ from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.primary_meta import (
     read_primary_surface_metadata,
 )
+from meridian.lib.state.project_identity import ProjectNames
 from meridian.lib.state.runtime_root import runtime_root_project_id
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import (
@@ -142,7 +143,7 @@ def _listed_rows(runtime_root: Path, payload: SpawnListInput) -> list[SpawnRecor
 
 
 def _list_entries(
-    runtime_root: Path, rows: Sequence[SpawnRecord], *, machine: str | None
+    runtime_root: Path, rows: Sequence[SpawnRecord], *, machine: str | None, names: ProjectNames
 ) -> list[SpawnListEntry]:
     chat_work = _chat_work_ids(runtime_root, rows)
     project_id = runtime_root_project_id(runtime_root)
@@ -180,6 +181,9 @@ def _list_entries(
                 located=SpawnLocation(
                     project_root=row.control_root,
                     project_id=project_id,
+                    project_name=names.of(
+                        project_id, Path(row.control_root) if row.control_root else None
+                    ),
                     machine=machine,
                 ),
             )
@@ -234,7 +238,7 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
             "--work for finished or per-project history. "
             "Use `meridian session search --global` to search it."
         )
-    machine = _machine_name()
+    machine, names = _machine_name(), ProjectNames()
     found: list[tuple[Path, SpawnRecord]] = []
     # A spawn reports running before its runner takes the lifetime lock, so the roots of
     # claims from the last two minutes are opened too.
@@ -257,7 +261,10 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
         root: {
             entry.spawn_id: entry
             for entry in _list_entries(
-                root, [row for owner, row in selected if owner == root], machine=machine
+                root,
+                [row for owner, row in selected if owner == root],
+                machine=machine,
+                names=names,
             )
         }
         for root in dict.fromkeys(root for root, _ in selected)
@@ -319,7 +326,9 @@ def spawn_list_sync(
 
     truncated = total_count > len(selected)
     return SpawnListOutput(
-        spawns=tuple(_list_entries(runtime_root, selected, machine=_machine_name())),
+        spawns=tuple(
+            _list_entries(runtime_root, selected, machine=_machine_name(), names=ProjectNames())
+        ),
         total_count=total_count if truncated else None,
         truncated=truncated,
     )

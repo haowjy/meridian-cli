@@ -1,19 +1,27 @@
-"""Which folder `--project <id>` picks from the folders recorded for it."""
+"""Which folder `--project <id>` picks from the folders recorded for it, and the display name
+read from that folder."""
 
 from pathlib import Path
 
 import pytest
 
+from meridian.lib.config.preserving_edit import set_project_id
 from meridian.lib.state.project_identity import (
     ProjectLookupError,
+    ProjectNames,
     find_project_root,
+    get_committed_project_id,
     record_project_root,
 )
 
 
-def _checkout(path: Path, project_id: str, *, worktree_of: Path | None = None) -> Path:
+def _checkout(
+    path: Path, project_id: str, *, worktree_of: Path | None = None, name: str = ""
+) -> Path:
     path.mkdir(parents=True)
-    (path / "meridian.toml").write_text(f'[project]\nid = "{project_id}"\n', encoding="utf-8")
+    (path / "meridian.toml").write_text(
+        f'[project]\nid = "{project_id}"\n{name}\n', encoding="utf-8"
+    )
     if worktree_of is None:
         (path / ".git").mkdir()
     else:
@@ -79,3 +87,36 @@ def test_a_worktree_whose_checkout_moved_is_no_checkout(tmp_path: Path) -> None:
     with pytest.raises(ProjectLookupError) as raised:
         _find("proj", tmp_path)
     assert raised.value.kind == "not_found"
+
+
+def test_a_worktree_shows_its_checkouts_name(tmp_path: Path) -> None:
+    main = _checkout(tmp_path / "main", "proj")
+    worktree = _checkout(tmp_path / "wt", "proj", worktree_of=main, name='name = "WT"')
+
+    assert ProjectNames().of("proj", worktree) == "main"
+
+
+def test_with_two_clones_each_shows_its_own_name(tmp_path: Path) -> None:
+    one = _checkout(tmp_path / "one", "proj", name='name = "  First  "')
+    two = _checkout(tmp_path / "two", "proj")
+    names = ProjectNames()
+
+    assert (names.of("proj", one), names.of("proj", two)) == ("First", "two")
+
+
+@pytest.mark.parametrize("value", ["42", '"  "', '"a\\u001bb"'])
+def test_a_bad_name_shows_the_folder_name(tmp_path: Path, value: str) -> None:
+    root = _checkout(tmp_path / "main", "proj", name=f"name = {value}")
+
+    assert ProjectNames().of("proj", root) == "main"
+
+
+def test_adding_the_id_keeps_the_name(tmp_path: Path) -> None:
+    config = tmp_path / "meridian.toml"
+    config.write_text(
+        set_project_id('[project]\nname = "Kept"\n', "proj", config_path=config),
+        encoding="utf-8",
+    )
+
+    assert get_committed_project_id(tmp_path) == "proj"
+    assert ProjectNames().of("proj", tmp_path) == "Kept"

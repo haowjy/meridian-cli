@@ -72,8 +72,11 @@ def build_session_label(
     from meridian.lib.ops.work_attachment import resolve_active_work_id
     from meridian.lib.state.history_index import HistoryIndexIncomplete
     from meridian.lib.state.paths import resolve_project_runtime_root_or_none
+    from meridian.lib.state.project_identity import ProjectNames, resolve_project_identity
 
+    project_id: str | None = None
     try:
+        project_id = resolve_project_identity(project_root).id
         runtime_root = resolve_project_runtime_root_or_none(project_root)
         spawn_id = _clean(env.get("MERIDIAN_SPAWN_ID"))
         if runtime_root is not None:
@@ -92,7 +95,7 @@ def build_session_label(
         pass
     return SessionLabel(
         tmux_session=tmux_session,
-        project=_clean(project_root.name),
+        project=ProjectNames().of(project_id, project_root),
         work_id=work_id,
         agent=agent,
         harness=harness,

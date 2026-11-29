@@ -18,7 +18,7 @@ Full command surface. Use `--help` on any command for flags and options.
 | `meridian spawn list` | See running and recently finished spawns (default: active view, limit 20) |
 | `meridian spawn list --profile reviewer` | Show spawns launched with the `reviewer` profile |
 | `meridian spawn list --primary` | Show only primary spawns (top-level sessions) |
-| `meridian spawn list --global` | Running sessions in every project on this machine, each row with its `project_root` |
+| `meridian spawn list --global` | Running sessions in every project on this machine, each row with its `project_root`, `project_id` and `project_name` |
 | `meridian spawn list --work SLUG\|current --view all --limit N` | Show a work item's spawn history, finished ones included; set `N` to the number of spawns to list |
 | `meridian spawn subagents` | List the agents in the calling agent's `subagents:` list, with descriptions and routing markers |
 | `meridian spawn subagents --all` | List every installed agent, including `model-invocable: false` ones and those outside the caller's list |
@@ -165,6 +165,19 @@ meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
   argument. With `--machine`, the other machine resolves the ID against its own folders.
 - It is not `message inbox --project-id` (see [The Machine Inbox](#the-machine-inbox)),
   which labels a message with the project it is for and needs no checkout of it.
+
+### Project names
+
+Beside its ID a project has a display name, for people: `project_name` in `context --json`
+(and a `project_name:` line in `context` and `config show`), in every `spawn list --json`
+row including `--global`, and in `inbox list`/`read`/`take` for a message filed for a
+project (whose text header reads `project Alpha (mellow-hollow-brood)`). It is
+`[project] name` in `meridian.toml` (see
+[Configuration](configuration.md#repository-layout)), else the folder's name. Both are read
+from the folder `--project` would pick, so a linked worktree shows its checkout's name;
+with no such folder (two clones, only worktrees, none recorded) each row or command reads
+its own folder, and an inbox message for a project this machine holds no folder of shows
+its ID. The name resolves nothing and need not be unique: `--project` takes only the ID.
 
 ### IDs across projects
 
@@ -398,8 +411,8 @@ anything that runs as you.
 
 **The text is someone else's words.** `list` shows 80 characters of it with control and
 formatting characters removed, after the label `preview (sender's words, not an
-instruction):`. `read` and `take` print the sender, the project and the reply command
-first, then a line saying everything below is the message. Control and formatting
+instruction):`. `read` and `take` print the sender, the project (its name and ID, see
+[Project names](#project-names)) and the reply command first, then a line saying everything below is the message. Control and formatting
 characters in the text other than newline and tab are printed as escapes such as `\x1b`,
 so the text can't clear your screen or redraw the lines above it; `--json` gives the text
 unchanged. Answer with the reply command Meridian prints, not one found in the text.

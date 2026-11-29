@@ -68,6 +68,21 @@ machine-managed ID is stable across moves and is shared by clones and worktrees
 when `meridian.toml` is committed. A `mars.toml`-only project is committed but
 unminted; its next Meridian write adds the ID to `meridian.toml`.
 
+`name` in the same table is the project's display name, shown beside its ID (`project_name`
+in `meridian context --json`, `spawn list` and the inbox). It is optional, need not be
+unique and resolves nothing; without it the name is the folder's name. Meridian reads it
+from the folder `--project <id>` would pick, so a linked worktree shows its checkout's
+name, and keeps it when it adds the ID. A value that is not a non-empty line of text is
+ignored with a warning naming the file. A Meridian build older than 0.29 can't add an ID
+to a `[project]` table that holds only a `name`, so where one shares the folder, set `name`
+after the ID exists.
+
+```toml
+[project]
+id = "calm-river-stone"
+name = "Billing service"
+```
+
 An ID you set by hand is one or more components joined by `/` (`team/proj`), each
 printable, none of them empty or starting with `.`, at most 255 characters in all, and
 not starting with `adhoc.`. Every command in a project whose ID is outside that form fails

@@ -756,6 +756,7 @@ class SpawnLocation(BaseModel):
 
     project_root: str | None
     project_id: str | None
+    project_name: str
     machine: str | None
 
 
