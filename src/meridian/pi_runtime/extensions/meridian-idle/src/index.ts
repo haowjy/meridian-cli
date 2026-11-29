@@ -10,6 +10,7 @@ export type MeridianRunner = (
 ) => Promise<CommandResult>;
 
 type IdleStage = "push" | "warn";
+type Activity = "idle" | "turn_active" | "waiting";
 type ActiveStretch = {
   session: string;
   stretch: number;
@@ -100,7 +101,12 @@ export class IdleRuntime {
   /** The last agent_end's messages: the run's excerpts, read when it settles. */
   private lastMessages: unknown = undefined;
   /** What Meridian last heard; a retry or continuation's agent_start repeats `turn_active`. */
-  private reported: "idle" | "turn_active" | null = null;
+  private reported: Activity | null = null;
+  /** A run is in flight: from its agent_start until agent_settled. */
+  private running = false;
+  /** A `ctx.ui` prompt opened mid-run is open. Pi emits only the outermost prompt's
+   * start and end, so nested prompts need no count. */
+  private prompting = false;
 
   constructor(private readonly run: MeridianRunner = runMeridianCommand) {}
 
@@ -112,6 +118,8 @@ export class IdleRuntime {
     this.lastUserText = null;
     this.lastMessages = undefined;
     this.reported = null;
+    this.running = false;
+    this.prompting = false;
     // Reported whatever the idle config says: `spawn list` shows it.
     void this.enqueueTransition(() => this.reportActivity("idle"));
 
@@ -129,6 +137,23 @@ export class IdleRuntime {
   }
 
   agentStart(): void {
+    this.running = true;
+    void this.enqueueTransition(() => this.reportActivity("turn_active"));
+  }
+
+  /** The run stopped on a prompt for the person. One opened between runs is not a wait:
+   * the person is already there. */
+  promptStart(): void {
+    if (!this.running) return;
+    this.prompting = true;
+    void this.enqueueTransition(() => this.reportActivity("waiting"));
+  }
+
+  /** Answered or dismissed: the run goes on. A prompt the settle already closed (Esc on
+   * the run) reports nothing, so a late end can't follow the run's `idle`. */
+  promptEnd(): void {
+    if (!this.prompting) return;
+    this.prompting = false;
     void this.enqueueTransition(() => this.reportActivity("turn_active"));
   }
 
@@ -142,6 +167,8 @@ export class IdleRuntime {
     const messages = this.lastMessages;
     this.lastMessages = undefined;
     const revision = this.revision;
+    this.running = false;
+    this.prompting = false;
     await this.enqueueTransition(async () => {
       let ended = false;
       try {
@@ -332,7 +359,7 @@ export class IdleRuntime {
     ]);
   }
 
-  private async reportActivity(activity: "idle" | "turn_active"): Promise<void> {
+  private async reportActivity(activity: Activity): Promise<void> {
     if (this.reported === activity) return;
     try {
       const result = await this.run(["idle", "activity", activity, "--harness", "pi"]);
@@ -388,6 +415,8 @@ export function registerMeridianIdleExtension(
   const runtime = new IdleRuntime(run);
   pi.on("session_start", async (_event, ctx) => runtime.start(ctx));
   pi.on("agent_start", () => runtime.agentStart());
+  pi.on("ui_prompt_start", () => runtime.promptStart());
+  pi.on("ui_prompt_end", () => runtime.promptEnd());
   pi.on("agent_end", (event) => runtime.agentEnd(event.messages));
   pi.on("agent_settled", (_event, ctx) => {
     void runtime.agentSettled(ctx);

@@ -26,14 +26,15 @@ def spawn_idle(row: SpawnRecord, session_id: str | None, activity: str | None) -
 
     A stretch closes when a user-loop turn starts, so injected turns (wakes, task
     notifications, peer messages, keepwarm) leave it open. A primary whose harness
-    reports it mid-turn is not idle, whatever a crashed session's stretch says.
+    reports anything but idle (starting, mid-turn, waiting on the person, exiting) is not
+    idle, whatever a crashed session's stretch says.
     """
 
     if (
         not session_id
         or not row.harness
         or not is_active_spawn_status(row.status)
-        or activity in {"starting", "turn_active", "finalizing"}
+        or activity not in {None, "idle"}
     ):
         return None
     try:

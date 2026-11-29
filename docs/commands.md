@@ -268,12 +268,12 @@ meridian session log p123 --full --no-truncate     # full selected segment with 
 profile), `work_id` (the spawn's chat's current work item, as `spawn show`
 reports it) and `idle`. A running primary's row (and `spawn show --json`) also
 carries `activity`: `turn_active` while its harness is in a turn, whatever
-started it (a typed prompt, a wake, a peer message, a task notification), `idle`
-between turns, `starting` and `finalizing` around a launch, and `unknown` when
+started it (a typed prompt, a wake, a peer message, a task notification),
+`waiting` while that turn has stopped until the person answers an approval or a
+question (Pi today; other harnesses show `turn_active`), `idle` between turns, `starting` and `finalizing` around a launch, and `unknown` when
 the harness has reported nothing (the moment after launch, or a session an older
 build launched). `idle` is `null` unless the spawn is active, its harness
-session has an open idle stretch, and the harness isn't reporting a turn in
-progress; otherwise it is `{"since", "warm_until", "ttl_estimated"}`, ISO-8601
+session has an open idle stretch, and the harness reports `idle` or nothing; otherwise it is `{"since", "warm_until", "ttl_estimated"}`, ISO-8601
 UTC. The stretch opens when a user-loop turn ends and closes when the next one
 starts. Injected turns (wakes, task notifications, peer messages, keepwarm) don't
 close it, so `since` can be older than the latest model call and `warm_until`
@@ -805,8 +805,8 @@ cache warning should still be sent. Humans normally use only:
 
 The adapter subcommands are `config`, `arm`, `activity`, `return`,
 `needs-permission`, `fire`, and `event`; run `meridian idle --help` for their
-typed contract. `activity turn_active|idle` records the calling primary's turn
-edge for `spawn list`; it runs whatever the idle config says, and `arm`, a turn
+typed contract. `activity turn_active|waiting|idle` records the calling
+primary's turn edge, or a mid-turn wait on the person, for `spawn list`; it runs whatever the idle config says, and `arm`, a turn
 end, records `idle` itself; its reply carries `activity_error` when that record
 failed and the arm did not.
 `fire warn` adds `remind: true` to an `act` answer when the adapter should ask

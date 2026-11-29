@@ -48,12 +48,18 @@ stateDiagram-v2
   unknown --> turn_active: first report lands mid-turn (agy's first poll, a failed start report)
   idle --> turn_active: a turn starts
   turn_active --> idle: turn ends
+  turn_active --> waiting: the turn stops on an approval or question (Pi)
+  waiting --> turn_active: answered, denied or dismissed
+  waiting --> idle: the turn ends (Esc, abort)
   idle --> finalizing: the harness exits
   turn_active --> finalizing: the harness exits
+  waiting --> finalizing: the harness exits
   unknown --> finalizing: the harness exits
   finalizing --> [*]
 ```
 
+`waiting` applies only mid-turn: a prompt the person opens between turns is not a wait. Pi
+reports it from `ui_prompt_start`/`ui_prompt_end`; the other harnesses don't report it yet.
 `unknown` is no stored value: `spawn list` shows it for a running primary whose file has no
 `activity`, or no file. A Claude row has no runner write and gets its first file from the mod.
 

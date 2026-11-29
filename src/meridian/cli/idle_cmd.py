@@ -7,7 +7,7 @@ import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Never, Protocol, cast
+from typing import Annotated, Never, Protocol, cast, get_args
 
 import structlog
 from cyclopts import Parameter
@@ -36,7 +36,13 @@ TtlOption = Annotated[int | None, _option("--ttl", "Detected cache TTL in second
 ProviderOption = Annotated[str | None, _option("--provider", "Harness model provider.")]
 StageOption = Annotated[str, Parameter(help="Stage: push or warn.")]
 ActivityArgument = Annotated[
-    str, Parameter(help="turn_active when a turn starts, idle when it ends or the session starts.")
+    str,
+    Parameter(
+        help=(
+            "turn_active when a turn starts or a wait is answered, waiting while a turn waits"
+            " on the person, idle when it ends or the session starts."
+        )
+    ),
 ]
 ImpliesReturnOption = Annotated[
     bool, _option("--implies-return", "This turn proves a user return.")
@@ -228,7 +234,7 @@ def cmd_idle_activity(
 
     try:
         normalized = _harness(harness)
-        if state not in {"idle", "turn_active"}:
+        if state not in get_args(TurnActivity):
             raise ValueError(f"unknown activity: {state}")
         recorded = record_caller_activity(
             os.environ, harness=normalized, activity=cast("TurnActivity", state)
