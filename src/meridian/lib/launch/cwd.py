@@ -107,7 +107,7 @@ class _ItemTaskDirs:
 
     def __call__(self, work_id: str) -> Path | None:
         here = work_store.item_task_dir(self._project_state_dir, work_id)
-        if here.elsewhere is not None:
+        if here.not_here is not None:
             self._set_aside = here
         return here.path
 

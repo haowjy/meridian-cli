@@ -64,18 +64,18 @@ def work_item_exists(runtime_root: Path, work_id: str) -> bool:
 @dataclass(frozen=True)
 class TaskDirHere:
     """A work item's task folder on this machine: ``path`` is ``None`` when the item has none
-    here, and ``elsewhere`` says where the recorded one is when it is not a folder here."""
+    here, and ``not_here`` says where the recorded one is when it is not a folder here."""
 
     work_id: str
     path: Path | None = None
-    elsewhere: str | None = None
+    not_here: str | None = None
 
     def note(self, destination: Path, *, project: Path) -> str | None:
-        if self.elsewhere is None:
+        if self.not_here is None:
             return None
         update = command_for_reader("meridian work task-dir <dir>", project=project)
         return (
-            f"Work item '{self.work_id}' task folder is {self.elsewhere}; using "
+            f"Work item '{self.work_id}' task folder is {self.not_here}; using "
             f"{destination.as_posix()} here; run '{update}' to update it."
         )
 
@@ -115,13 +115,13 @@ def task_dir_here(item: WorkItem) -> TaskDirHere:
         return TaskDirHere(item.name)
     elsewhere = task_dir_recorded_elsewhere(item)
     if elsewhere is not None:
-        return TaskDirHere(item.name, elsewhere=elsewhere)
+        return TaskDirHere(item.name, not_here=elsewhere)
     path = Path(item.task_dir).expanduser()
     # Deleted here, or written on a machine with no record of it: both read the same.
     # Resolving a path that is not here would rewrite it through this machine's
     # symlinks (`/home` is `/System/Volumes/Data/home` on macOS).
     if not path.is_dir():
-        return TaskDirHere(item.name, elsewhere=f"{item.task_dir}, not a folder on this machine")
+        return TaskDirHere(item.name, not_here=f"{item.task_dir}, not a folder on this machine")
     return TaskDirHere(item.name, path.resolve())
 
 
