@@ -2,6 +2,7 @@ import asyncio
 import importlib
 import os
 import signal
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -122,15 +123,15 @@ async def test_streaming_runner_signal_cancel_invokes_send_cancel_once(
                         harness_id="codex",
                     )
 
-    def _fake_install_signal_handlers(
+    def _fake_receive_cancel_signals(
         loop: asyncio.AbstractEventLoop,
         shutdown_event: asyncio.Event,
         received_signal: list[signal.Signals | None],
-    ) -> None:
+    ) -> Callable[[], None]:
         _ = loop
         received_signal[0] = signal.SIGTERM
         shutdown_event.set()
-        return None
+        return lambda: None
 
     monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
     monkeypatch.setattr(
@@ -138,8 +139,8 @@ async def test_streaming_runner_signal_cancel_invokes_send_cancel_once(
         lambda _harness_id, _transport_id=TransportId.STREAMING: _SignalDrivenConnection,
     )
     monkeypatch.setattr(
-        "meridian.lib.launch.streaming_runner._install_signal_handlers",
-        _fake_install_signal_handlers,
+        "meridian.lib.launch.streaming_runner._receive_cancel_signals",
+        _fake_receive_cancel_signals,
     )
 
     outcome = await run_streaming_spawn(

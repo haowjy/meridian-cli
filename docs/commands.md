@@ -39,6 +39,8 @@ Full command surface. Use `--help` on any command for flags and options.
 
 A primary launch (`meridian`, `--continue`, `--fork`, `--from`, `bootstrap`) exits with the status Meridian recorded for the session, so a failed harness fails the shell command. That is the harness's exit code, or nonzero if Meridian could not record the session. A clean quit (`/exit`, Ctrl-D) is `0`. A harness killed by signal N exits `128+N`. A signal to Meridian that cancels the session exits with `128+N` and stores the same number: SIGTERM `143`, SIGHUP `129` (a closing terminal), SIGINT `130`. A terminal Ctrl-C normally goes to the harness, not Meridian, so the result is the harness's own. A harness that ends itself with SIGTERM also gives `143`, so tell the two apart by the spawn's `cancelled` status. A signal during shutdown waits for the final write, then exits with its own number; a second one at least a second later ends it at once, and the stored result may differ (for example `succeeded`). `--dry-run` is `0`.
 
+A foreground `meridian spawn` (`--continue` and `--fork` included) cancelled by a signal ends `cancelled` and exits with the same numbers: Ctrl-C `130`, SIGTERM `143`, SIGHUP `129` (its terminal closed). A `--bg` spawn runs in its own session, so closing the terminal that started it leaves it running.
+
 OpenCode managed primaries honor explicit provider/model selections without editing
 native config. See [managed startup and failure behavior](codex-tui-passthrough.md#failure-behavior).
 
