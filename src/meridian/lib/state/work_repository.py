@@ -36,6 +36,7 @@ from meridian.lib.state.work_state import (
     slugify,
     status_path,
     stored_state_from_item,
+    validate_work_slug,
     warn_both_locations,
 )
 
@@ -69,17 +70,6 @@ def _has_artifacts(work_dir: Path) -> bool:
     if not work_dir.is_dir():
         return False
     return any(child.name != STATUS_FILENAME for child in work_dir.iterdir())
-
-
-def validate_work_slug(raw_name: str) -> str:
-
-    normalized = slugify(raw_name)
-    if not normalized or normalized != raw_name:
-        raise ValueError(
-            f"Invalid work item name '{raw_name}'. "
-            f"Use a slug (lowercase, hyphens, no spaces) — e.g. '{normalized or 'my-feature'}'."
-        )
-    return normalized
 
 
 def _normalize_goal(goal: str | None) -> str | None:
