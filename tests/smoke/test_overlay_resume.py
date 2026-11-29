@@ -1,8 +1,8 @@
 """Paid, opt-in check that Claude can resume a Meridian-started session.
 
-Uses the real Claude login and leaves a small session under a temporary project
-in the native store, which is the point: the harness alone must find it.
-Skipped when ``claude`` is not installed; outside the default gate.
+Uses the real Claude login, copied into a scratch Claude config directory, so the launch's
+edit to Claude's user settings and the session it leaves stay out of the real ``~/.claude``.
+Skipped when ``claude`` is not installed or not logged in; outside the default gate.
 """
 
 from __future__ import annotations
@@ -17,8 +17,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
-from meridian.lib.platform.atomic import atomic_write_text
 
 pytestmark = pytest.mark.slow
 
@@ -35,24 +33,24 @@ def test_claude_resumes_meridian_session(tmp_path: Path) -> None:
         for key, value in os.environ.items()
         if not key.startswith(("MERIDIAN_", "_MERIDIAN_", "MARS_", "CLAUDE", "GIT_", "XDG_"))
     }
-    # The test suite isolates HOME; the real login lives in the real one.
-    env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
+    # The test suite isolates HOME; the real login lives in the real one. Its access token is
+    # copied without the refresh token, so this run can never rotate the real login's.
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    env["HOME"] = str(real_home)
+    try:
+        login = json.loads((real_home / ".claude" / ".credentials.json").read_text())
+    except (OSError, ValueError):
+        pytest.skip("no Claude login in ~/.claude/.credentials.json")
+    login.get("claudeAiOauth", {}).pop("refreshToken", None)
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir(mode=0o700)
+    credentials = config_dir / ".credentials.json"
+    credentials.write_text(json.dumps(login))
+    credentials.chmod(0o600)
+    env["CLAUDE_CONFIG_DIR"] = str(config_dir)
     # Meridian's own state (projects, issued IDs) stays out of the real ~/.meridian.
     env["MERIDIAN_HOME"] = str(tmp_path / "meridian-home")
     meridian = str(Path(__file__).resolve().parents[2] / ".venv/bin/meridian")
-    # A launch adds Meridian's allows to the real Claude user settings; put them back.
-    settings = Path(env["HOME"]) / ".claude" / "settings.json"
-    original = settings.read_bytes() if settings.exists() else None
-    try:
-        _start_and_resume(claude, meridian, project, env)
-    finally:
-        if original is None:
-            settings.unlink(missing_ok=True)
-        elif settings.read_bytes() != original:
-            atomic_write_text(settings, original.decode())
-
-
-def _start_and_resume(claude: str, meridian: str, project: Path, env: dict[str, str]) -> None:
     token = "word" + secrets.token_hex(12)
     start = subprocess.run(
         [
