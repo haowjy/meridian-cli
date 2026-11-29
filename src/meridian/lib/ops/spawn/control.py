@@ -147,7 +147,8 @@ def _resolve_signal_spawn(
     resolved_context = runtime_context(ctx)
     if resolved_context.spawn_id is None and not (resolved_context.chat_id or "").strip():
         raise ValueError(
-            f"No session context (MERIDIAN_SPAWN_ID and MERIDIAN_CHAT_ID not set): {_SIGNAL_SCOPE}"
+            f"No session context (MERIDIAN_SPAWN_ID and MERIDIAN_CHAT_ID not set): {_SIGNAL_SCOPE} "
+            "To stop a spawn from here, run `meridian spawn cancel <id>`."
         )
     candidate = resolve_caller_spawn_id(spawn_id, ctx)
     target = resolve_spawn_target(project_root, candidate, runtime_root=runtime_root)

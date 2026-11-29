@@ -25,8 +25,8 @@ on macOS), so it could not keep itself open or confirm it was done. An explicit
   `meridian.rules`, `meridian-message.rules` or `meridian-inbox.rules`. So on a machine
   whose Codex home has no Meridian rules yet, a spawn-capable Codex child with no sandbox
   set still can't run `meridian spawn`, `message` or `inbox` from inside Codex's sandbox:
-  set `sandbox:` in its profile. Existing files in `$CODEX_HOME/rules/` are left as they
-  are.
+  set `sandbox:` in its profile. Its error says so on Linux and macOS alike. Existing files
+  in `$CODEX_HOME/rules/` are left as they are.
 - **Rollback:** an older build ignores the two new files and never rewrites them. Delete
   them by hand to withdraw the grant. It also drops the caller check on `spawn done` and
   `rearm`.

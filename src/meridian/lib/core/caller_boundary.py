@@ -24,10 +24,9 @@ if TYPE_CHECKING:
     from meridian.lib.core.permission_policy import PermissionPolicy
 
 CALLER_BOUNDARY_ENV = "_MERIDIAN_CALLER_BOUNDARY"
-SANDBOXED_SPAWN_LAUNCH_ERROR = (
-    "Cannot launch a child spawn from inside the parent shell sandbox. "
-    "Run `meridian spawn` as a standalone shell command: no `cd ... &&`, pipes, `$()`, "
-    "or `VAR=1` prefix."
+_UNSET_SANDBOX_GUIDE = (
+    "https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md"
+    "#codex-children-can-run-spawn-done-and-rearm-in-their-sandbox"
 )
 SANDBOX_BLOCKED_SENTENCE = (
     "this command ran inside the session's sandbox, which blocks the connection. Only a "
@@ -151,6 +150,72 @@ def boundary_from_caller(value: str) -> str:
     return replace(parsed, pid_namespace=current_pid_namespace()).to_env_value()
 
 
+def _sandbox_remedy(boundary: CallerBoundary) -> str:
+    """Why a command stayed inside this session's sandbox, and what lets it out."""
+
+    if boundary.sandbox == "default":
+        return (
+            "The agent profile sets no `sandbox:`, so the harness runs its own default "
+            "sandbox and Meridian lets no command out of it but `meridian spawn done` and "
+            "`meridian spawn rearm`. To run `meridian spawn` and other Meridian commands "
+            f"here, set `sandbox:` in the agent profile (see {_UNSET_SANDBOX_GUIDE})."
+        )
+    if not boundary.has_spawn_capability:
+        return (
+            "This session's profile may not spawn, so `meridian spawn` has no way out of "
+            "its sandbox."
+        )
+    return (
+        "Only a command of its own leaves the sandbox: run `meridian spawn` as a standalone "
+        "shell command, with no `cd ... &&`, pipes, `$()`, or `VAR=1` prefix."
+    )
+
+
+def _recorded_sandbox() -> CallerBoundary | None:
+    """The launcher's boundary when this process may be inside a sandbox it recorded.
+
+    Unlike ``inside_launcher_sandbox``, an unset sandbox counts: the harness may run one
+    of its own (Codex does, read-only).
+    """
+
+    raw = os.environ.get(CALLER_BOUNDARY_ENV)
+    if raw is None:
+        return None
+    try:
+        boundary = CallerBoundary.from_env_value(raw)
+    except ValueError:
+        return None
+    if boundary.sandbox == "danger-full-access":
+        return None
+    namespace = current_pid_namespace()
+    if boundary.pid_namespace is not None and namespace == boundary.pid_namespace:
+        return None
+    return boundary
+
+
+class SandboxedStateWriteError(PermissionError):
+    """Meridian's own state refused a write inside the session's sandbox; says why."""
+
+    def __init__(self, error: OSError, boundary: CallerBoundary) -> None:
+        super().__init__(error.errno, error.strerror, error.filename)
+        self.message = (
+            f"Meridian can't write its state from inside this session's sandbox ({error}). "
+            f"{_sandbox_remedy(boundary)}"
+        )
+
+    def __str__(self) -> str:
+        return self.message
+
+
+def sandboxed_state_write_error(error: OSError) -> SandboxedStateWriteError | None:
+    """The explained error for a state write a recorded sandbox refused, else ``None``."""
+
+    if error.errno not in SANDBOX_DENIAL_ERRNOS:
+        return None
+    boundary = _recorded_sandbox()
+    return None if boundary is None else SandboxedStateWriteError(error, boundary)
+
+
 def inside_launcher_sandbox() -> bool | None:
     """Whether this process runs inside the sandbox its launching session recorded.
 
@@ -197,7 +262,10 @@ class CallerBoundaryCheck:
         if not dry_run and caller.pid_namespace:
             namespace = current_pid_namespace()
             if namespace is not None and namespace != caller.pid_namespace:
-                raise ValueError(SANDBOXED_SPAWN_LAUNCH_ERROR)
+                raise ValueError(
+                    "Cannot launch a child spawn from inside this session's sandbox. "
+                    f"{_sandbox_remedy(caller)}"
+                )
         if not caller.is_floored:
             return cls(caller=None)
         if not caller.has_spawn_capability:
@@ -251,11 +319,12 @@ class CallerBoundaryCheck:
 
 __all__ = [
     "CALLER_BOUNDARY_ENV",
-    "SANDBOXED_SPAWN_LAUNCH_ERROR",
     "SANDBOX_BLOCKED_SENTENCE",
     "CallerBoundary",
     "CallerBoundaryCheck",
+    "SandboxedStateWriteError",
     "boundary_from_caller",
     "current_pid_namespace",
     "inside_launcher_sandbox",
+    "sandboxed_state_write_error",
 ]
