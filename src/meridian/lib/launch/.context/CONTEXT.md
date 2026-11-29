@@ -138,11 +138,10 @@ Do not inherit `MERIDIAN_TASK_DIR` itself: in a managed run it names the launche
 link. A checkout derived from an item follows later work switches. Restricted shells
 need literal paths because they cannot expand variables or run compound `cd` calls.
 
-A missing work-item task directory falls through with a warning without changing
-stored work state; callers must carry that warning into the request. An item's task
-directory recorded on another machine counts as none, plus a note naming that machine
-(`work_store.task_dir_here`); `cwd.py` looks items up through `_ItemTaskDirs` so every
-resolution path carries the note. `kb:` references
+An item's task directory that is not a folder here (deleted, or recorded on another
+machine; `work_store.task_dir_here`) resolves exactly as if none were set, plus the reader's
+note, without changing stored work state; `cwd.py` looks items up through `_ItemTaskDirs` so
+every resolution path carries the note, and callers must carry it into the request. `kb:` references
 cannot escape the authority KB root.
 
 Workspace projection grants access to relevant roots, including an external task

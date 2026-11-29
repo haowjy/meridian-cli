@@ -14,7 +14,6 @@ class OutputSink(Protocol):
         message: str,
         *,
         exit_code: int = 1,
-        name: str | None = None,
         kind: str | None = None,
     ) -> None: ...
 
@@ -36,10 +35,9 @@ class NullSink:
         message: str,
         *,
         exit_code: int = 1,
-        name: str | None = None,
         kind: str | None = None,
     ) -> None:
-        _ = (message, exit_code, name, kind)
+        _ = (message, exit_code, kind)
 
     def event(self, payload: dict[str, Any]) -> None:
         _ = payload

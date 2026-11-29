@@ -91,7 +91,6 @@ from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
-from meridian.lib.launch.errors import WorkTaskDirMissing
 from meridian.lib.machines.caller import (
     is_machine_call,
     machine_label,
@@ -1536,11 +1535,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                     raise
                 except TimeoutError as exc:
                     _emit_error(_operation_error_message(exc), exit_code=124)
-                except WorkTaskDirMissing as exc:
-                    _emit_error(
-                        _operation_error_message(exc),
-                        name="work_task_dir_missing",
-                    )
                 except RefNotFound as exc:
                     _emit_error(exc.text_on(on_this_machine()), kind="not_found")
                 except (KeyError, ValueError, FileNotFoundError, OSError, RuntimeError) as exc:

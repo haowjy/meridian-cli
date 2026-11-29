@@ -408,7 +408,9 @@ def _with_task_dir(item: WorkItem, task_dir: str | None) -> WorkItem:
 
 
 def _task_dir_on_this_machine(item: WorkItem) -> str | None:
-    return item.task_dir if work_store.task_dir_here(item).elsewhere is None else None
+    # The record alone decides: after a move the old path never exists, so a folder test
+    # would keep every task_dir from moving.
+    return item.task_dir if work_store.task_dir_recorded_elsewhere(item) is None else None
 
 
 def work_item_paths(item: WorkItem) -> tuple[str, ...]:
