@@ -96,26 +96,26 @@ def _apply_one(plan: NativeRelocation) -> str | None:
     assert plan.source is not None  # a plan without a refusal names the transcript
     # The real file: a link an earlier relocate made must stay a link.
     path = plan.source.resolve()
-    refusal = _rewrite_header(plan, path)
-    if refusal is not None or plan.native_store is None:
-        return refusal
-    link = Path(plan.native_store) / plan.source.name
-    try:
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(path)  # atomic and never replaces: a rerun finds it done
-    except FileExistsError:
-        if not (link.exists() and link.samefile(path)):
-            return _link_taken(link, path)
-    except OSError as exc:
-        return f"{link}: {exc}"
-    return None
+    # Link before the header: the header is where a rerun learns the chat's old place
+    # once Meridian's own paths have moved, so it must change last.
+    if plan.native_store is not None:
+        link = Path(plan.native_store) / plan.source.name
+        try:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(path)  # atomic and never replaces: a rerun finds it done
+        except FileExistsError:
+            if not (link.exists() and link.samefile(path)):
+                return _link_taken(link, path)
+        except OSError as exc:
+            return f"{link}: {exc}; fix that, then rerun relocate with the same --from and --to"
+    return _rewrite_header(plan, path)
 
 
 def _link_taken(link: Path, path: Path) -> str:
     return (
         f"{link} already exists and is not {path}; Pi would list both. Move it out of "
-        f"{link.parent} (keep it if it holds turns {path} lacks), then rerun the same "
-        "relocate with --ref <this chat>"
+        f"{link.parent} (keep it if it holds turns {path} lacks), then rerun relocate "
+        "with the same --from and --to"
     )
 
 

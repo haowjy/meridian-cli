@@ -10,9 +10,10 @@ rewrites only its header `cwd` and links it into the moved project's folder.
 
 Relocate converges on rerun because the chat's old directory comes from the store, not
 the header: in a store Pi keys by cwd, the recorded directory (launch cwd or control
-root) whose folder name is the store's is where the chat was. The header is rewritten
-first, so reading it would make a rerun after a crash see the move as done and never
-link or record the new folder.
+root) whose folder name is the store's is where the chat was. Apply makes the link
+first and rewrites the header last: once Meridian's own paths have moved (they move
+even when Pi's part is refused), the header is the only record of the old place, so a
+rerun with `--from`/`--to` still finds the chat until the header changes.
 
 A new session's store is Pi's own folder for the launch cwd (`resolve_pi_session_dir`),
 so plain `pi -r` lists it. A resume keeps its recorded store, including the

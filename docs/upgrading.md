@@ -14,10 +14,16 @@ stayed listed under the old project.
 - **The file is not moved**, because fork headers name its path. `pi -r` in the old
   project, if that folder still exists, and Pi's all-projects view list it too.
 - **A file already at the link's path** that isn't the session refuses Pi's part of the
-  relocate (Meridian's own paths still move). Move that file aside, then rerun the same
-  command with `--ref <chat>`, as the message says.
+  relocate (Meridian's own paths still move). Move that file aside, then rerun relocate
+  with the same `--from` and `--to`, as the message says: Meridian's own paths have
+  already moved, so the bare `meridian session relocate <chat>` can't tell where from.
+- **After several relocates** the session is listed under each project folder it passed
+  through: each keeps its link.
 - **Interrupted:** rerun the same `meridian session relocate` command; it finishes the
   header, the link and the record from wherever it stopped.
+- **Claude chats launched from a task folder** no longer get a false "directory is
+  gone" relocate prompt after a correct relocate: Meridian now matches a harness store
+  against the chat's launch folders as well as its project root.
 - **Rollback works.** An older build resumes the chat from the recorded link; the link
   stays.
 

@@ -123,7 +123,11 @@ def refused_relocation(
     )
     if plan is None:
         return None
-    reason = plan.refusal or f"rerun `{_relocate(chat_id, target)}` to finish"
+    # Meridian's paths already moved, so only the explicit form still finds the chat.
+    rerun = _relocate(
+        f"{chat_id} --from {shlex.quote(move.old)} --to {shlex.quote(move.new)}", target
+    )
+    reason = f"{plan.refusal}: `{rerun}`" if plan.refusal else f"rerun `{rerun}` to finish"
     return (
         f"{chat_id} was relocated to {move.new}, but {adapter.id} still records "
         f"{move.old}: {reason}"
