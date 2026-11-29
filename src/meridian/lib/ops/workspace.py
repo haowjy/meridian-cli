@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.lib.config.project_root import git_dir, has_project_marker, is_linked_worktree
+from meridian.lib.config.project_root import git_dir, has_project_marker, is_worktree_git_dir
 from meridian.lib.core.util import FormatContext
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import atomic_write_text
@@ -57,7 +57,7 @@ def _ensure_local_gitignore_entries(
     entries: tuple[str, ...],
 ) -> tuple[Path | None, bool]:
     directory = git_dir(project_root)
-    if directory is None or is_linked_worktree(project_root):
+    if directory is None or is_worktree_git_dir(directory):
         return None, False
 
     exclude_path = directory / "info" / "exclude"

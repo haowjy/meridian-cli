@@ -48,13 +48,17 @@ def git_dir(root: Path) -> Path | None:
     return target if target.is_dir() else None
 
 
-def is_linked_worktree(root: Path) -> bool:
-    """Whether *root* is a ``git worktree add`` checkout, by its files alone (no ``git``): its
-    git directory holds ``commondir``. A submodule's (``.git/modules/...``) and a
-    ``clone --separate-git-dir``'s don't, so they count as checkouts."""
+def is_worktree_git_dir(directory: Path) -> bool:
+    """Whether *directory*, a checkout's git directory, is a ``git worktree add`` checkout's,
+    by its files alone (no ``git``): it holds ``commondir``. A submodule's
+    (``.git/modules/...``) and a ``clone --separate-git-dir``'s don't, so they are checkouts."""
 
+    return (directory / "commondir").is_file()
+
+
+def is_linked_worktree(root: Path) -> bool:
     directory = git_dir(root)
-    return directory is not None and (directory / "commondir").is_file()
+    return directory is not None and is_worktree_git_dir(directory)
 
 
 def resolve_project_root_resolution(
