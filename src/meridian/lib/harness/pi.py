@@ -444,7 +444,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         resolved_harness_session_id: str,
         record_effective_config_dir: RecordConfigDirFn | None = None,
     ) -> HarnessPrelaunchState:
-        _ = resolved_harness_session_id, record_effective_config_dir
+        _ = identity, resolved_harness_session_id, record_effective_config_dir
         runtime_root = launch.runtime_root
         spawn_id = launch.spawn_id
         role = child_env.get("MERIDIAN_SESSION_ROLE", "").strip().lower()
@@ -456,7 +456,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         except Exception as exc:
             raise PiRuntimeResolutionError(str(exc)) from exc
 
-        session_dir = identity.native_store if identity is not None else ""
         # Only finalize_native_identity reads the pin; Pi has its store as --session-dir.
         child_env.pop(_PI_PINNED_STORE_ENV, None)
         agent_dir = child_env.get("PI_CODING_AGENT_DIR", "").strip()
@@ -495,7 +494,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 "pi_runtime_kind": resolved_runtime.runtime_kind,
                 "pi_runtime_path": resolved_runtime.binary_path,
                 "pi_runtime_version": resolved_runtime.runtime_version,
-                "pi_runtime_session_dir": session_dir,
                 "pi_runtime_agent_dir": agent_dir,
                 "pi_runtime_auth_policy": "shared-pi-agent-dir",
             },
@@ -536,7 +534,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             runtime_kind=_text("pi_runtime_kind"),
             runtime_path=_text("pi_runtime_path"),
             runtime_version=_text("pi_runtime_version"),
-            session_dir=_text("pi_runtime_session_dir"),
             auth_policy=_text("pi_runtime_auth_policy"),
         )
 

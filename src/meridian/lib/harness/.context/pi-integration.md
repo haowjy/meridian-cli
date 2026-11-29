@@ -6,7 +6,7 @@ path to Pi. Missing/empty files cannot be resumed: Pi would silently create a ne
 identity there. Post-exit verification checks only the assigned entry (including
 the fork parent); an unmaterialized create stays bound and pending. It never
 selects a newest/cwd-matching journal. Meridian writes no Pi native journal; relocate
-rewrites only its header `cwd` and links it into the moved project's folder.
+rewrites only its header `cwd`.
 
 A new session's store is Pi's own folder for the launch cwd (`resolve_pi_session_dir`),
 so plain `pi -r` lists it. A resume keeps its recorded store, including the

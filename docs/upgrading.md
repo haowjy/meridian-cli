@@ -22,8 +22,9 @@ gave Pi, not by its folder.
   set in its tools' environment. A spawn started from inside it after upgrading takes
   that as your own setting and writes its session flat into that session's old folder.
   Restart such sessions to stop this; the spawn still resumes and shows in the log.
-- **`meridian session relocate`** of a Pi chat now also links its file into the moved
-  project's Pi folder, so `pi -r` there lists it. The file itself stays put.
+- **After `meridian session relocate`**, plain `pi -r` still lists a Pi session under
+  its original project's folder, not the moved one, until relocate learns to link it
+  there. Meridian resumes it either way.
 - **Before deleting `~/.meridian`**, check `~/.meridian/meridian-pi/sessions/`: the
   sessions older builds started live only there.
 - **Rollback works.** An older build resumes a session this build started from the

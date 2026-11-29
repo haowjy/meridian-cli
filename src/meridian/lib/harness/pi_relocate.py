@@ -1,10 +1,8 @@
 """Pi relocate: rewrite the transcript header's ``cwd`` after a project move.
 
-Pi checks the header ``cwd`` on every open and exits when it is missing. The rewrite
-goes through a same-folder temp file so a crash leaves either the old file or the new
-one, never a torn header. A store Pi keys by cwd (``<agent dir>/sessions/--<cwd>--``)
-also gets a symlink to the file in the moved project's folder, so plain ``pi -r`` there
-lists it. The file stays where it is: fork headers name its path.
+Pi checks the header ``cwd`` on every open and exits when it is missing; nothing but
+that first line needs to change. The rewrite goes through a same-folder temp file so
+a crash leaves either the old file or the new one, never a torn header.
 """
 
 from __future__ import annotations
@@ -20,7 +18,6 @@ from typing import cast
 
 from meridian.lib.harness.adapter import NativeRelocation, NativeRelocationResult
 from meridian.lib.harness.pi_identity import read_header, resolve_session_file
-from meridian.lib.harness.pi_paths import pi_cwd_folder_name
 from meridian.lib.state.native_identity import (
     NativeEntryMismatch,
     NativeKeyFields,
@@ -58,23 +55,7 @@ def plan_pi_relocate(
             path,
             f"{path}: unsupported Pi header version {header.get('version')!r}",
         )
-    change = f"Pi header cwd {cwd_from} -> {cwd_to} in {path}"
-    store = Path(cast("str", identity.native_store))
-    # Pi names the folder from its physical cwd.
-    new_store = store.parent / pi_cwd_folder_name(cwd_to.resolve())
-    if store.name != pi_cwd_folder_name(cwd_from.resolve()) or new_store == store:
-        return plan(change, path)
-    link = new_store / path.name
-    if os.path.lexists(link) and not (link.exists() and link.samefile(path)):
-        return plan(change, path, f"{link} already exists and is not {path}")
-    return NativeRelocation(
-        identity,
-        cwd_from,
-        cwd_to,
-        f"{change}; native store {store} -> {new_store}; link {path.name}",
-        source=path,
-        native_store=str(new_store),
-    )
+    return plan(f"Pi header cwd {cwd_from} -> {cwd_to} in {path}", path)
 
 
 def apply_pi_relocations(
@@ -84,25 +65,8 @@ def apply_pi_relocations(
 
 
 def _apply_one(plan: NativeRelocation) -> str | None:
-    assert plan.source is not None  # a plan without a refusal names the transcript
-    # The real file: a link an earlier relocate made must stay a link.
-    path = plan.source.resolve()
-    refusal = _rewrite_header(plan, path)
-    if refusal is not None or plan.native_store is None:
-        return refusal
-    link = Path(plan.native_store) / plan.source.name
-    try:
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(path)  # atomic and never replaces: a rerun finds it done
-    except FileExistsError:
-        if not (link.exists() and link.samefile(path)):
-            return f"{link} already exists and is not {path}"
-    except OSError as exc:
-        return f"{link}: {exc}"
-    return None
-
-
-def _rewrite_header(plan: NativeRelocation, path: Path) -> str | None:
+    path = plan.source
+    assert path is not None  # a plan without a refusal names the transcript
     try:
         # Validate the file as it is now, not as it was at plan time.
         with path.open("rb") as handle:
