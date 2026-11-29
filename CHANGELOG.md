@@ -6,6 +6,20 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-11-29
+
+### Fixed
+- A spawn whose model name is neither an alias nor a model of any harness checked now says so in one line, and adds where aliases come from and that `meridian mars models list` shows the models and aliases known there. Before, it printed one line per harness that said nothing more. A known model whose harnesses are missing still gets the per-harness lines.
+- The hint to type `meridian` once in a terminal, shown for a command sent from another machine, now appears only when the failed route found a harness not installed. Before, it also appeared when every harness checked was installed and another harness's program was missing.
+- `meridian spawn -h --advanced` lists `--harness`. The flag already worked but was missing from spawn's help.
+- `meridian --machine NAME --version` reports the Meridian version on that machine, and an unknown `NAME` is an error. Before, it printed this machine's version and exited 0. `-v` now works on every path, and the version line always reads `meridian X.Y.Z`.
+- A spawn or chat ID that isn't found and has no claim on the machine that looked it up no longer gets "was issued before machine-wide IDs" as the only explanation. When you have saved machines, the error first says the ID may be another machine's and shows the `<machine>/<id>` form; over `--machine` it says to run that form without `--machine`. Below this machine's lowest claim, it also says how to name the project of an older ID.
+- Commands printed in the output of a command sent with `--machine` now work when you run them where you are. Examples are `Report:` and `Transcript:` in `spawn show`, the hints in `spawn wait`, the checkpoint and timeout lines, and remedies such as `meridian doctor` or `meridian work reopen`. Each gets `--machine <that machine>`, plus `-C` with the project it is about when it needs one; for `meridian mars …` the options go before `mars`.
+- `spawn wait` no longer prints "Waiting for N pending spawn(s)" for spawns that have already finished, and prints nothing when all of them have. Over `--machine`, the other machine's stderr is now printed before its stdout, so status lines come before the result.
+- A command that needs a terminal, refused over `--machine`, now suggests a terminal on that machine (`ssh <target>`) instead of a herdr pane.
+- A command sent with `--machine` and no project now names `--global` when it takes one (`spawn list`, `session search`), alongside `-C` and `--project`.
+- The 0.28.0 notes said `meridian spawn message` fails from 0.29.0. It keeps working, with one deprecation line on stderr, through 0.29.x and fails from 0.30.0; `docs/upgrading.md` and `docs/commands.md` now say so.
+
 ## [0.29.0] - 2026-11-29
 
 ### Upgrade notes
