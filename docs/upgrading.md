@@ -1,5 +1,27 @@
 # Upgrade notes
 
+## Pi sessions Meridian starts go in Pi's own store
+
+New in this release. Meridian used to put every Pi session it started under
+`~/.meridian/meridian-pi/sessions/`, flat for primaries and in a folder per spawn for
+spawns, so plain `pi -r` never listed them and deleting `~/.meridian` lost them. Now a new
+Pi session, primary or spawn, goes where Pi keeps the sessions for that folder:
+`~/.pi/agent/sessions/--<folder>--/`, under `PI_CODING_AGENT_DIR` when that is set, or
+`PI_CODING_AGENT_SESSION_DIR` when that is set. Meridian finds each session by the ID it
+gave Pi, not by its folder.
+
+- **Nothing to do before or after installing.** Sessions older builds wrote stay where
+  they are: Meridian recorded each one's folder, so `meridian session log`, `--continue`
+  and `meridian session repair` keep finding them there. They are not moved into Pi's
+  store, because Meridian's records and Pi's fork headers name their current paths.
+- **Pi's `sessionDir` setting is not followed.** Meridian passes the folder to Pi as
+  `--session-dir`, which wins over Pi's setting; set `PI_CODING_AGENT_SESSION_DIR`
+  instead to send Meridian's Pi sessions elsewhere.
+- **Before deleting `~/.meridian`**, check `~/.meridian/meridian-pi/sessions/`: the
+  sessions older builds started live only there.
+- **Rollback works.** An older build resumes a session this build started from the
+  folder it recorded; new sessions it starts go back under `~/.meridian/meridian-pi/`.
+
 ## agy's message watcher runs in its sandbox
 
 New in this release. The plugin's `Stop` hook used to ask the model to start

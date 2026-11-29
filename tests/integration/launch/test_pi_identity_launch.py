@@ -57,8 +57,6 @@ def install_shim(root: Path, *, behavior: str = "ok") -> None:
         f"cp {shlex.quote(str(root / '.meridian' / 'sessions.jsonl'))} "
         f"{shlex.quote(str(scratch / 'binding-at-exec'))}\n"
         f'printf "%s\\n" "$@" > {shlex.quote(str(scratch / "argv"))}\n'
-        'printf "%s\\n" "$PI_CODING_AGENT_SESSION_DIR" > '
-        f"{shlex.quote(str(scratch / 'env-store'))}\n"
         "id=; source=; session=; rpc=\n"
         'while [ "$#" -gt 0 ]; do\n'
         ' case "$1" in\n'
@@ -140,7 +138,6 @@ def assert_prebound(root: Path, chat_id: str) -> tuple[str, Path]:
     assert record is not None
     assert record.harness_session_id == native_id
     assert record.native_store == str(store)
-    assert (root.parent / "env-store").read_text().strip() == str(store)
     at_exec = [
         json.loads(line) for line in (root.parent / "binding-at-exec").read_text().splitlines()
     ]

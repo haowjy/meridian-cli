@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import defaultdict
 from collections.abc import Iterator
@@ -15,9 +16,8 @@ from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.codex_rollout import CODEX_ROLLOUT_FILENAME_RE, resolve_exact_rollout
 from meridian.lib.harness.pi_identity import read_header as read_pi_header
 from meridian.lib.harness.pi_identity import resolve_session_file as resolve_pi_session_file
-from meridian.lib.harness.pi_paths import resolve_pi_spawn_session_root
 from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.platform import get_home_path
+from meridian.lib.platform import expand_home_path, get_home_path
 from meridian.lib.state.native_identity import (
     InvalidNativeSession,
     NativeEntryMismatch,
@@ -26,6 +26,7 @@ from meridian.lib.state.native_identity import (
 )
 from meridian.lib.state.session_store import SessionRecord
 from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.user_paths import get_user_home
 
 # The harnesses older builds wrote chat rows without a native store for. A fact about
 # history, not a capability: a harness added later never joins it.
@@ -78,7 +79,7 @@ class LegacyNativeStores:
                 for cwd in cwds
             }
         if chat.harness == "pi":
-            root = resolve_pi_spawn_session_root().resolve()
+            root = pi_shared_session_root()
             return {root, *(root / spawn.id for spawn in spawns)}
         stores: set[Path] = set()
         for env in envs or [{}]:
@@ -191,12 +192,15 @@ def _jsonl_rows(path: Path) -> Iterator[dict[str, object]]:
 
 
 def pi_shared_session_root() -> Path:
-    """The shared root that primaries used; never evidence for one chat."""
-    return resolve_pi_spawn_session_root().resolve()
+    """Where older builds kept the Pi sessions Meridian started: primaries flat, spawns in
+    a folder per spawn. Never evidence for one chat."""
+    override = os.environ.get("PI_CODING_AGENT_SESSION_DIR", "").strip()
+    root = expand_home_path(override) if override else get_user_home() / "meridian-pi" / "sessions"
+    return root.resolve()
 
 
 def pi_spawn_session_dir(spawn_id: str) -> Path:
-    """The per-spawn directory 0.6.7 passed to headless Pi runs."""
+    """The per-spawn directory older builds passed to headless Pi runs."""
     return pi_shared_session_root() / spawn_id
 
 

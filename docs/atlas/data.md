@@ -159,8 +159,8 @@ runtime root and spawn ID. A socket exists only while its spawn runs, and stale 
 ## native
 
 The harnesses' own stores: Claude Code under `~/.claude` (or `CLAUDE_CONFIG_DIR`), Codex under
-`~/.codex` (or `CODEX_HOME`), Pi under `~/.pi/agent` (spawned Pi sessions under
-`~/.meridian/meridian-pi/`), agy under `~/.gemini/antigravity-cli/`. Meridian reads them and
+`~/.codex` (or `CODEX_HOME`), Pi under `~/.pi/agent` (sessions older builds
+started under `~/.meridian/meridian-pi/sessions/`), agy under `~/.gemini/antigravity-cli/`. Meridian reads them and
 binds each chat to one session there, so every session can be resumed without Meridian.
 
 - Kind: store
