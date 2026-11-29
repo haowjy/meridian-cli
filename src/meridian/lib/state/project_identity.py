@@ -22,7 +22,7 @@ from meridian.lib.config.preserving_edit import (
     project_config_transaction,
     set_project_id,
 )
-from meridian.lib.config.project_root import has_project_marker, is_linked_worktree
+from meridian.lib.config.project_root import git_layout, has_project_marker
 from meridian.lib.core.logging import warn_once
 from meridian.lib.core.refs import PROJECT_ID_FORM, is_project_id_form
 from meridian.lib.platform.atomic import atomic_write_text
@@ -369,7 +369,10 @@ def find_project_root(project_id: str, *, current_root: Path, machine: str) -> P
     if _current_project_is(current_root, project_id):
         return None
     runtime_root = get_project_home(project_id)
-    if project_id.startswith(ADHOC_PROJECT_ID_PREFIX):
+    adhoc = project_id.startswith(ADHOC_PROJECT_ID_PREFIX)
+    worktrees: list[Path] = []
+    unusable: list[Path] = []
+    if adhoc:
         state, path = adhoc_origin_state(read_model(runtime_root / "origin.json", RootRecord))
         live = (
             [path]
@@ -377,7 +380,6 @@ def find_project_root(project_id: str, *, current_root: Path, machine: str) -> P
             else []
         )
         gone = [path] if path is not None and not live else []
-        worktrees: list[Path] = []
     else:
         recorded = sorted(
             {
@@ -386,9 +388,10 @@ def find_project_root(project_id: str, *, current_root: Path, machine: str) -> P
                 if (record := read_model(entry, RootRecord)) is not None
             }
         )
-        held = [path for path in recorded if _holds_committed(path, project_id)]
-        live = [path for path in held if not is_linked_worktree(path)]
-        worktrees = [path for path in held if path not in live]
+        held = {path: git_layout(path) for path in recorded if _holds_committed(path, project_id)}
+        live = [path for path, layout in held.items() if layout in ("none", "checkout")]
+        worktrees = [path for path, layout in held.items() if layout == "worktree"]
+        unusable = [path for path, layout in held.items() if layout == "broken"]
         gone = [path for path in recorded if path not in held]
     if len(live) == 1:
         return live[0]
@@ -398,14 +401,44 @@ def find_project_root(project_id: str, *, current_root: Path, machine: str) -> P
             f"{machine} holds project {project_id} in {len(live)} folders "
             f"({', '.join(map(str, live))}): use -C <one of them>",
         )
+    raise ProjectLookupError(
+        "not_found",
+        _not_found_text(
+            machine, project_id, adhoc=adhoc, worktrees=worktrees, unusable=unusable, gone=gone
+        ),
+    )
+
+
+def _not_found_text(
+    machine: str,
+    project_id: str,
+    *,
+    adhoc: bool,
+    worktrees: list[Path],
+    unusable: list[Path],
+    gone: list[Path],
+) -> str:
     text = f"{machine} has no known folder for project {project_id}"
     if worktrees:
         text += f"; its git worktrees, which it never picks: {', '.join(map(str, worktrees))}"
+    if unusable:
+        text += (
+            "; folders whose .git names no git directory (a worktree whose checkout moved): "
+            f"{', '.join(map(str, unusable))}"
+        )
     if gone:
         text += f"; recorded folders that no longer hold it: {', '.join(map(str, gone))}"
-    raise ProjectLookupError(
-        "not_found", f"{text}. Run a command inside the project once, or use -C <path>"
-    )
+    if adhoc and gone:
+        step = (
+            "An ad-hoc project's ID is made from its folder's path, so a moved folder, or one "
+            "that has since gained a meridian.toml, is a different project: use -C <path> or "
+            "its new ID"
+        )
+    elif worktrees:
+        step = "Use -C <one of its worktrees>"
+    else:
+        step = "Run a command inside the project once, or use -C <path>"
+    return f"{text}. {step}"
 
 
 __all__ = [

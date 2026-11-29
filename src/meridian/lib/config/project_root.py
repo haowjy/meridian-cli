@@ -56,9 +56,15 @@ def is_worktree_git_dir(directory: Path) -> bool:
     return (directory / "commondir").is_file()
 
 
-def is_linked_worktree(root: Path) -> bool:
+def git_layout(root: Path) -> Literal["none", "checkout", "worktree", "broken"]:
+    """What git makes of *root*: not in git, a checkout, a linked worktree, or ``broken``, a
+    ``.git`` that names no git directory (a worktree whose main checkout moved), which git
+    can't use."""
+
     directory = git_dir(root)
-    return directory is not None and is_worktree_git_dir(directory)
+    if directory is None:
+        return "broken" if (root / ".git").exists() else "none"
+    return "worktree" if is_worktree_git_dir(directory) else "checkout"
 
 
 def resolve_project_root_resolution(

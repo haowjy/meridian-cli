@@ -6,7 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from meridian.lib.config.project_root import git_dir, is_linked_worktree
+from meridian.lib.config.project_root import git_layout
 from meridian.lib.state.user_paths import get_user_home
 
 
@@ -27,7 +27,7 @@ def enclosing_clone(path: Path) -> Path | None:
     if not relative.parts:
         return None
     clone = git_root / relative.parts[0]
-    return clone if git_dir(clone) is not None and not is_linked_worktree(clone) else None
+    return clone if git_layout(clone) == "checkout" else None
 
 
 def clone_key(clone_path: Path) -> str:

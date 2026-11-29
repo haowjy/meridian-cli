@@ -162,7 +162,8 @@ the prune that holds it exclusive. The writer never raises: an exception there w
 the command's project root or fail a spawn. The record is a hint: a reader keeps a folder
 only while it exists and its own config gives the ID (ad-hoc: no marker and the path still
 hashes to it, the rule pruning shares through `adhoc_origin_state`), skips git linked
-worktrees, and refuses two folders rather than pick one.
+worktrees and folders whose `.git` names no git directory (`git_layout` `broken`: git can't
+use them), and refuses two folders rather than pick one.
 
 Work items live under the configured `[context.work]` root. Marked projects may
 use project-relative paths; ad-hoc read resolution does not fall back to them.

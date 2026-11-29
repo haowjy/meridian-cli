@@ -145,7 +145,8 @@ meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
   state, run in its folder, records it under `~/.meridian/projects/<id>/roots/`. A folder counts only while it exists and its own
   `meridian.toml` still gives that ID. An ad-hoc project (`adhoc.<name>.<hash>`) is found
   through its `origin.json`.
-- A git linked worktree is never picked. Two clones of one project are refused (kind
+- A git linked worktree is never picked, nor a folder whose `.git` names no git directory
+  (a worktree whose main checkout moved). Two clones of one project are refused (kind
   `ambiguous`, both listed): use `-C`. A project with no known folder is refused (kind
   `not_found`), listing its worktrees and recorded folders that no longer hold it.
 - When the current project already has that ID (a worktree, or an agent's inherited

@@ -69,3 +69,13 @@ def test_only_a_worktree_left_is_not_found(tmp_path: Path) -> None:
     with pytest.raises(ProjectLookupError) as raised:
         _find("proj", tmp_path)
     assert raised.value.kind == "not_found"
+
+
+def test_a_worktree_whose_checkout_moved_is_no_checkout(tmp_path: Path) -> None:
+    main = _checkout(tmp_path / "main", "proj")
+    _checkout(tmp_path / "wt", "proj", worktree_of=main)
+    main.rename(tmp_path / "moved")
+
+    with pytest.raises(ProjectLookupError) as raised:
+        _find("proj", tmp_path)
+    assert raised.value.kind == "not_found"
