@@ -195,24 +195,6 @@ def test_managed_passthrough_refuses_identity_flags(
     assert not (pi_runtime.parent / "argv").exists()
 
 
-@pytest.mark.parametrize("primary", [True, False])
-def test_collision_refuses_before_exec(
-    pi_runtime: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    primary: bool,
-) -> None:
-    install_shim(pi_runtime)
-    planned = context(pi_runtime, primary=primary).binding.spec.native_identity
-    assert planned is not None and planned.native_store is not None
-    store = Path(planned.native_store)
-    store.mkdir(parents=True, exist_ok=True)
-    (store / "unrelated-basename.jsonl").write_text('{"type":"session","id":"chosen-id"}\n')
-    monkeypatch.setattr("meridian.lib.harness.pi_identity.uuid.uuid4", lambda: "chosen-id")
-    with pytest.raises(ValueError, match="native_identity_collision"):
-        context(pi_runtime, primary=primary)
-    assert not (pi_runtime.parent / "argv").exists()
-
-
 @pytest.mark.parametrize("fork", [False, True])
 @pytest.mark.parametrize("behavior", ["ok", "mismatch", "wrong-parent"])
 def test_resume_and_fork_use_verified_absolute_source(

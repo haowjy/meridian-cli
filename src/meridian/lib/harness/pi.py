@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar, cast
@@ -38,7 +39,7 @@ from meridian.lib.harness.extractors.pi import PI_EXTRACTOR
 from meridian.lib.harness.legacy_native_stores import pi_session_evidence
 from meridian.lib.harness.model_observation import iter_json_objects, nested_str
 from meridian.lib.harness.pi_boundary import read_boundary
-from meridian.lib.harness.pi_identity import mint_session_id, resolve_session_file, verify_identity
+from meridian.lib.harness.pi_identity import resolve_session_file, verify_identity
 from meridian.lib.harness.pi_idle import detect_ttl
 from meridian.lib.harness.pi_journal import project_pi_reopen_default
 from meridian.lib.harness.pi_lifecycle_events import (
@@ -311,7 +312,8 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         child_env[_PI_PINNED_STORE_ENV] = store
 
     def assign_session_id(self, intent: LaunchIntent, *, store: Path) -> str | None:
-        return intent.source_session_id if intent.operation == "resume" else mint_session_id(store)
+        _ = store
+        return intent.source_session_id if intent.operation == "resume" else str(uuid.uuid4())
 
     def transcript_file_facts(
         self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
@@ -455,6 +457,8 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             raise PiRuntimeResolutionError(str(exc)) from exc
 
         session_dir = identity.native_store if identity is not None else ""
+        # Only finalize_native_identity reads the pin; Pi has its store as --session-dir.
+        child_env.pop(_PI_PINNED_STORE_ENV, None)
         agent_dir = child_env.get("PI_CODING_AGENT_DIR", "").strip()
         state_dir_overrides = pi_meridian_state_dir_env_override(
             env=child_env,
@@ -482,7 +486,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 "runtime_kind": resolved_runtime.runtime_kind,
                 "runtime_path": resolved_runtime.binary_path,
                 "runtime_version": resolved_runtime.runtime_version,
-                "session_dir": session_dir,
                 "auth_policy": "shared-pi-agent-dir",
             },
         )

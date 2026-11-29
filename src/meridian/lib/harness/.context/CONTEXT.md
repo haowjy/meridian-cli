@@ -2,12 +2,11 @@
 
 ## Native identity and completion
 
-Pi UUID collision preflight skips unreadable sibling headers with a warning: a torn
-journal must not block the shared store for an improbable UUID4 collision. A matching
-readable ID or failed store enumeration refuses the launch. This is not an atomic
-reservation; resume and fork read the exact source journal and matching header,
-and post-execution checks verify the assigned identity. Missing or mismatched
-evidence refuses the operation or fails identity validation.
+Pi create and fork mint a fresh UUID4 with no store scan: a duplicate ID would make
+`resolve_session_file` refuse the store as ambiguous. Resume and fork read the exact
+source journal and matching header, and post-execution checks verify the assigned
+identity. Missing or mismatched evidence refuses the operation or fails identity
+validation.
 
 Post-exit observation verifies the planned identity before publishing an exit. Claude
 uses a launch-nonce and child-PID correlated hook receipt and validates the exact native

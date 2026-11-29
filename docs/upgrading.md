@@ -16,7 +16,14 @@ gave Pi, not by its folder.
   store, because Meridian's records and Pi's fork headers name their current paths.
 - **Pi's `sessionDir` setting is not followed.** Meridian passes the folder to Pi as
   `--session-dir`, which wins over Pi's setting; set `PI_CODING_AGENT_SESSION_DIR`
-  instead to send Meridian's Pi sessions elsewhere.
+  instead to send Meridian's Pi sessions elsewhere. Sessions older builds wrote are
+  still looked for under `~/.meridian/meridian-pi/sessions/` either way.
+- **A Pi session still running from an older build** has `PI_CODING_AGENT_SESSION_DIR`
+  set in its tools' environment. A spawn started from inside it after upgrading takes
+  that as your own setting and writes its session flat into that session's old folder.
+  Restart such sessions to stop this; the spawn still resumes and shows in the log.
+- **`meridian session relocate`** of a Pi chat now also links its file into the moved
+  project's Pi folder, so `pi -r` there lists it. The file itself stays put.
 - **Before deleting `~/.meridian`**, check `~/.meridian/meridian-pi/sessions/`: the
   sessions older builds started live only there.
 - **Rollback works.** An older build resumes a session this build started from the

@@ -6,7 +6,7 @@ import json
 import os
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,8 +79,8 @@ class LegacyNativeStores:
                 for cwd in cwds
             }
         if chat.harness == "pi":
-            root = pi_shared_session_root()
-            return {root, *(root / spawn.id for spawn in spawns)}
+            roots = pi_legacy_session_roots()
+            return {*roots, *pi_legacy_spawn_dirs(spawn.id for spawn in spawns)}
         stores: set[Path] = set()
         for env in envs or [{}]:
             recorded_env = {"HOME": str(get_home_path()), **env}
@@ -191,17 +191,23 @@ def _jsonl_rows(path: Path) -> Iterator[dict[str, object]]:
                 yield cast("dict[str, object]", row)
 
 
-def pi_shared_session_root() -> Path:
-    """Where older builds kept the Pi sessions Meridian started: primaries flat, spawns in
-    a folder per spawn. Never evidence for one chat."""
+def pi_legacy_session_roots() -> tuple[Path, ...]:
+    """Where older builds kept the Pi sessions Meridian started, primaries flat and spawns
+    in a folder per spawn: ``<Meridian home>/meridian-pi/sessions``, or
+    ``PI_CODING_AGENT_SESSION_DIR`` for a user who had it set then. Today's value is only a
+    guess at then, so it adds a root and never replaces the fixed one. Never evidence for
+    one chat."""
+    roots = [(get_user_home() / "meridian-pi" / "sessions").resolve()]
     override = os.environ.get("PI_CODING_AGENT_SESSION_DIR", "").strip()
-    root = expand_home_path(override) if override else get_user_home() / "meridian-pi" / "sessions"
-    return root.resolve()
+    if override:
+        roots.append(expand_home_path(override).resolve())
+    return tuple(dict.fromkeys(roots))
 
 
-def pi_spawn_session_dir(spawn_id: str) -> Path:
-    """The per-spawn directory older builds passed to headless Pi runs."""
-    return pi_shared_session_root() / spawn_id
+def pi_legacy_spawn_dirs(spawn_ids: Iterable[str]) -> set[Path]:
+    """The per-spawn folders older builds passed to headless Pi runs."""
+    roots = pi_legacy_session_roots()
+    return {root / spawn_id for spawn_id in spawn_ids for root in roots}
 
 
 def pi_recorded_session_dir(runtime_meta: str | bytes | None) -> Path | None:

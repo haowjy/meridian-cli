@@ -43,6 +43,13 @@ def resolve_meridian_pi_extension_root() -> Path:
     return get_user_home() / "pi" / "extensions"
 
 
+def pi_cwd_folder_name(cwd: Path) -> str:
+    """The folder Pi names for ``cwd`` under ``<agent dir>/sessions`` (its
+    getDefaultSessionDirPath): drop the leading separator, then each separator or colon
+    becomes "-". ``cwd`` must already be the physical path Pi's getcwd() returns."""
+    return f"--{re.sub(r'[/\\:]', '-', re.sub(r'^[/\\]', '', str(cwd)))}--"
+
+
 def resolve_pi_session_dir(*, env: Mapping[str, str], cwd: Path) -> Path:
     """The folder Pi itself stores and lists ``cwd``'s sessions in.
 
@@ -51,15 +58,15 @@ def resolve_pi_session_dir(*, env: Mapping[str, str], cwd: Path) -> Path:
     result as ``--session-dir``, so a ``sessionDir`` setting is not followed.
     """
 
+    # Pi runs in the physical cwd but only normalizes the agent dir: following its
+    # symlinks would make Pi see Meridian's folder as not its default.
+    cwd = cwd.resolve()
     override = env.get(_PI_SESSION_DIR_ENV, "").strip()
     if override:
         root = expand_home_path(override, env=env)
     else:
-        # Pi's getDefaultSessionDirPath: drop the leading separator, then each
-        # separator or colon becomes "-".
-        encoded = re.sub(r"[/\\:]", "-", re.sub(r"^[/\\]", "", str(cwd.resolve())))
-        root = resolve_pi_agent_dir(env=env) / "sessions" / f"--{encoded}--"
-    return (cwd / root).resolve()
+        root = resolve_pi_agent_dir(env=env) / "sessions" / pi_cwd_folder_name(cwd)
+    return Path(os.path.normpath(cwd / root))
 
 
 def resolve_meridian_pi_state_dir(*, env: Mapping[str, str] | None = None) -> Path:
@@ -97,6 +104,7 @@ def pi_meridian_state_dir_env_override(
 
 
 __all__ = [
+    "pi_cwd_folder_name",
     "pi_meridian_state_dir_env_override",
     "resolve_meridian_pi_extension_root",
     "resolve_meridian_pi_state_dir",

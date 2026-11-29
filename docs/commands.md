@@ -542,7 +542,9 @@ many sessions, so it binds only a chat that already records its session ID.
 an undo line, and refuses chats that are running. It changes only paths: Claude gets
 links to the transcript in the new project's store; OpenCode's session directory
 changes through its own `POST /api/session/<id>/move` (one short-lived `opencode
-serve`); Pi's transcript header `cwd` is rewritten in place (first line only). Codex
+serve`); Pi's transcript header `cwd` is rewritten in place (first line only)
+and, when it is in Pi's folder for the old project, the new project's Pi folder gets a
+link to it. Codex
 needs nothing. Transcripts are never moved, deleted or truncated. It appends one
 `relocate` row per chat to the session journal; rerun the same command to finish after
 a crash. When a harness refuses its part, the output says so with the way out.

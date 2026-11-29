@@ -4,19 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from meridian.lib.harness.pi_identity import mint_session_id, resolve_session_file
-
-
-@pytest.mark.parametrize("basename", ["unrelated.jsonl", ".jsonl"])
-def test_header_collision_ignores_basename(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    basename: str,
-) -> None:
-    monkeypatch.setattr("meridian.lib.harness.pi_identity.uuid.uuid4", lambda: "chosen-id")
-    (tmp_path / basename).write_text('{"type":"session","id":"chosen-id"}\n')
-    with pytest.raises(ValueError, match="native_identity_collision"):
-        mint_session_id(tmp_path)
+from meridian.lib.harness.pi_identity import resolve_session_file
 
 
 def test_exact_file_refuses_missing_ambiguous_and_replaced_header(tmp_path: Path) -> None:
@@ -34,21 +22,7 @@ def test_exact_file_refuses_missing_ambiguous_and_replaced_header(tmp_path: Path
 
 
 @pytest.mark.parametrize("header", ["", "torn", "[]", '{"type":"session"}'])
-def test_mint_warns_and_skips_unreadable_sibling_but_exact_read_refuses(
-    tmp_path: Path,
-    header: str,
-) -> None:
-    from structlog.testing import capture_logs
-
-    unreadable = tmp_path / "1_unreadable-id.jsonl"
-    unreadable.write_text(header)
-    with capture_logs() as logs:
-        assert mint_session_id(tmp_path)
-    assert any(
-        event.get("event") == "pi_store_unreadable_header"
-        and event.get("path") == str(unreadable)
-        and event.get("log_level") == "warning"
-        for event in logs
-    )
+def test_exact_read_refuses_unreadable_header(tmp_path: Path, header: str) -> None:
+    (tmp_path / "1_unreadable-id.jsonl").write_text(header)
     with pytest.raises(ValueError, match="native_transcript_missing"):
         resolve_session_file(tmp_path, "unreadable-id")
