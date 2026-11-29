@@ -13,7 +13,6 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.caller_boundary import CallerBoundaryCheck
 from meridian.lib.core.context_ref import context_ref_values
 from meridian.lib.core.sink import NullSink, OutputSink
-from meridian.lib.harness.bundle import project_effective_policy
 from meridian.lib.launch.continue_launch import (
     ContinueHold,
 )
@@ -261,18 +260,6 @@ def _prepare_spawn_create(
                 request=artifacts.request.model_copy(
                     update={"warning": preview_context.resolved_request.warning}
                 ),
-            )
-        if floor_check.caller is not None:
-            spec = preview_context.binding.spec
-            child_harness = artifacts.prepared.harness.id
-            floor_check.enforce(
-                project_effective_policy(
-                    child_harness,
-                    spec.permission_policy,
-                    native_config=spec.native_config,
-                ).widest,
-                requested_sandbox=spec.permission_policy.sandbox,
-                harness=str(child_harness),
             )
     if payload.dry_run:
         artifacts = bind_create_payload_preview(

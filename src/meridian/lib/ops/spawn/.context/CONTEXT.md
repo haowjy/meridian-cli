@@ -1,6 +1,10 @@
 # Spawn operations
 
-Create, continue and fork enforce the caller boundary before write bootstrap.
+Create, continue and fork enforce the caller boundary before write bootstrap, and so
+does `streaming serve` (`cli/streaming_serve.py`): `CallerBoundaryCheck.from_environment`
+(spawn capability, sandbox identity, passthrough) and `depth_exceeded`, then the launch's
+bind holds the child to the caller's floor. A floored caller binds a preview so that refusal
+comes before the row.
 Continue and fork recheck passthrough arguments found in their source snapshot:
 native flags can override the resolved sandbox or approval policy. The harness
 escape runs outside the native sandbox, so refusal precedes state writes.
