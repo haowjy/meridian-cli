@@ -295,13 +295,12 @@ def record_project_root(project_root: Path, project_id: str) -> None:
 
     root = project_root.expanduser().resolve()
     try:
-        root.as_posix().encode("utf-8")
+        path_text = root.as_posix().encode("utf-8")
     except UnicodeEncodeError:
         return
     runtime_root = get_project_home(project_id)
     try:
-        key = hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
-        record = runtime_root / "roots" / f"{key}.json"
+        record = runtime_root / "roots" / f"{hashlib.sha256(path_text).hexdigest()[:16]}.json"
         if not record.is_file():
             _write_root_record(record, root, runtime_root)
     except OSError as exc:
