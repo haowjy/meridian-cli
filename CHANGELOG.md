@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-11-29
+
+### Fixed
+- `work show`, `work task-dir`, `work start` and spawns now treat a work item's task folder that isn't a folder on this machine as if no folder were set, and print a note naming the recorded path and `meridian work task-dir <dir>`. This covers an item created before 0.29 on another machine and a worktree that has since been deleted. Before, `work show` printed the path as if it were here; on macOS a Linux `/home/...` path came out as `/System/Volumes/Data/home/...`. A spawn whose work item's folder was deleted now runs in the project root even when the caller's environment (`MERIDIAN_TASK_DIR`) pins another folder.
+- The JSON error `work_task_dir_missing` is gone. Only the project root itself going missing raised it, which no CLI caller could reach.
+
 ## [0.29.1] - 2026-11-29
 
 ### Fixed
