@@ -19,6 +19,7 @@ from meridian.lib.core.permission_policy import (
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.projections.permissions_claude import (
+    CLAUDE_USER_ALLOWS,
     compile_claude_permissions,
     project_claude_network,
 )
@@ -144,7 +145,8 @@ def test_claude_bash_deny_beside_a_scoped_allow_never_lets_the_allow_through(
         assert "--permission-mode" not in argv
         assert "Bash" in _tool_flag_entries(argv, "--disallowedTools")
     elif approval in ("default", "confirm"):
-        assert "Bash(meridian spawn done *)" in _settings_permission_entries(spec, "allow")
+        # The mode stands in for the deny, so the user-settings grant still holds.
+        assert "Bash" not in _tool_flag_entries(argv, "--disallowedTools")
 
 
 def test_project_rule_is_named_by_origin() -> None:
@@ -206,12 +208,10 @@ def test_claude_projection_spells_exact_and_prefix_meridian_commands() -> None:
         permission_policy=PermissionPolicy(platform_rules=(platform,)),
     )
 
-    assert _settings_permission_entries(spec, "allow") == (
-        "Bash(meridian task-dir)",
-        "Bash(meridian spawn list)",
-        "Bash(meridian spawn list *)",
-    )
-    assert "Bash(meridian task-dir *)" not in _settings_permission_entries(spec, "allow")
+    assert _settings_permission_entries(spec, "allow") == ()
+    assert "Bash(meridian task-dir)" in CLAUDE_USER_ALLOWS
+    assert "Bash(meridian task-dir *)" not in CLAUDE_USER_ALLOWS
+    assert "Bash(meridian spawn *)" in CLAUDE_USER_ALLOWS
     _, report = compile_claude_permissions(spec)
     line = next(item for item in report if item.element.startswith("platform: allow Meridian"))
     assert "exact: meridian task-dir" in line.element
@@ -270,7 +270,7 @@ def test_claude_projection_defaults_sandboxed_network_to_deny() -> None:
     )
 
     settings = _settings(spec)
-    assert settings["sandbox"]["excludedCommands"] == ["meridian spawn *"]
+    assert "excludedCommands" not in settings["sandbox"]
     assert settings["sandbox"]["network"] == _STRICT_OFFLINE_NETWORK
     _, report = compile_claude_permissions(spec)
     sandbox_line = next(item for item in report if item.element == "sandbox: workspace-write")
@@ -406,8 +406,7 @@ def test_claude_projection_does_not_escape_user_configured_default_sandbox() -> 
         ),
     )
 
-    settings = _settings(spec)
-    assert "sandbox" not in settings
+    assert project_claude_settings_json(spec) is None
 
 
 def test_claude_projection_does_not_exclude_spawn_when_sandbox_is_disabled() -> None:

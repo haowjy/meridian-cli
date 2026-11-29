@@ -35,6 +35,7 @@ _PROJECTED_FIELDS: frozenset[str] = frozenset(
         "settings_file_path",
         "claude_runtime",
         "codex_runtime",
+        "user_grants",
         "user_turn_content",
     }
 )
@@ -100,8 +101,7 @@ def project_claude_settings_json(spec: ResolvedLaunchSpec) -> str | None:
     if settings.sandbox is not None:
         sandbox_settings = settings.sandbox
         sandbox: dict[str, object] = {}
-        if sandbox_settings.enabled is not None:
-            sandbox["enabled"] = sandbox_settings.enabled
+        sandbox["enabled"] = sandbox_settings.enabled
         if sandbox_settings.enabled is True:
             sandbox["allowUnsandboxedCommands"] = False
             sandbox["autoAllowBashIfSandboxed"] = sandbox_settings.auto_allow_bash
@@ -121,8 +121,6 @@ def project_claude_settings_json(spec: ResolvedLaunchSpec) -> str | None:
                 network["allowLocalBinding"] = network_settings.allow_local_binding
                 network["allowAllUnixSockets"] = network_settings.allow_all_unix_sockets
                 sandbox["network"] = network
-        if sandbox_settings.excluded_commands:
-            sandbox["excludedCommands"] = list(sandbox_settings.excluded_commands)
         payload["sandbox"] = sandbox
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 

@@ -13,6 +13,23 @@ Meridian's command grants (`meridian spawn done` and the rest) are decided befor
 Pi, Codex and OpenCode; on Claude a deny or ask that matches one still wins, and the report
 says so. Harness limitations can make a grant partial or unsupported.
 
+## User settings
+
+Every real launch of Claude or OpenCode V2 adds allows for `USER_WIDE_COMMANDS`
+(`launch/permissions.py`: every command any launch may be granted) to the harness's user
+settings, through its `materialize_spec` port and `lib/harness/user_settings.py`, so a session
+Meridian didn't start runs them without asking. The splice appends what is missing and keeps
+every other byte, since these are the person's own files; a file it can't parse is left alone
+with a warning, and the result lands in `spec.user_grants`. Nothing removes the entries. The
+reach is the cost: on Claude they reach Meridian's own launches too, so a launch whose profile
+was not given `meridian spawn` can still run it unless it is sandboxed (the CLI guardrail
+refuses a floored caller without spawn capability). Claude's per-launch `--settings` carries
+none of the grants: Claude merges user `permissions.allow` and `sandbox.excludedCommands`
+into `--settings` (probed on 2.1.332). OpenCode's launch keeps its own grants, because only
+the reserved agent's rules come after a profile's denies. Pi has no permission file and asks
+for nothing, so it gets none; its extension still grants the commands where a profile
+restricts the shell.
+
 | Report status | Meaning |
 |---|---|
 | `native` | Enforced as stated |
@@ -44,11 +61,10 @@ user, project and local settings; their allows are reported when a gate or allow
 present. `autoAllowBashIfSandboxed` must be explicitly false for gates, allowlists and
 ask: otherwise sandbox auto-approval can bypass them.
 
-A launch with spawn capability excludes `meridian spawn *` from Claude's Bash sandbox, and
-a primary or a launch with spawn capability excludes `meridian message *` and
-`meridian inbox *`, even when sandbox enablement comes from user settings. Claude runs matching standalone
-commands outside the sandbox; compound commands stay inside, and the spawn operation
-refuses a different PID namespace when procfs is readable.
+The user settings exclude `meridian spawn *`, `meridian message *` and `meridian inbox *` from
+Claude's Bash sandbox for every session. Claude runs matching standalone commands outside the
+sandbox; compound commands stay inside, and the spawn operation refuses a different PID
+namespace when procfs is readable.
 
 Claude's finite network rules (an explicit allowlist, rather than unrestricted
 network access) use domain allow and deny lists. Local binding and Unix

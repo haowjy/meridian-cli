@@ -116,6 +116,15 @@ class CodexRuntimeResolution:
     rules_files_in_place: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class UserGrantsResolution:
+    """What a real launch did to the harness user settings file that grants Meridian's commands."""
+
+    path: str
+    # Why the file was left unchanged; None when every entry is in place.
+    error: str | None = None
+
+
 class ResolvedLaunchSpec(BaseModel):
     """Transport-neutral resolved configuration for one harness launch."""
 
@@ -164,6 +173,9 @@ class ResolvedLaunchSpec(BaseModel):
     base_instructions: str | None = None
     developer_instructions: str | None = None
     codex_runtime: CodexRuntimeResolution = CodexRuntimeResolution()
+    # Set by a real launch of a harness whose user settings carry Meridian's command grants;
+    # None on a dry run and for other harnesses.
+    user_grants: UserGrantsResolution | None = None
 
     skills: tuple[str, ...] = ()
     # Using Any for reference_items to avoid circular import with ReferenceItem.

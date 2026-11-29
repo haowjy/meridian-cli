@@ -122,6 +122,31 @@ _READ_ONLY_COMMANDS: tuple[PlatformCommand, ...] = (
 _SPAWN_WORK_PATH_COMMAND = _prefix("meridian work path")
 
 
+def _covered(command: PlatformCommand, by: tuple[PlatformCommand, ...]) -> bool:
+    return any(
+        other.match == "prefix" and command.command.startswith(f"{other.command} ") for other in by
+    )
+
+
+def _user_wide_commands() -> tuple[PlatformCommand, ...]:
+    every = (
+        *_COMPLETION_COMMANDS,
+        *_READ_ONLY_COMMANDS,
+        _SPAWN_WORK_PATH_COMMAND,
+        SPAWN_PLATFORM_COMMAND,
+        MESSAGE_PLATFORM_COMMAND,
+        INBOX_PLATFORM_COMMAND,
+    )
+    return tuple(command for command in every if not _covered(command, every))
+
+
+# What a harness's user settings grant every session of it, Meridian's or not: every command
+# any launch may be granted, without those another prefix in the set already covers. A
+# session's own profile no longer narrows these where a harness reads them (Claude); the
+# CLI's caller check still refuses a sandboxed caller whose profile may not spawn.
+USER_WIDE_COMMANDS: tuple[PlatformCommand, ...] = _user_wide_commands()
+
+
 def _native_subagent_capabilities(
     *,
     tool_rules: tuple[ToolRule, ...],
@@ -199,5 +224,6 @@ def launch_permission_rules(
 
 
 __all__ = [
+    "USER_WIDE_COMMANDS",
     "launch_permission_rules",
 ]

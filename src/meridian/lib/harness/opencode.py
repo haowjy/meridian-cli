@@ -73,6 +73,7 @@ from meridian.lib.harness.opencode_snapshot import (
 from meridian.lib.harness.opencode_storage import (
     resolve_opencode_home_dir,
     resolve_opencode_storage_root,
+    resolve_opencode_user_config_file,
 )
 from meridian.lib.harness.opencode_transcript import (
     detect_opencode_db_schema,
@@ -90,6 +91,7 @@ from meridian.lib.harness.passthrough.opencode import (
 from meridian.lib.harness.permission_broker import PermissionBroker
 from meridian.lib.harness.projections.permissions_opencode import (
     compile_opencode_permissions,
+    opencode_command_grants,
 )
 from meridian.lib.harness.projections.project_opencode_config import (
     OPENCODE_CONFIG_CONTENT_ENV,
@@ -112,6 +114,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
     stringify_terminal_error,
 )
+from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -122,6 +125,7 @@ from meridian.lib.launch.composition import (
     render_task_context,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec, TerminalSurfaceMode
+from meridian.lib.launch.permissions import USER_WIDE_COMMANDS
 from meridian.lib.state.native_identity import (
     NativeKey,
     NativeKeyFields,
@@ -215,6 +219,33 @@ def bind_opencode_spec(
             "opencode_version": resolve_opencode_version(env.get(OPENCODE_VERSION_ENV), env=env)
         }
     )
+
+
+# Appended to the user's ``permissions`` list: V2 applies the last matching rule, so they hold
+# over the person's own shell rules for these commands.
+_USER_GRANTS: tuple[dict[str, str], ...] = tuple(
+    {"action": rule.action, "resource": rule.resource, "effect": rule.effect}
+    for rule in opencode_command_grants(USER_WIDE_COMMANDS, version="v2")
+)
+
+
+def materialize_opencode_spec(
+    spec: ResolvedLaunchSpec,
+    env: Mapping[str, str],
+    child_cwd: Path,
+) -> ResolvedLaunchSpec:
+    """Put Meridian's command allows in the V2 user config, for sessions Meridian didn't start.
+
+    A launch's own agent rules already grant them to the launch. V1 is frozen and gets none.
+    """
+
+    _ = child_cwd
+    if bound_opencode_version(spec.opencode_version) != "v2":
+        return spec
+    user_grants = ensure_user_settings(
+        resolve_opencode_user_config_file(env), {("permissions",): _USER_GRANTS}
+    )
+    return spec.model_copy(update={"user_grants": user_grants})
 
 
 def project_opencode_primary_preview(
@@ -804,6 +835,7 @@ register_harness(
             subprocess_cli_args=project_opencode_spec_to_cli_args,
             permission_report=lambda spec: compile_opencode_permissions(spec)[1],
             bind_spec=bind_opencode_spec,
+            materialize_spec=materialize_opencode_spec,
             managed_primary=ManagedPrimaryProjectionPorts(
                 backend_command=project_opencode_spec_to_serve_command,
                 bootstrap_payload=project_opencode_spec_to_session_payload_for_project,

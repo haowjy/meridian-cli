@@ -96,10 +96,11 @@ Agents route to their configured model and harness automatically. Each spawn get
 ## Uninstalling
 
 `uv tool uninstall meridian-cli` removes only the command. Meridian can also leave a sync
-service, Codex rule files, a rule in Antigravity's settings, files in your projects' harness
-folders and its state in `~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
+service, Codex rule files, a rule in Antigravity's settings, entries in Claude's and
+OpenCode's user settings, files in your projects' harness folders and its state in
+`~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
 harness's own store (`~/.claude`, `~/.codex`, `~/.pi`, …) and remain resumable without
-Meridian, except Pi sessions older builds started, kept under `~/.meridian` (step 8 below).
+Meridian, except Pi sessions older builds started, kept under `~/.meridian` (step 9 below).
 
 To remove the rest, paste this prompt into a coding agent. Start that agent in its harness
 directly (`claude`, `codex`, …), not through `meridian`, because the last steps delete the
@@ -110,9 +111,8 @@ Uninstall Meridian (the meridian-cli package) from this machine. It does not cle
 itself, so find each piece below and show me the exact paths you found. Ask me before you
 stop, edit or delete anything, one group at a time, because I may want to keep some of it.
 Touch only the Meridian pieces named here, never a harness's own config or sessions
-beyond the one Antigravity entry in step 4. If MERIDIAN_HOME is set, it replaces
-~/.meridian everywhere below. Steps 1 to 6 need the `meridian` command, so do them before
-step 7.
+beyond the entries in steps 4 and 5. If MERIDIAN_HOME is set, it replaces ~/.meridian
+everywhere below. Steps 1 to 7 need the `meridian` command, so do them before step 8.
 
 1. Running work. Check that no Meridian session or spawn is running (`meridian spawn list`
    in each project). Run `meridian machine list`; on each machine it names I may want to
@@ -149,14 +149,23 @@ step 7.
    home> is ~/.meridian written out in full. It lets every agy sandbox read that folder.
    Edit only that entry and keep the file valid JSON.
 
-5. Shell completion, if `meridian completion install` ever ran. The script is at
+5. Harness user settings. Meridian adds entries that let every session run its commands
+   without asking. In settings.json in ~/.claude (or $CLAUDE_CONFIG_DIR): the entries of
+   permissions.allow that start with "Bash(meridian " and the entries of
+   sandbox.excludedCommands that start with "meridian ". In opencode.json and
+   opencode.jsonc in ~/.config/opencode (or $XDG_CONFIG_HOME/opencode, or
+   $OPENCODE_CONFIG_DIR): the entries of "permissions" whose action is "shell" and whose
+   resource starts with "meridian". Show me the entries and delete only those; keep every
+   other entry, key and comment in each file.
+
+6. Shell completion, if `meridian completion install` ever ran. The script is at
    ~/.local/share/bash-completion/completions/meridian, ~/.zsh/completions/_meridian,
    $ZSH_CUSTOM/completions/_meridian or ~/.config/fish/completions/meridian.fish, or
    wherever --output put it. With --add-to-startup it also added two lines: in ~/.bashrc
    the line "# Load meridian completion" and the line after it, or in ~/.zshrc the line
    "# meridian completions" and the fpath line after it.
 
-6. Mars outside projects. Ask me first whether I still use Mars, the package manager
+7. Mars outside projects. Ask me first whether I still use Mars, the package manager
    Meridian bundles; if I do, skip this step. If ~/mars.toml exists, an older Mars
    installed into folders under my home (~/.claude and others): run `meridian mars --root
    ~ unlink <target>` for each entry in its `targets` before deleting ~/mars.toml,
@@ -167,13 +176,13 @@ step 7.
    $XDG_CONFIG_HOME/mars/, $MARS_CONFIG_DIR or, on macOS, ~/Library/Application
    Support/mars/.
 
-7. The command. `uv tool uninstall meridian-cli`, or `pipx uninstall meridian-cli` if
+8. The command. `uv tool uninstall meridian-cli`, or `pipx uninstall meridian-cli` if
    pipx installed it (`uv tool list` and `pipx list` show which). After a plain `pip
    install`, `pip uninstall meridian-cli` leaves its dependencies installed, among them
    mars-agents and meridian-sync, which provide the `mars` and `meridian-sync` commands;
    ask me whether to uninstall those too.
 
-8. ~/.meridian, Meridian's state. Deleting it loses Meridian's records of every spawn and
+9. ~/.meridian, Meridian's state. Deleting it loses Meridian's records of every spawn and
    session, their reports, work items, saved machines, this machine's Meridian identity
    and ~/.meridian/config.toml. Before deleting it, check and tell me about:
    - ~/.meridian/git/: clones of git contexts. Show any uncommitted or unpushed changes.
@@ -185,11 +194,11 @@ step 7.
      config points there.
    Then delete /tmp/meridian-<my uid>/, which holds Meridian's control sockets.
 
-9. Settings I may have added myself while following Meridian's docs. Search
-   ~/.claude/settings.json, ~/.gemini/antigravity-cli/settings.json, my shell startup
-   files and ~/.ssh/environment for "meridian", ENABLE_PROMPT_CACHING_1H,
-   crossSessionInbound and MERIDIAN_ variables, show me the matches and change nothing
-   unless I say so.
+10. Settings I may have added myself while following Meridian's docs. Search
+    ~/.claude/settings.json (beyond step 5's entries), ~/.gemini/antigravity-cli/settings.json,
+    my shell startup files and ~/.ssh/environment for "meridian", ENABLE_PROMPT_CACHING_1H,
+    crossSessionInbound and MERIDIAN_ variables, show me the matches and change nothing
+    unless I say so.
 ```
 
 ## Architecture

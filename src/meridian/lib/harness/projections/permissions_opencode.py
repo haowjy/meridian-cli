@@ -35,6 +35,7 @@ from typing import cast
 
 from meridian.lib.core.permission_policy import (
     EnforcementReport,
+    PlatformCommand,
     ReportLine,
     complete_report,
     platform_element,
@@ -80,6 +81,23 @@ def _effective_action(action: ToolAction, *, interactive: bool) -> ToolAction:
 
 def _native_action(action: str, *, version: OpenCodeVersion) -> str:
     return _V2_ACTION_ALIASES.get(action, action) if version == "v2" else action
+
+
+def opencode_command_grants(
+    commands: tuple[PlatformCommand, ...], *, version: OpenCodeVersion
+) -> OpenCodePermissions:
+    """Shell allows for ``commands``: an exact one by itself, a prefix also followed by ``*``."""
+
+    action = _native_action("bash", version=version)
+    return tuple(
+        OpenCodePermissionRule(action=action, resource=resource, effect="allow")
+        for command in commands
+        for resource in (
+            (command.command,)
+            if command.match == "exact"
+            else (command.command, f"{command.command} *")
+        )
+    )
 
 
 def _rule_entries(
@@ -396,16 +414,7 @@ def compile_opencode_permissions(
     for platform in policy.platform_rules:
         if platform.kind != "meridian-commands":
             continue
-        action = _native_action("bash", version=resolved_version)
-        entries = tuple(
-            OpenCodePermissionRule(action=action, resource=resource, effect="allow")
-            for command in platform.commands
-            for resource in (
-                (command.command,)
-                if command.match == "exact"
-                else (command.command, f"{command.command} *")
-            )
-        )
+        entries = opencode_command_grants(platform.commands, version=resolved_version)
         grants.extend(entries)
         rendered = ", ".join(f"{entry.action}({entry.resource})" for entry in entries)
         lines.append(
@@ -448,4 +457,5 @@ __all__ = [
     "OpenCodePermissionRule",
     "OpenCodePermissions",
     "compile_opencode_permissions",
+    "opencode_command_grants",
 ]

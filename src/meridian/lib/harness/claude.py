@@ -79,6 +79,8 @@ from meridian.lib.harness.projections.network_claude import (
     effective_claude_policy,
 )
 from meridian.lib.harness.projections.permissions_claude import (
+    CLAUDE_USER_ALLOWS,
+    CLAUDE_USER_EXCLUDED_COMMANDS,
     compile_claude_permissions,
 )
 from meridian.lib.harness.projections.project_claude import (
@@ -94,6 +96,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
     stringify_terminal_error,
 )
+from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -216,6 +219,24 @@ def bind_claude_spec(
             )
         }
     )
+
+
+def materialize_claude_spec(
+    spec: ResolvedLaunchSpec,
+    env: Mapping[str, str],
+    child_cwd: Path,
+) -> ResolvedLaunchSpec:
+    """Put Meridian's command allows in the Claude user settings the child will read."""
+
+    path = resolve_claude_config_root(env, child_cwd) / "settings.json"
+    user_grants = ensure_user_settings(
+        path,
+        {
+            ("permissions", "allow"): CLAUDE_USER_ALLOWS,
+            ("sandbox", "excludedCommands"): CLAUDE_USER_EXCLUDED_COMMANDS,
+        },
+    )
+    return spec.model_copy(update={"user_grants": user_grants})
 
 
 def _extract_passthrough_session_id(args: tuple[str, ...]) -> str:
@@ -887,6 +908,7 @@ register_harness(
             permission_report=lambda spec: compile_claude_permissions(spec)[1],
             effective_policy=effective_claude_policy,
             bind_spec=bind_claude_spec,
+            materialize_spec=materialize_claude_spec,
         ),
         semantics=CLAUDE_SEMANTICS,
     ),
