@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Final, Never, get_args
@@ -168,19 +168,30 @@ def _offers_json(found: Entry) -> list[dict[str, object]]:
     return [offer.model_dump(mode="json") for offer in found.offers]
 
 
-def _project_json(message: Message, names: ProjectNames) -> dict[str, object]:
+type _Names = Callable[[str], str]
+
+
+def _names() -> _Names:
+    """A message's project's display name, for one command, which runs in a folder that may
+    be one of that project's."""
+
+    names, here = ProjectNames(), resolve_project_root_resolution().project_root
+    return lambda project: names.of(project, here)
+
+
+def _project_json(message: Message, names: _Names) -> dict[str, object]:
     if message.project is None:
         return {}
-    return {"project_name": names.of(message.project, None)}
+    return {"project_name": names(message.project)}
 
 
-def _summary_parts(found: Entry, names: ProjectNames) -> list[str]:
+def _summary_parts(found: Entry, names: _Names) -> list[str]:
     message = found.message
     parts = [f"from {message.sender.label()}"]
     if message.via is not None:
         parts.append(message.via.label())
     if message.project is not None:
-        name = names.of(message.project, None)
+        name = names(message.project)
         shown = message.project if name == message.project else f"{name} ({message.project})"
         parts.append(f"project {shown}")
     parts.append(f"{_size(message)} B")
@@ -189,7 +200,7 @@ def _summary_parts(found: Entry, names: ProjectNames) -> list[str]:
     return parts
 
 
-def _list_json(found: Entry, taker_running: bool | None, names: ProjectNames) -> dict[str, object]:
+def _list_json(found: Entry, taker_running: bool | None, names: _Names) -> dict[str, object]:
     message = found.message
     payload = message.model_dump(mode="json", exclude_none=True, exclude={"text", "reply_to"})
     payload |= _project_json(message, names) | {
@@ -203,7 +214,7 @@ def _list_json(found: Entry, taker_running: bool | None, names: ProjectNames) ->
     return payload
 
 
-def _list_text(found: Entry, now: datetime, taker_running: bool | None, names: ProjectNames) -> str:
+def _list_text(found: Entry, now: datetime, taker_running: bool | None, names: _Names) -> str:
     age = _age((now - found.message.received).total_seconds())
     line = f"{found.id}  {age}  " + "  ".join(_summary_parts(found, names))
     if found.claim is not None:
@@ -221,7 +232,7 @@ def _print_message(found: Entry) -> None:
     """Print one message as ``read`` and ``take`` do."""
 
     message = found.message
-    names = ProjectNames()
+    names = _names()
     reply = _reply_command(message)
     payload = (
         message.model_dump(mode="json", exclude_none=True)
@@ -288,7 +299,7 @@ def cmd_inbox_list(
             for item in entries(taken=taken)
             if caller.may_see(item.message.project, all_projects=all_projects)
         ]
-        names = ProjectNames()
+        names = _names()
         text = "\n".join(_list_text(item, now, running, names) for item, running in found)
         _print(
             {"messages": [_list_json(item, running, names) for item, running in found]},

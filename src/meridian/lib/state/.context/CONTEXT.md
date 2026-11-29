@@ -174,11 +174,15 @@ The record is a hint, and `find_project_root` checks each folder it names:
 `ProjectNames` gives every output site a project's display name (`project_name`), so no site
 has its own rule. It reads `[project] name`, else the folder's name, from the one folder
 `find_project_root` would pick (the same `_known_folders` scan, without its "already here"
-shortcut), so a worktree shows its checkout's name; with no single folder, from the row's or
-command's own folder, and with none of either, the ID. One instance serves one command and
+shortcut, which hands over the tables it read), so a worktree shows its checkout's name; with
+no single folder, from the row's or command's own folder while that holds the project, a
+linked worktree replaced by its main checkout (`config/project_root.main_checkout`); with
+neither, the ID. `_project_table` is the one reader of `[project]`, for the ID and the name.
+A name is never shown with a control character (category Cc) or over 100 characters: a bad
+`name` falls back to the folder name, a bad folder name to the ID. One instance serves one command and
 caches the scan per ID and the read per folder: a `spawn list --global` pays once per
 project, not per row, and a long-lived process never holds a stale name. A bad `name` warns
-once and reads as unset: a name never fails a read. `set_project_id` adds the ID to a
+once, saying why: a name never fails a read. `set_project_id` adds the ID to a
 `[project]` table that holds only a `name`, keeping it; builds before 0.29 refused that.
 
 Work items live under the configured `[context.work]` root. Marked projects may

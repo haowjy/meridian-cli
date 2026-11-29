@@ -9,8 +9,9 @@ import os
 import re
 import time
 import tomllib
+import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -22,7 +23,7 @@ from meridian.lib.config.preserving_edit import (
     project_config_transaction,
     set_project_id,
 )
-from meridian.lib.config.project_root import git_layout, has_project_marker
+from meridian.lib.config.project_root import git_layout, has_project_marker, main_checkout
 from meridian.lib.core.logging import warn_once
 from meridian.lib.core.refs import PROJECT_ID_FORM, is_project_id_form
 from meridian.lib.platform.atomic import atomic_write_text
@@ -119,7 +120,10 @@ def project_identity_was_created(
     )
 
 
-def get_committed_project_id(project_root: Path) -> str | None:
+def _project_table(project_root: Path) -> _ProjectTable | None:
+    """The ``[project]`` table of *project_root*'s ``meridian.toml``, the one reader of it;
+    ``None`` with no file or table. Raises ``ValueError`` for a file that isn't TOML or a
+    ``[project]`` that isn't a table."""
 
     config_path = project_root / "meridian.toml"
     if not config_path.is_file():
@@ -134,9 +138,18 @@ def get_committed_project_id(project_root: Path) -> str | None:
         raise ValueError(f"Invalid TOML in '{config_path.as_posix()}': {exc}") from exc
     except ValidationError as exc:
         raise ValueError(f"Invalid [project] table in '{config_path.as_posix()}'.") from exc
-    if document.project is None:
+    return document.project
+
+
+def get_committed_project_id(project_root: Path) -> str | None:
+
+    return _table_id(_project_table(project_root), project_root / "meridian.toml")
+
+
+def _table_id(table: _ProjectTable | None, config_path: Path) -> str | None:
+    if table is None:
         return None
-    raw_id = document.project.id
+    raw_id = table.id
     if raw_id is None:
         return None
     if not isinstance(raw_id, str) or not raw_id.strip():
@@ -331,17 +344,21 @@ def adhoc_origin_state(
     return "live", path
 
 
-def _holds_committed(path: Path, project_id: str) -> bool:
+def _held_table(path: Path, project_id: str) -> _ProjectTable | None:
+    """*path*'s ``[project]`` table when its ``meridian.toml`` gives *project_id*, else
+    ``None``."""
+
     try:
         if not path.is_dir():
-            return False
-        return get_committed_project_id(path) == project_id
+            return None
+        table = _project_table(path)
+        return table if _table_id(table, path / "meridian.toml") == project_id else None
     except ValueError as exc:
         text = f"meridian: {exc}"
         warn_once(("project-root-config", path), lambda: _logger.warning(text))
-        return False
+        return None
     except OSError:
-        return False
+        return None
 
 
 def _current_project_is(current_root: Path, project_id: str) -> bool:
@@ -354,13 +371,15 @@ def _current_project_is(current_root: Path, project_id: str) -> bool:
 @dataclass(frozen=True)
 class _Folders:
     """The folders this machine's records name for one project, sorted by what they are now:
-    ``live`` ones hold it and are no git worktree."""
+    ``live`` ones hold it and are no git worktree. *tables* holds each committed live folder's
+    ``[project]`` table, read once."""
 
     adhoc: bool
     live: list[Path]
     worktrees: list[Path]
     unusable: list[Path]
     gone: list[Path]
+    tables: dict[Path, _ProjectTable] = field(default_factory=dict[Path, _ProjectTable])
 
 
 def _known_folders(project_id: str) -> _Folders:
@@ -381,13 +400,18 @@ def _known_folders(project_id: str) -> _Folders:
             if (record := read_model(entry, RootRecord)) is not None
         }
     )
-    held = {path: git_layout(path) for path in recorded if _holds_committed(path, project_id)}
+    tables = {
+        path: table for path in recorded if (table := _held_table(path, project_id)) is not None
+    }
+    held = {path: git_layout(path) for path in tables}
+    live = [path for path, layout in held.items() if layout in ("none", "checkout")]
     return _Folders(
         adhoc=False,
-        live=[path for path, layout in held.items() if layout in ("none", "checkout")],
+        live=live,
         worktrees=[path for path, layout in held.items() if layout == "worktree"],
         unusable=[path for path, layout in held.items() if layout == "broken"],
         gone=[path for path in recorded if path not in held],
+        tables={path: tables[path] for path in live},
     )
 
 
@@ -421,57 +445,96 @@ def find_project_root(project_id: str, *, current_root: Path, machine: str) -> P
     raise ProjectLookupError("not_found", _not_found_text(machine, project_id, folders))
 
 
+_MAX_NAME_CHARS = 100
+
+
 class ProjectNames:
     """Projects' display names, each read once: one instance serves one command.
 
     A display name is for people: it resolves nothing and need not be unique. It is read from
-    the folder ``--project`` would pick (so a worktree's folder name is never shown), else the
-    caller's own folder for the project: ``[project] name`` in its ``meridian.toml``, else the
-    folder's name.
+    the folder ``--project`` would pick, else the caller's own folder while it holds the
+    project (a linked worktree's main checkout in its place, so a worktree's folder name is
+    never shown when git names its checkout): ``[project] name`` in its ``meridian.toml``, else the
+    folder's name. A name with a control character in it is never shown.
     """
 
     def __init__(self) -> None:
-        self._picked: dict[str, Path | None] = {}
+        self._picked: dict[str, tuple[Path, _ProjectTable] | None] = {}
         self._names: dict[Path, str] = {}
+        self._holding: dict[tuple[str, Path], bool] = {}
 
     def of(self, project_id: str | None, own_root: Path | None) -> str:
-        """*project_id*'s name, *own_root* being the folder this row or command runs in; the ID
-        itself when neither gives a folder."""
+        """*project_id*'s name, *own_root* being the folder this row or command runs in; the
+        ID itself when neither gives a folder of the project."""
 
-        picked = None
-        if project_id is not None and is_project_id_form(project_id):
-            if project_id not in self._picked:
-                live = _known_folders(project_id).live
-                self._picked[project_id] = live[0] if len(live) == 1 else None
-            picked = self._picked[project_id]
-        root = picked or own_root
-        if root is None:
+        picked = self._pick(project_id)
+        if picked is not None:
+            root, table = picked
+        elif own_root is not None and self._holds(project_id, own_root):
+            root, table = main_checkout(own_root) or own_root, None
+        else:
             return project_id or ""
         if root not in self._names:
-            self._names[root] = _configured_name(root) or root.name or root.as_posix()
-        return self._names[root]
+            if table is None:
+                table = _quiet_table(root)
+            config_path = root / "meridian.toml"
+            name = (_table_name(table, config_path) if table is not None else None) or root.name
+            self._names[root] = name if name and _name_problem(name) is None else ""
+        return self._names[root] or project_id or ""
+
+    def _holds(self, project_id: str | None, root: Path) -> bool:
+        if project_id is None:
+            return True
+        key = (project_id, root)
+        if key not in self._holding:
+            self._holding[key] = _current_project_is(root, project_id)
+        return self._holding[key]
+
+    def _pick(self, project_id: str | None) -> tuple[Path, _ProjectTable] | None:
+        if project_id is None or not is_project_id_form(project_id):
+            return None
+        if project_id not in self._picked:
+            folders = _known_folders(project_id)
+            live = folders.live
+            self._picked[project_id] = (
+                (live[0], folders.tables.get(live[0], _ProjectTable())) if len(live) == 1 else None
+            )
+        return self._picked[project_id]
 
 
-def _configured_name(root: Path) -> str | None:
-    """``[project] name`` in *root*'s ``meridian.toml``; ``None`` when it is unset or unusable.
-    A config that can't be read is left to the readers that fail on it."""
+def _quiet_table(root: Path) -> _ProjectTable | None:
+    """*root*'s ``[project]`` table; a file that can't be read is left to the readers that
+    fail on it."""
 
-    config_path = root / "meridian.toml"
     try:
-        document = _CommittedConfig.model_validate(
-            tomllib.loads(config_path.read_text(encoding="utf-8"))
-        )
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValidationError):
+        return _project_table(root)
+    except ValueError:
         return None
-    raw = document.project.name if document.project is not None else None
+
+
+def _name_problem(name: str) -> str | None:
+    if not name.strip():
+        return "is empty"
+    if any(unicodedata.category(char) == "Cc" for char in name):
+        return "contains a control character"
+    if len(name) > _MAX_NAME_CHARS:
+        return f"is longer than {_MAX_NAME_CHARS} characters"
+    return None
+
+
+def _table_name(table: _ProjectTable, config_path: Path) -> str | None:
+    """The table's ``name``; ``None`` when it is unset, or unusable, which warns."""
+
+    raw = table.name
     if raw is None:
         return None
-    name = raw.strip() if isinstance(raw, str) else ""
-    if name and name.isprintable():
+    name = raw.strip() if isinstance(raw, str) else None
+    problem = "is not a string" if name is None else _name_problem(name)
+    if name is not None and problem is None:
         return name
     text = (
-        f"meridian: [project] name in '{config_path.as_posix()}' is not a non-empty line of "
-        f"text ({raw!r}); showing the folder name instead"
+        f"meridian: [project] name in '{config_path.as_posix()}' {problem}; "
+        "showing the folder name instead"
     )
     warn_once(("project-name", config_path), lambda: _logger.warning(text))
     return None
