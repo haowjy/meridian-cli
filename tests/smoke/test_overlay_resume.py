@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from meridian.lib.platform.atomic import atomic_write_text
+
 pytestmark = pytest.mark.slow
 
 
@@ -38,6 +40,19 @@ def test_claude_resumes_meridian_session(tmp_path: Path) -> None:
     # Meridian's own state (projects, issued IDs) stays out of the real ~/.meridian.
     env["MERIDIAN_HOME"] = str(tmp_path / "meridian-home")
     meridian = str(Path(__file__).resolve().parents[2] / ".venv/bin/meridian")
+    # A launch adds Meridian's allows to the real Claude user settings; put them back.
+    settings = Path(env["HOME"]) / ".claude" / "settings.json"
+    original = settings.read_bytes() if settings.exists() else None
+    try:
+        _start_and_resume(claude, meridian, project, env)
+    finally:
+        if original is None:
+            settings.unlink(missing_ok=True)
+        elif settings.read_bytes() != original:
+            atomic_write_text(settings, original.decode())
+
+
+def _start_and_resume(claude: str, meridian: str, project: Path, env: dict[str, str]) -> None:
     token = "word" + secrets.token_hex(12)
     start = subprocess.run(
         [
