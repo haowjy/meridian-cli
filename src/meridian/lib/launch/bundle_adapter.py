@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -483,7 +482,33 @@ def _resolved_label(token: str, canonical: str) -> str:
     return token
 
 
+def _unknown_name_message(report: RouteDecisionReport) -> str | None:
+    """Every harness Mars assessed was installed and has no model by the name, and no alias
+    renamed it: per-harness lines would only repeat that the name is unknown."""
+    attempts = report.model_attempts
+    if not attempts or any(
+        attempt.canonical_model != attempt.model_token
+        or not attempt.assessments
+        or any(_assessment_reason(a) != "no_model_match" for a in attempt.assessments)
+        for attempt in attempts
+    ):
+        return None
+    names = " or ".join(f"`{name}`" for name in dict.fromkeys(a.model_token for a in attempts))
+    harnesses = list(dict.fromkeys(a.harness for t in attempts for a in t.assessments))
+    checked = (
+        harnesses[0] if len(harnesses) == 1 else f"{', '.join(harnesses[:-1])} or {harnesses[-1]}"
+    )
+    return (
+        f"no alias here and no model of {checked} is named {names}.\n"
+        "Aliases come from the [models] table of the project's mars.toml and of your Mars "
+        "user level; `meridian mars models list` shows the models and aliases known here."
+    )
+
+
 def _exhausted_message(report: RouteDecisionReport) -> str | None:
+    unknown = _unknown_name_message(report)
+    if unknown is not None:
+        return unknown
     attempts = [
         (
             _resolved_label(attempt.model_token, attempt.canonical_model),
@@ -543,22 +568,23 @@ class MarsSelectionError(RuntimeError):
     ) -> None:
         self.code = code
         self.selection_report = report.model_dump(mode="json") if report is not None else None
-        super().__init__(_selection_error_message(message, report) + _path_record_hint())
+        super().__init__(_selection_error_message(message, report) + _path_record_hint(report))
 
 
-def _path_record_hint() -> str:
+def _path_record_hint(report: RouteDecisionReport | None) -> str:
     """Why a command another machine sent may not find a harness: with no ``PATH`` record
     (``machines/typed_path.py``) it has SSH's, which a login shell's additions are not on."""
 
     from meridian.lib.machines.caller import is_machine_call, machine_label
     from meridian.lib.machines.typed_path import recorded_path
 
-    if not is_machine_call() or recorded_path() is not None:
+    if report is None or not any(
+        not assessment.installed
+        for attempt in report.model_attempts
+        for assessment in attempt.assessments
+    ):
         return ""
-    from meridian.lib.harness.registry import get_default_harness_registry
-
-    programs = get_default_harness_registry().programs().values()
-    if all(shutil.which(program) for program in programs):
+    if not is_machine_call() or recorded_path() is not None:
         return ""
     here = machine_label()
     return (
