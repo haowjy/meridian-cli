@@ -48,7 +48,7 @@ class ParsedGlobalOptions:
     output_explicit: bool
     forced_render_mode: RenderMode | None
     directory: str | None
-    directory_explicit: bool = False
+    project_id: str | None = None
     machine: str | None = None
     taken: tuple[tuple[str, int, int], ...] = ()
     """Each global option removed from the argv: its name and the ``[start, end)`` of its
@@ -119,6 +119,7 @@ def extract_global_options(
     config_file: str | None = None
     harness: str | None = None
     directory: str | None = None
+    project_id: str | None = None
     machine: str | None = None
     yes = False
     no_input = False
@@ -193,6 +194,20 @@ def extract_global_options(
                 raise SystemExit("--directory requires a non-empty value")
             index += 1
             continue
+        if arg == "--project":
+            if index + 1 >= len(argv):
+                raise SystemExit("--project requires a value")
+            project_id = argv[index + 1].strip()
+            if not project_id:
+                raise SystemExit("--project requires a non-empty value")
+            index += 2
+            continue
+        if arg.startswith("--project="):
+            project_id = arg.partition("=")[2].strip()
+            if not project_id:
+                raise SystemExit("--project requires a non-empty value")
+            index += 1
+            continue
         if arg == "--machine":
             if index + 1 >= len(argv):
                 raise SystemExit("--machine requires a value")
@@ -260,6 +275,11 @@ def extract_global_options(
         cleaned.append(arg)
         index += 1
 
+    if directory is not None and project_id is not None:
+        raise SystemExit(
+            "--project and -C both name the project: give one, -C <path> or --project <id>"
+        )
+
     shortcut = _first_positional_token_with_index(cleaned)
     if shortcut is not None:
         shortcut_index, shortcut_value = shortcut
@@ -272,7 +292,7 @@ def extract_global_options(
         config_file=config_file,
         harness=harness,
         directory=directory,
-        directory_explicit=directory is not None,
+        project_id=project_id,
         machine=machine,
         yes=yes,
         no_input=no_input,

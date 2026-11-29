@@ -106,10 +106,11 @@ caller says to update Meridian there.
 The command runs as a child with only selected variables kept, plus the caller's limits; the
 caller boundary gets this machine's PID namespace. Its `PATH` starts with a directory holding
 only `meridian`, then the `PATH` recorded from the last `meridian` a person typed in a terminal
-here (`~/.meridian/machine/path`), else SSH's. With no `-C`, a command that needs a project (its
-catalog descriptor's `needs_project`) runs in the project its spawn or chat ID's claim names,
-or is refused. `machine run` ends the child's
-process group at the request's limit, or when stdin closes, and still answers.
+here (`~/.meridian/machine/path`), else SSH's. With no `-C` or `--project`, a command that needs
+a project (`spawn`, `work list`, `config show` and the others whose catalog descriptor's
+`needs_project` says so) runs in the project that issued its spawn or chat ID, which the ID's
+claim records, or is refused with kind `usage`. `machine run` ends the child's process group at
+the request's limit, or when stdin closes, and still answers.
 
 - Kind: module
 

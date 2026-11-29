@@ -29,6 +29,44 @@ def has_project_marker(root: Path) -> bool:
     return (resolved_root / "meridian.toml").is_file() or (resolved_root / "mars.toml").is_file()
 
 
+def git_dir(root: Path) -> Path | None:
+    """The git directory of the checkout at *root*: its ``.git`` directory, or where a ``.git``
+    file's ``gitdir:`` line points. ``None`` outside git or for a ``.git`` file naming no
+    directory."""
+
+    entry = root / ".git"
+    if entry.is_dir():
+        return entry.resolve()
+    try:
+        first = entry.read_text(encoding="utf-8").partition("\n")[0].strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    prefix, _, raw_target = first.partition(":")
+    if prefix.strip().lower() != "gitdir" or not raw_target.strip():
+        return None
+    target = (root / Path(raw_target.strip()).expanduser()).resolve()
+    return target if target.is_dir() else None
+
+
+def is_worktree_git_dir(directory: Path) -> bool:
+    """Whether *directory*, a checkout's git directory, is a ``git worktree add`` checkout's,
+    by its files alone (no ``git``): it holds ``commondir``. A submodule's
+    (``.git/modules/...``) and a ``clone --separate-git-dir``'s don't, so they are checkouts."""
+
+    return (directory / "commondir").is_file()
+
+
+def git_layout(root: Path) -> Literal["none", "checkout", "worktree", "broken"]:
+    """What git makes of *root*: not in git, a checkout, a linked worktree, or ``broken``, a
+    ``.git`` that names no git directory (a worktree whose main checkout moved), which git
+    can't use."""
+
+    directory = git_dir(root)
+    if directory is None:
+        return "broken" if (root / ".git").exists() else "none"
+    return "worktree" if is_worktree_git_dir(directory) else "checkout"
+
+
 def resolve_project_root_resolution(
     explicit: Path | None = None,
     *,

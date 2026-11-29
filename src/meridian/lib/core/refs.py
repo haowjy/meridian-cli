@@ -86,7 +86,8 @@ _PROJECT_NAMED: ContextVar[bool] = ContextVar("meridian_project_named", default=
 
 @contextmanager
 def project_named_scope(named: bool) -> Generator[None]:
-    """Mark that the user named the current project (``-C``) for this invocation.
+    """Mark that the user named the current project (``-C``, ``--project``) for this
+    invocation.
 
     An ID that is claimed for another project and also held, unclaimed, by the named
     project means the named project: that is how a caller picks one of the two.
@@ -111,7 +112,7 @@ class RefAmbiguous(ValueError):
         self.ref = ref
         super().__init__(
             f"'{ref}' names a session in {here} and one in {there}; "
-            "add -C to say which project you mean"
+            "say which project you mean with -C <path> or --project <id>"
         )
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.lib.config.project_root import has_project_marker
+from meridian.lib.config.project_root import git_dir, has_project_marker, is_worktree_git_dir
 from meridian.lib.core.util import FormatContext
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import atomic_write_text
@@ -51,48 +51,16 @@ class WorkspaceInitOutput(BaseModel):
         return "\n".join(lines)
 
 
-def _resolve_git_dir(project_root: Path) -> Path | None:
-    git_entry = project_root / ".git"
-    if git_entry.is_dir():
-        return git_entry.resolve()
-    if not git_entry.is_file():
-        return None
-
-    for line in git_entry.read_text(encoding="utf-8").splitlines():
-        normalized = line.strip()
-        if not normalized:
-            continue
-        prefix = "gitdir:"
-        if not normalized.lower().startswith(prefix):
-            break
-        raw_target = normalized[len(prefix) :].strip()
-        if not raw_target:
-            break
-        target = Path(raw_target).expanduser()
-        if not target.is_absolute():
-            target = (project_root / target).resolve()
-        if target.is_dir():
-            return target
-        break
-    return None
-
-
-def _is_linked_worktree_git_dir(git_dir: Path) -> bool:
-    return "worktrees" in git_dir.parts
-
-
 def _ensure_local_gitignore_entries(
     *,
     project_root: Path,
     entries: tuple[str, ...],
 ) -> tuple[Path | None, bool]:
-    git_dir = _resolve_git_dir(project_root)
-    if git_dir is None:
-        return None, False
-    if _is_linked_worktree_git_dir(git_dir):
+    directory = git_dir(project_root)
+    if directory is None or is_worktree_git_dir(directory):
         return None, False
 
-    exclude_path = git_dir / "info" / "exclude"
+    exclude_path = directory / "info" / "exclude"
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
     existing_text = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
     existing_lines = existing_text.splitlines()

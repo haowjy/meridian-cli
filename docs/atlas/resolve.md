@@ -14,7 +14,7 @@ flowchart LR
   locate["locate<br/><small>picks the runtime root, reads the row</small>"]:::module
   claims["ID claims<br/><small>one readlink</small>"]:::store
   theirs["the claim's runtime root<br/><small>another project's rows</small>"]:::store
-  own["the current project's root<br/><small>from -C or the working directory</small>"]:::store
+  own["the current project's root<br/><small>from -C, --project or the working directory</small>"]:::store
   command["the command<br/><small>show, wait, message, cancel, continue</small>"]:::module
   remote["machine run there<br/><small>the command runs on that machine</small>"]:::service
   caller -->|"1. c20417"| parse
@@ -96,7 +96,10 @@ row is "not found".
 The runtime root of the project the command runs in. It serves IDs with no claim (issued before
 0.28, or by an older build still running), selectors and native IDs. When a claim points
 elsewhere and the same ID is also here, the command refuses (`RefAmbiguous`) and asks for `-C`
-rather than guess.
+or `--project` rather than guess. `--project <id>` is `-C` with the folder this machine holds
+that project in (`find_project_root` in `lib/state/project_identity.py`), resolved in `main`
+after `--machine` or a reference has picked the machine, so with `--machine` the folder is
+looked up on that machine.
 
 - Kind: store
 
@@ -113,8 +116,9 @@ collects no result, as `-C` does.
 ## remote
 
 A reference with a machine name runs on that machine, which reads its own name in the reference as
-itself ([A call to another machine](remote-call.md)). There is no current project there, so a
-command that needs one re-runs under `-C` of the project the ID's claim names
-(`cli/project_reentry.py`). An older ID needs `--machine <name> -C <path there>`.
+itself ([A call to another machine](remote-call.md)). With no `-C` or `--project`, there is no
+current project there, so a command that needs one re-runs under `-C` of the project that
+issued the ID, as its [claim](#claims) records (`cli/project_reentry.py`). An older ID needs `--machine <name> -C <path there>` or
+`--project <id>`.
 
 - Kind: service

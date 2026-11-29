@@ -15,10 +15,25 @@ A claimed ID reaches another project without `-C`, so nothing clears the caller'
 for a command that only reads, waits on or signals it: code that keys state by the caller
 goes through `lib/state/caller.py`, never `os.environ`, and a launch into another project
 (`--continue`) re-runs under `-C` in `project_reentry.py`. So does a command another machine
-sent with no `-C` whose descriptor `needs_project` (the default; set `_never` by hand, or a
+sent with no `-C` or `--project` whose descriptor `needs_project` (the default; set `_never` by hand, or a
 hook over the arguments such as `--global`): its current directory is that machine's home, so
 it runs in the project its `Target` IDs' claims name, or is refused before bootstrap, whose
 errors are swallowed. A `-C` that names no directory fails.
+
+`--project <id>` is `-C` with the folder `project_identity.find_project_root` finds, resolved
+in `main` only after `forward_or_parse` returns a parse (so on the machine that runs the
+command, and never for help). `GlobalOptions` keeps two facts apart:
+
+- `project_named`: the user named the project. Read by the refusal of a machine call with no
+  project (`_run_in_named_project`), `--continue` re-entry (`project_reentry.py`), `locate`'s
+  choice between a claimed ID and an older one with the same number (`project_named_scope`,
+  `legacy_hint` in `lib/ops/locate.py`), `spawn ack` and the hooks commands.
+- `project_root`: the root to install (`chdir`, `MERIDIAN_PROJECT_DIR`).
+
+`-C`, and `--project` naming a folder other than the current project, set both, so the
+environment is cleared as for any `-C` to another project. `--project` naming the current
+project sets only `project_named`: nothing moves, the environment is kept, and relative paths
+resolve from where the user is.
 
 A command that prints a JSON error of its own for failures raised before its handler
 (`idle`, `message`) names the shape in its catalog descriptor's `startup_error`; `main`

@@ -18,8 +18,10 @@ from meridian.lib.state.project_identity import (
     ensure_project_identity,
     nearest_ancestor_project_marker,
     project_identity_was_created,
+    record_project_root,
     resolve_project_identity,
 )
+from meridian.lib.state.runtime_root import runtime_override_root
 
 if TYPE_CHECKING:
     from meridian.lib.spawn.lifecycle import SpawnLifecycleService
@@ -64,9 +66,20 @@ def _materialization_notice(authority: RuntimeAuthoritySnapshot) -> str | None:
     return notice
 
 
+def _record_committed_root(authority: RuntimeAuthoritySnapshot) -> None:
+    # As a write's `ensure_project_identity` does, which a runtime override skips.
+    if (
+        authority.identity_tier == "committed"
+        and authority.project_id is not None
+        and runtime_override_root(authority.project_root) is None
+    ):
+        record_project_root(authority.project_root, authority.project_id)
+
+
 def prepare_for_project_read(project_root: Path) -> ProjectReadContext:
 
     authority = resolve_project_authority(project_root)
+    _record_committed_root(authority)
     return ProjectReadContext(
         authority=authority,
         project_root=authority.project_root,
@@ -81,6 +94,7 @@ def prepare_for_runtime_read(
 ) -> RuntimeReadContext:
 
     authority = resolve_runtime_authority_for_read(project_root)
+    _record_committed_root(authority)
     project_context = ProjectReadContext(
         authority=authority,
         project_root=authority.project_root,

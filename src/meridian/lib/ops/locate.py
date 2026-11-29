@@ -220,8 +220,9 @@ def legacy_hint(ref: Ref, claimed: Path | None) -> str | None:
     if lowest is None or int(ref.value[1:]) >= lowest:
         return None
     if is_machine_call():
-        return f"`--machine {this_machine().name} -C <path on that machine>`"
-    return "-C"
+        machine = f"--machine {this_machine().name}"
+        return f"`{machine} -C <path on that machine>` or `{machine} --project <id>`"
+    return "-C <path> or --project <id>"
 
 
 def _locate_in(

@@ -129,21 +129,62 @@ After a `/clear` the run is in a new chat, so `meridian message` refuses its old
 in the sender line or `continue_chat_id`.
 `cancel` on a primary still needs `--force`.
 
+### Choosing a project
+
+A command runs in the project of its working directory. `-C <path>` names another folder, as
+`git -C` does. `--project <id>` names a project by its ID, the `id` under `[project]` in its
+`meridian.toml`, and means `-C <the folder this machine holds that project in>`. It is
+accepted wherever `-C` is:
+
+```bash
+meridian work list --project mellow-hollow-brood
+meridian --project mellow-hollow-brood                        # start a session there
+meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
+```
+
+- Meridian knows a folder once a command that reads or writes the project's state has run
+  in it (`spawn list`, `work list`, `context`, a spawn, a session). It records the folder
+  under `~/.meridian/projects/<id>/roots/`. A recorded folder counts only while it exists
+  and the folder's `meridian.toml` still gives that ID. For a folder Meridian doesn't know
+  yet, run such a command there once, or use `-C`.
+- A folder with no `meridian.toml` (or `mars.toml`) has an ad-hoc ID, `adhoc.<name>.<hash>`,
+  made from its path (`meridian context` and `meridian doctor` show it). `--project` takes
+  that ID too, and finds the folder in `~/.meridian/projects/<id>/origin.json`. A moved
+  ad-hoc folder is a different project.
+- A git linked worktree is never picked, nor a worktree whose main checkout was moved or
+  deleted. Two clones of one project are refused, both listed, with `error.kind`
+  `ambiguous` in `--json` output: run with `-C <the clone you want>`. A project with no
+  known folder is refused with `not_found`, listing its worktrees and the recorded folders
+  that no longer hold it.
+- When the project you are in already has that ID (you are in one of its linked
+  worktrees, or in a session started from it), nothing moves: relative paths such as
+  `-f notes/x.md` still resolve from where you are. The command still counts as naming its
+  project, as with `-C`: `--continue` of a session from another project is refused rather
+  than moved there, and a call from another machine isn't refused for lacking a project.
+- `--project` and `-C` together are a usage error. `--project` after `mars` is mars's own
+  argument. With `--machine`, the other machine resolves the ID against its own folders.
+- It is not `message inbox --project-id` (see [The Machine Inbox](#the-machine-inbox)),
+  which labels a message with the project it is for and needs no checkout of it.
+
 ### IDs across projects
 
 A spawn or chat ID issued since machine-wide IDs is found from any directory, without `-C`
 (it is looked up in `~/.meridian/machine/ids/`, then read from that project's own state). An
 older ID counts only inside its project, as before: its "not found" says so, and `-C` names
-the project. An explicit `-C` names the project where an ID is looked up only when that
-project holds the ID itself; if a claimed ID is also held by the current project's own
-rows, the command refuses and asks for `-C`.
+the project. A project can hold an older ID with the same number as a new ID issued in
+another project. For such a number, run in project A while the new ID belongs to project B:
+
+- A has no session with that number: the command acts on B's.
+- A has one and you named A with `-C` or `--project`: the command acts on A's.
+- A has one and you named no project: the command refuses and asks you to name one with
+  `-C <path>` or `--project <id>`.
 
 | Command | With an ID in another project |
 | --- | --- |
 | `spawn show`, `status`, `children`, `report`, `session log`, `export`, `search REF`, `repair` | Read there |
 | `spawn cancel`, `done`, `rearm` | Act there; the project's own hooks run, without the caller's chat, spawn and work variables |
 | `spawn wait` | Watches each target in its own project; nothing is recorded for the caller there |
-| `--continue` | Re-runs the command under `-C <that project>`, as a continue with no parent and the caller's depth. `-C` naming another project is an error, and so is a project directory that is gone |
+| `--continue` | Re-runs the command under `-C <that project>`, as a continue with no parent and the caller's depth. Naming another project (`-C`, `--project`) is an error, and so is a project directory that is gone |
 | `--from` | Reads the source's report and session there; the new session starts in the current project |
 | `--fork`, `--fork-fresh` | Refused: a fork copies the harness's session, which harnesses keep per directory. Fork from that project |
 
@@ -537,13 +578,14 @@ reference the command only reads runs it here: `spawn --from NAME/ID` and `inbox
 session are refused here or looked up there by a read. A message ID is never a reference: name
 another machine's inbox with `--machine`.
 
-There, the command starts in that machine's home directory, which is no project. A command
-that takes a spawn or chat ID runs in the project the ID's claim names, with no `-C`: reading
-it (`spawn show`, `session log`, `message`), waiting on it, cancelling it, or continuing it.
-An ID from before 0.28 has no claim and needs `--machine NAME -C <path on that machine>`. Any
-other command that works in a project (`spawn`, `work list`, `spawn stats`, `config show`,
-`doctor`, `hooks run`, `init`, `mars`) needs `-C` and is refused without it; `spawn list` and
-`session search` take `--global` instead. Commands about the machine itself need neither:
+There, the command starts in that machine's home directory, which counts as no project unless
+you name one, even when the home directory holds a `meridian.toml`. A command that takes a
+spawn or chat ID runs in the project the ID's claim names, with no `-C`: reading it (`spawn
+show`, `session log`, `message`), waiting on it, cancelling it, or continuing it. An ID from
+before 0.28 has no claim and needs `--machine NAME -C <path on that machine>` or `--project
+<id>`. Any other command that works in a project (`spawn`, `work list`, `spawn stats`, `config
+show`, `doctor`, `hooks run`, `init`, `mars`) needs `-C` or `--project` and is refused without
+them; `spawn list` and `session search` take `--global` instead. Commands about the machine itself need neither:
 `machine`, `inbox`, a message to `NAME/inbox`, `skills`, `ext list`, `artifact list`. A `-C` to a
 directory that isn't there fails, here as there.
 

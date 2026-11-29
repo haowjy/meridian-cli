@@ -1,12 +1,15 @@
-"""The single resolution seam for committed and path-local project identity."""
+"""The single resolution seam for committed and path-local project identity, and for the
+folders this machine holds each project in."""
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import time
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,11 +22,12 @@ from meridian.lib.config.preserving_edit import (
     project_config_transaction,
     set_project_id,
 )
-from meridian.lib.config.project_root import has_project_marker
+from meridian.lib.config.project_root import git_layout, has_project_marker
+from meridian.lib.core.logging import warn_once
 from meridian.lib.core.refs import PROJECT_ID_FORM, is_project_id_form
 from meridian.lib.platform.atomic import atomic_write_text
 from meridian.lib.platform.locking import lock_file
-from meridian.lib.state.json_doc import write_model_once
+from meridian.lib.state.json_doc import read_model, write_model_once
 from meridian.lib.state.user_paths import (
     get_project_home,
     get_user_home,
@@ -34,6 +38,7 @@ from meridian.lib.state.wordgen import generate_project_id
 ADHOC_PROJECT_ID_PREFIX = "adhoc."
 ADHOC_TOUCH_INTERVAL_SECONDS = 60 * 60
 _SLUG_PATTERN = re.compile(r"[^a-z0-9]+")
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -56,11 +61,24 @@ class AdHoc:
 type ProjectIdentity = Committed | AdHoc
 
 
-class AdHocOrigin(BaseModel):
+class RootRecord(BaseModel):
+    """A folder this machine holds a project in, written once: ``origin.json`` for an ad-hoc
+    project, ``roots/<key>.json`` for each folder of a committed one. A hint: the folder's
+    own config is the authority (``find_project_root``)."""
+
     model_config = ConfigDict(frozen=True)
 
     path: str
     created_at: str
+
+
+class ProjectLookupError(ValueError):
+    """``--project <id>`` names no one folder here. *kind* is the error kind a caller branches
+    on: ``usage``, ``not_found`` or ``ambiguous``."""
+
+    def __init__(self, kind: Literal["usage", "not_found", "ambiguous"], text: str) -> None:
+        self.kind = kind
+        super().__init__(text)
 
 
 class _ProjectTable(BaseModel):
@@ -217,23 +235,39 @@ def mint_committed_identity(
         return Committed(id=candidate)
 
 
+def _write_root_record(
+    record: Path,
+    root: Path,
+    runtime_root: Path,
+    *,
+    if_present: Callable[[Path], None] | None = None,
+) -> None:
+    """Write *record* naming *root* once, under *runtime_root*'s lifetime lock held shared: a
+    prune of the runtime root holds it exclusive. *if_present* runs on a record already there,
+    under the same lock."""
+
+    with lock_file(
+        project_lifetime_lock_path(runtime_root), mode="shared", read_only_existing=True
+    ):
+        if record.is_file():
+            if if_present is not None:
+                if_present(record)
+            return
+        write_model_once(
+            record, RootRecord(path=root.as_posix(), created_at=datetime.now(UTC).isoformat())
+        )
+
+
+def _touch_stale(origin_path: Path) -> None:
+    if time.time() - origin_path.stat().st_mtime >= ADHOC_TOUCH_INTERVAL_SECONDS:
+        os.utime(origin_path, None)
+
+
 def _materialize_adhoc_identity(project_root: Path, identity: AdHoc) -> AdHoc:
     runtime_root = get_project_home(identity.id)
-    lifetime_lock = project_lifetime_lock_path(runtime_root)
-    origin_path = runtime_root / "origin.json"
-    with lock_file(lifetime_lock, mode="shared", read_only_existing=True):
-        if not origin_path.is_file():
-            runtime_root.mkdir(parents=True, exist_ok=True)
-            write_model_once(
-                origin_path,
-                AdHocOrigin(
-                    path=project_root.as_posix(),
-                    created_at=datetime.now(UTC).isoformat(),
-                ),
-            )
-        else:
-            if time.time() - origin_path.stat().st_mtime >= ADHOC_TOUCH_INTERVAL_SECONDS:
-                os.utime(origin_path, None)
+    _write_root_record(
+        runtime_root / "origin.json", project_root, runtime_root, if_present=_touch_stale
+    )
     return AdHoc(id=identity.id, materialized=True)
 
 
@@ -242,26 +276,187 @@ def ensure_project_identity(project_root: Path) -> ProjectIdentity:
 
     root = project_root.expanduser().resolve()
     identity = resolve_project_identity(root)
-    if isinstance(identity, Committed):
-        if identity.id is not None:
-            return identity
-        return mint_committed_identity(root, "")
-    return _materialize_adhoc_identity(root, identity)
+    if isinstance(identity, AdHoc):
+        return _materialize_adhoc_identity(root, identity)
+    if identity.id is None:
+        identity = mint_committed_identity(root, "")
+    if identity.id is not None:
+        record_project_root(root, identity.id)
+    return identity
+
+
+def record_project_root(project_root: Path, project_id: str) -> None:
+    """Record that this machine holds committed project *project_id* in *project_root*, once.
+
+    Never raises: an exception here would cost the command its project root (bootstrap) or
+    fail a spawn. A home that can't be written records nothing and warns; a path the record
+    can't hold as text (not UTF-8) records nothing, and stays reachable by ``-C``.
+    """
+
+    root = project_root.expanduser().resolve()
+    try:
+        path_text = root.as_posix().encode("utf-8")
+    except UnicodeEncodeError:
+        return
+    runtime_root = get_project_home(project_id)
+    try:
+        record = runtime_root / "roots" / f"{hashlib.sha256(path_text).hexdigest()[:16]}.json"
+        if not record.is_file():
+            _write_root_record(record, root, runtime_root)
+    except OSError as exc:
+        text = (
+            f"meridian: could not record {root} as a folder of project {project_id}: "
+            f"{exc.strerror or exc}"
+        )
+        warn_once(("project-root-record", root), lambda: _logger.warning(text))
+
+
+def adhoc_origin_state(
+    origin: RootRecord | None,
+) -> tuple[Literal["gone", "shadowed", "live"], Path | None]:
+    """Whether an ad-hoc project's recorded folder still holds it: ``gone`` (no record, or no
+    folder), ``shadowed`` (it gained a project marker) or ``live``; and the folder."""
+
+    if origin is None:
+        return "gone", None
+    path = Path(origin.path).expanduser()
+    try:
+        if not path.is_dir():
+            return "gone", path
+        if has_project_marker(path):
+            return "shadowed", path
+    except OSError:
+        return "gone", path
+    return "live", path
+
+
+def _holds_committed(path: Path, project_id: str) -> bool:
+    try:
+        if not path.is_dir():
+            return False
+        return get_committed_project_id(path) == project_id
+    except ValueError as exc:
+        text = f"meridian: {exc}"
+        warn_once(("project-root-config", path), lambda: _logger.warning(text))
+        return False
+    except OSError:
+        return False
+
+
+def _current_project_is(current_root: Path, project_id: str) -> bool:
+    try:
+        return resolve_project_identity(current_root).id == project_id
+    except (ValueError, OSError):
+        return False
+
+
+def find_project_root(project_id: str, *, current_root: Path, machine: str) -> Path | None:
+    """The folder ``--project <id>`` names on this machine: ``None`` when it is the project at
+    *current_root* (nothing to install), else its one live folder that is no git worktree.
+
+    Raises ``ProjectLookupError`` when the ID is malformed, or when no such folder or several
+    are known. *machine* names this machine in the error ("this machine", or its name for a
+    call from another one).
+    """
+
+    if not is_project_id_form(project_id):
+        raise ProjectLookupError(
+            "usage",
+            f"--project {project_id!r} is no project ID: an ID is {PROJECT_ID_FORM}. "
+            "Name a folder with -C <path>",
+        )
+    if _current_project_is(current_root, project_id):
+        return None
+    runtime_root = get_project_home(project_id)
+    adhoc = project_id.startswith(ADHOC_PROJECT_ID_PREFIX)
+    worktrees: list[Path] = []
+    unusable: list[Path] = []
+    if adhoc:
+        state, path = adhoc_origin_state(read_model(runtime_root / "origin.json", RootRecord))
+        live = (
+            [path]
+            if state == "live" and path is not None and _adhoc_project_id(path) == project_id
+            else []
+        )
+        gone = [path] if path is not None and not live else []
+    else:
+        recorded = sorted(
+            {
+                Path(record.path)
+                for entry in sorted((runtime_root / "roots").glob("*.json"))
+                if (record := read_model(entry, RootRecord)) is not None
+            }
+        )
+        held = {path: git_layout(path) for path in recorded if _holds_committed(path, project_id)}
+        live = [path for path, layout in held.items() if layout in ("none", "checkout")]
+        worktrees = [path for path, layout in held.items() if layout == "worktree"]
+        unusable = [path for path, layout in held.items() if layout == "broken"]
+        gone = [path for path in recorded if path not in held]
+    if len(live) == 1:
+        return live[0]
+    if live:
+        raise ProjectLookupError(
+            "ambiguous",
+            f"{machine} holds project {project_id} in {len(live)} folders "
+            f"({', '.join(map(str, live))}): use -C <one of them>",
+        )
+    raise ProjectLookupError(
+        "not_found",
+        _not_found_text(
+            machine, project_id, adhoc=adhoc, worktrees=worktrees, unusable=unusable, gone=gone
+        ),
+    )
+
+
+def _not_found_text(
+    machine: str,
+    project_id: str,
+    *,
+    adhoc: bool,
+    worktrees: list[Path],
+    unusable: list[Path],
+    gone: list[Path],
+) -> str:
+    text = f"{machine} has no known folder for project {project_id}"
+    if worktrees:
+        text += f"; its git worktrees, which it never picks: {', '.join(map(str, worktrees))}"
+    if unusable:
+        text += (
+            "; folders whose .git names no git directory (a worktree whose checkout moved): "
+            f"{', '.join(map(str, unusable))}"
+        )
+    if gone:
+        text += f"; recorded folders that no longer hold it: {', '.join(map(str, gone))}"
+    if adhoc and gone:
+        step = (
+            "An ad-hoc project's ID is made from its folder's path, so a moved folder, or one "
+            "that has since gained a meridian.toml, is a different project: use -C <path> or "
+            "its new ID"
+        )
+    elif worktrees:
+        step = "Use -C <one of its worktrees>"
+    else:
+        step = "Run a command inside the project once, or use -C <path>"
+    return f"{text}. {step}"
 
 
 __all__ = [
     "ADHOC_PROJECT_ID_PREFIX",
     "ADHOC_TOUCH_INTERVAL_SECONDS",
     "AdHoc",
-    "AdHocOrigin",
     "Committed",
     "ProjectIdentity",
+    "ProjectLookupError",
+    "RootRecord",
+    "adhoc_origin_state",
     "ensure_project_identity",
+    "find_project_root",
     "generate_committed_project_id",
     "get_committed_project_id",
     "mint_committed_identity",
     "nearest_ancestor_project_marker",
     "project_identity_was_created",
+    "record_project_root",
     "resolve_project_identity",
     "state_id",
 ]

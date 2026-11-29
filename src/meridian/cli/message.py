@@ -100,7 +100,9 @@ MESSAGE_TEXT_HELP: Final = (
 _INBOX_ONLY: Final = "Only with an `inbox` address."
 MESSAGE_PROJECT_ID_HELP: Final = (
     "The project the message is for, by project ID: sessions in other projects don't see it. "
-    f"Only from a process no session runs; a session's message carries its own. {_INBOX_ONLY}"
+    "Only from a process no session runs; a session's message carries its own. It needs no "
+    "checkout of that project; the global `--project` chooses the project a command runs in. "
+    f"{_INBOX_ONLY}"
 )
 MESSAGE_REPLY_TO_HELP: Final = (
     "The address an answer goes to (a session ID, `<machine>/<id>` or an @person) when it is "

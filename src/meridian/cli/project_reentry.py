@@ -7,10 +7,11 @@ typed ``-C``: the caller's spawn, chat and work names are gone, and a continued 
 no parent. The depth guard's counter is not project-scoped, so it rides along in the
 environment.
 
-Here that is ``--continue``. In a command another machine sent with no ``-C`` that needs a
-project (its descriptor's ``needs_project``), it is every ``Target`` reference: the current
-directory there is that machine's home, which is no project the caller named, so the claims
-are the only project such a command has, even when one names the home directory's own.
+Here that is ``--continue``. In a command another machine sent with no ``-C`` or
+``--project`` that needs a project (its descriptor's ``needs_project``), it is every ``Target``
+reference: the current directory there is that machine's home, which is no project the caller
+named, so the claims are the only project such a command has, even when one names the home
+directory's own.
 """
 
 import os
@@ -80,14 +81,14 @@ def reenter_owner_project(
     refs: Sequence[str],
     *,
     project_root: Path,
-    directory_explicit: bool,
+    project_named: bool,
     unnamed: bool,
 ) -> bool:
     """Exec *argv* under ``-C`` when *refs* name sessions of one other project, or of any
     project when *unnamed*: the command must not run in the project at *project_root*.
 
     Returns ``False`` when none does. Raises ``ValueError`` when they name two projects,
-    ``-C`` names a project other than theirs, or their project directory is gone, and
+    the user named a project other than theirs, or their project directory is gone, and
     ``RefNotFound`` when *unnamed* and one names no session.
     """
 
@@ -104,10 +105,10 @@ def reenter_owner_project(
             f"({', '.join(sorted(map(str, owners)))}): name sessions of one project"
         )
     target = owners.pop()
-    if directory_explicit:
+    if project_named:
         raise ValueError(
-            f"{' '.join(refs)} belongs to the project at {target}, but -C names {project_root}. "
-            "Drop -C: a session's command runs in its own project."
+            f"{' '.join(refs)} belongs to the project at {target}, but the project you named "
+            f"is {project_root}. Don't name one: a session's command runs in its own project."
         )
     relaunch = module_argv("meridian", "-C", str(target), *argv)
     os.execv(relaunch[0], relaunch)
