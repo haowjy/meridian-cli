@@ -30,7 +30,7 @@ class _Watcher:
         self.capsys = capsys
         self.returned: list[int] = []
         self.thread = threading.Thread(
-            target=lambda: self.returned.append(watch.run(proc_dir, CONVERSATION)), daemon=True
+            target=lambda: self.returned.append(watch.run(proc_dir.name, CONVERSATION)), daemon=True
         )
         self.thread.start()
 
@@ -77,7 +77,7 @@ def test_second_watcher_says_one_runs_and_exits(
     first = _Watcher(capsys, proc_dir)
     assert not first.wait(0.2)
 
-    assert watch.run(proc_dir, CONVERSATION) == 0
+    assert watch.run(proc_dir.name, CONVERSATION) == 0
 
     assert "already runs" in capsys.readouterr().out
     assert not first.wait(0.1)
@@ -90,6 +90,6 @@ def test_watcher_without_its_lock_file_prints_the_notice(
 ) -> None:
     watch_lock_path(proc_dir, CONVERSATION).unlink()
 
-    assert watch.run(proc_dir, CONVERSATION) == 0
+    assert watch.run(proc_dir.name, CONVERSATION) == 0
 
-    assert "cannot see Meridian's state" in capsys.readouterr().out
+    assert "has not set up the lock" in capsys.readouterr().out

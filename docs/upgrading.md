@@ -8,11 +8,17 @@ bypass, so an idle `agy` session never woke for a Meridian message. The watcher 
 inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
 
 - **Meridian writes one rule into `agy`'s own settings.** Before `meridian agy` prints its
-  command, and when a conversation registers in any session the plugin runs in, Meridian adds `"write_file(<home>/.meridian/agy)"` (under `MERIDIAN_HOME` when set) to
+  command, and when a conversation registers in any session the plugin runs in, Meridian adds
+  `"read_file(<home>/.meridian/agy/watch)"` (under `MERIDIAN_HOME` when set) to
   `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, if it is missing. It
-  lets every `agy` command in the sandbox, and `agy`'s file tools, read and write that one
-  directory. Every other key and rule is kept; a file that doesn't parse is left alone.
-  Meridian adds the rule again whenever it is missing and never removes it.
+  lets every `agy` sandbox, and `agy`'s file tools, read that one folder, which holds only
+  the watcher's locks, busy marks and per-conversation inbox stamps: no message text. Every
+  other key and rule is kept; a file that doesn't parse is left alone. Meridian adds the
+  rule again whenever it is missing and never removes it.
+- **Run `meridian mars sync` in each project that uses `agy`.** The plugin's hook script
+  now marks a running turn under `~/.meridian/agy/watch/`. Until a sync rewrites it, the
+  watcher can't see that a turn is running and may wake the session mid-turn; the rest of
+  Meridian reads both places until 0.31.0.
 - **An `agy` started by hand may need one restart.** `agy` reads the file only when it
   starts. A session started with the command `meridian agy` prints has the rule from its
   first turn. One you start by hand before the rule is there gets a watcher that says it

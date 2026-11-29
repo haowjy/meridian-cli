@@ -36,6 +36,7 @@ from meridian.lib.harness.agy.state import (
     briefed_path,
     busy_path,
     is_safe_id,
+    legacy_busy_path,
     process_dir,
     read_json,
     read_seen_offset,
@@ -184,6 +185,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
         _log_error("Stop")
     asked.unlink(missing_ok=True)
     busy_path(proc_dir, conversation).unlink(missing_ok=True)
+    legacy_busy_path(proc_dir, conversation).unlink(missing_ok=True)
     return None
 
 

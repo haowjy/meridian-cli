@@ -21,6 +21,7 @@ from meridian.lib.harness.agy import inbox
 from meridian.lib.harness.agy.state import (
     open_conversations,
     process_dirs,
+    process_watch_dir,
     read_json,
     request_path,
     row_path,
@@ -107,6 +108,7 @@ def send_owed_notices() -> None:
                 settle,
                 lambda conversation=conversation: conversation in open_conversations(),
             )
+        shutil.rmtree(process_watch_dir(proc), ignore_errors=True)
         shutil.rmtree(proc, ignore_errors=True)
 
 

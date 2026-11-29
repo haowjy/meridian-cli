@@ -186,18 +186,27 @@ from its own transcript.
   watcher has run. A session that is in the middle of a turn is never woken.
 
   The watcher runs inside `agy`'s terminal sandbox, which hides `~/.meridian`. So that it
-  can see Meridian's state there, Meridian adds one rule to `permissions.allow` in
-  `~/.gemini/antigravity-cli/settings.json`: `"write_file(<home>/.meridian/agy)"` (under
-  `MERIDIAN_HOME` when that is set). The rule shows the sandbox that directory, read-write,
-  and nothing else of `~/.meridian`. It also lets `agy`'s own file tools write there without
-  asking. `meridian agy` adds it before it prints the command, and the plugin adds it when a
+  can see the little it needs, Meridian adds one rule to `permissions.allow` in
+  `~/.gemini/antigravity-cli/settings.json`: `"read_file(<home>/.meridian/agy/watch)"`
+  (under `MERIDIAN_HOME` when that is set). That folder holds only the watcher's locks, the
+  marks that say a turn is running, and an empty file per conversation that changes when its
+  inbox does. Message text, senders and everything else of Meridian's stay outside it, so
+  no command in any `agy` sandbox can read them. Every sandboxed command, and `agy`'s own
+  file tools, can read and list the folder itself, which shows other sessions' conversation
+  IDs and when their messages arrive.
+
+  `meridian agy` adds the rule before it prints the command, and the plugin adds it when a
   conversation registers, in any `agy` session it runs in, started by hand included. Either
-  adds it again whenever it is missing, because `agy`'s `/config` rewrites the file. Every other key and rule in the
-  file is kept, and a file Meridian can't parse is left as it is (the reason goes to
-  `~/.meridian/agy/hook-errors.log`). `agy` reads the file only when it starts, so an `agy` you start
-  by hand before any `meridian agy` or plugin run has added the rule gets no working watcher:
-  it says that it can't see Meridian's state and asks you to restart `agy`. To remove the rule, see
-  [Uninstalling](../README.md#uninstalling).
+  adds it again whenever it is missing, because `agy`'s `/config` rewrites the file. Every
+  other key and rule in the file is kept, a symlinked file is written at its target, and a
+  file Meridian can't parse is left as it is (`meridian agy` warns; the plugin logs to
+  `~/.meridian/agy/hook-errors.log`). `agy` reads the file only when it starts, so an `agy`
+  you start by hand before the rule is there gets a watcher that says why it can't watch and
+  asks you to restart `agy`. To remove the rule, see [Uninstalling](../README.md#uninstalling).
+
+  After upgrading Meridian, run `meridian mars sync` in each project that uses `agy`: the
+  plugin's hook script changed, and until a sync rewrites it a session there can be woken
+  in the middle of a turn.
 
   In Auto mode a sandboxed command runs without asking, so starting the watcher asked
   nothing, with or without `command(meridian)` in `permissions.allow` (seen on `agy`
@@ -258,9 +267,11 @@ messages.
 
 State is under `~/.meridian/agy/`: one directory per running `agy` process
 (`<pid>-<birth>`) with a request file per conversation (written by the hook), the row
-the server holds, and the watcher's per-conversation files (`busy/`, `asked/`, `watch/`,
-`backoff/`), all removed with the directory once that `agy` process is gone; and a
-message inbox per conversation. A server that is killed leaves its
+the server holds, and the ask's per-conversation files (`asked/`, `backoff/`); the same
+name under `watch/` with the watcher's lock and busy mark per conversation, both removed
+once that `agy` process is gone; a message inbox per conversation; and, under
+`watch/stamps/`, an empty file per conversation with queued messages. `watch/` is the one
+part `agy`'s sandbox can read. A server that is killed leaves its
 rows to recovery. See [`src/meridian/lib/harness/agy/`](../src/meridian/lib/harness/agy/)
 for the hook and server, and [`src/meridian/mars/`](../src/meridian/mars/) for what Mars
 installs.

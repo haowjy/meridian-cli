@@ -145,9 +145,9 @@ step 7.
    `meridian` command outside its sandbox. Leave default.rules and every other file there
    alone: they are Codex's or mine.
    In ~/.gemini/antigravity-cli/settings.json (Antigravity's settings), remove the one
-   entry `write_file(<Meridian home>/agy)` from `permissions.allow`, where <Meridian home>
-   is ~/.meridian written out in full. It lets every agy sandbox write there. Edit only that
-   entry and keep the file valid JSON.
+   entry `read_file(<Meridian home>/agy/watch)` from `permissions.allow`, where <Meridian
+   home> is ~/.meridian written out in full. It lets every agy sandbox read that folder.
+   Edit only that entry and keep the file valid JSON.
 
 5. Shell completion, if `meridian completion install` ever ran. The script is at
    ~/.local/share/bash-completion/completions/meridian, ~/.zsh/completions/_meridian,
