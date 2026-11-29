@@ -64,7 +64,7 @@ def work_item_exists(runtime_root: Path, work_id: str) -> bool:
 @dataclass(frozen=True)
 class TaskDirHere:
     """A work item's task folder on this machine: ``path`` is ``None`` when the item has none
-    here, and ``elsewhere`` says where the recorded one is when that is not here."""
+    here, and ``elsewhere`` says where the recorded one is when it is not a folder here."""
 
     work_id: str
     path: Path | None = None
@@ -90,26 +90,39 @@ def _machine_name(machine_id: str, recorded_name: str) -> str:
     return next((entry.name for entry in saved if entry.id == machine_id), recorded_name)
 
 
+def task_dir_recorded_elsewhere(item: WorkItem) -> str | None:
+    """Where ``task_dir_machine`` puts the item's task folder, when that is another machine."""
+
+    owner = item.task_dir_machine
+    # No record, or one for a path an older build has since replaced: nothing says where.
+    if item.task_dir is None or owner is None or owner.task_dir != item.task_dir:
+        return None
+    # Without a usable identity here there is nothing to compare.
+    here = machine_identity_or_none()
+    if here is None or owner.id == here.id:
+        return None
+    name = _machine_name(owner.id, owner.name)
+    if name == here.name:
+        # A removed machine.json gives this machine a new ID under its old name.
+        return "recorded by an earlier identity of this machine"
+    return f"on {name}"
+
+
 def task_dir_here(item: WorkItem) -> TaskDirHere:
     """The one answer to "which task folder does *item* have on this machine"."""
 
     if item.task_dir is None:
         return TaskDirHere(item.name)
-    recorded = TaskDirHere(item.name, Path(item.task_dir).expanduser().resolve())
-    owner = item.task_dir_machine
-    # No record, or one for a path an older build has since replaced: the path counts
-    # on whichever machine reads it.
-    if owner is None or owner.task_dir != item.task_dir:
-        return recorded
-    # Without a usable identity here there is nothing to compare: the path stands.
-    here = machine_identity_or_none()
-    if here is None or owner.id == here.id:
-        return recorded
-    name = _machine_name(owner.id, owner.name)
-    if name == here.name:
-        # A removed machine.json gives this machine a new ID under its old name.
-        return TaskDirHere(item.name, elsewhere="recorded by an earlier identity of this machine")
-    return TaskDirHere(item.name, elsewhere=f"on {name}")
+    elsewhere = task_dir_recorded_elsewhere(item)
+    if elsewhere is not None:
+        return TaskDirHere(item.name, elsewhere=elsewhere)
+    path = Path(item.task_dir).expanduser()
+    # Deleted here, or written on a machine with no record of it: both read the same.
+    # Resolving a path that is not here would rewrite it through this machine's
+    # symlinks (`/home` is `/System/Volumes/Data/home` on macOS).
+    if not path.is_dir():
+        return TaskDirHere(item.name, elsewhere=f"{item.task_dir}, not a folder on this machine")
+    return TaskDirHere(item.name, path.resolve())
 
 
 def item_task_dir(runtime_root: Path, work_id: str) -> TaskDirHere:
@@ -118,8 +131,7 @@ def item_task_dir(runtime_root: Path, work_id: str) -> TaskDirHere:
 
 
 def item_checkout(item: WorkItem, project_root: Path) -> Path:
-    recorded = task_dir_here(item).path
-    return recorded if recorded is not None and recorded.is_dir() else project_root
+    return task_dir_here(item).path or project_root
 
 
 def get_work_item(runtime_root: Path, work_id: str) -> WorkItem | None:

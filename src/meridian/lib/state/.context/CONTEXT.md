@@ -196,12 +196,17 @@ A work item's `task_dir` is a path on one machine, and the work store syncs to a
 them. `task_dir_machine` records that machine's ID and name, and the path it was written
 for; `work_store.task_dir_here()` is the one reader that decides whether the path counts
 here, and every reader goes through it (cwd resolution, the item's `task` link,
-`work show`, `work start`, relocation). A record from this machine's earlier identity
-(a removed `machine.json` gives a new ID under the old name) also counts as elsewhere; the
-note says so and names the remedy. A record whose path differs from `task_dir` is ignored: a
-pre-0.29 build rewrites `task_dir` and keeps the record as an unknown field. No record
-(older items, or no readable machine identity) means the path counts on whichever
-machine reads it. The field is omitted, not null, when unset, so 0.28 warns only about
+`work show`, `work start`, `work task-dir`). The path counts here only when it is a folder
+here and no record puts it on another machine; otherwise readers act as if none were set
+and print a note naming the remedy. A record from this machine's earlier identity
+(a removed `machine.json` gives a new ID under the old name) also counts as elsewhere. A
+record whose path differs from `task_dir` is ignored: a pre-0.29 build rewrites `task_dir`
+and keeps the record as an unknown field. No record (older items, or no readable machine
+identity) leaves existence to decide, so a path written on another machine or since
+deleted here reads as "not a folder on this machine", and is never resolved: on macOS
+`/home` resolves to `/System/Volumes/Data/home`, a path that names nothing. Relocation asks
+only the record (`task_dir_recorded_elsewhere`), because after a move the old path never
+exists. The field is omitted, not null, when unset, so 0.28 warns only about
 items that have it; a version bump would make 0.28 refuse to change the item at all.
 
 Work metadata reads tolerate, preserve, and warn about unknown fields. A newer `v`

@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from meridian.lib.autosync.clones import enclosing_clone
 from meridian.lib.launch.errors import WorkTaskDirMissing
-from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.state import work_store
 from meridian.lib.state.spawn_scope import read_spawn_scope
 
@@ -72,25 +70,24 @@ class LaunchDirectoryContext:
         return self.logical_task_cwd != self.authority_root
 
 
-def _stale_work_task_dir_message(
-    *,
-    task_dir: Path,
-    work_id: str,
-) -> str:
-    return f"Work item '{work_id}' task_dir no longer exists: {task_dir}."
+def _set_aside(here: work_store.TaskDirHere) -> work_store.TaskDirHere | None:
+    """The item's recorded task folder when it is not one here: resolution goes on as if
+    none were recorded, and says so where it lands."""
+
+    return here if here.elsewhere is not None else None
 
 
-def _fallback_warning(message: str | None, destination: Path, project: Path) -> str | None:
-    if message is None:
-        return None
-    update = command_for_reader("meridian work task-dir <dir>", project=project)
-    return f"{message} Using {destination} instead; run '{update}' to update it."
-
-
-def _require_fallback_root(project_root: Path, message: str) -> Path:
-    if project_root.is_dir():
-        return project_root
-    raise WorkTaskDirMissing(f"{message}\nNo fallback project directory exists: {project_root}")
+def _fallback(
+    set_aside: work_store.TaskDirHere | None, project_root: Path
+) -> tuple[Path, str | None]:
+    if set_aside is None:
+        return project_root, None
+    if not project_root.is_dir():
+        raise WorkTaskDirMissing(
+            f"Work item '{set_aside.work_id}' task folder is {set_aside.elsewhere}.\n"
+            f"No fallback project directory exists: {project_root}"
+        )
+    return project_root, set_aside.note(project_root, project=project_root)
 
 
 def _validated_explicit_task_dir(task_dir: Path) -> Path:
@@ -119,27 +116,6 @@ def _validated_scope_task_dir(task_dir: Path) -> Path:
     raise ValueError(f"Spawn scope task_dir does not exist: {resolved}")
 
 
-class _ItemTaskDirs:
-    """Looks up work items' task folders on this machine, keeping the one it set aside
-    because it is on another machine: the resolution then runs as if none were recorded,
-    and says so where it lands."""
-
-    def __init__(self, project_state_dir: Path) -> None:
-        self._project_state_dir = project_state_dir
-        self._set_aside: work_store.TaskDirHere | None = None
-
-    def __call__(self, work_id: str) -> Path | None:
-        here = work_store.item_task_dir(self._project_state_dir, work_id)
-        if here.elsewhere is not None:
-            self._set_aside = here
-        return here.path
-
-    def warning(self, warning: str | None, destination: Path, project: Path) -> str | None:
-        here = self._set_aside
-        note = here.note(destination, project=project) if here is not None else None
-        return "\n".join(part for part in (note, warning) if part) or None
-
-
 def inheritable_task_dir(project_root: Path, spawn_id: str | None) -> Path | None:
     # In managed runs the environment value is a link, not an explicit pin to inherit.
     normalized_spawn_id = (spawn_id or "").strip()
@@ -157,27 +133,6 @@ def resolve_effective_task_dir(
     inherited_task_dir: Path | None = None,
     work_id: str | None = None,
 ) -> EffectiveTaskDir:
-    recorded = _ItemTaskDirs(project_state_dir)
-    effective = _resolve_effective_task_dir(
-        project_root=project_root,
-        recorded=recorded,
-        spawn_id=spawn_id,
-        inherited_task_dir=inherited_task_dir,
-        work_id=work_id,
-    )
-    return replace(
-        effective, warning=recorded.warning(effective.warning, effective.task_dir, project_root)
-    )
-
-
-def _resolve_effective_task_dir(
-    *,
-    project_root: Path,
-    recorded: Callable[[str], Path | None],
-    spawn_id: str | None,
-    inherited_task_dir: Path | None,
-    work_id: str | None,
-) -> EffectiveTaskDir:
     resolved_project_root = project_root.expanduser().resolve()
     normalized_spawn_id = (spawn_id or "").strip() or None
     normalized_work_id = (work_id or "").strip() or None
@@ -190,22 +145,15 @@ def _resolve_effective_task_dir(
                 source="scope",
             )
 
+    set_aside = None
     if normalized_work_id is not None:
-        work_path = recorded(normalized_work_id)
-        if work_path is not None:
-            if work_path.is_dir():
-                return EffectiveTaskDir(task_dir=work_path, source="work-item")
-            stale_message = _stale_work_task_dir_message(
-                task_dir=work_path,
-                work_id=normalized_work_id,
-            )
-        else:
-            stale_message = None
-    else:
-        stale_message = None
+        here = work_store.item_task_dir(project_state_dir, normalized_work_id)
+        if here.path is not None:
+            return EffectiveTaskDir(task_dir=here.path, source="work-item")
+        set_aside = _set_aside(here)
 
     if inherited_task_dir is not None:
-        if stale_message is None:
+        if set_aside is None:
             resolved_inherited = _validated_inherited_task_dir(inherited_task_dir)
             return EffectiveTaskDir(task_dir=resolved_inherited, source="inherited")
         resolved_inherited = inherited_task_dir.expanduser().resolve()
@@ -213,18 +161,11 @@ def _resolve_effective_task_dir(
             return EffectiveTaskDir(
                 task_dir=resolved_inherited,
                 source="inherited",
-                warning=_fallback_warning(stale_message, resolved_inherited, resolved_project_root),
+                warning=set_aside.note(resolved_inherited, project=resolved_project_root),
             )
 
-    return EffectiveTaskDir(
-        task_dir=(
-            _require_fallback_root(resolved_project_root, stale_message)
-            if stale_message is not None
-            else resolved_project_root
-        ),
-        source="project-root",
-        warning=_fallback_warning(stale_message, resolved_project_root, resolved_project_root),
-    )
+    task_dir, warning = _fallback(set_aside, resolved_project_root)
+    return EffectiveTaskDir(task_dir=task_dir, source="project-root", warning=warning)
 
 
 def _path_is_within(path: Path, root: Path) -> bool:
@@ -265,32 +206,6 @@ def resolve_task_cwd(
     ambient_work_id: str | None = None,
     caller_cwd: str | Path | None = None,
 ) -> TaskCwdResolution:
-    recorded = _ItemTaskDirs(project_state_dir)
-    resolution = _resolve_task_cwd(
-        authority_root,
-        recorded=recorded,
-        explicit_task_dir=explicit_task_dir,
-        explicit_work_id=explicit_work_id,
-        inherited_task_dir=inherited_task_dir,
-        ambient_work_id=ambient_work_id,
-        caller_cwd=caller_cwd,
-    )
-    return replace(
-        resolution,
-        warning=recorded.warning(resolution.warning, resolution.task_cwd, authority_root),
-    )
-
-
-def _resolve_task_cwd(
-    authority_root: Path,
-    *,
-    recorded: Callable[[str], Path | None],
-    explicit_task_dir: str | Path | None,
-    explicit_work_id: str | None,
-    inherited_task_dir: str | Path | None,
-    ambient_work_id: str | None,
-    caller_cwd: str | Path | None,
-) -> TaskCwdResolution:
     resolved_authority_root = authority_root.resolve()
     explicit_override = str(explicit_task_dir).strip() if explicit_task_dir is not None else ""
     if explicit_override:
@@ -309,31 +224,27 @@ def _resolve_task_cwd(
     selected_work_id = (explicit_work_id or "").strip() or None
     ambient_selected_work_id = (ambient_work_id or "").strip() or None
 
+    set_aside = None
     if selected_work_id is not None:
-        explicit_path = recorded(selected_work_id)
-        if explicit_path is None:
+        here = work_store.item_task_dir(project_state_dir, selected_work_id)
+        if here.path is not None:
+            return TaskCwdResolution(
+                task_cwd=here.path,
+                source="explicit-work-task-dir",
+                work_item=selected_work_id,
+            )
+        set_aside = _set_aside(here)
+        if set_aside is None:
             return TaskCwdResolution(
                 task_cwd=resolved_authority_root,
                 source="explicit-work-authority-root",
                 work_item=selected_work_id,
             )
-        if explicit_path.is_dir():
-            return TaskCwdResolution(
-                task_cwd=explicit_path,
-                source="explicit-work-task-dir",
-                work_item=selected_work_id,
-            )
-        stale_message = _stale_work_task_dir_message(
-            task_dir=explicit_path,
-            work_id=selected_work_id,
-        )
-    else:
-        stale_message = None
 
     inherited_override = str(inherited_task_dir).strip() if inherited_task_dir is not None else ""
     if inherited_override:
         inherited_candidate = Path(inherited_override).expanduser().resolve()
-        if stale_message is None:
+        if set_aside is None:
             inherited_path = _validated_inherited_task_dir(inherited_candidate)
         elif inherited_candidate.is_dir():
             inherited_path = inherited_candidate
@@ -344,27 +255,26 @@ def _resolve_task_cwd(
                 task_cwd=inherited_path,
                 source="inherited-task-dir",
                 work_item=selected_work_id or ambient_selected_work_id,
-                warning=_fallback_warning(stale_message, inherited_path, resolved_authority_root),
+                warning=set_aside.note(inherited_path, project=resolved_authority_root)
+                if set_aside is not None
+                else None,
             )
 
     if selected_work_id is None and ambient_selected_work_id is not None:
-        ambient_path = recorded(ambient_selected_work_id)
-        if ambient_path is None:
+        here = work_store.item_task_dir(project_state_dir, ambient_selected_work_id)
+        if here.path is not None:
+            return TaskCwdResolution(
+                task_cwd=here.path,
+                source="ambient-work-task-dir",
+                work_item=ambient_selected_work_id,
+            )
+        set_aside = _set_aside(here)
+        if set_aside is None:
             return TaskCwdResolution(
                 task_cwd=resolved_authority_root,
                 source="ambient-work-authority-root",
                 work_item=ambient_selected_work_id,
             )
-        if ambient_path.is_dir():
-            return TaskCwdResolution(
-                task_cwd=ambient_path,
-                source="ambient-work-task-dir",
-                work_item=ambient_selected_work_id,
-            )
-        stale_message = _stale_work_task_dir_message(
-            task_dir=ambient_path,
-            work_id=ambient_selected_work_id,
-        )
 
     inferred_caller_cwd = _infer_caller_cwd_outside_project(
         Path(caller_cwd) if caller_cwd is not None else None,
@@ -375,15 +285,14 @@ def _resolve_task_cwd(
             task_cwd=inferred_caller_cwd,
             source="ambient-cwd",
             work_item=selected_work_id or ambient_selected_work_id,
-            warning=_fallback_warning(stale_message, inferred_caller_cwd, resolved_authority_root),
+            warning=set_aside.note(inferred_caller_cwd, project=resolved_authority_root)
+            if set_aside is not None
+            else None,
         )
 
+    task_cwd, warning = _fallback(set_aside, resolved_authority_root)
     return TaskCwdResolution(
-        task_cwd=(
-            _require_fallback_root(resolved_authority_root, stale_message)
-            if stale_message is not None
-            else resolved_authority_root
-        ),
+        task_cwd=task_cwd,
         source=(
             "explicit-work-authority-root"
             if selected_work_id is not None
@@ -394,5 +303,5 @@ def _resolve_task_cwd(
             )
         ),
         work_item=selected_work_id or ambient_selected_work_id,
-        warning=_fallback_warning(stale_message, resolved_authority_root, resolved_authority_root),
+        warning=warning,
     )
