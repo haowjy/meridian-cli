@@ -37,7 +37,8 @@ and its exit status. See [Machines](commands.md#machines).
 - **Name a project, or a spawn or chat ID.** A command that runs on another machine starts in
   your home directory there, which is no project. `spawn cancel pi/p12`, `message pi/c2041`
   and `spawn --continue pi/p12` find their project through the ID. A command with no ID
-  (`spawn`, `work list`, `work start`) needs `-C <a path on that machine>`, and says so.
+  (`spawn`, `work list`, `work start`) needs `-C <a path on that machine>` or `--project <id>`,
+  and says so.
 - **What needs a terminal there is refused,** with a pointer: a primary launch,
   `session browse`, `serve`, `sync run`, `telemetry tail`, and `spawn` without `--bg`. Run
   those in a terminal on that machine. A `--bg` spawn prints the `spawn wait … --machine`
