@@ -6,13 +6,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from meridian.lib.core.permission_policy import CONSTRAINED_SANDBOX_MODES, PermissionPolicy
+from meridian.lib.core.permission_policy import PermissionPolicy
 from meridian.lib.harness.codex_rollout import resolve_codex_home
 from meridian.lib.launch.launch_types import CodexRuntimeResolution
 from meridian.lib.launch.permissions import (
     INBOX_PLATFORM_COMMAND,
     MESSAGE_PLATFORM_COMMAND,
+    SPAWN_DONE_PLATFORM_COMMAND,
     SPAWN_PLATFORM_COMMAND,
+    SPAWN_REARM_PLATFORM_COMMAND,
 )
 from meridian.lib.platform.atomic import AtomicReplaceDurabilityError, atomic_write_text
 
@@ -46,17 +48,20 @@ RULES_FILES: tuple[RulesFile, ...] = (
     RulesFile("meridian.rules", SPAWN_PLATFORM_COMMAND.command),
     RulesFile("meridian-message.rules", MESSAGE_PLATFORM_COMMAND.command),
     RulesFile("meridian-inbox.rules", INBOX_PLATFORM_COMMAND.command),
+    RulesFile("meridian-spawn-done.rules", SPAWN_DONE_PLATFORM_COMMAND.command),
+    RulesFile("meridian-spawn-rearm.rules", SPAWN_REARM_PLATFORM_COMMAND.command),
 )
 
 
 def codex_rules_files(policy: PermissionPolicy) -> tuple[RulesFile, ...]:
     """The rules files a launch writes: one per command it may run outside its sandbox.
 
-    Codex has no per-launch rule, so only a sandbox Meridian constrains needs them, and a
-    launch writes only the grants it was given.
+    Codex has no per-launch rule, so a launch writes only the grants it was given, and none
+    when Meridian turns Codex's sandbox off. An unset sandbox is Codex's own default, which
+    is read-only unless the user's Codex config says otherwise, so it needs them too.
     """
 
-    if policy.sandbox not in CONSTRAINED_SANDBOX_MODES:
+    if policy.sandbox == "danger-full-access":
         return ()
     granted = {command.command for command in policy.outside_sandbox_commands}
     return tuple(file for file in RULES_FILES if file.command in granted)

@@ -1,5 +1,27 @@
 # Upgrade notes
 
+## Codex children can run `spawn done` and `rearm` in their sandbox
+
+New in this release. A Codex spawn left with `sandbox` unset runs in Codex's own default,
+read-only, which cannot write the spawn's runtime state: its `meridian spawn done` and
+`meridian spawn rearm` failed (`Read-only file system` on Linux, `Operation not permitted`
+on macOS), so it could not keep itself open or confirm it was done. An explicit
+`sandbox: read-only` failed the same way unless its profile could spawn.
+
+- **Codex gets two more rules files**, `$CODEX_HOME/rules/meridian-spawn-done.rules` and
+  `meridian-spawn-rearm.rules`, written before every Codex launch except
+  `danger-full-access`. Like the other three, each applies to every Codex session using that
+  `$CODEX_HOME`, sessions Meridian did not start included: once written, any of them runs
+  `meridian spawn done` and `meridian spawn rearm` outside its sandbox.
+- **A Codex launch with `sandbox` unset now writes the rules files it was granted**, as
+  `read-only` and `workspace-write` launches already did: `meridian.rules` for a profile
+  that may spawn, `meridian-message.rules` and `meridian-inbox.rules` for a primary.
+- **Claude excludes `meridian spawn done …` and `meridian spawn rearm …` from its
+  `read-only` and `workspace-write` sandboxes**, as it does `meridian spawn …` for a
+  profile that may spawn. They already worked there; this keeps one rule for every harness.
+- **Rollback:** an older build ignores the two new files and never rewrites them. Delete
+  them by hand to withdraw the grant.
+
 ## `meridian agy` runs agy's default agent
 
 New in this release. Google bills a conversation an `agy` custom agent runs at about 4x the

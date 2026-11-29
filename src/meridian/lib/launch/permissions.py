@@ -23,10 +23,13 @@ def _prefix(command: str, *, runs_outside_sandbox: bool = False) -> PlatformComm
 
 # What a child runs inside itself to answer Meridian's completion confirmation (the inherited
 # spawn id targets it). A child without these commands cannot reject a premature completion; it
-# closes only when its completion window runs out.
+# closes only when its completion window runs out. They write the spawn's runtime state, which
+# a read-only sandbox (Codex's own default among them) cannot write, so they run outside it.
+SPAWN_DONE_PLATFORM_COMMAND = _prefix("meridian spawn done", runs_outside_sandbox=True)
+SPAWN_REARM_PLATFORM_COMMAND = _prefix("meridian spawn rearm", runs_outside_sandbox=True)
 _COMPLETION_COMMANDS: tuple[PlatformCommand, ...] = (
-    _prefix("meridian spawn done"),
-    _prefix("meridian spawn rearm"),
+    SPAWN_DONE_PLATFORM_COMMAND,
+    SPAWN_REARM_PLATFORM_COMMAND,
 )
 
 # Commands whose registered behavior reads or reports without mutating project/runtime authority.
@@ -201,6 +204,8 @@ def launch_permission_rules(
 __all__ = [
     "INBOX_PLATFORM_COMMAND",
     "MESSAGE_PLATFORM_COMMAND",
+    "SPAWN_DONE_PLATFORM_COMMAND",
     "SPAWN_PLATFORM_COMMAND",
+    "SPAWN_REARM_PLATFORM_COMMAND",
     "launch_permission_rules",
 ]

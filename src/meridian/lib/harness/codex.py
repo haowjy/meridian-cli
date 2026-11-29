@@ -103,7 +103,7 @@ def materialize_codex_spec(
     env: Mapping[str, str],
     child_cwd: Path,
 ) -> ResolvedLaunchSpec:
-    """Project Meridian's execpolicy rules for a real constrained Codex launch."""
+    """Project Meridian's execpolicy rules for a real Codex launch."""
 
     files = codex_rules_files(spec.permission_policy)
     if not files:
