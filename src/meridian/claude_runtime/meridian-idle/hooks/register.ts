@@ -20,6 +20,7 @@ import {
 //   keepwarm  the cache warning fired and the user opted in -> up to `keepwarm_pings` prompts that keep the cache warm (see keepwarm.ts)
 //   reminder  the cache warning fired and core said `remind` -> one prompt asking the model to record its state; it takes ping 1's place
 //   activity  a main-loop turn started or ended, or the session started -> `idle activity`, or the turn end's `idle arm`; also with idle off
+//   waiting   a permission or AskUserQuestion dialog is open, in any loop -> `idle activity waiting`, and back once the last one closes
 // Notifications belong to core; this file never sends one, reads
 // meridian config or env, or writes under `~/.meridian`. Nothing here writes to the terminal: diagnostics go to the
 // plugin's own `$.store` key `log`, and `/meridian-idle` prints them on request. `/keepwarm` toggles or sets keepwarm.
@@ -49,6 +50,15 @@ const IDLE_STRETCH = { plugin: 'meridian-idle', key: 'keepwarm' } as const
 
 type Json = Record<string, unknown>
 type BackgroundTask = NonNullable<ClassicHookInputs['Stop']['background_tasks']>[number]
+type Activity = 'idle' | 'turn_active' | 'waiting'
+
+/** A tool call whose verdict was `ask`. An ask goes to the mode's decider: auto mode's classifier draws nothing, so `open` waits for the dialog itself. */
+type Ask = {
+  tool: string
+  /** The loop that made the call; a loop's `turn.complete` drops its asks. */
+  agentId: string | undefined
+  open: boolean
+}
 
 /** One open stretch as the mod knows it: the ids `fire` needs, and the absolute stage times. */
 type Armed = {
@@ -118,6 +128,10 @@ type State = {
   prompt: Prompt | undefined
   /** A main-loop turn is in flight (from its `turn.start` to its `turn.complete`). */
   running: boolean
+  /** Calls asked of the person, by `tool_use_id`, until answered or resolved. */
+  asks: Map<string, Ask>
+  /** The activity last queued for Meridian (the turn end's `arm` records `idle`), so a repeated edge or render sends nothing. */
+  shown: Activity | undefined
   /** The last main-loop answer that was not a prompt's: a prompt turn's arm sends it, so the your-turn notice never reads the prompt's reply. */
   lastAnswer: string | undefined
   /** When the prompt box was last touched or a main-loop turn last ended, as `$.clock.now()` answered it; kept as the pending answer so hooks never wait on it. */
@@ -143,6 +157,8 @@ function newState(): State {
     stopTasks: undefined,
     prompt: undefined,
     running: false,
+    asks: new Map(),
+    shown: undefined,
     lastAnswer: undefined,
     lastActivity: Promise.resolve(Number.NEGATIVE_INFINITY),
   }
@@ -223,12 +239,45 @@ function who(armed: Armed): string[] {
   return ['--harness', HARNESS, '--session', armed.session, '--stretch', String(armed.stretch)]
 }
 
-// -- activity: is a main-loop turn running? ------------------------------
+// -- activity: is a main-loop turn running, or a dialog waiting on the person? --
 
 /** Tells Meridian a turn edge, whatever the idle config says: `spawn list` shows it. */
-async function reportActivity($: EngineInterface, s: State, activity: 'idle' | 'turn_active'): Promise<void> {
+async function reportActivity($: EngineInterface, s: State, activity: Activity): Promise<void> {
   const problem = failure(await cli($, s, ['activity', activity, '--harness', HARNESS], { interactive: false }))
   if (problem !== undefined) note($, s, `activity ${activity} failed: ${problem}`)
+}
+
+/** Any open dialog is a wait, a background subagent's after the main turn ended included: the person is the one holding it up. */
+function currentActivity(s: State): Activity {
+  for (const ask of s.asks.values()) if (ask.open) return 'waiting'
+  return s.running ? 'turn_active' : 'idle'
+}
+
+/** Queues the activity the session is in now, once per change, in hook order with the rest of the queue. Never under print mode. */
+function sync($: EngineInterface, s: State): void {
+  if (s.headless) return
+  const activity = currentActivity(s)
+  if (activity === s.shown) return
+  s.shown = activity
+  void enqueue(s, () => reportActivity($, s, activity))
+}
+
+function openDialog($: EngineInterface, s: State, ask: Ask | undefined): void {
+  if (ask === undefined || ask.open) return
+  ask.open = true
+  sync($, s)
+}
+
+/** The call's row runs: its dialog was allowed. A row drawn before any dialog leaves the ask alone. */
+function allowed($: EngineInterface, s: State, id: string | undefined): void {
+  if (id === undefined || s.asks.get(id)?.open !== true) return
+  s.asks.delete(id)
+  sync($, s)
+}
+
+/** The call resolved (ran, was denied, or Esc dropped it): whatever it asked is over. */
+function resolved($: EngineInterface, s: State, id: string | undefined): void {
+  if (id !== undefined && s.asks.delete(id)) sync($, s)
 }
 
 // -- gate: is this a primary TUI session with idle enabled? ----------------
@@ -753,7 +802,7 @@ export const register: Register = on => {
     } else {
       // Off the startup path: `meridian` takes about a second.
       const epoch = s.epoch
-      void enqueue(s, () => reportActivity($, s, 'idle'))
+      sync($, s)
       void enqueue(s, () => startTask($, s, epoch))
     }
     return next(e)
@@ -765,7 +814,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       s.stopTasks = undefined
       s.running = true
-      if (!s.headless) void enqueue(s, () => reportActivity($, s, 'turn_active'))
+      sync($, s)
       // The prompt may queue behind a running turn, so its turn is found by the nonce in its text, not by order.
       const prompt = s.prompt
       if (prompt?.phase === 'submitted' && e.text.includes(prompt.nonce)) {
@@ -784,9 +833,12 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     // A subagent's turn carries agentId; only the main loop's end is the user-visible idle.
+    // A loop's end closes the dialogs it left open: an Esc on the turn drops them.
+    for (const [id, ask] of s.asks) if (ask.agentId === e.agentId) s.asks.delete(id)
     if (e.agentId === undefined) {
       s.running = false
       touched($, s)
+      if (!s.headless) s.shown = 'idle' // the arm below, or the report here, records it
       // Idle off arms nothing, so the turn's end is reported alone (any reason: an Esc or an error ends it too).
       if (s.inert && !s.headless) void enqueue(s, () => reportActivity($, s, 'idle'))
     }
@@ -811,6 +863,8 @@ export const register: Register = on => {
         }
       })
     }
+    // Queued after the turn end's idle, so a subagent's dialog still open wins.
+    sync($, s)
     return next(e)
   })
 
@@ -833,14 +887,62 @@ export const register: Register = on => {
   // While the ping's turn runs the user is away and only asked to keep the cache warm, not to resume work.
   on('tool.check', async ($, e, next) => {
     const prompt = s.prompt
-    // Other plugins' permission queries carry no tool_use_id and are not calls to deny.
+    // Other plugins' permission queries carry no tool_use_id and are neither calls to deny nor asks of the person.
     // The reminder turn must write the work item, so only a ping's turn is denied.
-    if (e.tool_use_id === undefined || e.agentId !== undefined || e.isReadOnly === true || prompt?.phase !== 'running' || prompt.kind !== 'ping' || prompt.userCame) return next(e)
-    return {
-      decision: 'deny',
-      reason:
-        'The user is away. meridian-idle only asked you to keep the cache warm: reply briefly and change nothing. To stop waiting for the user and let the cache go cold, reply with exactly stop-waiting.',
+    if (e.tool_use_id !== undefined && e.agentId === undefined && e.isReadOnly !== true && prompt?.phase === 'running' && prompt.kind === 'ping' && !prompt.userCame) {
+      return {
+        decision: 'deny',
+        reason:
+          'The user is away. meridian-idle only asked you to keep the cache warm: reply briefly and change nothing. To stop waiting for the user and let the cache go cold, reply with exactly stop-waiting.',
+      }
     }
+    const verdict = await next(e)
+    if (e.tool_use_id !== undefined && verdict.decision === 'ask') s.asks.set(e.tool_use_id, { tool: e.tool, agentId: e.agentId, open: false })
+    return verdict
+  })
+
+  // -- waiting: a dialog asks the person ---------------------------------------
+  // Render hooks run per draw and repeat: they only record the edge, and hand the drawing back untouched.
+
+  // Fires when an ask reaches the dialog, never for one auto mode's classifier settles. It names no call; dialogs queue in ask order.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    for (const ask of s.asks.values()) {
+      if (!ask.open && ask.tool === e.tool_name) {
+        openDialog($, s, ask)
+        break
+      }
+    }
+    return next(e)
+  })
+  // The question dialog's `requestId` is its call's tool_use_id.
+  on('ui.render', { component: 'AskUserQuestion' }, ($, e, next) => {
+    openDialog($, s, s.asks.get(e.requestId))
+    return next(e)
+  })
+  // Allow: the call's row runs about 20 ms later, while PostToolUse waits for the command to end.
+  on('ui.render', { component: 'ToolUse' }, ($, e, next) => {
+    if (e.props.isRunning) allowed($, s, e.props.tool_use_id)
+    return next(e)
+  })
+  on('ui.render', { component: 'ToolGroup' }, ($, e, next) => {
+    for (const call of e.props.calls) if (call.isRunning) allowed($, s, call.tool_use_id)
+    return next(e)
+  })
+  // Deny and Esc resolve the call with an error; it wraps the dialog and the tool.
+  on('tool.call', async ($, e, next) => {
+    try {
+      return await next(e)
+    } finally {
+      resolved($, s, e.tool_use_id)
+    }
+  })
+  on('classic.PostToolUse', async ($, e, next) => {
+    resolved($, s, e.tool_use_id)
+    return next(e)
+  })
+  on('classic.PostToolUseFailure', async ($, e, next) => {
+    resolved($, s, e.tool_use_id)
+    return next(e)
   })
 
   // The user touching the prompt box: typing and deletion arrive as prompt.edit, every other write as prompt.change.
@@ -913,6 +1015,8 @@ export const register: Register = on => {
     s.epoch += 1
     cancelTimers(s)
     s.armed = undefined
+    s.asks.clear()
+    sync($, s)
     return next(e)
   })
 }

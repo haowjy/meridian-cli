@@ -19,6 +19,8 @@ type Host = {
   compact?: () => unknown
   /** The `instructions` of each compaction that reached the host. */
   compactions: unknown[]
+  /** What core's `tool.check` answers. */
+  verdict?: 'allow' | 'ask'
 }
 
 const START = 1_000_000
@@ -84,7 +86,11 @@ function install(on: On, h: Host) {
   })
   on('prompt.edit', (_$, e) => e as never)
   on('prompt.read', () => ({ value: { text: h.box, cursor: 0 } }))
-  on('tool.check', () => ({ decision: 'allow' }))
+  on('tool.check', () => ({ decision: h.verdict ?? 'allow' }))
+  on('tool.call', () => ({ isError: true, result: undefined, text: 'The user doesn\'t want to proceed' }))
+  on('classic.PermissionRequest', () => ({}))
+  on('classic.PostToolUse', () => ({}))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [] }) as never)
   on('command.run', () => ({ text: '' }))
   on('session.end', () => ({ sessionId: 'sess-1' }) as never)
   on('session.compact', (_$, e) => {
@@ -151,6 +157,43 @@ for (const enabled of [true, false]) {
     expect(calls(h, 'activity').every(args => flag(args, '--harness') === 'claude')).toBe(true)
   })
 }
+
+test('an open dialog reads waiting until answered, and a subagent\'s outlives the main turn\'s end', async ($, on) => {
+  const h = host()
+  h.verdict = 'ask'
+  h.reply.activity = { recorded: true }
+  const clock = install(on, h)
+  const ask = (id: string, agentId?: string) => $.tool.check({ tool: 'Bash', input: {}, tool_use_id: id, agentId } as never)
+  const dialog = () => $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: {} } as never)
+  // The engine's own check raises the ask and the dialog; the call then resolves with an error.
+  const deny = (id: string) => $.tool.call({ tool: 'Bash', tool_use_id: id, command: 'x' } as never)
+  const running = (id: string) =>
+    $.ui.render({
+      surface: 'terminal',
+      component: 'ToolUse',
+      requestId: id,
+      props: { tool_use_id: id, tool: 'Bash', input: {}, isRunning: true, isErrored: false, isInterrupted: false },
+    } as never)
+
+  await $.session.start(TUI)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  // An ask auto mode's classifier settles draws no dialog.
+  await ask('tu-0')
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'tu-0' } as never)
+  await ask('tu-1')
+  await running('tu-1') // drawn before its dialog: no answer yet
+  await dialog()
+  await running('tu-1') // allowed; the render repeats
+  await running('tu-1')
+  await deny('tu-2')
+  await ask('tu-3', 'agent-1')
+  await dialog()
+  await $.turn.complete(MAIN_TURN)
+  await $.turn.complete({ ...MAIN_TURN, turnId: 'a1', agentId: 'agent-1' })
+  await clock.advance(0)
+
+  expect(edges(h)).toEqual(['idle', 'turn_active', 'waiting', 'turn_active', 'waiting', 'turn_active', 'waiting', 'idle (arm)', 'waiting', 'idle'])
+})
 
 test('a completed turn arms every returned deadline and fires each at its time', async ($, on) => {
   const h = host()
