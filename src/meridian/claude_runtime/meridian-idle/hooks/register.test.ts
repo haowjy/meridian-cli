@@ -19,6 +19,8 @@ type Host = {
   compact?: () => unknown
   /** The `instructions` of each compaction that reached the host. */
   compactions: unknown[]
+  /** What core's `tool.check` answers. */
+  verdict?: 'allow' | 'ask'
 }
 
 const START = 1_000_000
@@ -84,7 +86,11 @@ function install(on: On, h: Host) {
   })
   on('prompt.edit', (_$, e) => e as never)
   on('prompt.read', () => ({ value: { text: h.box, cursor: 0 } }))
-  on('tool.check', () => ({ decision: 'allow' }))
+  on('tool.check', () => ({ decision: h.verdict ?? 'allow' }))
+  on('tool.call', () => ({ isError: true, result: undefined, text: 'The user doesn\'t want to proceed' }))
+  on('classic.PermissionRequest', () => ({}))
+  on('classic.PostToolUse', () => ({}))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [] }) as never)
   on('command.run', () => ({ text: '' }))
   on('session.end', () => ({ sessionId: 'sess-1' }) as never)
   on('session.compact', (_$, e) => {
@@ -140,6 +146,7 @@ for (const enabled of [true, false]) {
 
     await $.session.start(TUI)
     await $.turn.start({ text: 'go', turnId: 't1' })
+    await clock.advance(0) // a start and an end before the queue reaches them collapse into the end
     // A subagent's turn is not the session's.
     await $.turn.start({ text: 'review', turnId: 'a1', agentId: 'agent-1' })
     await $.turn.complete({ ...MAIN_TURN, turnId: 'a1', agentId: 'agent-1' })
@@ -151,6 +158,80 @@ for (const enabled of [true, false]) {
     expect(calls(h, 'activity').every(args => flag(args, '--harness') === 'claude')).toBe(true)
   })
 }
+
+/** A fake Claude's tool calls: an `ask` verdict, the dialog it draws, the row running once allowed, a call the dialog refused. */
+function dialogs($: Engine) {
+  return {
+    ask: (id: string, command: string, agentId?: string) => $.tool.check({ tool: 'Bash', input: { command }, tool_use_id: id, agentId } as never),
+    dialog: (command: string, agent_id?: string) => $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command }, agent_id } as never),
+    running: (id: string) =>
+      $.ui.render({
+        surface: 'terminal',
+        component: 'ToolUse',
+        requestId: id,
+        props: { tool_use_id: id, tool: 'Bash', input: {}, isRunning: true, isErrored: false, isInterrupted: false },
+      } as never),
+    // The engine's own check raises the ask and the dialog; the call then resolves with an error.
+    deny: (id: string) => $.tool.call({ tool: 'Bash', tool_use_id: id, command: 'x' } as never),
+  }
+}
+
+test('an open dialog reads waiting until answered, and a subagent\'s outlives the main turn\'s end', async ($, on) => {
+  const h = host()
+  h.verdict = 'ask'
+  h.reply.activity = { recorded: true }
+  const clock = install(on, h)
+  const { ask, dialog, running, deny } = dialogs($)
+  const step = async (event: Promise<unknown>) => {
+    await event
+    await clock.advance(0)
+  }
+
+  await step($.session.start(TUI))
+  await step($.turn.start({ text: 'go', turnId: 't1' }))
+  // A subagent's ask that auto mode's classifier settles draws no dialog, and its command runs on: a later dialog is not for it.
+  await step(ask('tu-sub', 'sleep 600', 'agent-1'))
+  await step(running('tu-sub'))
+  await step(ask('tu-main', 'rm x'))
+  await step(dialog('rm x'))
+  await step(running('tu-main')) // allowed; the render repeats
+  await step(running('tu-main'))
+  await step(deny('tu-deny'))
+  // Same tool and input in two loops: the dialog is the subagent's, so the main loop's call running leaves it open.
+  await step(ask('tu-a', 'echo', 'agent-1'))
+  await step(ask('tu-b', 'echo'))
+  await step(dialog('echo', 'agent-1'))
+  await step(running('tu-b'))
+  await step($.turn.complete(MAIN_TURN))
+  await step($.turn.complete({ ...MAIN_TURN, turnId: 'a1', agentId: 'agent-1' }))
+
+  expect(edges(h)).toEqual(['idle', 'turn_active', 'waiting', 'turn_active', 'waiting', 'turn_active', 'waiting', 'idle (arm)', 'waiting', 'idle'])
+})
+
+test('a report that fails is sent again at the next edge', async ($, on) => {
+  const h = host()
+  h.verdict = 'ask'
+  let failed = false
+  h.reply.activity = (args: string[]) => {
+    if (args[1] !== 'idle' || failed || !h.calls.some(call => call[1] === 'waiting')) return { recorded: true }
+    failed = true
+    return { error: 'meridian failed' }
+  }
+  const clock = install(on, h)
+  const { ask, dialog, running } = dialogs($)
+
+  // A background subagent asks between main-loop turns; the report that clears it fails.
+  await $.session.start(TUI)
+  await ask('tu-1', 'rm x', 'agent-1')
+  await dialog('rm x', 'agent-1')
+  await clock.advance(0)
+  await running('tu-1')
+  await clock.advance(0)
+  await $.turn.complete({ ...MAIN_TURN, turnId: 'a1', agentId: 'agent-1' })
+  await clock.advance(0)
+
+  expect(calls(h, 'activity').map(args => args[1])).toEqual(['idle', 'waiting', 'idle', 'idle'])
+})
 
 test('a completed turn arms every returned deadline and fires each at its time', async ($, on) => {
   const h = host()

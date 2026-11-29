@@ -25,6 +25,8 @@ from meridian.lib.core.event_hooks import run_event_hooks
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.attempt_facts import AttemptFacts
 from meridian.lib.harness.connections.base import (
+    RUNTIME_REQUEST_CLOSED,
+    RUNTIME_REQUEST_OPENED,
     ConnectionConfig,
     HarnessConnection,
     RawHarnessEvent,
@@ -221,6 +223,10 @@ class PrimaryAttachLauncher:
         self._session_id_observer = session_id_observer
         self._metadata = _LauncherMetadata(managed_backend=True)
         self._metadata_lock = Lock()
+        # The turn state the stream last reported, and the runtime requests (approvals,
+        # questions) open on it. While any is open the harness waits on the person.
+        self._stream_activity: ActivityState = "idle"
+        self._open_requests: set[str] = set()
         self._event_consumer_task: asyncio.Task[None] | None = None
         self._idle_task: asyncio.Task[None] | None = None
         self._idle_error_reporter: idle_sidecar.SensorErrorReporter | None = None
@@ -541,9 +547,12 @@ class PrimaryAttachLauncher:
 
     async def _consume_live_events(self) -> None:
 
-        async for event in self._connection.events():
-            self._update_activity_from_event(event)
-            run_event_hooks(self._event_hooks, event)
+        try:
+            async for event in self._connection.events():
+                self._update_activity_from_event(event)
+                run_event_hooks(self._event_hooks, event)
+        finally:
+            self._clear_open_requests()
         error = RuntimeError("managed primary event stream ended before launcher teardown")
         if self._idle_error_reporter is not None:
             self._idle_error_reporter.record(phase="event_stream", error=error)
@@ -552,6 +561,21 @@ class PrimaryAttachLauncher:
             spawn_id=str(self._spawn_id),
             error=str(error),
         )
+
+    def _clear_open_requests(self) -> None:
+        """Drop the open requests once the stream is over, however it ended.
+
+        Nothing can close them now: their close would arrive on that stream. Runs in a
+        ``finally``, so a failed write is logged instead of hiding why the stream ended.
+        """
+
+        self._open_requests.clear()
+        try:
+            self._set_activity(self._stream_activity)
+        except Exception:
+            logger.warning(
+                "primary_attach.activity_write_failed", spawn_id=str(self._spawn_id), exc_info=True
+            )
 
     def _update_activity_from_event(self, event: RawHarnessEvent) -> None:
 
@@ -562,7 +586,14 @@ class PrimaryAttachLauncher:
         self._connection.observe_event_semantics(normalized.semantics)
         activity = normalized.semantics.activity
         if activity is not None:
-            self._set_activity(activity)
+            self._stream_activity = activity
+        request_id = event.payload.get("request_id")
+        if isinstance(request_id, str):
+            if event.event_type == RUNTIME_REQUEST_OPENED:
+                self._open_requests.add(request_id)
+            elif event.event_type in RUNTIME_REQUEST_CLOSED:
+                self._open_requests.discard(request_id)
+        self._set_activity("waiting" if self._open_requests else self._stream_activity)
 
     def _set_activity(self, activity: ActivityState) -> None:
         should_write = False

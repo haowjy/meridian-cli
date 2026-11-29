@@ -115,6 +115,27 @@ describe("meridian idle event mapping", () => {
     ]);
   });
 
+  it("waits only on a prompt opened mid-run, and a prompt the settle closed reports nothing", async () => {
+    const run = vi.fn<MeridianRunner>(async () => commandResult({ enabled: false }));
+    const { ctx } = context();
+    const { handlers } = host(run);
+
+    await event(handlers, "session_start", {}, ctx);
+    await event(handlers, "ui_prompt_start", { kind: "select" }, ctx);
+    await event(handlers, "ui_prompt_end", { kind: "select" }, ctx);
+    await event(handlers, "agent_start", {}, ctx);
+    await event(handlers, "ui_prompt_start", { kind: "confirm" }, ctx);
+    await event(handlers, "ui_prompt_end", { kind: "confirm" }, ctx);
+    await event(handlers, "ui_prompt_start", { kind: "confirm" }, ctx);
+    await endRun(handlers, {}, ctx);
+    await event(handlers, "ui_prompt_end", { kind: "confirm" }, ctx);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(run.mock.calls.map(([args]) => args).filter((args) => args[1] === "activity"))
+      .toEqual(["idle", "turn_active", "waiting", "turn_active", "waiting", "idle"]
+        .map((state) => ["idle", "activity", state, "--harness", "pi"]));
+  });
+
   it("a retried run is one turn: busy at its start, its end carried by the arm once it settles", async () => {
     const run = vi.fn<MeridianRunner>(async (args) => {
       if (args[1] === "config") return commandResult({ enabled: true });

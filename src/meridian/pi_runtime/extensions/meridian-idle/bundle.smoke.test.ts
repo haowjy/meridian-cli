@@ -10,12 +10,12 @@ const bundlePath = join(
 );
 
 describe.skipIf(!existsSync(bundlePath))("meridian-idle bundle smoke", () => {
-  it("loads and registers only the idle lifecycle sensors", async () => {
+  it("loads and registers only the idle lifecycle and prompt sensors", async () => {
     const bundle = await import(/* @vite-ignore */ pathToFileURL(bundlePath).href);
     const events: string[] = [];
 
     bundle.default({ on: (name: string) => events.push(name) });
 
-    expect(events).toEqual(["session_start", "agent_start", "agent_end", "agent_settled", "input", "session_shutdown"]);
+    expect(events).toEqual(["session_start", "agent_start", "ui_prompt_start", "ui_prompt_end", "agent_end", "agent_settled", "input", "session_shutdown"]);
   });
 });

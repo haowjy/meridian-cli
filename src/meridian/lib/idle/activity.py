@@ -1,4 +1,4 @@
-"""A runtime's turn edge: whether the calling primary's harness is mid-turn.
+"""A runtime's report: whether the calling primary is mid-turn or waiting on the person.
 
 ``spawn list`` shows it as the row's ``activity``. Only a running primary of the reporting
 harness is written: a child spawn's environment names the child, and a session started

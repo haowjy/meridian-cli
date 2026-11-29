@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict
 
@@ -14,9 +14,9 @@ from meridian.lib.state.spawn_aggregate import (
 )
 from meridian.lib.utils.json_shapes import is_object_sequence
 
-ActivityState = Literal["starting", "idle", "turn_active", "finalizing"]
-TurnActivity = Literal["idle", "turn_active"]
-"""What a harness runtime reports at a turn edge."""
+ActivityState = Literal["starting", "idle", "turn_active", "waiting", "finalizing"]
+TurnActivity = Literal["idle", "turn_active", "waiting"]
+"""What a harness runtime reports: a turn edge, or a mid-turn wait on the person."""
 
 
 def _positive_int_or_none(value: object) -> object:
@@ -38,7 +38,7 @@ def _activity_or_none(value: object) -> object:
     if not isinstance(value, str):
         return None
     normalized = value.strip().lower()
-    return normalized if normalized in {"starting", "idle", "turn_active", "finalizing"} else None
+    return normalized if normalized in get_args(ActivityState) else None
 
 
 def _text_or_none(value: object) -> object:
