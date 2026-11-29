@@ -82,8 +82,8 @@ class EffectiveBounds:
     """What a harness applies to one launch, from both sides of the child-spawn guardrail.
 
     ``widest`` is what a floored caller checks the launch against as its child; ``floor`` is
-    what the launch holds its own children to. They differ where the harness chooses the
-    sandbox from inputs Meridian doesn't read: the floor is then the narrowest it may choose.
+    the narrowest it may get, which a spawn holds its own children to. They differ where the
+    harness chooses the sandbox from inputs Meridian doesn't read.
     """
 
     widest: EffectivePolicy

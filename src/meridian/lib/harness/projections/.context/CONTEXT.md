@@ -95,12 +95,16 @@ declares completion signals only when `meridian.rules` is in place. What bounds 
 the CLI: the caller boundary (spawn capability and the floor) and the caller scope of
 `done` and `rearm`, not the sandbox.
 
-That is why an unset Codex sandbox has a floor. Codex then picks the sandbox from its
-`config.toml` and the project's trust, which Meridian doesn't read, so `effective_codex_policy`
-gives two bounds: as a child, the launch counts as `default` (weaker than every floor); as a
-caller, it holds its children to `read-only` and offline, the narrowest Codex may pick.
-Reading Codex's own inputs instead would mean following its config layering, profiles and
-worktree trust across releases, and a misread would widen one side.
+That is why a Codex spawn with no sandbox set has a floor. Codex then picks the sandbox
+from its `config.toml` and the project's trust, which Meridian doesn't read, so
+`effective_codex_policy` gives two bounds: `widest` counts the launch as `default` (weaker
+than every floor) when it is a child; `floor` is `read-only` and offline, the narrowest
+Codex may pick. A spawn records `floor`, which is fail-safe, and every shipped profile sets
+a sandbox anyway. A primary records `widest`, so one with no sandbox set has no floor: it is
+the person's session, and a plain `codex` can already spawn through `meridian.rules`. The
+choice is made once, in `launch/context.py`, for every harness. Reading Codex's own inputs
+instead would mean following its config layering, profiles and worktree trust across
+releases, and a misread would widen one side.
 
 ## OpenCode
 

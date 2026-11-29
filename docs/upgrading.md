@@ -11,21 +11,34 @@ New in this release; it replaces the per-sandbox choice of rules files in
   Meridian rules yet, the first Codex launch of any kind adds them, and from then on every
   Codex session using that home can run `meridian spawn …`, `meridian message …` and
   `meridian inbox …` outside its sandbox. The command still refuses what the session may not
-  do: a Meridian-launched session whose profile may not spawn can't start a child, and
+  do: a session with a floor (below) whose profile may not spawn can't start a child, and
   `spawn done` and `rearm` take only the caller's own spawns.
-- **A spawn-capable Codex child with `sandbox` unset can spawn again**, and is held to a
-  `read-only`, offline floor: Codex chooses its sandbox from its own config and the
-  project's trust, so Meridian assumes the narrowest it may choose. Its child must set
-  `sandbox: read-only` (or get `--sandbox read-only`); one with no sandbox set, or a wider
-  one, is refused. Set `sandbox:` in the parent's profile to give it a wider floor.
+- **A Codex spawn with `sandbox` unset is held to a `read-only`, offline floor**, and can
+  spawn again if its profile may. Codex chooses its sandbox from its own config and the
+  project's trust, so Meridian assumes the narrowest it may choose; every shipped profile
+  sets a sandbox anyway. Its child must be `read-only` (`sandbox: read-only`, or
+  `--sandbox read-only`); one with no sandbox set, or a wider one, is refused. Set
+  `sandbox:` in the spawn's profile to give it a wider floor. A spawn whose profile may not
+  spawn is refused, as one with a sandbox set already was.
+- **A Codex primary with `sandbox` unset has no floor**, like Claude's: it is the person's
+  session. One started with no profile, or a profile that sets no sandbox, can spawn
+  children of any sandbox, as a plain `codex` session can through `meridian.rules`. A
+  primary whose profile sets `read-only` or `workspace-write` keeps that floor.
 - **`meridian-spawn-done.rules` and `meridian-spawn-rearm.rules` are no longer written**:
   `meridian.rules` already covers both commands. Copies that 0.29.3 wrote are left in place;
   Meridian never removes a rules file. Delete them by hand if you like.
-- **Codex sessions an older build started keep no floor.** One started with `sandbox` unset
-  recorded no floor, and once the files exist its `meridian spawn` leaves the sandbox, so it
-  could start a child of any sandbox. Restart such sessions after upgrading. The same holds
-  after a rollback: an older build leaves the three files in place and records no floor for
-  an unset sandbox, so delete `meridian.rules` by hand when rolling back.
+- **Codex spawns an older build started keep no floor.** One started with `sandbox` unset
+  recorded no floor, so wherever `meridian.rules` exists its `meridian spawn` leaves the
+  sandbox and can start a child of any sandbox. Restart such spawns after upgrading.
+- **Rollback:** the three files stay, and 0.29.3 writes `meridian.rules` itself for every
+  spawn-capable `read-only` or `workspace-write` Codex launch, so deleting it doesn't last.
+  In 0.29.3 a Codex spawn with `sandbox` unset has no floor wherever that file exists; to
+  keep a floor after rolling back, set `sandbox:` in every profile Codex spawns.
+- **On macOS, Meridian tells whether a command runs inside the session's sandbox** by asking
+  whether Seatbelt confines it, as it compares PID namespaces on Linux. A `meridian spawn`
+  that stayed inside (`cd … && meridian spawn …`) is refused up front with what lets it out,
+  and an unrelated permission error in `meridian message`, `inbox` or a machine call is no
+  longer blamed on the sandbox.
 
 ## Codex children can run `spawn done` and `rearm` in their sandbox
 

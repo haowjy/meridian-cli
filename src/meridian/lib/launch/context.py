@@ -1847,13 +1847,17 @@ def bind_launch_context(
         resolved_request = resolved_request.model_copy(
             update={"warning": summarize_composition_warnings(composition_warnings)}
         )
+    bounds = project_effective_policy(
+        harness.id,
+        permission_policy,
+        native_config=resolved_request.execution_policy.native_config,
+    )
     caller_boundary = CallerBoundary.from_policy(
         permission_policy,
-        floor=project_effective_policy(
-            harness.id,
-            permission_policy,
-            native_config=resolved_request.execution_policy.native_config,
-        ).floor,
+        # A primary is the person's session: it records what its harness may apply, so a sandbox
+        # the harness chooses gives it no floor. A spawn records the narrowest, so it never
+        # hands its children more than it may have.
+        floor=bounds.widest if is_primary_launch else bounds.floor,
         pid_namespace=current_pid_namespace(),
     ).to_env_value()
     child_context_env[CALLER_BOUNDARY_ENV] = caller_boundary

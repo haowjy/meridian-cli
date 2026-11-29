@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import ctypes
 import errno
+import functools
 import json
 import os
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -26,13 +29,13 @@ if TYPE_CHECKING:
 CALLER_BOUNDARY_ENV = "_MERIDIAN_CALLER_BOUNDARY"
 SANDBOX_BLOCKED_SENTENCE = (
     "this command ran inside the session's sandbox, which blocks the connection. Only a "
-    "command of its own (no `cd … &&`, no pipe, no `VAR=1` in front) leaves the sandbox: one "
-    "that begins `meridian message` or `meridian inbox` in a primary session or one whose "
-    "profile may spawn, and one that begins `meridian spawn` only in a session whose profile "
-    "may spawn; `meridian session …` and `meridian machine …` stay inside it. A session "
-    "started before Meridian 0.28 has no grant for `meridian message` or `meridian inbox`: "
-    "restart it, or, if its profile may spawn, use "
-    '`meridian spawn message <address> --message "…"`, which works through 0.28.x.'
+    "command of its own (no `cd … &&`, no pipe, no `VAR=1` in front) leaves the sandbox: on "
+    "Codex, one that begins `meridian spawn`, `meridian message` or `meridian inbox`; on "
+    "Claude, one that begins `meridian message` or `meridian inbox` in a primary session or "
+    "one whose profile may spawn, and one that begins `meridian spawn` only in a session "
+    "whose profile may spawn. `meridian session …` and `meridian machine …` stay inside it. "
+    "A Claude session started before Meridian 0.28 has no grant for `meridian message` or "
+    "`meridian inbox`: restart it."
 )
 """What a failed connection is told when ``inside_launcher_sandbox()`` is true (the whole
 error, kind ``sandboxed``) or ``None`` (appended to the error it had)."""
@@ -44,13 +47,34 @@ SANDBOX_DENIAL_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
 _PID_NAMESPACE_PATH = "/proc/self/ns/pid"
 
 
+@functools.cache
+def _seatbelt_identity() -> str | None:
+    """Whether Seatbelt confines this process (macOS), as an identity to compare."""
+
+    # ``sandbox_check`` is libSystem's private but long-stable query; with no operation it
+    # answers whether the process runs under any sandbox profile.
+    try:
+        check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+    except (OSError, AttributeError):
+        return None
+    check.restype = ctypes.c_int
+    check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    return f"seatbelt:{int(check(os.getpid(), None, 0) == 1)}"
+
+
 def current_pid_namespace() -> str | None:
-    """Return this process's PID-namespace identity when procfs exposes it."""
+    """This process's sandbox identity, ``None`` where it can't be read.
+
+    The PID namespace where procfs exposes it (Linux), else whether Seatbelt confines the
+    process (macOS). A command inside the session's sandbox differs from the launcher; one a
+    harness let out matches it.
+    """
 
     try:
         return os.readlink(_PID_NAMESPACE_PATH)
     except OSError:
-        return None
+        pass
+    return _seatbelt_identity() if sys.platform == "darwin" else None
 
 
 @dataclass(frozen=True)
@@ -149,21 +173,23 @@ def boundary_from_caller(value: str) -> str:
 def _sandbox_remedy(boundary: CallerBoundary) -> str:
     """Why a command stayed inside this session's sandbox, and what lets it out."""
 
+    standalone = (
+        "run the `meridian` command as a standalone shell command, with no `cd ... &&`, "
+        "pipes, `$()`, or `VAR=1` prefix"
+    )
     if boundary.sandbox == "default":
         return (
-            "The agent profile sets no `sandbox:`, so the sandbox comes from the harness's "
-            "own settings and Meridian lets no command out of it; set `sandbox:` in the "
-            "agent profile."
+            "The agent profile sets no `sandbox:`, so the sandbox comes from the harness. On "
+            f"Codex, a command of its own leaves it: {standalone}. On Claude none does: set "
+            "`sandbox:` in the agent profile."
         )
     if not boundary.has_spawn_capability:
         return (
-            "This session's profile may not spawn, so `meridian spawn` has no way out of "
-            "its sandbox."
+            f"Only a command of its own leaves the sandbox: {standalone}. On Claude, "
+            "`meridian spawn` leaves it only in a session whose profile may spawn, and this "
+            "session's may not."
         )
-    return (
-        "Only a command of its own leaves the sandbox: run `meridian spawn` as a standalone "
-        "shell command, with no `cd ... &&`, pipes, `$()`, or `VAR=1` prefix."
-    )
+    return f"Only a command of its own leaves the sandbox: {standalone}."
 
 
 def _recorded_sandbox() -> CallerBoundary | None:
@@ -254,6 +280,9 @@ class CallerBoundaryCheck:
         if raw_boundary is None:
             return cls(caller=None)
         caller = CallerBoundary.from_env_value(raw_boundary)
+        # Before the sandbox check: leaving the sandbox wouldn't help this caller.
+        if caller.is_floored and not caller.has_spawn_capability:
+            raise ValueError("Child spawn refused: caller profile has no spawn capability.")
         if not dry_run and caller.pid_namespace:
             namespace = current_pid_namespace()
             if namespace is not None and namespace != caller.pid_namespace:
@@ -263,8 +292,6 @@ class CallerBoundaryCheck:
                 )
         if not caller.is_floored:
             return cls(caller=None)
-        if not caller.has_spawn_capability:
-            raise ValueError("Child spawn refused: caller profile has no spawn capability.")
         check = cls(caller=caller)
         check.enforce_passthrough_args(passthrough_args)
         return check

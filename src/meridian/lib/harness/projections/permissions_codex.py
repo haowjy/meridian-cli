@@ -201,8 +201,8 @@ def effective_codex_policy(
 
     With no sandbox set, Codex picks one from the user's ``config.toml`` and the project's
     trust (``workspace-write`` when trusted, else ``read-only``), which Meridian doesn't
-    read: the launch may be anything up to full access, and holds its children to
-    ``read-only`` and offline, the narrowest Codex may pick.
+    read: the launch may be anything up to full access, and the narrowest Codex may pick is
+    ``read-only`` and offline.
     """
 
     del native_config
@@ -335,6 +335,8 @@ def _codex_report(
     lines: list[ReportLine] = []
     rules_error = spec.codex_runtime.rules_file_error
     rules_path = spec.codex_runtime.rules_file_path
+    # Without a sandbox the rules files change nothing for this launch.
+    unconfined = policy.sandbox == "danger-full-access"
     for rule in policy.rules:
         switch = _tool_switch(rule)
         if (
@@ -411,7 +413,22 @@ def _codex_report(
             commands = ", ".join(
                 f"{command.match} {command.command!r}" for command in platform.commands
             )
-            if rules_error is not None:
+            if unconfined:
+                others = "out of the sandbox of every other Codex session of this user"
+                where = (
+                    f"Meridian could not write its Codex rules files ({rules_error})"
+                    if rules_error is not None
+                    else f"a real launch writes {RULES_FILES_TEXT} under $CODEX_HOME/rules/, "
+                    f"which let {ESCAPING_COMMANDS_TEXT} {others}"
+                    if rules_path is None
+                    else f"the Meridian-owned user rules files {RULES_FILES_TEXT} let "
+                    f"{ESCAPING_COMMANDS_TEXT} {others}"
+                )
+                note = (
+                    "Codex runs this launch without a sandbox, so the requested matches run as "
+                    f"ordinary shell calls, subject to its approval policy ({commands}); {where}"
+                )
+            elif rules_error is not None:
                 note = (
                     "Meridian could not write its Codex rules file, so commands remain subject "
                     f"to the sandbox ({rules_error}); requested matches: {commands}"
@@ -429,7 +446,8 @@ def _codex_report(
                     "session of this user; other requested "
                     f"matches remain ordinary shell calls ({commands})"
                 )
-            status: ReportStatus = "partial" if rules_error is None else "unsupported"
+            escapes = rules_error is None and not unconfined
+            status: ReportStatus = "partial" if escapes else "unsupported"
             if permissions.tool_hook is not None:
                 note += "; the shell hook lets them past the profile's shell rules"
                 status = "platform" if status == "unsupported" else status
@@ -443,19 +461,19 @@ def _codex_report(
     if permissions.sandbox_mode is not None:
         sandbox_note = f"sandbox_mode={permissions.sandbox_mode}"
         sandbox_status = "native"
-        if rules_error is not None:
+        if not unconfined and rules_error is not None:
             sandbox_status = "partial"
             sandbox_note += (
                 "; Meridian could not write "
                 f"{rules_path or '$CODEX_HOME/rules/' + RULES_FILES[0].name}, so "
                 f"{ESCAPING_COMMANDS_TEXT} remain inside Codex's sandbox: {rules_error}"
             )
-        elif rules_path is None:
+        elif not unconfined and rules_path is None:
             sandbox_note += (
                 f"; a real launch would write {RULES_FILES_TEXT} under $CODEX_HOME/rules/ so "
                 f"{ESCAPING_COMMANDS_TEXT} can run outside Codex's sandbox"
             )
-        else:
+        elif not unconfined and rules_path is not None:
             sandbox_note += (
                 f"; {ESCAPING_COMMANDS_TEXT} run outside Codex's sandbox via {RULES_FILES_TEXT} "
                 f"in {rules_path.rsplit('/', 1)[0]}, for every Codex session of this user"
