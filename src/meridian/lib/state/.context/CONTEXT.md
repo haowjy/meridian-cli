@@ -157,6 +157,18 @@ Work items live under the configured `[context.work]` root. Marked projects may
 use project-relative paths; ad-hoc read resolution does not fall back to them.
 See `docs/configuration.md` for context-path resolution.
 
+A work item's `task_dir` is a path on one machine, and the work store syncs to all of
+them. `task_dir_machine` records that machine's ID and name, and the path it was written
+for; `work_store.task_dir_here()` is the one reader that decides whether the path counts
+here, and every reader goes through it (cwd resolution, the item's `task` link,
+`work show`, `work start`, relocation). A record from this machine's earlier identity
+(a removed `machine.json` gives a new ID under the old name) also counts as elsewhere; the
+note says so and names the remedy. A record whose path differs from `task_dir` is ignored: a
+pre-0.29 build rewrites `task_dir` and keeps the record as an unknown field. No record
+(older items, or no readable machine identity) means the path counts on whichever
+machine reads it. The field is omitted, not null, when unset, so 0.28 warns only about
+items that have it; a version bump would make 0.28 refuse to change the item at all.
+
 Work metadata reads tolerate, preserve, and warn about unknown fields. A newer `v`
 gets a compatibility marker displayed as `requires-newer-meridian`; it never
 collides with the stored status, and mutations validate every located copy before

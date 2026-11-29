@@ -42,6 +42,16 @@ and its exit status. See [Machines](commands.md#machines).
   `session browse`, `serve`, `sync run`, `telemetry tail`, and `spawn` without `--bg`. Run
   those in a terminal on that machine. A `--bg` spawn prints the `spawn wait … --machine`
   that waits for it, because nothing tells you when it finishes.
+- **A work item's task folder counts only on the machine that set it.** `work task-dir` and
+  `work start --task-dir` record the machine beside the path in `__status.json`
+  (`task_dir_machine`). On another machine, a spawn, `meridian task-dir`, `work task-dir`
+  and `work show` act as if no folder were set and print a note ("task folder is on
+  homebox"). Before, they ran in whatever happened to exist at that path there, even
+  another checkout; with nothing there they warned "task_dir no longer exists" and ran in
+  the project root. A folder set before this release has no machine and behaves
+  as before; run `work task-dir <path>` on its machine to record it. Meridian 0.28 reading a
+  synced item warns `Keeping unknown work item metadata fields` and otherwise works as
+  before.
 - **`-C` to a directory that doesn't exist is an error,** on every machine, as with `git -C`.
   `meridian -C newdir init` no longer creates the directory; `meridian init --path newdir`
   does.

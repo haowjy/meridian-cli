@@ -40,8 +40,8 @@ Task directory (where source reads, edits, git, builds, and tests run) is separa
 Inside a managed run, `MERIDIAN_TASK_DIR` is the execution's own per-chat link
 (`sessions/<chat>/task`), a projection of one rule and never an input to it.
 Precedence within a session: the execution's pin (`meridian task-dir set`, stored in
-per-spawn `scope.json`) → work-item `task_dir` (`meridian work task-dir`) → project
-root. Outside a managed run an exported `MERIDIAN_TASK_DIR` is an explicit checkout,
+per-spawn `scope.json`) → work-item `task_dir` (`meridian work task-dir`), on the machine
+that set it → project root. Outside a managed run an exported `MERIDIAN_TASK_DIR` is an explicit checkout,
 like `--task-dir`.
 
 Three things pin a checkout to one execution at launch: `--task-dir`, a launch from a

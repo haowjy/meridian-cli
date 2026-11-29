@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
+from meridian.lib.state.machine_identity import machine_identity_or_none
+from meridian.lib.state.saved_machines import SavedMachinesError, read_saved_machines
 from meridian.lib.state.work_state import (
     UnsupportedWorkStateVersion,
     WorkItem,
@@ -54,17 +57,63 @@ def work_item_exists(runtime_root: Path, work_id: str) -> bool:
     return paths.work_dir is not None and any(locate_work_dirs(paths, work_id))
 
 
-def _recorded_task_dir(item: WorkItem) -> Path | None:
-    return Path(item.task_dir).expanduser().resolve() if item.task_dir else None
+@dataclass(frozen=True)
+class TaskDirHere:
+    """A work item's task folder on this machine: ``path`` is ``None`` when the item has none
+    here, and ``elsewhere`` says where the recorded one is when that is not here."""
+
+    work_id: str
+    path: Path | None = None
+    elsewhere: str | None = None
+
+    def note(self, destination: Path) -> str | None:
+        if self.elsewhere is None:
+            return None
+        return (
+            f"Work item '{self.work_id}' task folder is {self.elsewhere}; using "
+            f"{destination.as_posix()} here; run 'meridian work task-dir <dir>' to update it."
+        )
 
 
-def item_task_dir(runtime_root: Path, work_id: str) -> Path | None:
+def _machine_name(machine_id: str, recorded_name: str) -> str:
+    """The name this machine saved the other under, else the one it had when it wrote."""
+
+    try:
+        saved = read_saved_machines()
+    except SavedMachinesError:
+        return recorded_name
+    return next((entry.name for entry in saved if entry.id == machine_id), recorded_name)
+
+
+def task_dir_here(item: WorkItem) -> TaskDirHere:
+    """The one answer to "which task folder does *item* have on this machine"."""
+
+    if item.task_dir is None:
+        return TaskDirHere(item.name)
+    recorded = TaskDirHere(item.name, Path(item.task_dir).expanduser().resolve())
+    owner = item.task_dir_machine
+    # No record, or one for a path an older build has since replaced: the path counts
+    # on whichever machine reads it.
+    if owner is None or owner.task_dir != item.task_dir:
+        return recorded
+    # Without a usable identity here there is nothing to compare: the path stands.
+    here = machine_identity_or_none()
+    if here is None or owner.id == here.id:
+        return recorded
+    name = _machine_name(owner.id, owner.name)
+    if name == here.name:
+        # A removed machine.json gives this machine a new ID under its old name.
+        return TaskDirHere(item.name, elsewhere="recorded by an earlier identity of this machine")
+    return TaskDirHere(item.name, elsewhere=f"on {name}")
+
+
+def item_task_dir(runtime_root: Path, work_id: str) -> TaskDirHere:
     item = get_work_item(runtime_root, work_id)
-    return _recorded_task_dir(item) if item is not None else None
+    return task_dir_here(item) if item is not None else TaskDirHere(work_id)
 
 
 def item_checkout(item: WorkItem, project_root: Path) -> Path:
-    recorded = _recorded_task_dir(item)
+    recorded = task_dir_here(item).path
     return recorded if recorded is not None and recorded.is_dir() else project_root
 
 

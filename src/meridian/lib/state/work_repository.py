@@ -14,6 +14,7 @@ from meridian.lib.platform.atomic import atomic_symlink, atomic_write_text
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state import work_store
 from meridian.lib.state.event_store import utc_now_iso
+from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.paths import (
     ProjectPaths,
     RuntimePaths,
@@ -21,6 +22,7 @@ from meridian.lib.state.paths import (
 )
 from meridian.lib.state.work_state import (
     STATUS_FILENAME,
+    TaskDirMachine,
     WorkItem,
     WorktreeMetadata,
     active_work_dir,
@@ -381,14 +383,41 @@ def update_work_item_task_dir(
     return _mutate_active_item(
         runtime_root,
         work_id,
-        lambda current: current.model_copy(update={"task_dir": normalized_task_dir}),
+        lambda current: _with_task_dir(current, normalized_task_dir),
     )
 
 
+def _with_task_dir(item: WorkItem, task_dir: str | None) -> WorkItem:
+    """*item* with *task_dir*, recorded as a path on this machine."""
+
+    here = machine_identity_or_none() if task_dir is not None else None
+    return item.model_copy(
+        update={
+            "task_dir": task_dir,
+            "task_dir_machine": (
+                TaskDirMachine(id=here.id, name=here.name, task_dir=task_dir)
+                if here is not None and task_dir is not None
+                else None
+            ),
+        }
+    )
+
+
+def _task_dir_on_this_machine(item: WorkItem) -> str | None:
+    return item.task_dir if work_store.task_dir_here(item).elsewhere is None else None
+
+
 def work_item_paths(item: WorkItem) -> tuple[str, ...]:
+    """The paths a relocation here may rewrite: ``task_dir`` only when it is on this machine,
+    the worktree paths whatever machine they are on (#1128)."""
+
     return tuple(
         path
-        for path in (item.task_dir, item.worktree.path, item.worktree.repo_path)
+        for path in (
+            _task_dir_on_this_machine(item),
+            item.worktree.path,
+            item.worktree.repo_path,
+        )
         if path is not None
     )
 
@@ -400,7 +429,8 @@ def move_work_item_paths(
 ) -> None:
     """Rewrite the paths ``work_item_paths`` names, active or archived item alike.
 
-    ``move`` returns the new path, or None to leave one alone. The write republishes
+    ``move`` returns the new path, or None to leave one alone. A moved ``task_dir`` is
+    recorded as this machine's, like any other it is given. The write republishes
     the item's ``task`` link, so the link follows the new ``task_dir``. Idempotent.
     """
 
@@ -417,9 +447,12 @@ def move_work_item_paths(
         if work_dir is None:
             raise ValueError(f"Work item '{work_id}' not found")
         current = load_work_item_from_dir(work_dir, archived=active_dir is None)
-        updated = current.model_copy(
+        task_dir = _task_dir_on_this_machine(current)
+        relocated = current
+        if task_dir is not None and (new_task_dir := moved(task_dir)) != task_dir:
+            relocated = _with_task_dir(current, new_task_dir)
+        updated = relocated.model_copy(
             update={
-                "task_dir": moved(current.task_dir),
                 "worktree": current.worktree.model_copy(
                     update={
                         "path": moved(current.worktree.path),
