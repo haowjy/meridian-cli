@@ -93,6 +93,99 @@ meridian spawn show p1
 
 Agents route to their configured model and harness automatically. Each spawn gets a fresh context window with only the context it needs.
 
+## Uninstalling
+
+`uv tool uninstall meridian-cli` removes only the command. Meridian can also leave a sync
+service, Codex rule files, files in your projects' harness folders and its state in
+`~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
+harness's own store (`~/.claude`, `~/.codex`, …) and remain resumable without Meridian;
+Pi sessions are the exception, kept under `~/.meridian` (step 8 below).
+
+To remove the rest, paste this prompt into a coding agent. Start that agent in its harness
+directly (`claude`, `codex`, …), not through `meridian`, because the last steps delete the
+state a Meridian session runs on.
+
+```text
+Uninstall Meridian (the meridian-cli package) from this machine. It does not clean up after
+itself, so find each piece below and show me the exact paths you found. Ask me before you
+stop, edit or delete anything, one group at a time, because I may want to keep some of it.
+Touch only the Meridian pieces named here, never a harness's own config or sessions. If
+MERIDIAN_HOME is set, it replaces ~/.meridian everywhere below. Steps 1 to 6 need the
+`meridian` command, so do them before step 7.
+
+1. Running work. Check that no Meridian session or spawn is running (`meridian spawn list`
+   in each project). Run `meridian machine list`; on each machine it names I may want to
+   run this uninstall too. Run `meridian artifact list`, then `meridian artifact stop
+   <slug>` for each serve: this also removes its `tailscale serve` or `tailscale funnel`
+   path, which otherwise stays registered.
+
+2. The sync service. `meridian sync service uninstall` stops and deletes the user service
+   for the current home: ~/.config/systemd/user/meridian-sync.service on Linux,
+   ~/Library/LaunchAgents/dev.meridian.sync.plist on macOS. Look for more units named
+   meridian-sync-<8 hex digits>.service or plists named dev.meridian.sync.<8 hex
+   digits>.plist, from installs with another MERIDIAN_HOME. Remove each one by hand:
+   `systemctl --user disable --now <unit>`, delete the file, `systemctl --user
+   daemon-reload`; on macOS, `launchctl bootout gui/$(id -u)/<label>`, then delete the plist.
+
+3. Project files. The folders Meridian ran in are the "path" values in
+   ~/.meridian/projects/*/roots/*.json, plus any I name. In each one that has a mars.toml,
+   run `meridian mars unlink <target>` for every entry in `targets` in mars.toml and
+   mars.local.toml (.claude, .codex, .opencode, .pi, .agy, …). That deletes the skills,
+   agents, hooks and MCP entries Mars installed in those folders and keeps files that
+   aren't Mars's. Then show me the Meridian and Mars files left in the project:
+   meridian.toml, meridian.local.toml, mars.toml, mars.local.toml, mars.lock, .mars/ and
+   .mars-src/. Say which ones git tracks, because deleting a committed file changes the
+   project for everyone who shares it. .mars-src/ holds agents and skills written for
+   that project, so ask before deleting it. Skip this step for a project that keeps
+   using Mars.
+
+4. Codex rule files. Delete the files named meridian*.rules in ~/.codex/rules/, and in the
+   rules/ folder of any other CODEX_HOME I use. Each one lets every Codex session run a
+   `meridian` command outside its sandbox. Leave default.rules and every other file there
+   alone: they are Codex's or mine.
+
+5. Shell completion, if `meridian completion install` ever ran. The script is at
+   ~/.local/share/bash-completion/completions/meridian, ~/.zsh/completions/_meridian,
+   $ZSH_CUSTOM/completions/_meridian or ~/.config/fish/completions/meridian.fish, or
+   wherever --output put it. With --add-to-startup it also added two lines: in ~/.bashrc
+   the line "# Load meridian completion" and the line after it, or in ~/.zshrc the line
+   "# meridian completions" and the fpath line after it.
+
+6. Mars outside projects. Ask me first whether I still use Mars, the package manager
+   Meridian bundles; if I do, skip this step. If ~/mars.toml exists, an older Mars
+   installed into folders under my home (~/.claude and others): run `meridian mars --root
+   ~ unlink <target>` for each entry in its `targets` before deleting ~/mars.toml,
+   ~/mars.local.toml and ~/mars.lock. Then the rest: ~/.mars or $MARS_HOME (my own Mars
+   packages), Mars's download cache (`meridian mars cache info` prints its path, such as
+   ~/.cache/mars/cache; delete the mars/ folder that holds it), ~/.mars-src,
+   ~/.mars-migration-backup/, and old Mars config in ~/.config/mars/,
+   $XDG_CONFIG_HOME/mars/, $MARS_CONFIG_DIR or, on macOS, ~/Library/Application
+   Support/mars/.
+
+7. The command. `uv tool uninstall meridian-cli`, or `pipx uninstall meridian-cli` if
+   pipx installed it (`uv tool list` and `pipx list` show which). After a plain `pip
+   install`, `pip uninstall meridian-cli` leaves its dependencies installed, among them
+   mars-agents and meridian-sync, which provide the `mars` and `meridian-sync` commands;
+   ask me whether to uninstall those too.
+
+8. ~/.meridian, Meridian's state. Deleting it loses Meridian's records of every spawn and
+   session, their reports, work items, saved machines, this machine's Meridian identity
+   and ~/.meridian/config.toml. Before deleting it, check and tell me about:
+   - ~/.meridian/git/: clones of git contexts. Show any uncommitted or unpushed changes.
+   - ~/.meridian/context/: work items and notes for contexts that aren't in git.
+   - ~/.meridian/meridian-pi/sessions/: Pi sessions that Meridian launched live only
+     here, not in Pi's own store.
+   - session archives in another folder, if history.archive.destination in a Meridian
+     config points there.
+   Then delete /tmp/meridian-<my uid>/, which holds Meridian's control sockets.
+
+9. Settings I may have added myself while following Meridian's docs. Search
+   ~/.claude/settings.json, ~/.gemini/antigravity-cli/settings.json, my shell startup
+   files and ~/.ssh/environment for "meridian", ENABLE_PROMPT_CACHING_1H,
+   crossSessionInbound and MERIDIAN_ variables, show me the matches and change nothing
+   unless I say so.
+```
+
 ## Architecture
 
 ```mermaid
