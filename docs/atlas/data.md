@@ -138,7 +138,7 @@ the root's `spawns/` directory. Deleting it loses nothing.
 
 `roots/<key>.json`, `{path, created_at}`: one file per folder a committed project was run in,
 keyed by the first 16 hex characters of the SHA-256 of the resolved path, written once by
-any command run there. An ad-hoc project's one folder is `origin.json`. `--project <id>` reads
+the first command run there that reads or writes the project's state. An ad-hoc project's one folder is `origin.json`. `--project <id>` reads
 them; a hint only, since a folder counts while its own `meridian.toml` gives the ID. Nothing
 deletes an entry but pruning the runtime root.
 

@@ -141,8 +141,8 @@ meridian --project mellow-hollow-brood                        # start a session 
 meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
 ```
 
-- The folder is one a command has run in: every command run in a project's folder records it
-  under `~/.meridian/projects/<id>/roots/`. A folder counts only while it exists and its own
+- The folder is one a command has run in: any command that reads or writes the project's
+  state, run in its folder, records it under `~/.meridian/projects/<id>/roots/`. A folder counts only while it exists and its own
   `meridian.toml` still gives that ID. An ad-hoc project (`adhoc.<name>.<hash>`) is found
   through its `origin.json`.
 - A git linked worktree is never picked. Two clones of one project are refused (kind
