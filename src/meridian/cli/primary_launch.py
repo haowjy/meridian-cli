@@ -664,6 +664,7 @@ def run_primary_launch(
         assert launch_result.command_cwd is not None
         assert printed_ports is not None
         note = printed_ports.workspace_note if work.strip() or normalized_task_dir else None
+        prepared = printed_ports.before_print()
         return PrimaryLaunchOutput(
             message="Launch printed.",
             exit_code=0,
@@ -671,8 +672,9 @@ def run_primary_launch(
                 argv=launch_result.command,
                 cwd=launch_result.command_cwd,
                 env=launch_result.command_env,
-                warnings=tuple(
-                    item for item in (continue_warning, launch_result.warning, note) if item
+                warnings=(
+                    *(item for item in (continue_warning, launch_result.warning, note) if item),
+                    *prepared,
                 ),
                 script_dir=printed_ports.script_dir(),
             ),

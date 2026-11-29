@@ -19,7 +19,6 @@ instead; the custom agent's file carries the profile and the flag is unset.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -333,23 +332,22 @@ _NO_NETWORK_REASON = "agy has no network flag Meridian can set"
 _NO_COMPACTION_REASON = "agy has no compaction flag"
 
 
-def _ready_printed_launch() -> Path:
-    """Where a long printed command spills; first, the watcher's grant in agy's settings.
+def _add_watcher_grant() -> tuple[str, ...]:
+    """Put the watcher's grant in agy's ``settings.json`` before the printed command runs.
 
-    Called once, as the command prints (never for ``--dry-run``). The hook adds the grant
-    too, but ``agy`` reads ``settings.json`` only at start, so only a write before the
-    command runs reaches the session it starts. A refusal goes to stderr, beside the
-    printed launch's other warnings: the command still works, without a watcher.
+    The hook adds it too, but ``agy`` reads the file only at start, so only a write before
+    the command reaches the session it starts. A refusal is a warning: the command still
+    works, without a watcher.
     """
 
     try:
         ensure_watcher_grant()
     except (SettingsRefused, OSError) as exc:
-        sys.stderr.write(
-            f"warning: {exc}. Without its rule in agy's settings.json, the message watcher "
-            "of the session this command starts can't see Meridian's state in agy's sandbox.\n"
+        return (
+            f"{exc}. Without its rule in agy's settings.json, the message watcher of the "
+            "session this command starts can't see Meridian's state in agy's sandbox.",
         )
-    return launch_script_dir()
+    return ()
 
 
 _PRINTED = PrintedLaunchPorts(
@@ -375,7 +373,8 @@ _PRINTED = PrintedLaunchPorts(
         "--work and --task-dir do not move the session: it starts in the project directory "
         "and is not attached to the work item."
     ),
-    script_dir=_ready_printed_launch,
+    script_dir=launch_script_dir,
+    before_print=_add_watcher_grant,
 )
 
 register_harness(
