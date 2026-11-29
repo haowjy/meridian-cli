@@ -132,11 +132,10 @@ class TextSink:
         message: str,
         *,
         exit_code: int = 1,
-        name: str | None = None,
         kind: str | None = None,
     ) -> None:
-        """Emit a human error; ``name`` and ``kind`` are intentionally JSON-only metadata."""
-        _ = (exit_code, name, kind)
+        """Emit a human error; ``kind`` is intentionally JSON-only metadata."""
+        _ = (exit_code, kind)
         print(f"error: {message}", file=self._stderr)
 
     def event(self, payload: dict[str, Any]) -> None:
@@ -188,14 +187,9 @@ class JsonSink:
         message: str,
         *,
         exit_code: int = 1,
-        name: str | None = None,
         kind: str | None = None,
     ) -> None:
-        payload = (
-            {"error": message, "exit_code": exit_code}
-            if name is None
-            else {"error": name, "message": message, "exit_code": exit_code}
-        )
+        payload: dict[str, object] = {"error": message, "exit_code": exit_code}
         if kind is not None:
             payload["kind"] = kind
         print(

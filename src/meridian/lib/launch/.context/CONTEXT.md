@@ -139,9 +139,9 @@ link. A checkout derived from an item follows later work switches. Restricted sh
 need literal paths because they cannot expand variables or run compound `cd` calls.
 
 An item's task directory that is not a folder here (deleted, or recorded on another
-machine; `work_store.task_dir_here`) falls through to the inherited directory, the caller's
-cwd or the project root, with the reader's note and without changing stored work state;
-callers must carry that warning into the request. `kb:` references
+machine; `work_store.task_dir_here`) resolves exactly as if none were set, plus the reader's
+note, without changing stored work state; `cwd.py` looks items up through `_ItemTaskDirs` so
+every resolution path carries the note, and callers must carry it into the request. `kb:` references
 cannot escape the authority KB root.
 
 Workspace projection grants access to relevant roots, including an external task

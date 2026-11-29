@@ -197,8 +197,8 @@ them. `task_dir_machine` records that machine's ID and name, and the path it was
 for; `work_store.task_dir_here()` is the one reader that decides whether the path counts
 here, and every reader goes through it (cwd resolution, the item's `task` link,
 `work show`, `work start`, `work task-dir`). The path counts here only when it is a folder
-here and no record puts it on another machine; otherwise readers act as if none were set
-and print a note naming the remedy. A record from this machine's earlier identity
+here and no record puts it on another machine; otherwise every reader acts exactly as if
+none were set (0.29's documented contract) and prints a note naming the remedy. A record from this machine's earlier identity
 (a removed `machine.json` gives a new ID under the old name) also counts as elsewhere. A
 record whose path differs from `task_dir` is ignored: a pre-0.29 build rewrites `task_dir`
 and keeps the record as an unknown field. No record (older items, or no readable machine
