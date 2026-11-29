@@ -189,8 +189,8 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   gives the project ID and is asked only when the message has a project, and a session
   missing from it is not running; whether it runs and whether it is cold are that
   machine's `message` to refuse. Those two reads go through
-  `machine_forward.ask_machine`, the one "ask another machine a read" a command running here
-  makes; `_remote_target` only checks fields, and keeps a `kind` only when this build knows
+  `lib/machines/ask.py:ask_machine`, the one "ask another machine a read" a command running
+  here makes; `_remote_target` only checks fields, and keeps a `kind` only when this build knows
   it. A command another machine sent can't call a third machine (`call_machine`), so `offer
   <id> <machine>/<id> --machine <holder>` is refused there: run `offer` on the machine that
   holds the message.

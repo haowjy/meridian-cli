@@ -1,7 +1,9 @@
 """Resolved ``--from`` context payloads and their prompt rendering.
 
 The spawn resolver (``ops.spawn.context_ref``) builds these at the request boundary;
-launch carries and renders them without resolving anything itself.
+launch carries and renders them without resolving anything itself. A source on another
+machine is resolved there and carries ``machine``, set here: every ID the block names is
+then ``<machine>/<id>``, which a command here sends there.
 """
 
 from collections.abc import Sequence
@@ -32,6 +34,7 @@ class SpawnContextRef(BaseModel):
     work_id: str | None = None
     work_goal: str | None = None
     task_cwd: str | None = None
+    machine: str | None = None
 
 
 class SessionContextRef(BaseModel):
@@ -52,16 +55,19 @@ class SessionContextRef(BaseModel):
     work_id: str | None = None
     work_goal: str | None = None
     task_cwd: str | None = None
+    machine: str | None = None
 
 
 type ContextRef = SpawnContextRef | SessionContextRef
 
 
+def _named(ref: ContextRef, ref_id: str) -> str:
+    return f"{ref.machine}/{ref_id}" if ref.machine else ref_id
+
+
 def resolved_context_ref_value(ref: ContextRef) -> str:
 
-    if ref.ref_kind == "session":
-        return ref.chat_id
-    return ref.spawn_id
+    return _named(ref, ref.chat_id if ref.ref_kind == "session" else ref.spawn_id)
 
 
 def _message_line(target: str | None, status: str) -> list[str]:
@@ -107,8 +113,8 @@ def _render_context_ref(ref: ContextRef) -> str:
     status = ref.status or "unknown"
     agent = ref.agent or "n/a"
     if ref.ref_kind == "session":
-        chat_id = ref.chat_id
-        spawn_id = ref.primary_spawn_id
+        chat_id = _named(ref, ref.chat_id)
+        spawn_id = _named(ref, ref.primary_spawn_id) if ref.primary_spawn_id else None
         tag = f'<prior-session-context chat="{chat_id}"'
         tag += f' primary_spawn="{spawn_id}">' if spawn_id else ">"
         header = [tag, f"# Session {chat_id}"]
@@ -117,13 +123,16 @@ def _render_context_ref(ref: ContextRef) -> str:
             status_line = f"**Primary spawn:** {spawn_id} | {status_line}"
         close = "</prior-session-context>"
     else:
-        chat_id = (ref.chat_id or "").strip() or None
-        spawn_id = ref.spawn_id
+        own_chat = (ref.chat_id or "").strip()
+        chat_id = _named(ref, own_chat) if own_chat else None
+        spawn_id = _named(ref, ref.spawn_id)
         header = [f'<prior-spawn-context spawn="{spawn_id}">', f"# Spawn {spawn_id}"]
         status_line = f"**Status:** {status} | **Agent:** {agent} | **Desc:** {ref.desc or 'n/a'}"
         close = "</prior-spawn-context>"
 
     lines = [*header, status_line]
+    if ref.machine:
+        lines.append(f"**Machine:** {ref.machine}")
     if ref.harness_session_id and ref.harness_session_id.strip():
         lines.append(
             f"**Harness:** {ref.harness or 'n/a'} | **Harness session:** {ref.harness_session_id}"

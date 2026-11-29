@@ -1,21 +1,34 @@
 import re
 from pathlib import Path
+from typing import Final
+
+import structlog
+from pydantic import TypeAdapter, ValidationError
 
 from meridian.lib.core.context_ref import (
     ContextRef,
     SessionContextRef,
     SpawnContextRef,
 )
-from meridian.lib.core.refs import RefNotFound, parse_ref
+from meridian.lib.core.refs import RefNotFound, is_chat_id, is_spawn_id, parse_ref
+from meridian.lib.machines.ask import ask_machine
+from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.work_attachment import resolve_active_work_id
 from meridian.lib.state import session_store, spawn_store, work_store
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
+from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
 
 from .query import read_report, read_spawn_row
 
+logger = structlog.get_logger(__name__)
+
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_CONTEXT_REF: Final = TypeAdapter[ContextRef](ContextRef)
+_CONTEXT_READ: Final = ("spawn", "context")
+"""The read that resolves a ``--from`` source on its own machine, for one on another."""
+_CONTEXT_READ_SINCE: Final = "0.29.4"
 
 
 def _is_machine_ref(value: str) -> bool:
@@ -44,7 +57,7 @@ def _reject_filesystem_path_context_ref(value: str) -> None:
         return
     raise ValueError(
         f"--from does not accept filesystem paths ({value!r}). "
-        "Use a spawn id (p123), chat id (c123), `<this machine>/<id>`, or harness session id. "
+        "Use a spawn id (p123), chat id (c123), `<machine>/<id>`, or harness session id. "
         "To include file contents in the prompt, use --file/-f instead."
     )
 
@@ -58,7 +71,8 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
 
     A spawn ref (or selector) names that spawn's report; a chat ref, a primary's
     spawn ref or a native ID names that chat's session, with the report of the spawn
-    that ran it when it has one.
+    that ran it when it has one. ``<machine>/<id>`` for another machine is resolved
+    there, by ``meridian spawn context``.
     """
 
     normalized = ref.strip()
@@ -66,6 +80,12 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
         raise ValueError("context reference is required")
 
     _reject_filesystem_path_context_ref(normalized)
+    try:
+        machine = other_machine([normalized], option_machine=None)
+    except MachineError as exc:
+        raise ValueError(exc.text) from exc
+    if machine is not None:
+        return _remote_context_ref(machine, parse_ref(normalized).value, project_root)
 
     located = locate(project_root, normalized)
     if isinstance(located, Untracked):
@@ -98,6 +118,42 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
             "(no harness session id recorded)."
         )
     return _session_context_ref_from_record(chat, project_root)
+
+
+def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) -> ContextRef:
+    """What ``--from`` shows for *ref_id* on *machine*, resolved there: its report, its session
+    pointer and the steps to catch up, never its transcript. Its work item counts only when
+    this project has one by that name: the new session can attach only to an item here."""
+
+    shown = f"{machine.name}/{ref_id}"
+    try:
+        answer = ask_machine(machine, [*_CONTEXT_READ, ref_id], since=_CONTEXT_READ_SINCE)
+    except MachineError as exc:
+        # Its own "not found" hints at `--machine` and `-C`, which `--from` can't pass.
+        why = f"{machine.name} has no session `{ref_id}`" if exc.kind == "not_found" else exc.text
+        raise ValueError(f"--from {shown}: {why}") from exc
+    unreadable = f"--from {shown}: {machine.name} sent an answer this build can't read"
+    try:
+        found = _CONTEXT_REF.validate_python(answer)
+    except ValidationError as exc:
+        raise ValueError(unreadable) from exc
+    # The IDs go into commands the block names: only ID-shaped text is used.
+    if found.ref_kind == "session":
+        ids = (found.chat_id, found.primary_spawn_id)
+    else:
+        ids = (found.spawn_id, found.chat_id)
+    if not all(value is None or is_chat_id(value) or is_spawn_id(value) for value in ids):
+        raise ValueError(unreadable)
+    found = found.model_copy(update={"machine": machine.name})
+    if found.work_id is None or work_store.work_item_exists(
+        resolve_project_paths(project_root).root_dir, found.work_id
+    ):
+        return found
+    logger.warning(
+        f"{shown} is on work item `{found.work_id}`, which this project doesn't have, so the "
+        "new session doesn't take it from there"
+    )
+    return found.model_copy(update={"work_id": None, "work_goal": None})
 
 
 def _work_goal(project_root: Path, work_id: str | None) -> str | None:

@@ -22,7 +22,6 @@ from cyclopts import Parameter
 
 from meridian.cli.app_tree import inbox_app
 from meridian.cli.invocation import get_global_options
-from meridian.cli.machine_forward import ask_machine, other_machine
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.caller_boundary import SANDBOX_DENIAL_ERRNOS, inside_launcher_sandbox
 from meridian.lib.core.refs import parse_ref
@@ -41,8 +40,9 @@ from meridian.lib.inbox.store import (
     release,
     take,
 )
+from meridian.lib.machines.ask import ask_machine
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.machines.resolve import MachineError
+from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.message.address import local_machine_name
 from meridian.lib.message.result import Failed, MessageResult, print_result
 from meridian.lib.state.machine_identity import machine_identity_or_none

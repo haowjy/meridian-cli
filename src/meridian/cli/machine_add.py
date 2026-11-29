@@ -14,8 +14,9 @@ from typing import Final
 
 from meridian import __version__
 from meridian.cli.machine_back import offer_way_back
-from meridian.cli.machine_forward import base_caller, fail
+from meridian.cli.machine_forward import fail
 from meridian.cli.machine_prompt import AddError, ask, is_terminal, say
+from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine, missing_text
 from meridian.lib.machines.discover import Discovery, discover, write_cache
 from meridian.lib.machines.resolve import MachineError, this_machine

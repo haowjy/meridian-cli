@@ -56,7 +56,7 @@ repeating it. `Answered` carries the exit code, stdout and stderr, which reach t
 unchanged, stderr first. It never sends twice by itself.
 
 - Kind: module
-- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/cli/machine_forward.py`
+- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/lib/machines/ask.py`, `src/meridian/cli/machine_forward.py`
 
 Time limits are kept together in `call.py`: 15 s for the ready line, an hour for a command sent
 there, 30 s for a read a command here needs to go on, 70 s for a message such a command sends on.

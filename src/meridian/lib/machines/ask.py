@@ -1,0 +1,144 @@
+"""Calls a command here makes to another machine for what it needs from there."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from typing import Literal
+
+from meridian.lib.machines.resolve import MachineError, this_machine
+from meridian.lib.machines.results import Answered, NotSent, Unanswered
+from meridian.lib.state.saved_machines import SavedMachine
+from meridian.lib.utils.json_shapes import json_object
+
+# An error kind is a short word: what the other side sends is not trusted to be one.
+_KIND_RE = re.compile(r"[a-z_]{1,32}")
+
+
+def base_caller() -> dict[str, object]:
+    """The part of a request's ``caller`` every call carries."""
+
+    here = this_machine()
+    return {"machine": here.name, "machine_id": here.id}
+
+
+def ask_machine(
+    target: SavedMachine, argv: Sequence[str], *, since: str | None = None
+) -> dict[str, object]:
+    """The JSON object a read prints on another machine, for a command that needs a fact
+    from there to go on here. Nothing is changed there. Raises ``MachineError`` with the
+    kind the other side gave, when it gave one; its text is the other side's words, which
+    the caller makes fit to print.
+
+    *since* is the release that added the read. A build older than that doesn't know it and
+    refuses it as a ``usage`` error, which then reads as a ``version`` one. The read must be
+    one such a build refuses without acting."""
+
+    from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
+
+    result = call_machine(
+        target.ssh,
+        [*argv, "--format", "json"],
+        None,
+        READ_LIMIT_SECONDS,
+        target.id,
+        caller=base_caller(),
+        label=target.name,
+    )
+    failure = call_failure(result, target.name, READ_LIMIT_SECONDS, effect="none", repeat=None)
+    if failure is not None:
+        raise MachineError(*failure)
+    assert isinstance(result, Answered)
+    command = f"`meridian {' '.join(argv)}` on {target.name}"
+    if result.exit != 0:
+        kind, text = _error(result)
+        if kind == "usage" and since is not None and _release(result.version) < _release(since):
+            raise MachineError(
+                "version",
+                f"{command} needs Meridian {since} or newer there, and {target.name} has "
+                f"{result.version}: update it there (`uv tool install --upgrade meridian-cli`)",
+            )
+        raise MachineError(kind, f"{command} failed: {text[:300]}")
+    try:
+        answer = json_object(json.loads(result.stdout))
+    except ValueError:
+        answer = None
+    if answer is None:
+        raise MachineError("failed", f"{command} printed no JSON object")
+    return answer
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The release numbers at the front of *version*. One with none counts as newer than any,
+    so a version that can't be read never blames the build there."""
+
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    return tuple(map(int, found.groups())) if found else (1 << 31,)
+
+
+def call_failure(
+    result: NotSent | Unanswered | Answered,
+    name: str,
+    limit: int,
+    *,
+    effect: Literal["none", "acts"],
+    repeat: str | None,
+) -> tuple[str, str] | None:
+    """Why a call gave no whole answer, as a kind and a text; ``None`` when the command ran
+    there and all it printed came back. *effect* and *repeat* are the command's descriptor's:
+    a lost answer from a command that acts may mean it ran."""
+
+    def unanswered(why: str) -> tuple[str, str]:
+        if effect == "none":
+            return "unreachable", why
+        return (
+            "maybe_delivered",
+            f"{why}. It may have run on {name}. {repeat or 'Check there before running it again.'}",
+        )
+
+    match result:
+        case NotSent(kind, text):
+            return kind, text
+        case Unanswered(text):
+            return unanswered(f"{name} did not answer: {text}")
+        case Answered():
+            if result.truncated and effect == "none":
+                return (
+                    "too_large",
+                    "the answer is over the size limit: narrow the read (`--tail`, `--limit`)",
+                )
+            if result.truncated:
+                return unanswered(f"the answer from {name} is over the size limit")
+            if result.timed_out:
+                return unanswered(f"timed out after {limit} s on {name}")
+            return None
+
+
+def _error(answer: Answered) -> tuple[str, str]:
+    """The other side's error as ``(kind, text)``: from the object ``fail``, or a command with
+    ``meridian message``'s JSON shape, printed on its stdout, else from a legacy JSON object
+    on its stderr; the ``kind`` it gave, else ``failed``. With neither the text is its
+    stderr."""
+
+    def kind_of(value: object) -> str:
+        return value if isinstance(value, str) and _KIND_RE.fullmatch(value) else "failed"
+
+    def parsed(line: str) -> dict[str, object]:
+        try:
+            return json_object(json.loads(line)) or {}
+        except ValueError:
+            return {}
+
+    printed = parsed(answer.stdout.strip())
+    error = json_object(printed.get("error")) or {}
+    if printed.get("ok") is False and isinstance(error.get("text"), str):
+        return kind_of(error.get("kind")), str(error["text"])
+    for line in reversed(answer.stderr.strip().splitlines()):
+        fields = parsed(line)
+        if isinstance(fields.get("error"), str):
+            return kind_of(fields.get("kind")), str(fields["error"])
+    return "failed", answer.stderr.strip() or answer.stdout.strip() or f"exit status {answer.exit}"
+
+
+__all__ = ["ask_machine", "base_caller", "call_failure"]

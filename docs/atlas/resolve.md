@@ -56,15 +56,16 @@ anything else as a native session ID. An `@` address for a person is not a refer
 
 ## forward
 
-`machine_forward.other_machine`, the one place a reference turns into another machine. It refuses
-an unknown machine and two machines in one command. `main` asks it, through `forward_or_parse`,
-about each reference that says where the command runs (a `Target` parameter), before anything is
-prepared here, and sends a command that names another machine there whole. A reference the
-command only reads (`--from`) reaches `locate` and is refused there when it names another
-machine.
+`other_machine` (`lib/machines/resolve.py`), the one place a reference turns into another
+machine. It refuses an unknown machine and two machines in one command. `main` asks it, through
+`forward_or_parse`, about each reference that says where the command runs (a `Target`
+parameter), before anything is prepared here, and sends a command that names another machine
+there whole. A reference the command only reads (`--from`) is asked about on its own: for
+another machine's session, `resolve_context_ref` asks that machine what `--from` shows
+(`meridian spawn context`, through `ask_machine`) and launches here.
 
 - Kind: module
-- Paths: `src/meridian/cli/machine_forward.py`
+- Paths: `src/meridian/lib/machines/resolve.py`, `src/meridian/cli/machine_forward.py`, `src/meridian/lib/machines/ask.py`
 
 ## locate
 
@@ -106,7 +107,7 @@ looked up on that machine.
 ## command
 
 What is done with the target. Reads and messages act in the target's root. `--continue`
-launches in the target's own project, `--from` reads it and launches here. A command acts as its
+launches in the target's own project, `--from` reads it (on its own machine) and launches here. A command acts as its
 caller only inside the caller's own runtime root. Toward another project it sets no parent and
 collects no result, as `-C` does.
 

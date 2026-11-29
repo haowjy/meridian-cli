@@ -20,7 +20,6 @@ from cyclopts import Parameter
 
 from meridian.cli.app_tree import message_app
 from meridian.cli.invocation import get_global_options
-from meridian.cli.machine_forward import base_caller, other_machine
 from meridian.cli.params import Stdin, Target
 from meridian.env_registry import caller_limits
 from meridian.lib.core.caller_boundary import (
@@ -35,9 +34,10 @@ from meridian.lib.core.refs import RefAmbiguous, RefNotFound, is_chat_id, is_spa
 from meridian.lib.harness.injected_marker import MARKER
 from meridian.lib.inbox.filing import FilingOptions, file_from_command
 from meridian.lib.inbox.store import MESSAGE_ID, InboxError
+from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, call_machine
 from meridian.lib.machines.caller import machine_call_caller, on_this_machine
-from meridian.lib.machines.resolve import MachineError
+from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
 from meridian.lib.message.address import (
     AddressError,

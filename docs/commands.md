@@ -10,7 +10,7 @@ Full command surface. Use `--help` on any command for flags and options.
 | `meridian --continue REF` | Resume a prior primary session from a chat/session ref (`c123`), spawn ref (`p123`), or raw harness session id (the newest generation with a native session key, else the newest). Chat IDs are the preferred reference — shown in the quit message when a primary session ends. |
 | `meridian --fork [REF]` | Launch a new primary session by forking while preserving launch identity (agent/model/skills). `REF` accepts a spawn ref (`p123`), chat/session ref (`c123`), or raw harness session id. |
 | `meridian --fork-fresh [REF]` | Launch a new primary session by forking and allowing launch identity changes (`-m`, `-a`). |
-| `meridian --from [REF]` | Launch a fresh primary session with prior spawn or chat/session context as reference material only. `REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions. Does not fork transcript lineage. |
+| `meridian --from [REF]` | Launch a fresh primary session with prior spawn or chat/session context as reference material only. `REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions; `<machine>/<id>` reads a session on a [saved machine](#machines). Does not fork transcript lineage. |
 | `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Build an Antigravity launch the way `meridian claude` does and print the `agy` command (Meridian does not run `agy`); writes nothing. `meridian agy --continue c12` prints the resume. See [Using Meridian from Antigravity](antigravity.md). |
 | `meridian bootstrap` | Launch a primary session with all installed bootstrap docs injected — guides first-time setup |
 | `meridian --task-dir PATH` | Override the source-edit directory for this primary launch only. Does not modify the work item's `task_dir` setting. Relative `-f` paths resolve against this directory. Rejected with `--continue` — use `--fork --task-dir` to diverge. |
@@ -29,7 +29,7 @@ Full command surface. Use `--help` on any command for flags and options.
 | `meridian spawn --continue ID -p "more"` | Resume a prior spawn with new input. A prompt (`-p`, `--prompt-file`, or `--prompt-file -` for stdin) is required: without one the command exits 1 before launching, because resending the original prompt would redo the task |
 | `meridian spawn --fork [REF] -p "next"` | Start a new spawn by forking while preserving launch identity (agent/model/skills) |
 | `meridian spawn --fork-fresh [REF] -p "next"` | Start a new spawn by forking and allowing launch identity changes (`-m`, `-a`, `--skills`) |
-| `meridian spawn --from [REF] -p "next"` | Start a new spawn with prior spawn or chat/session context (`REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions) |
+| `meridian spawn --from [REF] -p "next"` | Start a new spawn with prior spawn or chat/session context (`REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions; `<machine>/<id>` reads a session on a [saved machine](#machines)) |
 | `meridian spawn cancel ID` | Cancel a running spawn |
 | `meridian spawn done [ID]` | Inside a child: close when its turn ends, cancelling any spawns still running and stopping its background tasks |
 | `meridian spawn rearm --reason "..." [ID]` | Inside a child: stay open. The reason is stored and shown in `spawn show`; `--reason-file PATH` reads it from a file (`-` reads stdin), and a bare `rearm` warns. The next check comes 270 s after the child goes idle, only when nothing visible is running; `--long` puts it at the idle limit, for a wait Meridian can't see such as remote CI. Running spawns and background tasks keep it quiet until they change or the idle limit, in both forms |
@@ -229,7 +229,7 @@ are advisory and do not affect counts, fail-fast, observation, or the exit code.
 | `-f FILE` | Attach context file (repeatable) |
 | `--fork [REF]` | Fork into a new session while preserving source agent/model/skills (`REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions) |
 | `--fork-fresh [REF]` | Fork into a new session and allow `-m`, `-a`, and `--skills` overrides (`REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions) |
-| `--from [REF]` | Start a new spawn seeded with prior context from a spawn ref (`p123`) or chat/session ref (`c123`). `REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions. Does not fork transcript lineage; a chat or a primary's spawn shows the session, with the report of the spawn that ran it; with no report to show, the block lists the catch-up steps: the work item's recorded state, `session log <chat> --tail 20`, then `session search`. Also inherits the source's work item as a fallback (see Work Precedence below). |
+| `--from [REF]` | Start a new spawn seeded with prior context from a spawn ref (`p123`) or chat/session ref (`c123`). `REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions. Does not fork transcript lineage; a chat or a primary's spawn shows the session, with the report of the spawn that ran it; with no report to show, the block lists the catch-up steps: the work item's recorded state, `session log <chat> --tail 20`, then `session search`. Also inherits the source's work item as a fallback (see Work Precedence below). `<machine>/<id>` reads a session on a saved machine: that machine sends the same block's contents (never the transcript), every ID in it reads `<machine>/<id>` so its commands run there, and its work item is inherited only when this project has one with that name (otherwise a warning says it was skipped). Both machines need Meridian 0.29.4 or newer. |
 | `--desc "label"` | Human-readable label in dashboards |
 | `--work SLUG\|current` | On launch, attach to that work item (overrides ambient and --from inheritance). On `spawn list`, include only spawns of that item: a primary belongs to the item its session is attached to, and only while it runs. Composes with the other `spawn list` filters |
 | `--task-dir PATH` | Override source-edit directory for this spawn/fork (must exist) |
@@ -590,8 +590,9 @@ that machine, and a missing one says "not found on NAME". Text `-` (`message`'s 
 Only a reference that says where the command runs moves it: a spawn or chat ID the command acts
 on (`spawn show|status|wait|children|cancel|done|rearm`, `spawn report show --spawn`,
 `session log|search|export|repair|relocate|archive`, `message`, `--continue`, `--fork`, `--fork-fresh`). A
-reference the command only reads runs it here: `spawn --from NAME/ID` and `inbox offer`'s
-session are refused here or looked up there by a read. A message ID is never a reference: name
+reference the command only reads runs it here, and is looked up there by a read: `--from
+NAME/ID` (on `meridian` and `meridian spawn`) gets what `--from` shows for that session from
+NAME, and `inbox offer`'s session its kind and project. A message ID is never a reference: name
 another machine's inbox with `--machine`.
 
 There, the command starts in that machine's home directory, which counts as no project unless

@@ -478,6 +478,11 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         effect="none",
     ),
     _read_runtime(("spawn", "stats"), "Show spawn stats.", effect="none"),
+    _read_runtime(
+        ("spawn", "context"),
+        "Show what `--from` carries, for another machine's `--from`.",
+        effect="none",
+    ),
     replace(
         _read_runtime(("spawn", "report", "show"), "Show a spawn report."),
         repeat=_REPEAT_CONSUMES,

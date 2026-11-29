@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import functools
 import json
-import re
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -19,7 +18,6 @@ from dataclasses import dataclass
 from types import UnionType
 from typing import (
     Annotated,
-    Literal,
     Never,
     Union,
     cast,
@@ -34,14 +32,10 @@ from meridian.cli.params import Stdin, Target
 from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error, prints_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
-from meridian.lib.core.refs import parse_ref
-from meridian.lib.machines.resolve import MachineError, resolve_machine, this_machine
-from meridian.lib.machines.results import Answered, NotSent, Unanswered
+from meridian.lib.machines.ask import call_failure
+from meridian.lib.machines.resolve import MachineError, other_machine, resolve_machine
+from meridian.lib.machines.results import Answered
 from meridian.lib.state.saved_machines import SavedMachine
-from meridian.lib.utils.json_shapes import json_object
-
-# An error kind is a short word: what the other side sends is not trusted to be one.
-_KIND_RE = re.compile(r"[a-z_]{1,32}")
 
 
 @dataclass(frozen=True)
@@ -55,13 +49,6 @@ class ParsedCommand:
     """The values of its ``Target`` parameters, as typed."""
     reads_stdin: bool
     """A ``Stdin`` parameter is ``-``."""
-
-
-def base_caller() -> dict[str, object]:
-    """The part of a request's ``caller`` every call carries."""
-
-    here = this_machine()
-    return {"machine": here.name, "machine_id": here.id}
 
 
 def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
@@ -95,42 +82,6 @@ def fail(machine: str | None, kind: str, text: str) -> Never:
     else:
         print(f"error: {text}", file=sys.stderr)
     raise SystemExit(1)
-
-
-def other_machine(
-    refs: Sequence[str], *, option_machine: SavedMachine | None
-) -> SavedMachine | None:
-    """The one other machine *refs* and ``--machine`` name, or ``None`` when it is this one.
-
-    The one place that turns a reference into another machine: for the command as a whole,
-    for ``message``'s address and for ``inbox offer``'s session. Raises ``MachineError`` for
-    an unknown machine, two machines in one command, and a machine beside a bare ID.
-    """
-
-    remote = {option_machine.id: option_machine} if option_machine is not None else {}
-    bare = False
-    own_named = False
-    for raw in refs:
-        try:
-            parsed = parse_ref(raw)
-        except ValueError as exc:
-            raise MachineError("usage", str(exc)) from exc
-        if parsed.machine is None:
-            bare = True
-            continue
-        resolved = resolve_machine(parsed.machine)
-        if isinstance(resolved, SavedMachine):
-            remote[resolved.id] = resolved
-        else:
-            own_named = True
-    if not remote:
-        return None
-    if len(remote) > 1 or own_named or (bare and option_machine is None):
-        raise MachineError(
-            "usage",
-            "two machines in one command: name one machine, in `--machine` or in the references",
-        )
-    return next(iter(remote.values()))
 
 
 def forward_or_parse(
@@ -280,7 +231,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
                 f"{repeat or 'Check there before running it again.'}\n"
             )
         raise SystemExit(130) from None
-    failure = _failure(
+    failure = call_failure(
         result,
         target.name,
         CALL_LIMIT_SECONDS,
@@ -306,111 +257,10 @@ def _caller_block() -> dict[str, object]:
     return machine_caller_block()
 
 
-def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
-    """The JSON object a read prints on another machine, for a command that needs a fact
-    from there to go on here. Nothing is changed there. Raises ``MachineError`` with the
-    kind the other side gave, when it gave one; its text is the other side's words, which
-    the caller makes fit to print."""
-
-    from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
-
-    result = call_machine(
-        target.ssh,
-        [*argv, "--format", "json"],
-        None,
-        READ_LIMIT_SECONDS,
-        target.id,
-        caller=base_caller(),
-        label=target.name,
-    )
-    failure = _failure(result, target.name, READ_LIMIT_SECONDS, effect="none", repeat=None)
-    if failure is not None:
-        raise MachineError(*failure)
-    assert isinstance(result, Answered)
-    command = f"`meridian {' '.join(argv)}` on {target.name}"
-    if result.exit != 0:
-        kind, text = _error(result)
-        raise MachineError(kind, f"{command} failed: {text[:300]}")
-    try:
-        answer = json_object(json.loads(result.stdout))
-    except ValueError:
-        answer = None
-    if answer is None:
-        raise MachineError("failed", f"{command} printed no JSON object")
-    return answer
-
-
-def _failure(
-    result: NotSent | Unanswered | Answered,
-    name: str,
-    limit: int,
-    *,
-    effect: Literal["none", "acts"],
-    repeat: str | None,
-) -> tuple[str, str] | None:
-    """Why a call gave no whole answer, as a kind and a text; ``None`` when the command ran
-    there and all it printed came back. *effect* and *repeat* are the command's descriptor's:
-    a lost answer from a command that acts may mean it ran."""
-
-    def unanswered(why: str) -> tuple[str, str]:
-        if effect == "none":
-            return "unreachable", why
-        return (
-            "maybe_delivered",
-            f"{why}. It may have run on {name}. {repeat or 'Check there before running it again.'}",
-        )
-
-    match result:
-        case NotSent(kind, text):
-            return kind, text
-        case Unanswered(text):
-            return unanswered(f"{name} did not answer: {text}")
-        case Answered():
-            if result.truncated and effect == "none":
-                return (
-                    "too_large",
-                    "the answer is over the size limit: narrow the read (`--tail`, `--limit`)",
-                )
-            if result.truncated:
-                return unanswered(f"the answer from {name} is over the size limit")
-            if result.timed_out:
-                return unanswered(f"timed out after {limit} s on {name}")
-            return None
-
-
-def _error(answer: Answered) -> tuple[str, str]:
-    """The other side's error as ``(kind, text)``: from the object ``fail``, or a command with
-    ``meridian message``'s JSON shape, printed on its stdout, else from a legacy JSON object
-    on its stderr; the ``kind`` it gave, else ``failed``. With neither the text is its
-    stderr."""
-
-    def kind_of(value: object) -> str:
-        return value if isinstance(value, str) and _KIND_RE.fullmatch(value) else "failed"
-
-    def parsed(line: str) -> dict[str, object]:
-        try:
-            return json_object(json.loads(line)) or {}
-        except ValueError:
-            return {}
-
-    printed = parsed(answer.stdout.strip())
-    error = json_object(printed.get("error")) or {}
-    if printed.get("ok") is False and isinstance(error.get("text"), str):
-        return kind_of(error.get("kind")), str(error["text"])
-    for line in reversed(answer.stderr.strip().splitlines()):
-        fields = parsed(line)
-        if isinstance(fields.get("error"), str):
-            return kind_of(fields.get("kind")), str(fields["error"])
-    return "failed", answer.stderr.strip() or answer.stdout.strip() or f"exit status {answer.exit}"
-
-
 __all__ = [
     "ParsedCommand",
-    "ask_machine",
-    "base_caller",
     "fail",
     "forward_or_parse",
-    "other_machine",
     "refuse",
     "request_argv",
 ]

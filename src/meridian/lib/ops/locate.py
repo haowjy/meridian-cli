@@ -6,7 +6,8 @@ the projection it needs and never re-classifies the string:
 - ``locate_run`` / ``resolve_spawn_target``: the spawn to inspect or act on.
 - ``resolve_session_reference`` (``ops/reference.py``): the session to resume.
 - ``resolve_transcript_source`` (``ops/session_target.py``): the transcript to read.
-- ``resolve_context_ref`` (``ops/spawn/context_ref.py``): the ``--from`` payload.
+- ``resolve_context_ref`` (``ops/spawn/context_ref.py``): the ``--from`` payload, which
+  for another machine's session it asks that machine for.
 
 A spawn or chat ID asks ``claim_root`` first, so a claimed ID finds its project from any
 directory; a legacy ID (no claim) and a selector or native ID look in the current
@@ -143,9 +144,9 @@ def _hit(ref: Ref, root: Path, found: SpawnRecord | session_store.SessionRecord)
 
 def local_ref(parsed: Ref) -> Ref:
     """``<machine>/<id>`` for this machine is the bare ID; for another machine it is an error.
-    A reference that says where the command runs (a ``Target`` parameter) sent the command to
-    that machine before it got here, so what arrives is one the command reads here
-    (``spawn --from``)."""
+    No reader should bring one here: a reference that says where the command runs (a
+    ``Target`` parameter) sent the command to that machine first, and ``--from`` asks that
+    machine for what it shows (``ops/spawn/context_ref.py``)."""
 
     if parsed.kind == "inbox":
         raise ValueError(INBOX_IS_NO_SESSION)
@@ -158,8 +159,8 @@ def local_ref(parsed: Ref) -> Ref:
         raise ValueError(exc.text) from exc
     if isinstance(target, SavedMachine):
         raise ValueError(
-            f"`{parsed.machine}/{parsed.value}` names another machine, and this reference is "
-            "read on this one: name a session here"
+            f"`{parsed.machine}/{parsed.value}` names a session on {parsed.machine}, and this "
+            f"command reads sessions here only: run it there (`--machine {parsed.machine}`)"
         )
     return Ref("spawn" if is_spawn_id(parsed.value) else "chat", parsed.value)
 
@@ -224,10 +225,11 @@ def unclaimed_hint(ref: Ref, claimed: Path | None) -> str | None:
     hints: list[str] = []
     named = f"`<machine>/{ref.value}` (`meridian machine list` names them)"
     if is_machine_call():
-        # `--machine` beside a reference that names another machine is two machines.
+        # The caller named this machine with `--machine` or in front of the ID; this side
+        # can't tell which, and `--machine` beside another machine's ID is two machines.
         hints.append(
-            f"If another machine issued it, run the command without `--machine`, with that "
-            f"machine's name in front of the ID: {named}"
+            f"If another machine issued it, name that machine in place of {this_machine().name}"
+            f", in front of the ID and with no `--machine`: {named}"
         )
     elif _has_saved_machines():
         hints.append(f"If another machine issued it, put that machine's name in front: {named}")

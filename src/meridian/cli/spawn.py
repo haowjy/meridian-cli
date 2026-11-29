@@ -1516,6 +1516,18 @@ def _spawn_message(
     run_message(ref, message, wake)
 
 
+def _spawn_context(
+    emit: Emitter,
+    ref: Annotated[str, Target, Parameter(help=f"The source: {_INSPECT_REF_FORMS}.")],
+) -> None:
+    """What `--from REF` carries, resolved on this machine. Another machine's `--from` reads
+    it here: the source's report, session pointer and work item, never its transcript."""
+
+    from meridian.lib.ops.spawn.context_ref import resolve_context_ref
+
+    emit(resolve_context_ref(resolve_cli_project_root(), ref).model_dump(mode="json"))
+
+
 def _spawn_log_removed(
     spawn_id: Annotated[
         str,
@@ -1599,6 +1611,13 @@ def register_spawn_commands(app: App) -> None:
         show=False,
     )
     registered.add("spawn.message")
+    app.command(
+        partial(_spawn_context, emit),
+        name="context",
+        help="What `--from REF` carries, as another machine's `--from` reads it.",
+        show=False,
+    )
+    registered.add("spawn.context")
     app.command(
         _spawn_log_removed,
         name="log",
