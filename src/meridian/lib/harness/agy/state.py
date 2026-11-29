@@ -129,15 +129,28 @@ def process_dir(pid: int) -> Path | None:
     return None if birth is None else agy_root() / f"{pid}-{birth}"
 
 
+# ``<pid>-<birth>``, the name ``process_dir`` gives; ``process_birth`` maps to this alphabet.
+_PROCESS_NAME = re.compile(r"([0-9]+)-([A-Za-z0-9_]+)")
+
+
+def named_process_dir(name: str) -> Path | None:
+    """The process directory a name like ``process_dir``'s picks, or None for any other name.
+
+    The watcher gets the name on a command line the model types, and finds its directory
+    by it rather than by the ``agy`` PID, which ``agy``'s terminal sandbox hides on Linux.
+    """
+
+    return agy_root() / name if _PROCESS_NAME.fullmatch(name) else None
+
+
 def process_dirs() -> list[tuple[Path, bool]]:
     """Every ``agy`` process directory, with whether that process (birth-matched) still runs."""
 
-    root = agy_root()
     found: list[tuple[Path, bool]] = []
-    for path in sorted(root.glob("*-*")):
-        pid, _, birth = path.name.partition("-")
-        if path.is_dir() and pid.isdigit() and birth:
-            found.append((path, process_birth(int(pid)) == birth))
+    for path in sorted(agy_root().glob("*-*")):
+        match = _PROCESS_NAME.fullmatch(path.name)
+        if match and path.is_dir():
+            found.append((path, process_birth(int(match[1])) == match[2]))
     return found
 
 
@@ -267,6 +280,7 @@ __all__ = [
     "inflight_path",
     "is_safe_id",
     "launch_script_dir",
+    "named_process_dir",
     "native_store",
     "open_conversations",
     "process_birth",

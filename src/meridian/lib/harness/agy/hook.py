@@ -45,6 +45,7 @@ from meridian.lib.harness.agy.state import (
     write_private_json,
     write_seen,
 )
+from meridian.lib.harness.agy.user_settings import SettingsRefused, ensure_watcher_grant
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
@@ -95,6 +96,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             if not acquired:
                 return None
             request = _register(proc_dir, conversation, payload, registration)
+        _ensure_watcher_grant()
     if request.get("role") == "subagent":
         return None
 
@@ -174,7 +176,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                             "reason": (
                                 "Meridian: before you end this turn, start this session's "
                                 "message watcher, so Meridian messages can wake you while you "
-                                f"are idle. {start_instructions(agy_pid, conversation)}"
+                                f"are idle. {start_instructions(proc_dir.name, conversation)}"
                             ),
                         }
                     )
@@ -319,6 +321,22 @@ def _register(
     }
     write_private_json(request_path(proc_dir, conversation), request)
     return request
+
+
+def _ensure_watcher_grant() -> None:
+    """Keep the watcher's sandbox grant in ``agy``'s ``settings.json``, once per conversation.
+
+    Here because the hook runs for every ``agy`` session, one started by hand included, and
+    registration comes after ``agy``'s own start-up writes to the file (the workspace trust
+    prompt). ``agy`` reads the file at start, so a grant added now applies from the next start.
+    """
+
+    try:
+        ensure_watcher_grant()
+    except SettingsRefused as exc:
+        _log_error(f"left agy's settings.json as it is: {exc}")
+    except Exception:
+        _log_error("settings.json")
 
 
 def _is_subagent(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> bool:

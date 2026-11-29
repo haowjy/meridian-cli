@@ -5,8 +5,11 @@ agent keeps this one running and it exits when there is a reason to wake the ses
 message arrived while no turn runs. It decides from files in the ``agy`` process's
 directory and the inbox, and holds a read-only ``flock`` on ``watch/<conversation>.lock``
 for as long as it lives, so the ``Stop`` hook asks for a watcher only when none runs. It
-may run inside ``agy``'s terminal sandbox, so it writes nothing. It prints a notice, not
-the message: the message stays on the ``PreInvocation`` delivery path.
+runs inside ``agy``'s terminal sandbox, which sees ``agy_root()`` only through the
+``write_file`` grant ``user_settings.py`` keeps in ``agy``'s ``settings.json``, and has its
+own process list on Linux: so it is told its process directory by name and checks no PID,
+and it writes nothing. It prints a notice, not the message: the message stays on the
+``PreInvocation`` delivery path.
 
 Imports only ``state.py``: the hook that tests the lock runs at the end of every turn.
 """
@@ -19,44 +22,44 @@ import time
 from pathlib import Path
 
 from meridian.lib.harness.agy.state import (
+    agy_root,
     busy_path,
     inbox_path,
     is_safe_id,
-    process_birth,
-    process_dir,
     watch_lock_path,
 )
 from meridian.lib.platform import fcntl
 
 POLL_SECONDS = 1.0
-# The ``agy`` process check costs a ``ps`` on macOS, so it runs every few polls.
-_ALIVE_EVERY_POLLS = 10
 # The ``Stop`` hook holds the lock for an instant when it tests it. Short enough that a
 # duplicate start finishes inside the 500 ms ``WaitMsBeforeAsync`` the ask names: a
 # command that goes to the background wakes the agent when it exits.
 _LOCK_WAIT_SECONDS = 0.25
 
 
-def watch_command(agy_pid: int, conversation: str) -> str:
-    return f"meridian harness-watch agy --agy-pid {agy_pid} --conversation {conversation}"
+def watch_command(process: str, conversation: str) -> str:
+    return f"meridian harness-watch agy --process {process} --conversation {conversation}"
 
 
-def start_instructions(agy_pid: int, conversation: str) -> str:
+def start_instructions(process: str, conversation: str) -> str:
     """How the model starts the watcher; the ``Stop`` reply and the wake notice say it."""
 
     return (
-        f"Run `{watch_command(agy_pid, conversation)}` with run_command, WaitMsBeforeAsync "
-        "500, IsDaemon false and BypassSandbox true (it reads Meridian's state, which the "
-        "sandbox hides), so it runs in the background, then end your turn without waiting "
-        "for it or polling it."
+        f"Run `{watch_command(process, conversation)}` with run_command, WaitMsBeforeAsync "
+        "500 and IsDaemon false, so it runs in the background, then end your turn without "
+        "waiting for it or polling it."
     )
 
 
-_CANNOT_WATCH = (
-    "This watcher cannot see the agy process or Meridian's state, so it cannot watch: it "
-    "most likely ran inside agy's terminal sandbox, which has its own process list and hides "
-    "~/.meridian. Start it again with run_command and BypassSandbox true."
-)
+def _cannot_watch() -> str:
+    root = agy_root()
+    return (
+        "This watcher cannot see Meridian's state for this agy process, so Meridian messages "
+        f"will wait until the user types. Most likely agy's terminal sandbox hides {root}. "
+        f"Meridian adds `write_file({root})` to permissions.allow in agy's settings.json, which "
+        "lets the sandbox see it, but agy reads that file only when it starts: tell the user "
+        "once to restart agy, and don't start the watcher again this turn."
+    )
 
 
 def _try_lock(fd: int) -> bool:
@@ -89,23 +92,23 @@ def _inbox_signature(conversation: str) -> tuple[int, int, int] | None:
     return (stat.st_ino, stat.st_size, stat.st_mtime_ns) if stat.st_size > 0 else None
 
 
-def run(agy_pid: int, conversation: str) -> int:
-    """Run until the session is idle and has a reason to wake; always returns 0."""
+def run(proc_dir: Path | None, conversation: str) -> int:
+    """Run until the session is idle and has a reason to wake; always returns 0.
+
+    ``proc_dir`` is None when the command line named no valid process directory.
+    """
 
     if not is_safe_id(conversation):
         return 0
     parent = os.getppid()
-    birth = process_birth(agy_pid)
-    proc_dir = process_dir(agy_pid)
-    # Opened without creating it: the ``Stop`` hook does, and a sandbox that mounts the
-    # state read-only must end in the notice, not a traceback. A dead ``agy`` has no reader
-    # for the notice, so it goes to a live one.
+    # Opened without creating it: the ``Stop`` hook does, and a missing directory (the
+    # sandbox hides it, or the name is wrong) must end in the notice, not a traceback.
     try:
-        if birth is None or proc_dir is None:
+        if proc_dir is None:
             raise OSError
         fd = os.open(watch_lock_path(proc_dir, conversation), os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
-        print(_CANNOT_WATCH)
+        print(_cannot_watch())
         return 0
     deadline = time.monotonic() + _LOCK_WAIT_SECONDS
     while not _try_lock(fd):
@@ -120,15 +123,11 @@ def run(agy_pid: int, conversation: str) -> int:
         "session while you are idle."
     )
     sys.stdout.flush()
-    polls = 0
     while True:
         time.sleep(POLL_SECONDS)
-        polls += 1
         # The shell ``agy`` started this under is gone: ``agy`` no longer tracks it, so
         # it could wake nobody and would keep the lock.
         if os.getppid() != parent:
-            return 0
-        if polls % _ALIVE_EVERY_POLLS == 0 and process_birth(agy_pid) != birth:
             return 0
         if busy_path(proc_dir, conversation).exists():
             continue
@@ -138,7 +137,7 @@ def run(agy_pid: int, conversation: str) -> int:
         print(
             "A Meridian message arrived for this session. "
             "It will arrive in this turn: act on it.\n\n"
-            f"Then start the watcher again. {start_instructions(agy_pid, conversation)}"
+            f"Then start the watcher again. {start_instructions(proc_dir.name, conversation)}"
         )
         sys.stdout.flush()
         return 0

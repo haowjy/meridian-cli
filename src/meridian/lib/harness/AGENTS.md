@@ -183,7 +183,8 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   `watch/<conversation>.lock` (which `Stop` creates) and holds its `flock` while it lives. It
   exits, waking the agent, when the session is not busy and the inbox changed since it
   started (keepwarm pings and the state reminder arrive as inbox messages). It exits silently
-  when its parent shell or the `agy` process is gone.
+  when its parent is gone (`getppid()` changes); it checks no PID of `agy`'s, so it works
+  inside the sandbox's own process list.
   `guard.sh` creates `busy/<conversation>` on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
   per turn (`asked`) to start one; it never asks for a subagent, a cancelled turn or an `agy`
@@ -202,9 +203,19 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   anything unreadable leaves the turn running. An Esc within about a second of any model
   invocation can be missed (no idle notice until the turn ends); a build that renumbers the
   enum could read a mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
-  its own process list and hides `~/.meridian`,
-  so the start command says `BypassSandbox true`, and a watcher that cannot see its state
-  prints a notice that it is sandboxed and exits. These files live in the `agy` process
+  its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
+  start command names the process directory (`--process <pid>-<birth>`, validated by
+  `state.named_process_dir`, since the model types it) and asks for no bypass, which models
+  refused (#1125). The sandbox sees `agy_root()`, and only it, read-write through
+  `write_file(<agy_root()>)` in `permissions.allow` of agy's own `settings.json`
+  (`user_settings.py`). The hook adds it at every conversation's registration when it is
+  missing: the hook runs for a hand-started `agy` too, a per-session `--settings` rule would
+  not reach one, registration comes after agy's own start-up writes to the file, and `/config`
+  rewrites the file. agy reads the file only at start (probed on 1.5.20), so a rule added
+  during a session applies from the next start; a file that doesn't parse is left alone and
+  logged. A watcher that cannot open its lock prints a notice asking the person to restart
+  `agy` and exits. `--agy-pid` is the deprecated spelling a pre-upgrade session's model still
+  holds (`commands.py`). These files live in the `agy` process
   directory, so the notice sweep's removal of it is their only cleanup. The message itself
   still arrives through `PreInvocation`.
 - `harness-mcp agy` (`mcp_server.py`, `holds.py`): the only writer of Meridian state for

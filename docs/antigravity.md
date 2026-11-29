@@ -8,7 +8,9 @@ to show it and to see whether a queued message reached the model, and
 the `subagents` folder of its conversation store, to tell a native subagent from a session,
 and the `executor_metadata` table of the conversation's SQLite database
 (`~/.gemini/antigravity-cli/conversations/<conversation>.db`, opened read-only), to notice
-that you cancelled a turn with Esc. Nothing else of `agy`'s is read.
+that you cancelled a turn with Esc. Nothing else of `agy`'s is read. It writes one thing of
+`agy`'s: the rule that lets its message watcher run in `agy`'s sandbox, in `agy`'s own
+`settings.json` (**Waking for messages**, below).
 
 ## Install
 
@@ -93,7 +95,8 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   in it replaces the same list elsewhere; your other keys and lists, `allow` included, reach
   `agy` as they would without Meridian. A file that can't be read is reported: an unreadable `settings.json`
   leaves your lists out of the value; an unreadable `--settings` is passed as you gave it,
-  without the agent's rules. `allow` is never written, and `ask` is left out under
+  without the agent's rules. `allow` is never written here (the watcher's one rule goes in
+  `settings.json`, under **Waking for messages**), and `ask` is left out under
   `--approval never` (`agy` ignores it there). Not caught: a command `agy` runs through a
   wrapper (`env`, a shell), rules with `$`, `..`, a glob or a wildcard inside the command,
   and tools other than `agy`'s file, command and MCP tools. An MCP deny is written under both
@@ -181,15 +184,25 @@ from its own transcript.
   less often (after 2 more turns, then 4, up to every 32), and asks every turn again once a
   watcher has run. A session that is in the middle of a turn is never woken.
 
-  The watcher runs outside `agy`'s terminal sandbox (`BypassSandbox`), because the sandbox
-  hides `~/.meridian`. If it starts inside the sandbox anyway, it says so and exits, and the
-  model starts it again. Starting it is a shell command, which the `meridian` tool approval
-  above does not cover, so `agy` may ask before each start. With
-  `"permissions": {"allow": ["command(meridian)"]}` in
-  `~/.gemini/antigravity-cli/settings.json` (the rule `agy`'s own "always allow for commands
-  that start with 'meridian'" writes), neither Auto nor accept-edits mode asked. Without it,
-  expect a prompt at each start (seen once in accept-edits mode; Auto mode without the rule,
-  and the narrower `command(meridian harness-watch)`, are untested).
+  The watcher runs inside `agy`'s terminal sandbox, which hides `~/.meridian`. So that it
+  can see Meridian's state there, Meridian adds one rule to `permissions.allow` in
+  `~/.gemini/antigravity-cli/settings.json`: `"write_file(<home>/.meridian/agy)"` (under
+  `MERIDIAN_HOME` when that is set). The rule shows the sandbox that directory, read-write,
+  and nothing else of `~/.meridian`. It also lets `agy`'s own file tools write there without
+  asking. Meridian adds it when a conversation registers, in any `agy` session the plugin
+  runs in, whether you started it with `meridian agy` or by hand, and adds it again whenever
+  it is missing, because `agy`'s `/config` rewrites the file. Every other key and rule in the
+  file is kept, and a file Meridian can't parse is left as it is (the reason goes to
+  `~/.meridian/agy/hook-errors.log`). `agy` reads the file only when it starts, so the first
+  session after you install or upgrade Meridian has no rule yet: its watcher says that it
+  can't see Meridian's state and asks you to restart `agy`. To remove the rule, see
+  [Uninstalling](../README.md#uninstalling).
+
+  In Auto mode a sandboxed command runs without asking, so starting the watcher asked
+  nothing, with or without `command(meridian)` in `permissions.allow` (seen on `agy`
+  1.5.20). In accept-edits mode `agy` may ask before each start unless you allow
+  `command(meridian)` (`agy`'s own "always allow for commands that start with 'meridian'"
+  writes that rule).
 
   A conversation you leave with `/new` keeps its watcher until `agy` exits. A message to it
   is acted on there, out of sight; resume it with `agy --conversation <id>` to see the reply.
