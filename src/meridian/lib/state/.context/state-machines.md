@@ -48,9 +48,10 @@ stateDiagram-v2
   unknown --> turn_active: first report lands mid-turn (agy's first poll, a failed start report)
   idle --> turn_active: a turn starts
   turn_active --> idle: turn ends
-  turn_active --> waiting: the turn stops on an approval or question (Pi)
+  turn_active --> waiting: the turn stops on an approval or question
+  idle --> waiting: a background subagent asks (Codex, OpenCode)
   waiting --> turn_active: answered, denied or dismissed
-  waiting --> idle: the turn ends (Esc, abort)
+  waiting --> idle: the turn ends (Esc, abort), or the last ask closes between turns
   idle --> finalizing: the harness exits
   turn_active --> finalizing: the harness exits
   waiting --> finalizing: the harness exits
@@ -58,8 +59,17 @@ stateDiagram-v2
   finalizing --> [*]
 ```
 
-`waiting` applies only mid-turn: a prompt the person opens between turns is not a wait. Pi
-reports it from `ui_prompt_start`/`ui_prompt_end`; the other harnesses don't report it yet.
+`waiting`: the harness can't go on until the person answers an approval or a question it
+raised. Pi reports it only mid-turn, from `ui_prompt_start`/`ui_prompt_end`: a prompt the person
+opens between turns is not a wait. Codex and OpenCode report it while any runtime request is
+open on the attach stream (`request/opened` until `request/resolved|failed|cancelled`), whether
+or not a main turn runs; when the last one closes the row goes back to what the stream last
+reported. The permission broker surfaces approvals (and Codex's user-input requests); the
+OpenCode 2 connection surfaces question forms (`form.created` until `form.replied` or
+`form.cancelled`). Every way an ask can go unseen closes it: the connection stopping or Codex's
+socket closing cancels its requests, the stream ending clears them in the attach, and an OpenCode
+stream reconnect re-lists the open asks and forms and closes the ones gone (all of them when the
+server can't say).
 `unknown` is no stored value: `spawn list` shows it for a running primary whose file has no
 `activity`, or no file. A Claude row has no runner write and gets its first file from the mod.
 

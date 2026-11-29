@@ -9,7 +9,7 @@ import math
 import os
 import socket
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Mapping
 from dataclasses import replace
 from enum import StrEnum
 from io import BufferedWriter
@@ -501,6 +501,12 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
 
         return False
 
+    async def _after_stream_reopened(self) -> None:
+        """Re-check what the closed stream may have hidden; the new stream is open.
+
+        Legacy 1.x has nothing to re-check.
+        """
+
     def _schedule_request_dispatch(self, request: HarnessRequest) -> None:
         task = asyncio.ensure_future(self._run_request_dispatch(request))
         self._request_dispatch_tasks.add(task)
@@ -575,12 +581,20 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
                 exc_info=True,
             )
 
-    async def _clear_stale_pending_requests(self, *, reason: str) -> None:
-        if not self._pending_requests:
+    async def _clear_stale_pending_requests(
+        self, *, reason: str, request_ids: Collection[str] | None = None
+    ) -> None:
+        """Cancel the named pending requests, or all of them, with the handler."""
+
+        stale_ids = [
+            request_id
+            for request_id in self._pending_requests
+            if request_ids is None or request_id in request_ids
+        ]
+        if not stale_ids:
             return
-        stale_ids = list(self._pending_requests)
-        self._pending_requests = {}
         for request_id in stale_ids:
+            del self._pending_requests[request_id]
             self._liveness.signal_request_resolved(permission_liveness_key(request_id))
         logger.debug(
             "Dropping %d unanswered OpenCode permission request(s) during %s",
@@ -916,6 +930,7 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
         event_queue: asyncio.Queue[RawHarnessEvent] = self._event_queue
         open_failure: tuple[type[BaseException], str] | None = None
         open_retry_delay = self._EVENT_RETRY_DELAY_SECONDS
+        stream_opened = False
 
         while self._state in ("connected", "stopping"):
             if self._process_exited():
@@ -964,6 +979,9 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
                 logger.info("OpenCode primary observer event stream reconnected")
             open_failure = None
             open_retry_delay = self._EVENT_RETRY_DELAY_SECONDS
+            if stream_opened:
+                await self._after_stream_reopened()
+            stream_opened = True
 
             buffer = ""
             pending_read: asyncio.Task[bytes] | None = None
