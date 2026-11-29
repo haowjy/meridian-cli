@@ -153,17 +153,23 @@ lifetime gates sit outside the deletable project root and are never unlinked.
 Real-launch materialization pre-creates the exact lock inode;
 launch bind only projects that path and remains write-free.
 
-It also records where this machine holds each project, for `--project <id>`
-(`find_project_root`). A committed project gets `projects/<id>/roots/<sha16(path)>.json`,
-one write-once file per folder (clones and worktrees share an ID), from
-`ensure_project_identity` and startup's read preparations; an ad-hoc one has
-`origin.json`. Both are written under the lifetime lock held shared, so they don't race
-the prune that holds it exclusive. The writer never raises: an exception there would drop
-the command's project root or fail a spawn. The record is a hint: a reader keeps a folder
-only while it exists and its own config gives the ID (ad-hoc: no marker and the path still
-hashes to it, the rule pruning shares through `adhoc_origin_state`), skips git linked
-worktrees and folders whose `.git` names no git directory (`git_layout` `broken`: git can't
-use them), and refuses two folders rather than pick one.
+It also records where this machine holds each project, which `find_project_root` reads for
+`--project <id>`. A committed project gets `projects/<id>/roots/<key>.json`, `<key>` being
+the first 16 hex characters of the SHA-256 of the folder's resolved path: one write-once file
+per folder, since clones and worktrees share an ID. `record_project_root` writes it, called
+from `ensure_project_identity` and from startup's read preparations. An ad-hoc project's one
+folder is its `origin.json`. Both are written under the lifetime lock held shared, so they
+don't race the prune that holds it exclusive. The writer never raises: an exception there
+would drop the command's project root or fail a spawn.
+
+The record is a hint, and `find_project_root` checks each folder it names:
+
+- A committed folder counts while it exists and its `meridian.toml` gives the ID. An ad-hoc
+  folder counts while it exists, has no project marker, and `_adhoc_project_id` of its path
+  is still the ID; pruning shares the first two tests through `adhoc_origin_state`.
+- `git_layout` (`lib/config/project_root.py`) rules out a linked worktree and a folder whose
+  `.git` names no git directory (`broken`), which git can't use.
+- Two folders left raise `ProjectLookupError` with kind `ambiguous`; none, kind `not_found`.
 
 Work items live under the configured `[context.work]` root. Marked projects may
 use project-relative paths; ad-hoc read resolution does not fall back to them.

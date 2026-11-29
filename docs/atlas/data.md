@@ -136,11 +136,13 @@ the root's `spawns/` directory. Deleting it loses nothing.
 
 ## roots
 
-`roots/<key>.json`, `{path, created_at}`: one file per folder a committed project was run in,
-keyed by the first 16 hex characters of the SHA-256 of the resolved path, written once by
-the first command run there that reads or writes the project's state. An ad-hoc project's one folder is `origin.json`. `--project <id>` reads
-them; a hint only, since a folder counts while its own `meridian.toml` gives the ID. Nothing
-deletes an entry but pruning the runtime root.
+`roots/<key>.json`, `{path, created_at}`: one file per folder a project with a `[project] id`
+in its `meridian.toml` was run in, keyed by the first 16 hex characters of the SHA-256 of the
+resolved path. The first command run there that reads or writes the project's state writes it,
+once. An ad-hoc project, a folder with no `meridian.toml`, keeps its one folder in
+`origin.json` instead.
+`--project <id>` reads them. They are hints: a folder counts only while the folder's
+`meridian.toml` still gives the ID. Nothing deletes an entry but pruning the runtime root.
 
 - Kind: files
 - Paths: `src/meridian/lib/state/project_identity.py`

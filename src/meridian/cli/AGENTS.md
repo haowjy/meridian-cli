@@ -22,11 +22,18 @@ errors are swallowed. A `-C` that names no directory fails.
 
 `--project <id>` is `-C` with the folder `project_identity.find_project_root` finds, resolved
 in `main` only after `forward_or_parse` returns a parse (so on the machine that runs the
-command, and never for help). `GlobalOptions` keeps two facts apart: `project_named` (read by
-the machine-call guard, `--continue` re-entry, the legacy-ID rule, `spawn ack` and hooks) and
-`project_root`, the root to install. `-C` sets both; `--project` naming the current project
-sets only `project_named`, so nothing moves and relative paths resolve from where the user
-is.
+command, and never for help). `GlobalOptions` keeps two facts apart:
+
+- `project_named`: the user named the project. Read by the refusal of a machine call with no
+  project (`_run_in_named_project`), `--continue` re-entry (`project_reentry.py`), `locate`'s
+  choice between a claimed ID and an older one with the same number (`project_named_scope`,
+  `legacy_hint` in `lib/ops/locate.py`), `spawn ack` and the hooks commands.
+- `project_root`: the root to install (`chdir`, `MERIDIAN_PROJECT_DIR`).
+
+`-C`, and `--project` naming a folder other than the current project, set both, so the
+environment is cleared as for any `-C` to another project. `--project` naming the current
+project sets only `project_named`: nothing moves, the environment is kept, and relative paths
+resolve from where the user is.
 
 A command that prints a JSON error of its own for failures raised before its handler
 (`idle`, `message`) names the shape in its catalog descriptor's `startup_error`; `main`

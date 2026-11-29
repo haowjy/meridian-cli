@@ -98,7 +98,8 @@ The runtime root of the project the command runs in. It serves IDs with no claim
 elsewhere and the same ID is also here, the command refuses (`RefAmbiguous`) and asks for `-C`
 or `--project` rather than guess. `--project <id>` is `-C` with the folder this machine holds
 that project in (`find_project_root` in `lib/state/project_identity.py`), resolved in `main`
-after the machine is decided: on the machine that runs the command.
+after `--machine` or a reference has picked the machine, so with `--machine` the folder is
+looked up on that machine.
 
 - Kind: store
 
@@ -116,8 +117,8 @@ collects no result, as `-C` does.
 
 A reference with a machine name runs on that machine, which reads its own name in the reference as
 itself ([A call to another machine](remote-call.md)). With no `-C` or `--project`, there is no
-current project there, so a command that needs one re-runs under `-C` of the project the ID's
-claim names (`cli/project_reentry.py`). An older ID needs `--machine <name> -C <path there>` or
+current project there, so a command that needs one re-runs under `-C` of the project that
+issued the ID, as its [claim](#claims) records (`cli/project_reentry.py`). An older ID needs `--machine <name> -C <path there>` or
 `--project <id>`.
 
 - Kind: service

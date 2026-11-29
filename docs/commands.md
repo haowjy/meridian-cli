@@ -132,8 +132,9 @@ in the sender line or `continue_chat_id`.
 ### Choosing a project
 
 A command runs in the project of its working directory. `-C <path>` names another folder, as
-`git -C` does. `--project <id>` names a project by its ID, and means `-C <the folder this
-machine holds that project in>`:
+`git -C` does. `--project <id>` names a project by its ID, the `id` under `[project]` in its
+`meridian.toml`, and means `-C <the folder this machine holds that project in>`. It is
+accepted wherever `-C` is:
 
 ```bash
 meridian work list --project mellow-hollow-brood
@@ -141,30 +142,42 @@ meridian --project mellow-hollow-brood                        # start a session 
 meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
 ```
 
-- The folder is one a command has run in: any command that reads or writes the project's
-  state, run in its folder, records it under `~/.meridian/projects/<id>/roots/`. A folder counts only while it exists and its own
-  `meridian.toml` still gives that ID. An ad-hoc project (`adhoc.<name>.<hash>`) is found
-  through its `origin.json`.
-- A git linked worktree is never picked, nor a folder whose `.git` names no git directory
-  (a worktree whose main checkout moved). Two clones of one project are refused (kind
-  `ambiguous`, both listed): use `-C`. A project with no known folder is refused (kind
-  `not_found`), listing its worktrees and recorded folders that no longer hold it.
-- When the current project already has that ID (a worktree, or an agent's inherited
-  project), nothing moves: relative paths such as `-f notes/x.md` still resolve from where
-  you are. The project still counts as named, as with `-C`.
+- Meridian knows a folder once a command that reads or writes the project's state has run
+  in it (`spawn list`, `work list`, `context`, a spawn, a session). It records the folder
+  under `~/.meridian/projects/<id>/roots/`. A recorded folder counts only while it exists
+  and the folder's `meridian.toml` still gives that ID. For a folder Meridian doesn't know
+  yet, run such a command there once, or use `-C`.
+- A folder with no `meridian.toml` (or `mars.toml`) has an ad-hoc ID, `adhoc.<name>.<hash>`,
+  made from its path (`meridian context` and `meridian doctor` show it). `--project` takes
+  that ID too, and finds the folder in `~/.meridian/projects/<id>/origin.json`. A moved
+  ad-hoc folder is a different project.
+- A git linked worktree is never picked, nor a worktree whose main checkout was moved or
+  deleted. Two clones of one project are refused, both listed, with `error.kind`
+  `ambiguous` in `--json` output: run with `-C <the clone you want>`. A project with no
+  known folder is refused with `not_found`, listing its worktrees and the recorded folders
+  that no longer hold it.
+- When the project you are in already has that ID (you are in one of its linked
+  worktrees, or in a session started from it), nothing moves: relative paths such as
+  `-f notes/x.md` still resolve from where you are. The command still counts as naming its
+  project, as with `-C`: `--continue` of a session from another project is refused rather
+  than moved there, and a call from another machine isn't refused for lacking a project.
 - `--project` and `-C` together are a usage error. `--project` after `mars` is mars's own
   argument. With `--machine`, the other machine resolves the ID against its own folders.
-- It is not `message inbox --project-id`, which labels a message with the project it is for
-  and needs no checkout of it.
+- It is not `message inbox --project-id` (see [The Machine Inbox](#the-machine-inbox)),
+  which labels a message with the project it is for and needs no checkout of it.
 
 ### IDs across projects
 
 A spawn or chat ID issued since machine-wide IDs is found from any directory, without `-C`
 (it is looked up in `~/.meridian/machine/ids/`, then read from that project's own state). An
 older ID counts only inside its project, as before: its "not found" says so, and `-C` names
-the project. An explicit `-C` (or `--project`) names the project where an ID is looked up
-only when that project holds the ID itself; if a claimed ID is also held by the current
-project's own rows, the command refuses and asks for `-C` or `--project`.
+the project. A project can hold an older ID with the same number as a new ID issued in
+another project. For such a number, run in project A while the new ID belongs to project B:
+
+- A has no session with that number: the command acts on B's.
+- A has one and you named A with `-C` or `--project`: the command acts on A's.
+- A has one and you named no project: the command refuses and asks you to name one with
+  `-C <path>` or `--project <id>`.
 
 | Command | With an ID in another project |
 | --- | --- |
