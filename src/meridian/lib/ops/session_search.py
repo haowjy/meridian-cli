@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, computed_field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import (
     resolve_project_authority,
     resolve_roots_for_read,
@@ -191,7 +192,10 @@ def iter_session_subset_search(
             if key is None
             else projection.errors.get(key)
             or (
-                "index refreshing — run meridian session index rebuild"
+                "index refreshing — run "
+                + command_for_reader(
+                    "meridian session index rebuild", project=projection.project_root
+                )
                 if key not in projection.fresh
                 else None
             )

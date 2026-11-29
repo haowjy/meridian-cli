@@ -43,6 +43,7 @@ from meridian.lib.launch.continue_replay import MODEL_OVERRIDE_WARNING
 from meridian.lib.launch.request import NetworkOverrides
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import (
+    command_for_reader,
     on_this_machine,
     require_own_session,
 )
@@ -1523,7 +1524,8 @@ def _spawn_log_removed(
 ) -> None:
     raise ValueError(
         "`meridian spawn log` was removed. Use "
-        f"`meridian session log {spawn_id}` for spawn progress or transcript output."
+        f"`{command_for_reader(f'meridian session log {spawn_id}')}` for spawn progress or "
+        "transcript output."
     )
 
 

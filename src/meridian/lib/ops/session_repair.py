@@ -26,6 +26,7 @@ from meridian.lib.harness.legacy_native_stores import (
 )
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.legacy_native_import import (
     RetainedChatFacts,
     configured_archive_destination,
@@ -107,8 +108,8 @@ class SessionRepairOutput(BaseModel):
         if not self.candidates:
             lines.append("No candidate native sessions found.")
             lines.append(
-                f"Bind a file you located yourself: meridian session repair {self.chat_id} "
-                "--native <path>"
+                "Bind a file you located yourself: "
+                + command_for_reader(f"meridian session repair {self.chat_id} --native <path>")
             )
             return "\n".join(lines)
         lines.append(f"{len(self.candidates)} candidate native session(s):")
@@ -256,16 +257,18 @@ def repair_session_reference_sync(payload: SessionRepairInput) -> SessionRepairO
             bound_to=elsewhere.get(evidence.session_id),
             bind_command=None
             if evidence.session_id in elsewhere
-            else shlex.join(
-                [
-                    "meridian",
-                    "session",
-                    "repair",
-                    chat_id,
-                    "--native",
-                    str(evidence.path),
-                    *(["--force"] if _mismatches(fact, evidence) else []),
-                ]
+            else command_for_reader(
+                shlex.join(
+                    [
+                        "meridian",
+                        "session",
+                        "repair",
+                        chat_id,
+                        "--native",
+                        str(evidence.path),
+                        *(["--force"] if _mismatches(fact, evidence) else []),
+                    ]
+                )
             ),
         )
         for evidence in found

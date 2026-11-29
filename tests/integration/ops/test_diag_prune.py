@@ -382,7 +382,7 @@ def test_adhoc_retention_zero_counts_recent_context_activity(tmp_path: Path) -> 
         mtime=now - 3597 - 5,
     )
     context_root = user_home / "context" / runtime_root.name
-    work_repository.create_work_item(context_root, "fresh-item")
+    work_repository.create_work_item(context_root, "fresh-item", project=tmp_path)
     _set_tree_mtime(context_root, now - 5)
 
     candidates = scan_adhoc_project_dirs(user_home, retention_days=0, now=now)

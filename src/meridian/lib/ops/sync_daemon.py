@@ -17,6 +17,7 @@ from meridian.lib.autosync import state as autosync
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.formatting import kv_block, relative_time
 from meridian.lib.core.util import FormatContext
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform.python_module import installed_executable
 from meridian.lib.state.user_paths import get_user_home
 
@@ -501,7 +502,7 @@ def startup_notices(project_root: Path, registration: autosync.Registration) -> 
     if result.action == "installed":
         return [
             f"autosync: installed the sync service `{result.unit}` for your git contexts. "
-            "Turn it off with `meridian sync service uninstall`."
+            f"Turn it off with `{command_for_reader('meridian sync service uninstall')}`."
         ]
     if result.action in ("updated", "started"):
         return [

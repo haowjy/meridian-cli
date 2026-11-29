@@ -53,7 +53,7 @@ was sent and a repeat is safe (`unreachable`, `auth`, `host_key`). `Unanswered` 
 request went out and no whole result came back: a command whose catalog descriptor has
 `effect="none"` reports `unreachable`, any other `maybe_delivered` with what to check before
 repeating it. `Answered` carries the exit code, stdout and stderr, which reach the caller
-unchanged. It never sends twice by itself.
+unchanged, stderr first. It never sends twice by itself.
 
 - Kind: module
 - Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/cli/machine_forward.py`

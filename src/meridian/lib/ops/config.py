@@ -28,6 +28,7 @@ from meridian.lib.config.schema import (
 from meridian.lib.config.workspace import WorkspaceFinding
 from meridian.lib.core.util import FormatContext, to_jsonable
 from meridian.lib.hooks.config import DEFAULT_SOURCE, load_hooks_config_report
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.config_surface import (
     ConfigSurface,
     ConfigSurfaceWorkspace,
@@ -51,7 +52,6 @@ from meridian.lib.state.project_identity import (
 )
 from meridian.lib.state.user_paths import get_project_home, get_user_home
 
-_MISSING_PROJECT_CONFIG_MESSAGE = "no project config here; run 'meridian init'"
 logger = structlog.get_logger(__name__)
 
 
@@ -234,7 +234,8 @@ def _resolve_project_config_state(project_root: Path) -> ProjectConfigState:
 
 def _require_project_config_path(state: ProjectConfigState) -> Path:
     if state.path is None:
-        raise ValueError(_MISSING_PROJECT_CONFIG_MESSAGE)
+        init = command_for_reader("meridian init", project=state.write_path.parent)
+        raise ValueError(f"no project config here; run '{init}'")
     return state.path
 
 

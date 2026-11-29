@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.refs import is_spawn_id
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.ops.work_attachment import resolve_work_id_argument
 from meridian.lib.ops.work_membership import (
@@ -192,7 +193,7 @@ class WorkDashboardOutput(BaseModel):
             lines.pop()
         if has_spawns:
             lines.append("")
-            lines.append("Run `meridian spawn show <id>` for details.")
+            lines.append(f"Run `{command_for_reader('meridian spawn show <id>')}` for details.")
         if self.warnings:
             lines.append("")
             for warning in self.warnings:
@@ -267,6 +268,8 @@ class WorkShowOutput(BaseModel):
     worktree_exists: bool | None = None  # None = no worktree; True/False = exists/missing
     worktree_pending: bool = False  # creation interrupted
     warning: str | None = None
+    # The item's project, for the commands a reader on another machine runs.
+    project_root: Path | None = Field(default=None, exclude=True)
 
     def to_cli_wire(self) -> dict[str, object]:
         wire: dict[str, object] = {
@@ -350,11 +353,11 @@ class WorkShowOutput(BaseModel):
                 # `--view all` reserves slots for active rows, so the limit must
                 # cover every associated spawn, not only the finished ones.
                 hint_limit = sum(self.spawn_counts.values())
-                lines.append(
-                    f"  {finished_total} finished ({breakdown}): "
-                    f"meridian spawn list --work {self.name} --view all "
-                    f"--limit {hint_limit}"
+                command = command_for_reader(
+                    f"meridian spawn list --work {self.name} --view all --limit {hint_limit}",
+                    project=self.project_root,
                 )
+                lines.append(f"  {finished_total} finished ({breakdown}): {command}")
         lines.append("")
         lines.append("Sessions:")
         lines.extend(_format_session_rows(self.sessions, indent="  "))
@@ -556,6 +559,7 @@ def work_show_sync(
     task_dir = work_store.task_dir_here(item)
 
     return WorkShowOutput(
+        project_root=project_root,
         name=item.name,
         status=item.display_status,
         goal=item.goal,
@@ -563,7 +567,7 @@ def work_show_sync(
         created_at=item.created_at,
         work_dir=work_dir_display(project_root, project_state_dir, item.name),
         task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
-        warning=task_dir.note(project_root),
+        warning=task_dir.note(project_root, project=project_root),
         spawns=tuple(active_rows),
         spawn_counts=dict(sorted(spawn_counts.items())),
         sessions=_work_sessions_for_work_id(

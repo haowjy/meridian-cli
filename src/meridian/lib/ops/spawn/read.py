@@ -17,6 +17,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_target,
 )
@@ -229,20 +230,24 @@ def _live_project_roots() -> list[Path]:
     return live
 
 
+def _search_global() -> str:
+    return command_for_reader("meridian session search --global")
+
+
 def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
     """Running sessions in every project on this machine."""
 
     if payload.statuses == ():
         raise ValueError(
             "--global lists running sessions only: --all is a scan of every project's "
-            "history. Use `meridian session search --global` to search it."
+            f"history. Use `{_search_global()}` to search it."
         )
     wanted = payload.statuses or ((payload.status,) if payload.status is not None else ())
     if payload.failed or payload.work or not all(is_active_spawn_status(item) for item in wanted):
         raise ValueError(
             "--global lists running sessions only; it takes no --status, --view, --failed or "
             "--work for finished or per-project history. "
-            "Use `meridian session search --global` to search it."
+            f"Use `{_search_global()}` to search it."
         )
     machine, names = _machine_name(), ProjectNames()
     found: list[tuple[Path, SpawnRecord]] = []
@@ -654,4 +659,4 @@ def spawn_subagents_sync(
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
     if not agents and not payload.all:
         empty = "no_current_agent" if agent is None else "no_declared_agents"
-    return SpawnSubagentsOutput(agents=agents, empty=empty)
+    return SpawnSubagentsOutput(agents=agents, empty=empty, project_root=project_root)

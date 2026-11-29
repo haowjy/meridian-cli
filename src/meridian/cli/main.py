@@ -74,7 +74,7 @@ from meridian.cli.output import (
     normalize_output_format,
 )
 from meridian.cli.params import Stdin, Target
-from meridian.cli.startup.catalog import COMMAND_CATALOG, CommandDescriptor
+from meridian.cli.startup.catalog import COMMAND_CATALOG, CommandDescriptor, Unless
 from meridian.cli.startup.classify import classify_invocation
 from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.help import render_root_help
@@ -1011,7 +1011,9 @@ def _run_in_named_project(
         refuse(descriptor, "usage", str(exc))
     if needs_project:
         what = " ".join(["meridian", *(cleaned_args[:1] if command_path is None else command_path)])
-        refuse(descriptor, "usage", project_needed_text(f"`{what}`"))
+        need = descriptor.needs_project if descriptor is not None else None
+        instead = need.instead if isinstance(need, Unless) else None
+        refuse(descriptor, "usage", project_needed_text(f"`{what}`", instead=instead))
 
 
 def _resolve_named_project(

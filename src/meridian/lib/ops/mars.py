@@ -18,6 +18,7 @@ from meridian.lib.catalog.mars_cli import (
     mars_location,
     parse_mars_root,
 )
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 
 _logger = logging.getLogger(__name__)
@@ -193,7 +194,7 @@ def mars_resolve_agent(project_root: Path, name: str) -> Path:
         message = str(error_row.get("message") or f"agent `{name}` not found")
         code = str(error_row.get("code"))
         if code in MARS_AGENT_NOT_FOUND_CODES:
-            raise MarsAgentNotFoundError(code, message)
+            raise MarsAgentNotFoundError(code, message, project=project_root)
         raise ValueError(f"mars agents show failed: {message}")
     source_path = row.get("source_path")
     if result.returncode != 0 or not isinstance(source_path, str) or not source_path.strip():
@@ -354,6 +355,7 @@ def _string_tuple(value: object) -> tuple[str, ...]:
 def format_upgrade_availability(
     availability: UpgradeAvailability,
     *,
+    project: Path,
     style: Literal["hint", "warning"] = "hint",
 ) -> tuple[str, ...]:
 
@@ -371,7 +373,8 @@ def format_upgrade_availability(
             f"{prefix}{within_count} {within_noun} available within your pinned "
             f"constraint: {within_deps}."
         )
-        lines.append("      Run `meridian mars upgrade` to apply.")
+        upgrade = command_for_reader("meridian mars upgrade", project=project)
+        lines.append(f"      Run `{upgrade}` to apply.")
     if availability.beyond_constraint:
         beyond_count = len(availability.beyond_constraint)
         beyond_noun = "version" if beyond_count == 1 else "versions"
@@ -384,7 +387,8 @@ def format_upgrade_availability(
             f"{prefix}{beyond_count} newer {beyond_noun} available beyond your pinned "
             f"constraint: {beyond_deps}."
         )
-        lines.append("      Edit mars.toml to bump the version, then run `meridian mars sync`.")
+        sync = command_for_reader("meridian mars sync", project=project)
+        lines.append(f"      Edit mars.toml to bump the version, then run `{sync}`.")
     return tuple(lines)
 
 

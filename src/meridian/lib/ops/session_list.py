@@ -10,6 +10,7 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.formatting import relative_time, tabular
 from meridian.lib.core.util import FormatContext
 from meridian.lib.idle.deadline import cache_deadline
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.reference_recovery import recover_recorded_chat_harness_session_ids
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.ops.session_reentry import (
@@ -262,6 +263,9 @@ def session_list_sync(
                 False,
                 idle_states.get((harness, native_id or "")),
             )
+            archived = (
+                f"archived history; read with {command_for_reader(f'meridian session log {ref}')}"
+            )
             rows.append(
                 SessionListRow(
                     chat_id=ref,
@@ -277,8 +281,8 @@ def session_list_sync(
                     activity_at=record.terminal.finished_at
                     if record.terminal
                     else record.started_at or "",
-                    reentry=Blocked(f"archived history; read with meridian session log {ref}"),
-                    start_from=Blocked(f"archived history; read with meridian session log {ref}"),
+                    reentry=Blocked(archived),
+                    start_from=Blocked(archived),
                     agent=record.agent or "",
                     model=models.get((harness, native_id or ""), record.model or ""),
                     work_label=record.work_id or "",

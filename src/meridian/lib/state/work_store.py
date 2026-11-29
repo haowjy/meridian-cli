@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.saved_machines import SavedMachinesError, read_saved_machines
 from meridian.lib.state.work_state import (
@@ -69,12 +70,13 @@ class TaskDirHere:
     path: Path | None = None
     elsewhere: str | None = None
 
-    def note(self, destination: Path) -> str | None:
+    def note(self, destination: Path, *, project: Path) -> str | None:
         if self.elsewhere is None:
             return None
+        update = command_for_reader("meridian work task-dir <dir>", project=project)
         return (
             f"Work item '{self.work_id}' task folder is {self.elsewhere}; using "
-            f"{destination.as_posix()} here; run 'meridian work task-dir <dir>' to update it."
+            f"{destination.as_posix()} here; run '{update}' to update it."
         )
 
 

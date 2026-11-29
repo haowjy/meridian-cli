@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final, cast, get_args
 
 from meridian.lib.core.refs import (
@@ -19,6 +21,7 @@ from meridian.lib.core.refs import (
     is_machine_name,
     is_project_id_form,
     is_spawn_id,
+    project_is_named,
 )
 from meridian.lib.utils.json_shapes import json_object
 from meridian.plugin_api.types import SpawnKind
@@ -155,6 +158,42 @@ def machine_label() -> str:
     return here.name if here is not None else "the machine you called"
 
 
+def command_for_reader(command: str, *, project: Path | None = None) -> str:
+    """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
+    run it. In a command another machine asked for, that reader is on the other machine: the
+    command gets ``--machine <this machine>``, and ``-C`` with *project*, the project it is
+    about, when there is one: a command sent here has no current project.
+
+    The options go as late as Meridian reads them. That is the end, so the command still
+    begins with its command words, which a harness lets out of its sandbox. For ``mars``,
+    whose arguments are all Mars's, it is before ``mars``."""
+
+    if not is_machine_call():
+        return command
+    from meridian.lib.state.machine_identity import machine_identity_or_none
+
+    here = machine_identity_or_none()
+    options = f"--machine {here.name if here is not None else '<this machine>'}"
+    if project is not None:
+        options += f" -C {shlex.quote(project.as_posix())}"
+    words = command.removeprefix("meridian ")
+    if words.startswith("mars "):
+        return f"meridian {options} {words}"
+    return f"{command} {options}"
+
+
+def named_project() -> Path | None:
+    """The project this command runs in, when the user or a claim's re-run named it (``-C``,
+    ``--project``), for a hint whose code knows no project of its own. Otherwise ``None``: a
+    command sent here with no project runs in this machine's home, which is no project."""
+
+    if not project_is_named():
+        return None
+    from meridian.lib.config.project_root import resolve_project_root_resolution
+
+    return resolve_project_root_resolution().project_root
+
+
 def max_depth_to_send() -> str:
     """The ``max_depth`` that binds a session here, for a command it sends to another
     machine (``env_registry`` caller limit): this project's, or a lower one its own caller
@@ -168,12 +207,14 @@ def max_depth_to_send() -> str:
     return str(here if ceiling is None else min(here, ceiling))
 
 
-def project_needed_text(what: str) -> str:
-    """Why *what*, in a command another machine asked for, can't run without a project."""
+def project_needed_text(what: str, *, instead: str | None = None) -> str:
+    """Why *what*, in a command another machine asked for, can't run without a project, and
+    *instead*, what else the command takes that needs none."""
 
     return (
         f"{what} has no current project on the machine you called: "
         "add `-C <a path on that machine>` or `--project <id>`"
+        + (f", or {instead}" if instead else "")
     )
 
 
@@ -188,10 +229,12 @@ def require_own_session(what: str) -> None:
 __all__ = [
     "MACHINE_CALL_ENV",
     "MachineCaller",
+    "command_for_reader",
     "is_machine_call",
     "machine_call_caller",
     "machine_label",
     "max_depth_to_send",
+    "named_project",
     "on_this_machine",
     "parse_machine_caller",
     "project_needed_text",

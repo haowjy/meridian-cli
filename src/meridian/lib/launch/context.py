@@ -1246,7 +1246,9 @@ def prepare_launch_surface(
         )
 
     missing_skills_warning = (
-        format_missing_skills_warning(resolved_skills.missing_skills)
+        format_missing_skills_warning(
+            resolved_skills.missing_skills, project=project_paths.project_root
+        )
         if resolved_skills.missing_skills
         else None
     )

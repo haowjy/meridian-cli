@@ -42,6 +42,7 @@ from sqlalchemy.sql.elements import ColumnElement  # noqa: TC002
 
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
 from meridian.lib.core.refs import is_spawn_id
+from meridian.lib.machines.caller import command_for_reader, named_project
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text, fsync_directory
 from meridian.lib.platform.locking import FileLockTimeout, lock_file
 from meridian.lib.state.history_changes import (
@@ -80,7 +81,13 @@ logger = logging.getLogger(__name__)
 # rebuild's: ~12k spawns take ~15 s, and failing after that costs the user a manual rebuild.
 INITIALIZATION_TIMEOUT = 60.0
 QUERY_TIMEOUT = 2.0
-_REBUILD_COMMAND = "meridian session index rebuild --metadata-only"
+
+
+def _rebuild_command() -> str:
+    return command_for_reader(
+        "meridian session index rebuild --metadata-only", project=named_project()
+    )
+
 
 INDEX_SCHEMA = MetaData()
 META = Table(
@@ -1203,14 +1210,15 @@ class HistoryIndex:
             else "Could not persist failure suppression; automatic retries may recur."
         )
         return HistoryIndexIncomplete(
-            f"History index initialization failed: {reason}. {suppression} Run: {_REBUILD_COMMAND}"
+            f"History index initialization failed: {reason}. {suppression} "
+            f"Run: {_rebuild_command()}"
         )
 
     def _check_current(self, status: IndexStatus) -> None:
         if status.baseline != "current":
             raise HistoryIndexIncomplete(
                 f"History index is {status.baseline}; initialization/rebuild required. "
-                f"Run: {_REBUILD_COMMAND}"
+                f"Run: {_rebuild_command()}"
             )
         if status.generation != HistoryChanges(self.root).read_generation():
             raise HistoryCoordinationError(

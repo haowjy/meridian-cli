@@ -20,9 +20,14 @@ def _is_root_help_request(argv: Sequence[str]) -> bool:
 
 
 def _is_version_request(argv: Sequence[str]) -> bool:
+    """``--version`` for this machine: with ``--machine`` it goes through the full CLI, which
+    sends it there."""
+
     from meridian.cli.bootstrap import first_positional_token
 
     if not any(token in {"--version", "-v"} for token in argv):
+        return False
+    if any(token == "--machine" or token.startswith("--machine=") for token in argv):
         return False
     return first_positional_token(argv) is None
 

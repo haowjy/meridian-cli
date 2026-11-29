@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from meridian.lib.config.workspace import WorkspaceSnapshot, resolve_workspace_snapshot
+from meridian.lib.machines.caller import command_for_reader
 
 
 def _format_workspace_source_path(*, project_root: Path, source_paths: tuple[Path, ...]) -> str:
@@ -29,7 +30,8 @@ def resolve_workspace_snapshot_for_launch(project_root: Path) -> WorkspaceSnapsh
     )
     raise ValueError(
         f"Invalid workspace config in {path}. {details} "
-        "Run `meridian config show` or `meridian doctor` for details."
+        f"Run `{command_for_reader('meridian config show', project=project_root)}` or "
+        f"`{command_for_reader('meridian doctor', project=project_root)}` for details."
     )
 
 

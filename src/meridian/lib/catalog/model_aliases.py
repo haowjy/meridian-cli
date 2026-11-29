@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from meridian.lib.catalog.mars_cli import mars_location
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.types import HarnessId, ModelId
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,10 @@ class AliasEntry(BaseModel):
             ("Alias", self.alias or None),
         ]
         return kv_block(pairs)
+
+
+def _doctor(project: Path | None) -> str:
+    return command_for_reader("meridian doctor", project=project)
 
 
 def entry(
@@ -364,7 +369,7 @@ def run_mars_models_resolve(
     if mars_bin is None:
         raise RuntimeError(
             "Mars binary not found. Mars is required for model resolution. "
-            "Run 'meridian doctor' to diagnose."
+            f"Run '{_doctor(project_root)}' to diagnose."
         )
     location = mars_location(project_root)
     cmd = location.command(mars_bin, "models", "resolve", name, "--json")
@@ -379,12 +384,12 @@ def run_mars_models_resolve(
     except FileNotFoundError as exc:
         raise RuntimeError(
             "Mars binary not found. Mars is required for model resolution. "
-            "Run 'meridian doctor' to diagnose."
+            f"Run '{_doctor(project_root)}' to diagnose."
         ) from exc
     except (subprocess.TimeoutExpired, OSError) as exc:
         logger.debug("mars models resolve failed: %s", exc, exc_info=True)
         raise RuntimeError(
-            "Mars model resolution failed. Run 'meridian doctor' to diagnose."
+            f"Mars model resolution failed. Run '{_doctor(project_root)}' to diagnose."
         ) from exc
     if result.returncode != 0:
         stderr_message = _extract_mars_error_message(result.stderr)

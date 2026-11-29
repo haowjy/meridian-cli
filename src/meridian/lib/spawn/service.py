@@ -26,6 +26,7 @@ from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.adapter import BootstrapMode
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform.signals import signal_to_exit_code
 from meridian.lib.spawn.cleanup import sweep_unreleased_scopes
 from meridian.lib.spawn.lifecycle import SpawnLifecycleService
@@ -158,7 +159,7 @@ def _live_primary_cancel_refusal(record: SpawnRecord) -> str:
         f"Refusing to cancel live managed primary '{record.id}' "
         f"(agent: {agent}, chat: {chat_id}, uptime: {uptime}). "
         f"To end this interactive session anyway, pass --force: "
-        f"meridian spawn cancel {record.id} --force"
+        f"{command_for_reader(f'meridian spawn cancel {record.id} --force')}"
     )
 
 
@@ -550,19 +551,20 @@ class SpawnApplicationService:
             if not isinstance(outcome, Applied):
                 raise ValueError(f"{spawn_id} changed while it was being continued; retry")
             row = outcome.after
+        project = Path(row.control_root) if row.control_root else None
         # A claim records processes of the last launch whatever ended it; none may reach the next.
         if read_cleanup_claim(self._runtime_root, spawn_id):
             resolve_cleanup_claim(self._runtime_root, row)
             if read_cleanup_claim(self._runtime_root, spawn_id):
                 raise ValueError(
                     f"{spawn_id} has processes from its last run that could not be stopped; "
-                    "run `meridian doctor`"
+                    f"run `{command_for_reader('meridian doctor', project=project)}`"
                 )
         # A managed primary's backend and TUI belong to its session, whose runner is dead.
         metadata = read_primary_metadata(launch)
         terminate_managed_primary_processes(metadata, include_launcher=False)
         sweep_unreleased_scopes(launch, spawn_id)
-        require_managed_processes_gone(metadata, spawn_id)
+        require_managed_processes_gone(metadata, spawn_id, project=project)
         return row
 
     async def complete_execution(

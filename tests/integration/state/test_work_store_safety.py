@@ -48,7 +48,7 @@ def _state_root(tmp_path: Path) -> Path:
 @posix_only
 def test_concurrent_field_updates_do_not_lose_each_other(tmp_path: Path) -> None:
     runtime_root = _state_root(tmp_path)
-    work_repository.create_work_item(runtime_root, "shared-task")
+    work_repository.create_work_item(runtime_root, "shared-task", project=tmp_path)
     context = multiprocessing.get_context("fork")
     processes = [
         context.Process(target=_update_work_field, args=(runtime_root, field))
@@ -74,6 +74,7 @@ def test_work_status_preserves_unknown_fields_through_mutation(tmp_path: Path) -
         "future-field",
         description="keep this description",
         goal="keep this goal",
+        project=tmp_path,
     )
     status_path = runtime_root / "work" / item.name / "__status.json"
     payload = json.loads(status_path.read_text(encoding="utf-8"))
@@ -115,7 +116,7 @@ def test_task_dir_counts_only_on_the_machine_that_recorded_it(tmp_path: Path) ->
     runtime_root = _state_root(tmp_path)
     task_dir = tmp_path / "checkout"
     task_dir.mkdir()
-    item = work_repository.create_work_item(runtime_root, "synced")
+    item = work_repository.create_work_item(runtime_root, "synced", project=tmp_path)
     work_repository.update_work_item_task_dir(runtime_root, item.name, task_dir=str(task_dir))
     assert work_store.item_task_dir(runtime_root, item.name).path == task_dir.resolve()
 
@@ -125,7 +126,7 @@ def test_task_dir_counts_only_on_the_machine_that_recorded_it(tmp_path: Path) ->
     status_path.write_text(json.dumps(payload), encoding="utf-8")
     elsewhere = work_store.item_task_dir(runtime_root, item.name)
     assert elsewhere.path is None
-    assert elsewhere.note(tmp_path) is not None
+    assert elsewhere.note(tmp_path, project=tmp_path) is not None
 
     # A build without the field moves task_dir and keeps the record: it no longer applies.
     payload["task_dir"] = (tmp_path / "moved").as_posix()
@@ -139,6 +140,7 @@ def test_newer_work_status_is_visible_and_refused_for_mutation(tmp_path: Path) -
         runtime_root,
         "newer-status",
         description="newer description",
+        project=tmp_path,
     )
     status_path = runtime_root / "work" / item.name / "__status.json"
     payload = json.loads(status_path.read_text(encoding="utf-8"))
@@ -161,7 +163,7 @@ def test_namespace_mutations_validate_every_located_copy_before_disk_changes(
     tmp_path: Path,
 ) -> None:
     runtime_root = _state_root(tmp_path)
-    item = work_repository.create_work_item(runtime_root, "version-gate")
+    item = work_repository.create_work_item(runtime_root, "version-gate", project=tmp_path)
     active_dir = runtime_root / "work" / item.name
     archived_dir = runtime_root / "archive" / "work" / item.name
     archived_dir.mkdir(parents=True)
@@ -194,7 +196,7 @@ def test_interrupted_archive_leaves_the_item_done_where_it_moved(
     """A crash between the move and the status write loses nothing and reads as done."""
 
     runtime_root = _state_root(tmp_path)
-    item = work_repository.create_work_item(runtime_root, "archive-crash")
+    item = work_repository.create_work_item(runtime_root, "archive-crash", project=tmp_path)
     work_repository.update_work_item(runtime_root, item.name, status="blocked")
     (runtime_root / "work" / item.name / "notes.md").write_text("keep\n", encoding="utf-8")
 
@@ -219,7 +221,7 @@ def test_interrupted_reopen_leaves_the_item_archived(
     """A crash before the move leaves the item archived, files intact, reopen-able."""
 
     runtime_root = _state_root(tmp_path)
-    item = work_repository.create_work_item(runtime_root, "reopen-crash")
+    item = work_repository.create_work_item(runtime_root, "reopen-crash", project=tmp_path)
     (runtime_root / "work" / item.name / "notes.md").write_text("keep\n", encoding="utf-8")
     work_repository.archive_work_item(runtime_root, item.name)
 

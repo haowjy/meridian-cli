@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from meridian.lib.core.types import SpawnId, normalize_optional_identity
+from meridian.lib.machines.caller import command_for_reader, named_project
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.liveness import scope_liveness
 from meridian.lib.state.paths import LaunchPaths
@@ -161,7 +162,8 @@ def live_observer_for_chat(
                     f"spawn {report.spawn_id} was written by a newer Meridian "
                     f"(state v{report.newer_version}); use that build to inspect or continue it"
                 )
-            raise ValueError("Cannot establish current-chat ownership; run `meridian doctor`")
+            doctor = command_for_reader("meridian doctor", project=named_project())
+            raise ValueError(f"Cannot establish current-chat ownership; run `{doctor}`")
         records = scan.records
     for row in records:
         if (

@@ -48,7 +48,11 @@ from meridian.lib.state.history_index import (
     indexed_spawn_scan,
 )
 from meridian.lib.state.machine_ids import claim_root, lowest_claim
-from meridian.lib.state.saved_machines import SavedMachine
+from meridian.lib.state.saved_machines import (
+    SavedMachine,
+    SavedMachinesError,
+    read_saved_machines,
+)
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import overlay_derived, read_derived
 
@@ -200,29 +204,56 @@ def locate(
     if own is None:
         if parsed.kind == "native":
             return Untracked(parsed.value)
-        raise RefNotFound(parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, claimed))
+        raise RefNotFound(parsed.value, parsed.kind, hint=unclaimed_hint(parsed, claimed))
     located = _locate_in(parsed, own, harness=harness, claimed=claimed)
     if isinstance(located, Untracked):
         return located
     return replace(located, project_root=project_root)
 
 
-def legacy_hint(ref: Ref, claimed: Path | None) -> str | None:
-    """How to name the project of an ID that was issued before claims, or ``None`` when the ID
-    isn't one: it has a claim, the user already named the project, no claim of its kind
-    exists on this machine (nothing says which numbers are old), or its number is above the
-    lowest claim (it was never issued). The reader of a machine call's error is on the other
-    machine, where ``-C`` alone would name a path there."""
+def unclaimed_hint(ref: Ref, claimed: Path | None) -> str | None:
+    """What a spawn or chat ID with no claim on this machine may be, for its "not found":
+    another machine's (said only when there are other machines), or, when its number is below
+    this machine's lowest claim, one issued here before claims. Telling them apart would take a
+    call to every machine. ``None`` when it has a claim, the user named the project, or
+    neither applies. The reader of a machine call's error is on the other machine, where
+    ``-C`` alone would name a path there, and which has saved machines."""
 
     if ref.kind not in ("spawn", "chat") or claimed is not None or project_is_named():
         return None
-    lowest = lowest_claim("p" if ref.kind == "spawn" else "c")
-    if lowest is None or int(ref.value[1:]) >= lowest:
-        return None
+    hints: list[str] = []
+    named = f"`<machine>/{ref.value}` (`meridian machine list` names them)"
     if is_machine_call():
-        machine = f"--machine {this_machine().name}"
-        return f"`{machine} -C <path on that machine>` or `{machine} --project <id>`"
-    return "-C <path> or --project <id>"
+        # `--machine` beside a reference that names another machine is two machines.
+        hints.append(
+            f"If another machine issued it, run the command without `--machine`, with that "
+            f"machine's name in front of the ID: {named}"
+        )
+    elif _has_saved_machines():
+        hints.append(f"If another machine issued it, put that machine's name in front: {named}")
+    lowest = lowest_claim("p" if ref.kind == "spawn" else "c")
+    if lowest is not None and int(ref.value[1:]) < lowest:
+        if is_machine_call():
+            here = this_machine().name
+            machine = f"--machine {here}"
+            hints.append(
+                f"If {here} issued it before machine-wide IDs, name its project with "
+                f"`{machine} -C <path on that machine>` or `{machine} --project <id>`"
+            )
+        else:
+            hints.append(
+                "If it was issued before machine-wide IDs, name its project with "
+                "-C <path> or --project <id>"
+            )
+    return ". ".join(hints) or None
+
+
+def _has_saved_machines() -> bool:
+    # A damaged list must not turn a "not found" into another error.
+    try:
+        return bool(read_saved_machines())
+    except SavedMachinesError:
+        return False
 
 
 def _locate_in(
@@ -238,9 +269,7 @@ def _locate_in(
         case "spawn" | "chat":
             found = _read_id(parsed, root)
             if found is None:
-                raise RefNotFound(
-                    parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, claimed)
-                )
+                raise RefNotFound(parsed.value, parsed.kind, hint=unclaimed_hint(parsed, claimed))
             return _hit(parsed, root, found)
         case "native":
             generations = session_store.native_generations(root, parsed.value, harness=harness)
@@ -349,7 +378,6 @@ __all__ = [
     "SpawnHit",
     "Untracked",
     "chat_spawn",
-    "legacy_hint",
     "local_id",
     "local_ref",
     "locate",
@@ -358,4 +386,5 @@ __all__ = [
     "resolve_spawn_target",
     "resolve_spawn_targets",
     "run_is_live",
+    "unclaimed_hint",
 ]

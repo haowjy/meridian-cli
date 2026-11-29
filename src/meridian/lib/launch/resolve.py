@@ -11,6 +11,7 @@ from meridian.lib.catalog.agent import AgentProfile
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.core.domain import SkillContent
 from meridian.lib.core.types import HarnessId
+from meridian.lib.machines.caller import command_for_reader
 
 
 def dedupe_skill_names(names: Iterable[str]) -> tuple[str, ...]:
@@ -51,7 +52,7 @@ class ResolvedSkills(BaseModel):
     missing_skills: tuple[str, ...]
 
 
-def format_missing_skills_warning(missing_skills: tuple[str, ...]) -> str:
+def format_missing_skills_warning(missing_skills: tuple[str, ...], *, project: Path) -> str:
 
     if not missing_skills:
         return ""
@@ -59,7 +60,8 @@ def format_missing_skills_warning(missing_skills: tuple[str, ...]) -> str:
     return "\n".join(
         (
             f"Skipped unavailable skills: {', '.join(missing_skills)}",
-            "Run `meridian mars sync` to install missing skills.",
+            f"Run `{command_for_reader('meridian mars sync', project=project)}` to install "
+            "missing skills.",
         )
     )
 

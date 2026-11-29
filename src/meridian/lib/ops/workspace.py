@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.config.project_root import git_dir, has_project_marker, is_worktree_git_dir
 from meridian.lib.core.util import FormatContext
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import atomic_write_text
 
@@ -102,7 +103,8 @@ def workspace_init_sync(payload: WorkspaceInitInput) -> WorkspaceInitOutput:
     authority = resolve_project_authority(payload.project_root)
     project_root = authority.project_root
     if not has_project_marker(project_root):
-        raise ValueError("no project config here; run 'meridian init'")
+        init = command_for_reader("meridian init", project=project_root)
+        raise ValueError(f"no project config here; run '{init}'")
     project_paths = authority.project_config_paths
 
     workspace_path = project_paths.meridian_local_toml

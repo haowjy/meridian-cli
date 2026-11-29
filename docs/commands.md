@@ -616,7 +616,10 @@ before anything connects: a primary launch (not `--dry-run`), `session browse`, 
 would end with the connection (run `meridian spawn wait ID --machine NAME` for a `--bg` one:
 nothing tells you when it finishes). A call can't reach a third machine: a command that
 another machine started and that calls yet another machine is refused. Two machines in one
-command is an error. Help (`-h`) and `--version` are this build's.
+command is an error. Help (`-h`) is this build's; `--version` is the other machine's. A
+`meridian …` command the output names for you to run next carries `--machine NAME` (and `-C`
+with the project it is about), so it runs there too. What the command printed to stderr comes
+before what it printed to stdout.
 
 A call that fails says why in `--json` as `{"ok": false, "machine": ..., "error": {"kind":
 ..., "text": ...}}`. Kinds beyond the message kinds: `unreachable` (nothing was sent, safe to

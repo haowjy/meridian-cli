@@ -55,7 +55,7 @@ class RefNotFound(ValueError):
         ref: str,
         kind: RefKind,
         *,
-        legacy_hint: str | None = None,
+        hint: str | None = None,
         claimed_root: Path | None = None,
     ) -> None:
         self.ref = ref
@@ -68,11 +68,8 @@ class RefNotFound(ValueError):
             if kind == "selector"
             else f"{_KIND_LABEL[kind]} '{ref}' not found"
         )
-        self._hint = ""
-        if legacy_hint is not None:
-            self._hint = (
-                f". '{ref}' was issued before machine-wide IDs; name its project with {legacy_hint}"
-            )
+        # What else the ID may name, and how to name that (``locate.unclaimed_hint``).
+        self._hint = "" if hint is None else f". {hint}"
         super().__init__(self._missing + self._hint)
 
     def text_on(self, where: str) -> str:

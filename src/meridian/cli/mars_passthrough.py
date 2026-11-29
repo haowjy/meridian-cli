@@ -23,6 +23,7 @@ from meridian.lib.catalog.mars_cli import (
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.harness.plugin_hosted import delivered_agents
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 from meridian.lib.platform import get_home_path
 
@@ -30,9 +31,6 @@ from meridian.lib.platform import get_home_path
 # Every other write with no project fails in Mars, with its own message, and so do these where
 # Mars would create the project in home.
 _AUTO_INIT_COMMANDS = frozenset({"add", "link"})
-_NO_PROJECT_ERROR = (
-    "no project Mars root here; run 'meridian init --link', or use 'meridian mars --user …'"
-)
 
 
 @dataclass(frozen=True)
@@ -171,8 +169,11 @@ def _refusal(
             payload: object = json.loads(probe.stdout)
         except ValueError:
             payload = None
-        if is_project_not_found(payload) and _new_project_dir(request) != _home():
-            return _NO_PROJECT_ERROR
+        project = _new_project_dir(request)
+        if is_project_not_found(payload) and project != _home():
+            init = command_for_reader("meridian init --link <tool dir>", project=project)
+            user = command_for_reader("meridian mars --user …", project=project)
+            return f"no project Mars root here; run '{init}', or use '{user}'"
     return None
 
 

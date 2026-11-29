@@ -8,6 +8,7 @@ from meridian.lib.bootstrap import project_state, runtime_state
 from meridian.lib.bootstrap.project_state import ProjectLayoutSnapshot
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.models import MeridianConfig
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import (
     RuntimeAuthoritySnapshot,
     resolve_project_authority,
@@ -56,9 +57,10 @@ class RuntimeWriteContext(RuntimeReadContext):
 def _materialization_notice(authority: RuntimeAuthoritySnapshot) -> str | None:
     if authority.identity_tier != "adhoc" or not authority.identity_created:
         return None
+    init = command_for_reader("meridian init", project=authority.project_root)
     notice = (
         f"meridian: {authority.project_root.as_posix()} has no meridian.toml; "
-        "state is kept for this path only. Run 'meridian init' to share it."
+        f"state is kept for this path only. Run '{init}' to share it."
     )
     nearest_marker = nearest_ancestor_project_marker(authority.project_root)
     if nearest_marker is not None:

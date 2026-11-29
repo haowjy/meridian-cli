@@ -25,7 +25,8 @@ def _group_app(name: str) -> App:
 app = App(
     name="meridian",
     help="Multi-agent orchestration across Claude, Codex, and OpenCode.",
-    version=__version__,
+    version=f"meridian {__version__}",
+    version_flags=["--version", "-v"],
     help_formatter=ALIGNED_PLAIN_FORMATTER,
     help_format="plaintext",
 )
