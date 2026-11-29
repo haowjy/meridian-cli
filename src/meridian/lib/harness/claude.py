@@ -96,7 +96,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
     stringify_terminal_error,
 )
-from meridian.lib.harness.user_settings import ensure_user_settings
+from meridian.lib.harness.user_settings import ListEntries, UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -219,24 +219,6 @@ def bind_claude_spec(
             )
         }
     )
-
-
-def materialize_claude_spec(
-    spec: ResolvedLaunchSpec,
-    env: Mapping[str, str],
-    child_cwd: Path,
-) -> ResolvedLaunchSpec:
-    """Put Meridian's command allows in the Claude user settings the child will read."""
-
-    path = resolve_claude_config_root(env, child_cwd) / "settings.json"
-    user_grants = ensure_user_settings(
-        path,
-        {
-            ("permissions", "allow"): CLAUDE_USER_ALLOWS,
-            ("sandbox", "excludedCommands"): CLAUDE_USER_EXCLUDED_COMMANDS,
-        },
-    )
-    return spec.model_copy(update={"user_grants": user_grants})
 
 
 def _extract_passthrough_session_id(args: tuple[str, ...]) -> str:
@@ -593,6 +575,22 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     ) -> tuple[CompositionWarning, ...]:
         return claude_network_config_warnings(child_cwd, child_env)
 
+    def user_settings(
+        self,
+        *,
+        spec: ResolvedLaunchSpec,
+        child_env: Mapping[str, str],
+        child_cwd: Path,
+    ) -> UserSettings | None:
+        _ = spec
+        return UserSettings(
+            path=resolve_claude_config_root(child_env, child_cwd) / "settings.json",
+            lists=(
+                ListEntries(("permissions", "allow"), CLAUDE_USER_ALLOWS),
+                ListEntries(("sandbox", "excludedCommands"), CLAUDE_USER_EXCLUDED_COMMANDS),
+            ),
+        )
+
     def project_launch_env(
         self,
         *,
@@ -908,7 +906,6 @@ register_harness(
             permission_report=lambda spec: compile_claude_permissions(spec)[1],
             effective_policy=effective_claude_policy,
             bind_spec=bind_claude_spec,
-            materialize_spec=materialize_claude_spec,
         ),
         semantics=CLAUDE_SEMANTICS,
     ),

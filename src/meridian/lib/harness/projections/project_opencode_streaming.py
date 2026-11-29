@@ -53,7 +53,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "agents_payload",
         "claude_runtime",
         "codex_runtime",
-        "user_grants",
         "base_instructions",
         "developer_instructions",
         "harness",

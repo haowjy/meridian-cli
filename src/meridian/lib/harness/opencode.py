@@ -114,7 +114,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
     stringify_terminal_error,
 )
-from meridian.lib.harness.user_settings import ensure_user_settings
+from meridian.lib.harness.user_settings import ListEntries, UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -221,31 +221,25 @@ def bind_opencode_spec(
     )
 
 
-# Appended to the user's ``permissions`` list: V2 applies the last matching rule, so they hold
-# over the person's own shell rules for these commands.
-_USER_GRANTS: tuple[dict[str, str], ...] = tuple(
-    {"action": rule.action, "resource": rule.resource, "effect": rule.effect}
-    for rule in opencode_command_grants(USER_WIDE_COMMANDS, version="v2")
+def _shell_rule_identity(entry: object) -> object:
+    """A rule's target: the person's own rule for a resource, deny included, stands."""
+
+    if isinstance(entry, dict):
+        rule = cast("dict[str, object]", entry)
+        return (rule.get("action"), rule.get("resource"))
+    return entry
+
+
+# Appended to the user's ``permissions`` list, where V2 applies the last matching rule, unless
+# the list already has a rule for that resource.
+_USER_GRANTS = ListEntries(
+    ("permissions",),
+    tuple(
+        {"action": rule.action, "resource": rule.resource, "effect": rule.effect}
+        for rule in opencode_command_grants(USER_WIDE_COMMANDS, version="v2")
+    ),
+    identity=_shell_rule_identity,
 )
-
-
-def materialize_opencode_spec(
-    spec: ResolvedLaunchSpec,
-    env: Mapping[str, str],
-    child_cwd: Path,
-) -> ResolvedLaunchSpec:
-    """Put Meridian's command allows in the V2 user config, for sessions Meridian didn't start.
-
-    A launch's own agent rules already grant them to the launch. V1 is frozen and gets none.
-    """
-
-    _ = child_cwd
-    if bound_opencode_version(spec.opencode_version) != "v2":
-        return spec
-    user_grants = ensure_user_settings(
-        resolve_opencode_user_config_file(env), {("permissions",): _USER_GRANTS}
-    )
-    return spec.model_copy(update={"user_grants": user_grants})
 
 
 def project_opencode_primary_preview(
@@ -460,6 +454,20 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         if not database.is_absolute():
             database = child_cwd / database
         return str(database.resolve())
+
+    def user_settings(
+        self,
+        *,
+        spec: ResolvedLaunchSpec,
+        child_env: Mapping[str, str],
+        child_cwd: Path,
+    ) -> UserSettings | None:
+        """V2's user config; V1 is frozen and gets none."""
+
+        _ = child_cwd
+        if bound_opencode_version(spec.opencode_version) != "v2":
+            return None
+        return UserSettings(resolve_opencode_user_config_file(child_env), (_USER_GRANTS,))
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None
@@ -835,7 +843,6 @@ register_harness(
             subprocess_cli_args=project_opencode_spec_to_cli_args,
             permission_report=lambda spec: compile_opencode_permissions(spec)[1],
             bind_spec=bind_opencode_spec,
-            materialize_spec=materialize_opencode_spec,
             managed_primary=ManagedPrimaryProjectionPorts(
                 backend_command=project_opencode_spec_to_serve_command,
                 bootstrap_payload=project_opencode_spec_to_session_payload_for_project,

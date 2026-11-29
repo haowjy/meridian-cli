@@ -47,7 +47,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "agents_payload",
         "claude_runtime",
         "codex_runtime",
-        "user_grants",
         "appended_system_prompt",
         "harness",
         "pi_extension_entrypoints",

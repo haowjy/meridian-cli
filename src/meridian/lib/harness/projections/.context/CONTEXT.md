@@ -17,16 +17,20 @@ says so. Harness limitations can make a grant partial or unsupported.
 
 Every real launch of Claude or OpenCode V2 adds allows for `USER_WIDE_COMMANDS`
 (`launch/permissions.py`: every command any launch may be granted) to the harness's user
-settings, through its `materialize_spec` port and `lib/harness/user_settings.py`, so a session
-Meridian didn't start runs them without asking. The splice appends what is missing and keeps
-every other byte, since these are the person's own files; a file it can't parse is left alone
-with a warning, and the result lands in `spec.user_grants`. Nothing removes the entries. The
-reach is the cost: on Claude they reach Meridian's own launches too, so a launch whose profile
-was not given `meridian spawn` can still run it unless it is sandboxed (the CLI guardrail
-refuses a floored caller without spawn capability). Claude's per-launch `--settings` carries
-none of the grants: Claude merges user `permissions.allow` and `sandbox.excludedCommands`
-into `--settings` (probed on 2.1.332). OpenCode's launch keeps its own grants, because only
-the reserved agent's rules come after a profile's denies. Pi has no permission file and asks
+settings, so a session Meridian didn't start runs them without asking. The adapter names the
+file and entries (`user_settings`); `launch/context.py` warns at bind when the file can't take
+them, and `materialize_launch_context` writes them through `lib/harness/user_settings.py`.
+The splice appends what is missing and keeps every other byte (line endings, a BOM, comments),
+since these are the person's own files; a file it can't parse is left alone. Nothing removes
+the entries. A launch keeps its own per-launch grants as the floor, so it never depends on that
+file; user settings matter for sessions Meridian didn't start. Claude merges user
+`permissions.allow` and `sandbox.excludedCommands` into `--settings` (probed on 2.1.332), so
+the user entries also reach Meridian's launches: a launch whose profile was not given
+`meridian spawn` can still run it unless it is sandboxed (the CLI guardrail refuses a floored
+caller without spawn capability). OpenCode's entries are skipped where the person's list
+already has a rule for the same resource, so their rule stands; its launch's own grants come
+after a profile's denies in the reserved agent. `OPENCODE_CONFIG` names a file read in
+addition to the user config, so it is not edited. Pi has no permission file and asks
 for nothing, so it gets none; its extension still grants the commands where a profile
 restricts the shell.
 
@@ -61,8 +65,10 @@ user, project and local settings; their allows are reported when a gate or allow
 present. `autoAllowBashIfSandboxed` must be explicitly false for gates, allowlists and
 ask: otherwise sandbox auto-approval can bypass them.
 
-The user settings exclude `meridian spawn *`, `meridian message *` and `meridian inbox *` from
-Claude's Bash sandbox for every session. Claude runs matching standalone commands outside the
+A launch with spawn capability excludes `meridian spawn *` from Claude's Bash sandbox, and
+a primary or a launch with spawn capability excludes `meridian message *` and
+`meridian inbox *`, even when sandbox enablement comes from user settings; the user settings
+exclude all three for every session. Claude runs matching standalone commands outside the
 sandbox; compound commands stay inside, and the spawn operation refuses a different PID
 namespace when procfs is readable.
 

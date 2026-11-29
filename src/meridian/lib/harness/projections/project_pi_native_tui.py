@@ -49,7 +49,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "agents_payload",
         "claude_runtime",
         "codex_runtime",
-        "user_grants",
         "settings_file_path",
         "user_turn_content",
         "base_instructions",

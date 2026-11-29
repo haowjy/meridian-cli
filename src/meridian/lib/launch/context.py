@@ -49,6 +49,11 @@ from meridian.lib.harness.bundle import (
     materialize_launch_spec,
     project_effective_policy,
 )
+from meridian.lib.harness.user_settings import (
+    UserSettings,
+    ensure_user_settings,
+    user_settings_problem,
+)
 from meridian.lib.inbox.count import launch_line
 from meridian.lib.launch.child_env import validate_child_env_keys
 from meridian.lib.launch.launch_types import (
@@ -1840,6 +1845,9 @@ def bind_launch_context(
     environment_warnings = (
         *pin_warnings,
         *harness.launch_environment_warnings(child_env=env, child_cwd=child_cwd),
+        *_user_settings_warnings(
+            harness.user_settings(spec=spec, child_env=env, child_cwd=child_cwd)
+        ),
     )
     if environment_warnings:
         composition_warnings = (*composition_warnings, *environment_warnings)
@@ -1914,11 +1922,33 @@ def bind_launch_context(
     )
 
 
+def _user_settings_warnings(settings: UserSettings | None) -> tuple[CompositionWarning, ...]:
+    """Say, at bind (so ``--bg`` and ``--dry-run`` show it too), a file a launch can't add to."""
+
+    if settings is None or (problem := user_settings_problem(settings)) is None:
+        return ()
+    return (
+        CompositionWarning(
+            code="harness_user_settings_unchanged",
+            message=(
+                f"Meridian can't add its command allows to {settings.path.as_posix()} "
+                f"({problem}), so sessions you start without Meridian will ask before "
+                "running Meridian's commands; this launch carries its own."
+            ),
+        ),
+    )
+
+
 def materialize_launch_context(context: LaunchContext) -> LaunchContext:
 
     ensure_project_lifetime_lock(context.runtime_root)
     binding = context.binding
     write_pinned_shim(binding.environment.final_env)
+    settings = context.harness.user_settings(
+        spec=binding.spec, child_env=binding.environment.final_env, child_cwd=binding.child_cwd
+    )
+    if settings is not None:
+        ensure_user_settings(settings)
     spec = materialize_launch_spec(
         context.harness.id,
         binding.spec,

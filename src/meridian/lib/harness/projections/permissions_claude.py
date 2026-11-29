@@ -46,7 +46,7 @@ from meridian.lib.harness.projections.network_claude import (
     claude_network_line,
     project_claude_network,
 )
-from meridian.lib.launch.launch_types import ResolvedLaunchSpec, UserGrantsResolution
+from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.permissions import USER_WIDE_COMMANDS
 from meridian.lib.launch.text_utils import dedupe_nonempty, split_csv_entries
 
@@ -73,9 +73,11 @@ _PASSTHROUGH_ALLOW_ELEMENT = "source: passthrough --allowedTools"
 class ClaudeSandboxSettings:
     """The Claude ``sandbox`` settings Meridian owns for one launch."""
 
-    enabled: bool
+    # None preserves the user's configured enabled state while adding exclusions.
+    enabled: bool | None = None
     deny_write: tuple[str, ...] = ()
     auto_allow_bash: bool = False
+    excluded_commands: tuple[str, ...] = ()
     network: ClaudeNetworkSettings | None = None
 
 
@@ -276,13 +278,20 @@ def _command_natives(commands: tuple[PlatformCommand, ...]) -> tuple[str, ...]:
     )
 
 
-# What Meridian keeps in Claude's user settings (``settings.json`` in the config root) for
-# every Claude session, Meridian's or not; Claude merges them into each launch's
-# ``--settings``. Nothing removes them.
+def _excluded_natives(commands: tuple[PlatformCommand, ...]) -> tuple[str, ...]:
+    return tuple(
+        f"{command.command} *" if command.match == "prefix" else command.command
+        for command in commands
+    )
+
+
+# What Meridian keeps in Claude's user settings (``settings.json`` in the config root), so a
+# session Meridian didn't start can run its commands; Claude merges them into every launch's
+# ``--settings`` too, where the CLI's caller check holds a launch to its own grants. A launch
+# still carries its own grants, so it never depends on that file. Nothing removes them.
 CLAUDE_USER_ALLOWS: tuple[str, ...] = _command_natives(USER_WIDE_COMMANDS)
-# Claude matches an excluded command only in its ``cmd *`` form.
-CLAUDE_USER_EXCLUDED_COMMANDS: tuple[str, ...] = tuple(
-    f"{command.command} *" for command in USER_WIDE_COMMANDS if command.runs_outside_sandbox
+CLAUDE_USER_EXCLUDED_COMMANDS: tuple[str, ...] = _excluded_natives(
+    tuple(command for command in USER_WIDE_COMMANDS if command.runs_outside_sandbox)
 )
 _CLAUDE_USER_ALLOW_SET = frozenset(CLAUDE_USER_ALLOWS)
 
@@ -361,6 +370,7 @@ def _compile_channels(policy: PermissionPolicy, passthrough: _Passthrough) -> _C
     # The mode refuses a gated tool's unmatched calls, so an allow for the tool would open
     # them: only the grants stay.
     allow = [native for native in allow if split_native(native)[0] not in gated_bases]
+    allow.extend(meridian_tools)
     kept, _ = _filter_passthrough_allows(policy, passthrough, gated_bases)
     allow.extend(kept)
     disallowed.extend(passthrough.disallowed)
@@ -388,6 +398,10 @@ def _available_tools(policy: PermissionPolicy) -> tuple[str, ...]:
     return tuple(dedupe_nonempty((*callable_tools(policy.rules), *meridian_tools)))
 
 
+def _outside_sandbox_commands(policy: PermissionPolicy) -> tuple[str, ...]:
+    return _excluded_natives(policy.outside_sandbox_commands)
+
+
 def _compile_sandbox(
     policy: PermissionPolicy,
     channels: _Channels,
@@ -403,6 +417,7 @@ def _compile_sandbox(
         enabled=True,
         deny_write=policy.sandbox_write_roots if policy.sandbox == "read-only" else (),
         auto_allow_bash=mode == "auto" and not channels.ask,
+        excluded_commands=_outside_sandbox_commands(policy),
         network=network,
     )
 
@@ -591,41 +606,18 @@ def _tool_rule_line(
     return ReportLine(element, "partial" if partial else "native", note)
 
 
-def _user_grants_note(user_grants: UserGrantsResolution | None) -> tuple[bool, str]:
-    """Whether Claude's user settings hold Meridian's grants, and how the report says so."""
-
-    if user_grants is None:
-        return True, (
-            "a real launch adds Bash allows for every Meridian command to Claude's user "
-            "settings (settings.json in the config root), which reach every Claude session"
-        )
-    if user_grants.error is not None:
-        return False, (
-            f"Meridian could not add its allows to {user_grants.path} ({user_grants.error}), "
-            "so Claude asks before running them and a spawn refuses them"
-        )
-    return True, (
-        f"permissions.allow in {user_grants.path} allows every Meridian command for every "
-        "Claude session"
-    )
-
-
 def _meridian_commands_line(
-    policy: PermissionPolicy,
-    platform: PlatformRule,
-    permissions: ClaudePermissions,
-    user_grants: UserGrantsResolution | None,
+    policy: PermissionPolicy, platform: PlatformRule, permissions: ClaudePermissions
 ) -> ReportLine:
-    granted, note = _user_grants_note(user_grants)
-    if not granted:
-        return ReportLine(platform_element(platform), "partial", note)
+    natives = _command_natives(platform.commands)
+    emitted = [native for native in natives if native in permissions.settings.allow]
     # Claude checks every deny and ask before any allow, so a deny or ask that matches a grant
     # keeps restricting it here and on no other harness.
     blocked: dict[str, list[str]] = {}
-    for native in _command_natives(platform.commands):
+    for native in natives:
         blocker = _shadow(native, permissions)
-        if blocker is not None:
-            blocked.setdefault(blocker, []).append(native)
+        if native not in emitted or blocker is not None:
+            blocked.setdefault(blocker or "", []).append(native)
     for command in platform.commands:
         for rule in policy.rules:
             if rule.origin == PLATFORM_ORIGIN or rule.action == "allow":
@@ -639,9 +631,12 @@ def _meridian_commands_line(
     if blocked:
         problems = [
             f"{','.join(names)}: Claude checks {blocker} first, so the grant does not hold"
+            if blocker
+            else f"{','.join(names)} omitted, so the grant does not hold"
             for blocker, names in blocked.items()
         ]
         return ReportLine(platform_element(platform), "partial", "; ".join(problems))
+    note = "--settings permissions.allow " + ",".join(emitted)
     if permissions.restrict_tools and "Bash" not in callable_tools(policy.rules):
         return ReportLine(
             platform_element(platform),
@@ -652,11 +647,7 @@ def _meridian_commands_line(
     return ReportLine(platform_element(platform), "platform", note)
 
 
-def _platform_lines(
-    policy: PermissionPolicy,
-    permissions: ClaudePermissions,
-    user_grants: UserGrantsResolution | None,
-) -> list[ReportLine]:
+def _platform_lines(policy: PermissionPolicy, permissions: ClaudePermissions) -> list[ReportLine]:
     lines: list[ReportLine] = []
     for platform in policy.platform_rules:
         if platform.kind == "builtin-agents":
@@ -665,7 +656,7 @@ def _platform_lines(
                 ReportLine(platform_element(platform), "platform", f"--disallowedTools {names}")
             )
         elif platform.kind == "meridian-commands":
-            lines.append(_meridian_commands_line(policy, platform, permissions, user_grants))
+            lines.append(_meridian_commands_line(policy, platform, permissions))
     return lines
 
 
@@ -746,6 +737,7 @@ def _source_lines(
         )
     if policy.is_allowlist or channels.gates:
         for path, allows in settings_allows:
+            # Meridian's own entries are its grants, which the CLI holds to the launch's.
             widening = tuple(
                 entry
                 for entry in allows
@@ -821,11 +813,11 @@ def _sandbox_line(policy: PermissionPolicy, permissions: ClaudePermissions) -> R
                 "; under --permission-mode auto Claude's classifier, not acceptEdits, decides "
                 "an Edit/Write outside the working directories, so it can run"
             )
-    if sandbox.enabled:
+    if sandbox.excluded_commands:
         settings += (
-            "; Claude's user settings exclude "
-            + ",".join(CLAUDE_USER_EXCLUDED_COMMANDS)
-            + " for every session, and a matching command runs fully outside the sandbox"
+            "; excludedCommands="
+            + ",".join(sandbox.excluded_commands)
+            + "; a matching command runs fully outside the sandbox"
         )
     return ReportLine(f"sandbox: {policy.sandbox}", status, settings)
 
@@ -868,14 +860,14 @@ def compile_claude_permissions(
         if (line := _tool_rule_line(policy, rule, permissions, channels, interactive=interactive))
         is not None
     ]
-    lines.extend(_platform_lines(policy, permissions, spec.user_grants))
+    lines.extend(_platform_lines(policy, permissions))
     if policy.sandbox != "default":
         lines.append(_sandbox_line(policy, permissions))
     network_line = claude_network_line(
         policy,
         network,
         sandbox_enabled=bool(sandbox is not None and sandbox.enabled),
-        excluded_commands=CLAUDE_USER_EXCLUDED_COMMANDS,
+        excluded_commands=sandbox.excluded_commands if sandbox is not None else (),
     )
     if permissions.permission_mode == "auto" and not isinstance(policy.network, Allow):
         network_line = replace(

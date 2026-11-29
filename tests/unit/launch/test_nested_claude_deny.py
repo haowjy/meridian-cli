@@ -155,18 +155,7 @@ def test_primary_surface_denies_agent_but_not_task(
     )
 
     disallowed = _tool_flag_entries(binding.argv, "--disallowedTools")
-    # The commands this launch is granted, spelled as Claude allows; the grants themselves
-    # are in the user settings.
-    allowed = {
-        native
-        for rule in binding.spec.permission_policy.platform_rules
-        for command in rule.commands
-        for native in (
-            (f"Bash({command.command})",)
-            if command.match == "exact"
-            else (f"Bash({command.command})", f"Bash({command.command} *)")
-        )
-    }
+    allowed = _settings_permission_entries(binding.spec, "allow")
     assert {"Agent", *_BUILTIN_AGENT_DENIES}.issubset(disallowed)
     assert "Bash" not in disallowed
     assert "Bash(meridian task-dir)" in allowed

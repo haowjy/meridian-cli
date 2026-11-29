@@ -1,7 +1,7 @@
 """`spawn create`: resolve, prepare and launch a new spawn."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -247,22 +247,33 @@ def _prepare_spawn_create(
         models_readonly=True,
     )
     preview_context = None
-    if floor_check.caller is not None:
+    # A background launch binds in its worker, after this command has returned, so the
+    # preview bind is where its caller learns what the bind warns about.
+    background = payload.background and not payload.dry_run
+    if floor_check.caller is not None or background:
         preview_context = bind_create_payload_context(
             artifacts,
             harness_registry=harness_registry,
         )
-        spec = preview_context.binding.spec
-        child_harness = artifacts.prepared.harness.id
-        floor_check.enforce(
-            project_effective_policy(
-                child_harness,
-                spec.permission_policy,
-                native_config=spec.native_config,
-            ).widest,
-            requested_sandbox=spec.permission_policy.sandbox,
-            harness=str(child_harness),
-        )
+        if background:
+            artifacts = replace(
+                artifacts,
+                request=artifacts.request.model_copy(
+                    update={"warning": preview_context.resolved_request.warning}
+                ),
+            )
+        if floor_check.caller is not None:
+            spec = preview_context.binding.spec
+            child_harness = artifacts.prepared.harness.id
+            floor_check.enforce(
+                project_effective_policy(
+                    child_harness,
+                    spec.permission_policy,
+                    native_config=spec.native_config,
+                ).widest,
+                requested_sandbox=spec.permission_policy.sandbox,
+                harness=str(child_harness),
+            )
     if payload.dry_run:
         artifacts = bind_create_payload_preview(
             artifacts,
