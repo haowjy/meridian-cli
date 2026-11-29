@@ -547,12 +547,12 @@ class PrimaryAttachLauncher:
 
     async def _consume_live_events(self) -> None:
 
-        async for event in self._connection.events():
-            self._update_activity_from_event(event)
-            run_event_hooks(self._event_hooks, event)
-        # Nothing can close a request now; its close would arrive on this stream.
-        self._open_requests.clear()
-        self._set_activity(self._stream_activity)
+        try:
+            async for event in self._connection.events():
+                self._update_activity_from_event(event)
+                run_event_hooks(self._event_hooks, event)
+        finally:
+            self._clear_open_requests()
         error = RuntimeError("managed primary event stream ended before launcher teardown")
         if self._idle_error_reporter is not None:
             self._idle_error_reporter.record(phase="event_stream", error=error)
@@ -561,6 +561,21 @@ class PrimaryAttachLauncher:
             spawn_id=str(self._spawn_id),
             error=str(error),
         )
+
+    def _clear_open_requests(self) -> None:
+        """Drop the open requests once the stream is over, however it ended.
+
+        Nothing can close them now: their close would arrive on that stream. Runs in a
+        ``finally``, so a failed write is logged instead of hiding why the stream ended.
+        """
+
+        self._open_requests.clear()
+        try:
+            self._set_activity(self._stream_activity)
+        except Exception:
+            logger.warning(
+                "primary_attach.activity_write_failed", spawn_id=str(self._spawn_id), exc_info=True
+            )
 
     def _update_activity_from_event(self, event: RawHarnessEvent) -> None:
 
