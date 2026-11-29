@@ -77,8 +77,27 @@ class EffectivePolicy:
     network: NetworkPolicy
 
 
+@dataclass(frozen=True)
+class EffectiveBounds:
+    """What a harness applies to one launch, from both sides of the child-spawn guardrail.
+
+    ``widest`` is what a floored caller checks the launch against as its child; ``floor`` is
+    the narrowest it may get, which a spawn holds its own children to. They differ where the
+    harness chooses the sandbox from inputs Meridian doesn't read.
+    """
+
+    widest: EffectivePolicy
+    floor: EffectivePolicy
+
+    @classmethod
+    def exact(cls, policy: EffectivePolicy) -> EffectiveBounds:
+        return cls(widest=policy, floor=policy)
+
+
 # What a harness that enforces neither sandbox nor network gives every launch.
-UNENFORCED_POLICY = EffectivePolicy(sandbox="danger-full-access", network=UNENFORCED_NETWORK)
+UNENFORCED_POLICY = EffectiveBounds.exact(
+    EffectivePolicy(sandbox="danger-full-access", network=UNENFORCED_NETWORK)
+)
 NativeNetworkT = TypeVar("NativeNetworkT", covariant=True)
 
 
@@ -127,6 +146,27 @@ class PlatformCommand(BaseModel):
     command: str
     match: CommandMatch
     runs_outside_sandbox: bool = False
+
+
+SPAWN_PLATFORM_COMMAND = PlatformCommand(
+    command="meridian spawn", match="prefix", runs_outside_sandbox=True
+)
+# `meridian message` reaches control sockets, ssh and the people program, all out of a
+# sandbox's reach; a harness matches the first words, so it needs a grant of its own.
+MESSAGE_PLATFORM_COMMAND = PlatformCommand(
+    command="meridian message", match="prefix", runs_outside_sandbox=True
+)
+# The machine inbox is under `~/.meridian/machine/`, outside every project's runtime root,
+# and `inbox offer` sends as `meridian message` does.
+INBOX_PLATFORM_COMMAND = PlatformCommand(
+    command="meridian inbox", match="prefix", runs_outside_sandbox=True
+)
+# The only Meridian commands any harness lets out of its sandbox; every other one runs inside.
+OUTSIDE_SANDBOX_COMMANDS: tuple[PlatformCommand, ...] = (
+    SPAWN_PLATFORM_COMMAND,
+    MESSAGE_PLATFORM_COMMAND,
+    INBOX_PLATFORM_COMMAND,
+)
 
 
 class PlatformRule(BaseModel):
@@ -616,12 +656,17 @@ def build_permission_policy(
 
 __all__ = [
     "CONSTRAINED_SANDBOX_MODES",
+    "INBOX_PLATFORM_COMMAND",
+    "MESSAGE_PLATFORM_COMMAND",
+    "OUTSIDE_SANDBOX_COMMANDS",
     "SANDBOX_MODE_WEAKNESS",
+    "SPAWN_PLATFORM_COMMAND",
     "UNENFORCED_NETWORK",
     "UNENFORCED_POLICY",
     "Allow",
     "ApprovalMode",
     "CommandMatch",
+    "EffectiveBounds",
     "EffectivePolicy",
     "EnforcementReport",
     "Host",

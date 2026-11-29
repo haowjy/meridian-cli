@@ -9,7 +9,7 @@ from typing import Any, Generic, Protocol, TypeVar, cast
 from meridian.lib.core.delivery import MessageRoute
 from meridian.lib.core.permission_policy import (
     UNENFORCED_POLICY,
-    EffectivePolicy,
+    EffectiveBounds,
     EnforcementReport,
     PermissionPolicy,
 )
@@ -47,7 +47,7 @@ class EffectivePolicyProjector(Protocol):
         policy: PermissionPolicy,
         *,
         native_config: Mapping[str, object],
-    ) -> EffectivePolicy: ...
+    ) -> EffectiveBounds: ...
 
 
 class ManagedPrimaryBackendProjector(Protocol[ProjectorSpecT]):
@@ -378,7 +378,7 @@ def project_effective_policy(
     policy: PermissionPolicy,
     *,
     native_config: Mapping[str, object],
-) -> EffectivePolicy:
+) -> EffectiveBounds:
     """Project the sandbox and network a launch really gets, from inputs Meridian owns."""
 
     projector = get_launch_ports(harness_id).projections.effective_policy

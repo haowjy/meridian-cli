@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from meridian.lib.core.permission_policy import PlatformCommand, PlatformRule
+from meridian.lib.core.permission_policy import (
+    INBOX_PLATFORM_COMMAND,
+    MESSAGE_PLATFORM_COMMAND,
+    SPAWN_PLATFORM_COMMAND,
+    PlatformCommand,
+    PlatformRule,
+)
 from meridian.lib.core.tools import (
     PLATFORM_ORIGIN,
     ToolRule,
@@ -25,12 +31,10 @@ def _prefix(command: str, *, runs_outside_sandbox: bool = False) -> PlatformComm
 # spawn id targets it). A child without these commands cannot reject a premature completion; it
 # closes only when its completion window runs out. They write only the spawn's runtime state,
 # which a launch's sandbox can write wherever its harness can make the runtime roots writable;
-# a harness that can't (Codex read-only) lets them out of its sandbox itself.
-SPAWN_DONE_PLATFORM_COMMAND = _prefix("meridian spawn done")
-SPAWN_REARM_PLATFORM_COMMAND = _prefix("meridian spawn rearm")
-COMPLETION_COMMANDS: tuple[PlatformCommand, ...] = (
-    SPAWN_DONE_PLATFORM_COMMAND,
-    SPAWN_REARM_PLATFORM_COMMAND,
+# Codex lets them out of its sandbox with its ``meridian spawn`` rules file.
+_COMPLETION_COMMANDS: tuple[PlatformCommand, ...] = (
+    _prefix("meridian spawn done"),
+    _prefix("meridian spawn rearm"),
 )
 
 # Commands whose registered behavior reads or reports without mutating project/runtime authority.
@@ -113,14 +117,6 @@ _READ_ONLY_COMMANDS: tuple[PlatformCommand, ...] = (
     _exact("meridian work task-dir"),
 )
 
-SPAWN_PLATFORM_COMMAND = _prefix("meridian spawn", runs_outside_sandbox=True)
-# `meridian message` reaches control sockets, ssh and the people program, all out of a
-# sandbox's reach; a harness matches the first words, so it needs a grant of its own.
-MESSAGE_PLATFORM_COMMAND = _prefix("meridian message", runs_outside_sandbox=True)
-# The machine inbox is under `~/.meridian/machine/`, outside every project's runtime root,
-# and `inbox offer` sends as `meridian message` does.
-INBOX_PLATFORM_COMMAND = _prefix("meridian inbox", runs_outside_sandbox=True)
-
 # Preparing a delegated brief is part of spawn capability. ``work path`` may create parent
 # directories beneath the active work directory, so it is intentionally not a general read grant.
 _SPAWN_WORK_PATH_COMMAND = _prefix("meridian work path")
@@ -193,7 +189,7 @@ def launch_permission_rules(
     rules: list[PlatformRule] = []
     if not allow_builtin_agents:
         rules.append(PlatformRule(kind="builtin-agents"))
-    commands = (*COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS)
+    commands = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS)
     if has_spawn_capability:
         commands = (*commands, _SPAWN_WORK_PATH_COMMAND, SPAWN_PLATFORM_COMMAND)
     if primary or has_spawn_capability:
@@ -203,11 +199,5 @@ def launch_permission_rules(
 
 
 __all__ = [
-    "COMPLETION_COMMANDS",
-    "INBOX_PLATFORM_COMMAND",
-    "MESSAGE_PLATFORM_COMMAND",
-    "SPAWN_DONE_PLATFORM_COMMAND",
-    "SPAWN_PLATFORM_COMMAND",
-    "SPAWN_REARM_PLATFORM_COMMAND",
     "launch_permission_rules",
 ]

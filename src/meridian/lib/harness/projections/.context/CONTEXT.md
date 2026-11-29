@@ -84,23 +84,27 @@ network policy remains authoritative.
 Codex network restrictions apply only under `workspace-write`; proxy-based restrictions
 are partial because local services remain reachable. `read-only` stays offline. Unset
 network denies access in constrained Claude and Codex sandboxes. Pi and OpenCode
-report restrictions unenforced. Meridian-owned user rules files grant Codex launches
-commands outside the sandbox, for every session using that Codex home (`codex_rules_files`);
-a write failure is reported without blocking launch. A command gets a file only where the
-sandbox can't write what it writes:
+report restrictions unenforced. Every Codex launch, whatever its policy, writes the three
+Meridian-owned user rules files (`RULES_FILES`): `meridian.rules` (`meridian spawn`, which
+covers `spawn done` and `rearm`), `meridian-message.rules` and `meridian-inbox.rules`. Codex
+has no per-launch rule, so each file reaches every session using that Codex home whichever
+launch wrote it; choosing per launch would narrow nothing. A write failure is reported
+without blocking launch, and Meridian removes no rules file, including the
+`meridian-spawn-done.rules` and `meridian-spawn-rearm.rules` that 0.29.3 wrote. The runner
+declares completion signals only when `meridian.rules` is in place. What bounds the grant is
+the CLI: the caller boundary (spawn capability and the floor) and the caller scope of
+`done` and `rearm`, not the sandbox.
 
-- `meridian spawn` (with spawn capability), `meridian message` and `meridian inbox` (a
-  primary too) under a sandbox the profile set, `read-only` or `workspace-write`.
-- `meridian spawn done` and `rearm` under `read-only` and an unset sandbox (Codex's own
-  default is read-only); they write only runtime state, which `workspace-write` gets as
-  writable roots.
-
-An unset sandbox gets only the rules a child needs to close itself. That is interim: writing
-the launch grants there would let every Codex session on a machine that never set a sandbox
-run all of `meridian spawn …` outside it, so a spawn-capable child with no sandbox set still
-can't spawn until per-project permissions through Mars decide where such grants live. The
-runner declares completion signals only when the completion files are in place
-(`completion_signals_reach_runtime`).
+That is why a Codex spawn with no sandbox set has a floor. Codex then picks the sandbox
+from its `config.toml` and the project's trust, which Meridian doesn't read, so
+`effective_codex_policy` gives two bounds: `widest` counts the launch as `default` (weaker
+than every floor) when it is a child; `floor` is `read-only` and offline, the narrowest
+Codex may pick. A spawn records `floor`, which is fail-safe, and every shipped profile sets
+a sandbox anyway. A primary records `widest`, so one with no sandbox set has no floor: it is
+the person's session, and a plain `codex` can already spawn through `meridian.rules`. The
+choice is made once, in `launch/context.py`, for every harness. Reading Codex's own inputs
+instead would mean following its config layering, profiles and worktree trust across
+releases, and a misread would widen one side.
 
 ## OpenCode
 

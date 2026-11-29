@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from meridian.lib.core.permission_policy import (
     Allow,
+    EffectiveBounds,
     EffectivePolicy,
     Host,
     NetworkProjection,
@@ -81,11 +82,13 @@ def effective_claude_policy(
     policy: PermissionPolicy,
     *,
     native_config: Mapping[str, object],
-) -> EffectivePolicy:
+) -> EffectiveBounds:
 
-    return EffectivePolicy(
-        sandbox=policy.sandbox,
-        network=project_claude_network(policy, native_config=native_config).effective,
+    return EffectiveBounds.exact(
+        EffectivePolicy(
+            sandbox=policy.sandbox,
+            network=project_claude_network(policy, native_config=native_config).effective,
+        )
     )
 
 
