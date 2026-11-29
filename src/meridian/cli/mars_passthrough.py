@@ -171,7 +171,7 @@ def _refusal(
             payload = None
         project = _new_project_dir(request)
         if is_project_not_found(payload) and project != _home():
-            init = command_for_reader("meridian init --link", project=project)
+            init = command_for_reader("meridian init --link <tool dir>", project=project)
             user = command_for_reader("meridian mars --user …", project=project)
             return f"no project Mars root here; run '{init}', or use '{user}'"
     return None

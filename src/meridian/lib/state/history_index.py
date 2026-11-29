@@ -42,7 +42,7 @@ from sqlalchemy.sql.elements import ColumnElement  # noqa: TC002
 
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
 from meridian.lib.core.refs import is_spawn_id
-from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.machines.caller import command_for_reader, named_project
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text, fsync_directory
 from meridian.lib.platform.locking import FileLockTimeout, lock_file
 from meridian.lib.state.history_changes import (
@@ -84,7 +84,9 @@ QUERY_TIMEOUT = 2.0
 
 
 def _rebuild_command() -> str:
-    return command_for_reader("meridian session index rebuild --metadata-only")
+    return command_for_reader(
+        "meridian session index rebuild --metadata-only", project=named_project()
+    )
 
 
 INDEX_SCHEMA = MetaData()

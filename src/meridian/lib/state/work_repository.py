@@ -248,7 +248,7 @@ def create_work_item(
     description: str = "",
     goal: str | None = None,
     *,
-    project: Path | None = None,
+    project: Path,
 ) -> WorkItem:
     slug = slugify(label)
     normalized_goal = _normalize_goal(goal)

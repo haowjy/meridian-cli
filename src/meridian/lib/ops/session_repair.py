@@ -257,16 +257,18 @@ def repair_session_reference_sync(payload: SessionRepairInput) -> SessionRepairO
             bound_to=elsewhere.get(evidence.session_id),
             bind_command=None
             if evidence.session_id in elsewhere
-            else shlex.join(
-                [
-                    "meridian",
-                    "session",
-                    "repair",
-                    chat_id,
-                    "--native",
-                    str(evidence.path),
-                    *(["--force"] if _mismatches(fact, evidence) else []),
-                ]
+            else command_for_reader(
+                shlex.join(
+                    [
+                        "meridian",
+                        "session",
+                        "repair",
+                        chat_id,
+                        "--native",
+                        str(evidence.path),
+                        *(["--force"] if _mismatches(fact, evidence) else []),
+                    ]
+                )
             ),
         )
         for evidence in found

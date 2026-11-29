@@ -384,7 +384,7 @@ def test_primary_continue_with_stale_work_task_dir_falls_back_without_mutating_w
     source_task_dir.mkdir()
     runtime_root = _state_root(project_root)
     project_state_dir = resolve_project_paths(project_root).root_dir
-    work_repository.create_work_item(project_state_dir, "source-work")
+    work_repository.create_work_item(project_state_dir, "source-work", project=project_root)
     work_repository.update_work_item_task_dir(
         project_state_dir,
         "source-work",

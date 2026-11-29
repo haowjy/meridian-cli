@@ -21,6 +21,7 @@ from meridian.lib.core.refs import (
     is_machine_name,
     is_project_id_form,
     is_spawn_id,
+    project_is_named,
 )
 from meridian.lib.utils.json_shapes import json_object
 from meridian.plugin_api.types import SpawnKind
@@ -181,6 +182,18 @@ def command_for_reader(command: str, *, project: Path | None = None) -> str:
     return f"{command} {options}"
 
 
+def named_project() -> Path | None:
+    """The project this command runs in, when the user or a claim's re-run named it (``-C``,
+    ``--project``), for a hint whose code knows no project of its own. Otherwise ``None``: a
+    command sent here with no project runs in this machine's home, which is no project."""
+
+    if not project_is_named():
+        return None
+    from meridian.lib.config.project_root import resolve_project_root_resolution
+
+    return resolve_project_root_resolution().project_root
+
+
 def max_depth_to_send() -> str:
     """The ``max_depth`` that binds a session here, for a command it sends to another
     machine (``env_registry`` caller limit): this project's, or a lower one its own caller
@@ -221,6 +234,7 @@ __all__ = [
     "machine_call_caller",
     "machine_label",
     "max_depth_to_send",
+    "named_project",
     "on_this_machine",
     "parse_machine_caller",
     "project_needed_text",
