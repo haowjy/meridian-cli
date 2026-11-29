@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.6] - 2026-11-29
+
+### Upgrade notes
+- Meridian now adds one rule to Antigravity's `~/.gemini/antigravity-cli/settings.json`, `read_file(<home>/.meridian/agy/watch)`, so agy's message watcher can run inside agy's terminal sandbox. `meridian agy` adds it before printing a launch, and the plugin adds it when a conversation registers. Every other setting is kept, and the rule is added back whenever agy's `/config` drops it. Run `meridian mars sync` in each project that uses agy, because the plugin's hook script changed, then restart running agy sessions. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#agys-message-watcher-runs-in-its-sandbox).
+
+### Deprecated
+- `meridian harness-watch agy --agy-pid <pid>` is replaced by `--process <pid>-<birth>`. The old flag still works with a warning, so a session started before the upgrade can still start its watcher. It is removed in 0.31.0.
+
+### Fixed
+- An idle `agy` session wakes for Meridian messages again. The plugin no longer asks the model to start its message watcher with `BypassSandbox`, which models refused every turn. The watcher now runs inside agy's terminal sandbox and reads only a folder that holds no message text.
+
 ## [0.29.5] - 2026-11-29
 
 ### Upgrade notes
