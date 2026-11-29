@@ -19,6 +19,7 @@ instead; the custom agent's file carries the profile and the flag is unset.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -49,6 +50,7 @@ from meridian.lib.harness.agy.state import (
     launch_script_dir,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
+from meridian.lib.harness.agy.user_settings import SettingsRefused, ensure_watcher_grant
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -330,6 +332,26 @@ _REFERENCE_REASON = "reference files are not passed to the printed command"
 _NO_NETWORK_REASON = "agy has no network flag Meridian can set"
 _NO_COMPACTION_REASON = "agy has no compaction flag"
 
+
+def _ready_printed_launch() -> Path:
+    """Where a long printed command spills; first, the watcher's grant in agy's settings.
+
+    Called once, as the command prints (never for ``--dry-run``). The hook adds the grant
+    too, but ``agy`` reads ``settings.json`` only at start, so only a write before the
+    command runs reaches the session it starts. A refusal goes to stderr, beside the
+    printed launch's other warnings: the command still works, without a watcher.
+    """
+
+    try:
+        ensure_watcher_grant()
+    except (SettingsRefused, OSError) as exc:
+        sys.stderr.write(
+            f"warning: {exc}. Without its rule in agy's settings.json, the message watcher "
+            "of the session this command starts can't see Meridian's state in agy's sandbox.\n"
+        )
+    return launch_script_dir()
+
+
 _PRINTED = PrintedLaunchPorts(
     refused_options={
         "--fork": _FORK_REASON,
@@ -353,7 +375,7 @@ _PRINTED = PrintedLaunchPorts(
         "--work and --task-dir do not move the session: it starts in the project directory "
         "and is not attached to the work item."
     ),
-    script_dir=launch_script_dir,
+    script_dir=_ready_printed_launch,
 )
 
 register_harness(

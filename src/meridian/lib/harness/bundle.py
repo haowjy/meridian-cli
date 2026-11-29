@@ -135,7 +135,8 @@ class PrintedLaunchPorts:
     refused_passthrough: Mapping[str, str]
     # Said when ``--work`` or ``--task-dir`` only adds directories to the session.
     workspace_note: str
-    # Where a command too long for a shell line spills.
+    # Where a command too long for a shell line spills. Called once per printed command,
+    # just before it prints, so a harness may also ready the machine for it here.
     script_dir: Callable[[], Path]
 
 

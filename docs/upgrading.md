@@ -7,15 +7,16 @@ New in this release. The plugin's `Stop` hook used to ask the model to start
 bypass, so an idle `agy` session never woke for a Meridian message. The watcher now runs
 inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
 
-- **Meridian writes one rule into `agy`'s own settings.** When a conversation registers, the
-  plugin adds `"write_file(<home>/.meridian/agy)"` (under `MERIDIAN_HOME` when set) to
+- **Meridian writes one rule into `agy`'s own settings.** Before `meridian agy` prints its
+  command, and when a conversation registers in any session the plugin runs in, Meridian adds `"write_file(<home>/.meridian/agy)"` (under `MERIDIAN_HOME` when set) to
   `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, if it is missing. It
   lets every `agy` command in the sandbox, and `agy`'s file tools, read and write that one
   directory. Every other key and rule is kept; a file that doesn't parse is left alone.
   Meridian adds the rule again whenever it is missing and never removes it.
-- **Restart `agy` once.** `agy` reads the file only when it starts. In the first session
-  after the upgrade the watcher says it can't see Meridian's state; from the next `agy`
-  start it works.
+- **An `agy` started by hand may need one restart.** `agy` reads the file only when it
+  starts. A session started with the command `meridian agy` prints has the rule from its
+  first turn. One you start by hand before the rule is there gets a watcher that says it
+  can't see Meridian's state; from the next `agy` start it works.
 - **`--agy-pid` is deprecated.** `meridian harness-watch agy` takes `--process
   <pid>-<birth>`. A session started before the upgrade may still start the watcher with
   `--agy-pid`, which works, warns, and is removed in 0.31.0.

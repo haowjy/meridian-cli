@@ -45,7 +45,8 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   block into `--prompt-interactive`. With `-p` as well, the prompt is that block, a blank line,
   then `## User message` and your text. The block carries the source's report and pointers, not
   its conversation; `meridian session log c12` reads the conversation.
-- **It writes nothing** except a script for a long command. A command over about 240 characters
+- **It writes nothing** except a script for a long command, and the message watcher's rule in
+  `agy`'s `settings.json` when it is missing (see Waking for messages). A command over about 240 characters
   or with a newline (a multi-line `-p`) is written to `~/.meridian/agy/launch/<id>.sh` and
   stdout is `sh <path>`. Expect that for nearly every real command: the work directory, the
   archive and the knowledge base are workspace roots, and each adds a `--add-dir <path>` that
@@ -189,13 +190,13 @@ from its own transcript.
   `~/.gemini/antigravity-cli/settings.json`: `"write_file(<home>/.meridian/agy)"` (under
   `MERIDIAN_HOME` when that is set). The rule shows the sandbox that directory, read-write,
   and nothing else of `~/.meridian`. It also lets `agy`'s own file tools write there without
-  asking. Meridian adds it when a conversation registers, in any `agy` session the plugin
-  runs in, whether you started it with `meridian agy` or by hand, and adds it again whenever
-  it is missing, because `agy`'s `/config` rewrites the file. Every other key and rule in the
+  asking. `meridian agy` adds it before it prints the command, and the plugin adds it when a
+  conversation registers, in any `agy` session it runs in, started by hand included. Either
+  adds it again whenever it is missing, because `agy`'s `/config` rewrites the file. Every other key and rule in the
   file is kept, and a file Meridian can't parse is left as it is (the reason goes to
-  `~/.meridian/agy/hook-errors.log`). `agy` reads the file only when it starts, so the first
-  session after you install or upgrade Meridian has no rule yet: its watcher says that it
-  can't see Meridian's state and asks you to restart `agy`. To remove the rule, see
+  `~/.meridian/agy/hook-errors.log`). `agy` reads the file only when it starts, so an `agy` you start
+  by hand before any `meridian agy` or plugin run has added the rule gets no working watcher:
+  it says that it can't see Meridian's state and asks you to restart `agy`. To remove the rule, see
   [Uninstalling](../README.md#uninstalling).
 
   In Auto mode a sandboxed command runs without asking, so starting the watcher asked

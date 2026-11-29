@@ -211,9 +211,11 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   (`user_settings.py`). The hook adds it at every conversation's registration when it is
   missing: the hook runs for a hand-started `agy` too, a per-session `--settings` rule would
   not reach one, registration comes after agy's own start-up writes to the file, and `/config`
-  rewrites the file. agy reads the file only at start (probed on 1.5.20), so a rule added
-  during a session applies from the next start; a file that doesn't parse is left alone and
-  logged. A watcher that cannot open its lock prints a notice asking the person to restart
+  rewrites the file. agy reads the file only at start (probed on 1.5.20), so a rule the hook
+  adds applies from the next start, and `meridian agy` adds it too, before it prints
+  (`adapter._ready_printed_launch`, the `PrintedLaunchPorts.script_dir` call, which runs once
+  per printed command and never for `--dry-run`). A file that doesn't parse is left alone
+  and logged (the hook) or warned about on stderr (`meridian agy`). A watcher that cannot open its lock prints a notice asking the person to restart
   `agy` and exits. `--agy-pid` is the deprecated spelling a pre-upgrade session's model still
   holds (`commands.py`). These files live in the `agy` process
   directory, so the notice sweep's removal of it is their only cleanup. The message itself
