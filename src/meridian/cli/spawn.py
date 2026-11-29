@@ -35,6 +35,7 @@ from meridian.lib.bootstrap.services import (
 )
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, ALL_SPAWN_STATUSES, SpawnStatus
+from meridian.lib.core.types import harness_names_text
 from meridian.lib.core.util import FormatContext
 from meridian.lib.extensions.registry import get_command_registry
 from meridian.lib.harness.command_ports import hold_blocking_command
@@ -590,6 +591,14 @@ def _spawn_create(
             ),
         ),
     ] = None,
+    harness: Annotated[
+        str | None,
+        Parameter(
+            name="--harness",
+            group=ADVANCED_PARAMS,
+            help=f"Force harness id ({harness_names_text()}). Overrides agent profile.",
+        ),
+    ] = None,
     network: Annotated[
         Literal["allow", "deny", "allowlist"] | None,
         Parameter(
@@ -717,7 +726,6 @@ def _spawn_create(
     # Passthrough lives on GlobalOptions, not a function parameter — see
     # _split_passthrough_args() for why cyclopts can't handle ``--`` correctly.
     passthrough = get_global_options().passthrough_args
-    global_harness = get_global_options().harness
     caller_cwd = Path.cwd().as_posix()
     resolved_continue_from = (continue_from or "").strip() or None
     if resolved_continue_from is not None and model is not None:
@@ -760,7 +768,7 @@ def _spawn_create(
         network=network,
         network_allow=network_allow,
         network_deny=network_deny,
-        harness=global_harness,
+        harness=harness or get_global_options().harness,
         passthrough_args=passthrough,
         task_ping_interval=task_ping_interval,
         task_ping_reset_on_activity=task_ping_reset_on_activity,
