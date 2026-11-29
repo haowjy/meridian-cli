@@ -36,7 +36,7 @@ from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.primary_meta import (
     read_primary_surface_metadata,
 )
-from meridian.lib.state.project_identity import ProjectNames
+from meridian.lib.state.project_identity import ADHOC_PROJECT_ID_PREFIX, ProjectNames
 from meridian.lib.state.runtime_root import runtime_root_project_id
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import (
@@ -147,6 +147,12 @@ def _list_entries(
 ) -> list[SpawnListEntry]:
     chat_work = _chat_work_ids(runtime_root, rows)
     project_id = runtime_root_project_id(runtime_root)
+    # An ad-hoc project's rows show no ID, but its name needs it to tell its folder's own.
+    name_id = (
+        runtime_root.name
+        if project_id is None and runtime_root.name.startswith(ADHOC_PROJECT_ID_PREFIX)
+        else project_id
+    )
     entries: list[SpawnListEntry] = []
     for row in rows:
         kind = "primary" if (row.kind or "").strip() == "primary" else None
@@ -182,7 +188,7 @@ def _list_entries(
                     project_root=row.control_root,
                     project_id=project_id,
                     project_name=names.of(
-                        project_id, Path(row.control_root) if row.control_root else None
+                        name_id, Path(row.control_root) if row.control_root else None
                     ),
                     machine=machine,
                 ),

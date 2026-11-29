@@ -176,7 +176,7 @@ project (whose text header reads `project Alpha (mellow-hollow-brood)`). It is
 [Configuration](configuration.md#repository-layout)), else the folder's name. Both are read
 from the folder `--project` would pick, so a linked worktree shows its checkout's name;
 with no such folder (two clones, only worktrees, none recorded) each row or command reads
-its own folder (a linked worktree reads its main checkout), and an inbox message for a
+its own folder (a linked worktree reads its main checkout when that is the same project), and an inbox message for a
 project shows its ID when the machine knows no one folder of it and the command runs in
 none. A name with a control character in it, or over 100 characters, is never shown. The name resolves nothing and need not be unique: `--project` takes only the ID.
 

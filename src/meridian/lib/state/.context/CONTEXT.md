@@ -176,9 +176,12 @@ has its own rule. It reads `[project] name`, else the folder's name, from the on
 `find_project_root` would pick (the same `_known_folders` scan, without its "already here"
 shortcut, which hands over the tables it read), so a worktree shows its checkout's name; with
 no single folder, from the row's or command's own folder while that holds the project, a
-linked worktree replaced by its main checkout (`config/project_root.main_checkout`); with
+linked worktree replaced by its main checkout (`config/project_root.main_checkout`) when that
+holds the project too; with
 neither, the ID. `_project_table` is the one reader of `[project]`, for the ID and the name.
-A name is never shown with a control character (category Cc) or over 100 characters: a bad
+A name is never shown with a control character (`_is_control`: category Cc, a line or
+paragraph separator, a bidi embedding, override or isolate; a ZWJ passes) or over 100
+characters: a bad
 `name` falls back to the folder name, a bad folder name to the ID. One instance serves one command and
 caches the scan per ID and the read per folder: a `spawn list --global` pays once per
 project, not per row, and a long-lived process never holds a stale name. A bad `name` warns

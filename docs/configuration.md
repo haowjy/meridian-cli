@@ -74,7 +74,7 @@ unique and resolves nothing; without it the name is the folder's name. Meridian 
 from the folder `--project <id>` would pick, so a linked worktree shows its checkout's
 name, and keeps it when it adds the ID. Like `id`, it is read from `meridian.toml` only:
 a `[project]` table in `meridian.local.toml` is ignored. A value that is not a string, is
-empty, holds a control character or is over 100 characters is ignored with a warning naming
+empty, holds a control character (a line separator or bidi control counts) or is over 100 characters is ignored with a warning naming
 the file and why. A Meridian build older than 0.29 can't add an ID
 to a `[project]` table that holds only a `name`, so where one shares the folder, set `name`
 after the ID exists.

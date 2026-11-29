@@ -104,6 +104,13 @@ def test_with_two_clones_a_worktree_shows_its_main_checkouts_name(tmp_path: Path
     assert ProjectNames().of("proj", worktree) == "First"
 
 
+def test_a_worktree_of_another_projects_checkout_shows_its_own_name(tmp_path: Path) -> None:
+    other = _checkout(tmp_path / "other", "other-proj", name='name = "Other"')
+    worktree = _checkout(tmp_path / "wt", "mine", worktree_of=other, name='name = "Mine"')
+
+    assert ProjectNames().of("mine", worktree) == "Mine"
+
+
 def test_with_two_clones_each_shows_its_own_name(tmp_path: Path) -> None:
     one = _checkout(tmp_path / "one", "proj", name='name = "  First  "')
     two = _checkout(tmp_path / "two", "proj")
@@ -112,7 +119,9 @@ def test_with_two_clones_each_shows_its_own_name(tmp_path: Path) -> None:
     assert (names.of("proj", one), names.of("proj", two)) == ("First", "two")
 
 
-@pytest.mark.parametrize("value", ["42", '"  "', '"a\\u009bb"', f'"{"x" * 101}"'])
+@pytest.mark.parametrize(
+    "value", ["42", '"  "', '"a\\u009bb"', '"a\\u2028b"', '"a\\u202eb"', f'"{"x" * 101}"']
+)
 def test_a_bad_name_shows_the_folder_name(tmp_path: Path, value: str) -> None:
     root = _checkout(tmp_path / "main", "proj", name=f"name = {value}")
 

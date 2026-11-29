@@ -453,9 +453,10 @@ class ProjectNames:
 
     A display name is for people: it resolves nothing and need not be unique. It is read from
     the folder ``--project`` would pick, else the caller's own folder while it holds the
-    project (a linked worktree's main checkout in its place, so a worktree's folder name is
-    never shown when git names its checkout): ``[project] name`` in its ``meridian.toml``, else the
-    folder's name. A name with a control character in it is never shown.
+    project (a linked worktree's main checkout in its place when that holds the project too,
+    so a worktree's folder name is never shown when git names its checkout): ``[project]
+    name`` in its ``meridian.toml``, else the folder's name. A name with a control character
+    in it is never shown.
     """
 
     def __init__(self) -> None:
@@ -471,7 +472,9 @@ class ProjectNames:
         if picked is not None:
             root, table = picked
         elif own_root is not None and self._holds(project_id, own_root):
-            root, table = main_checkout(own_root) or own_root, None
+            main = main_checkout(own_root)
+            root = main if main is not None and self._holds(project_id, main) else own_root
+            table = None
         else:
             return project_id or ""
         if root not in self._names:
@@ -512,10 +515,20 @@ def _quiet_table(root: Path) -> _ProjectTable | None:
         return None
 
 
+def _is_control(char: str) -> bool:
+    """A character that moves or reorders what a terminal shows: a C0/C1 control, a line or
+    paragraph separator, or a bidi embedding, override or isolate. Other format characters
+    (a ZWJ in an emoji) stay."""
+
+    return unicodedata.category(char) in ("Cc", "Zl", "Zp") or (
+        "\u202a" <= char <= "\u202e" or "\u2066" <= char <= "\u2069"
+    )
+
+
 def _name_problem(name: str) -> str | None:
     if not name.strip():
         return "is empty"
-    if any(unicodedata.category(char) == "Cc" for char in name):
+    if any(_is_control(char) for char in name):
         return "contains a control character"
     if len(name) > _MAX_NAME_CHARS:
         return f"is longer than {_MAX_NAME_CHARS} characters"
