@@ -6,6 +6,7 @@ machine is resolved there and carries ``machine``, set here: every ID the block 
 then ``<machine>/<id>``, which a command here sends there.
 """
 
+import re
 from collections.abc import Sequence
 from typing import Literal
 from uuid import UUID
@@ -77,13 +78,26 @@ def _message_line(target: str | None, status: str) -> list[str]:
     return [f'- Still running; message it: `meridian message {target} "..."`']
 
 
+def _unclosing(text: str) -> str:
+    """*text* unable to open or close the block's tags."""
+
+    return re.sub(r"<(/?)(prior-(?:session|spawn)-context)", r"<\\\1\2", text)
+
+
+def _one_line(text: str) -> str:
+    """A field meant to be one line, as one line that can't add headings, close the block's
+    tags or end the code span it sits in: the record, or another machine's answer, may hold
+    anything."""
+
+    return _unclosing(" ".join(text.split()).replace("`", "'"))
+
+
 def _work_lines(ref: ContextRef) -> list[str]:
     if not ref.work_id:
         return []
-    lines = [f"**Work item:** {ref.work_id}"]
+    lines = [f"**Work item:** {_one_line(ref.work_id)}"]
     if ref.work_goal:
-        # One line, so a goal can't add headings or close the block's tags.
-        lines.append(f"**Work goal:** {' '.join(ref.work_goal.split())}")
+        lines.append(f"**Work goal:** {_one_line(ref.work_goal)}")
     return lines
 
 
@@ -110,8 +124,8 @@ def _catch_up_steps(chat_id: str | None, work_id: str | None) -> list[str]:
 
 
 def _render_context_ref(ref: ContextRef) -> str:
-    status = ref.status or "unknown"
-    agent = ref.agent or "n/a"
+    status = _one_line(ref.status) or "unknown"
+    agent = _one_line(ref.agent) or "n/a"
     if ref.ref_kind == "session":
         chat_id = _named(ref, ref.chat_id)
         spawn_id = _named(ref, ref.primary_spawn_id) if ref.primary_spawn_id else None
@@ -127,23 +141,25 @@ def _render_context_ref(ref: ContextRef) -> str:
         chat_id = _named(ref, own_chat) if own_chat else None
         spawn_id = _named(ref, ref.spawn_id)
         header = [f'<prior-spawn-context spawn="{spawn_id}">', f"# Spawn {spawn_id}"]
-        status_line = f"**Status:** {status} | **Agent:** {agent} | **Desc:** {ref.desc or 'n/a'}"
+        desc = _one_line(ref.desc) or "n/a"
+        status_line = f"**Status:** {status} | **Agent:** {agent} | **Desc:** {desc}"
         close = "</prior-spawn-context>"
 
     lines = [*header, status_line]
     if ref.machine:
         lines.append(f"**Machine:** {ref.machine}")
     if ref.harness_session_id and ref.harness_session_id.strip():
-        lines.append(
-            f"**Harness:** {ref.harness or 'n/a'} | **Harness session:** {ref.harness_session_id}"
-        )
+        harness = _one_line(ref.harness) or "n/a"
+        session = _one_line(ref.harness_session_id)
+        lines.append(f"**Harness:** {harness} | **Harness session:** {session}")
     lines.extend(_work_lines(ref))
-    if ref.task_cwd:
-        lines.append(f"**Task directory:** `{ref.task_cwd}`")
+    if ref.task_cwd and ref.task_cwd.strip():
+        where = f", a path on {ref.machine}" if ref.machine else ""
+        lines.append(f"**Task directory:** `{_one_line(ref.task_cwd)}`{where}")
 
     has_report = bool(ref.report_text and ref.report_text.strip())
     if ref.report_text and has_report:
-        lines.extend(["", "## Report", ref.report_text.strip()])
+        lines.extend(["", "## Report", _unclosing(ref.report_text.strip())])
         commands: list[str] = []
     else:
         if status not in ACTIVE_SPAWN_STATUSES:

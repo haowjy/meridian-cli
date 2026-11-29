@@ -1520,8 +1520,9 @@ def _spawn_context(
     emit: Emitter,
     ref: Annotated[str, Target, Parameter(help=f"The source: {_INSPECT_REF_FORMS}.")],
 ) -> None:
-    """What `--from REF` carries, resolved on this machine. Another machine's `--from` reads
-    it here: the source's report, session pointer and work item, never its transcript."""
+    """Internal to machine calls: what `--from REF` carries, resolved on this machine, for
+    another machine's `--from`: the source's report, session pointer and work item, never its
+    transcript. Its output is that call's protocol, not an interface."""
 
     from meridian.lib.ops.spawn.context_ref import resolve_context_ref
 
@@ -1614,7 +1615,8 @@ def register_spawn_commands(app: App) -> None:
     app.command(
         partial(_spawn_context, emit),
         name="context",
-        help="What `--from REF` carries, as another machine's `--from` reads it.",
+        help="Internal to machine calls: what `--from REF` carries, for another machine's "
+        "`--from`. Not for people or scripts; its output may change in any release.",
         show=False,
     )
     registered.add("spawn.context")

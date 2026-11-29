@@ -480,7 +480,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _read_runtime(("spawn", "stats"), "Show spawn stats.", effect="none"),
     _read_runtime(
         ("spawn", "context"),
-        "Show what `--from` carries, for another machine's `--from`.",
+        "Internal: what `--from` carries, for another machine's `--from`.",
         effect="none",
     ),
     replace(

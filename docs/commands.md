@@ -229,7 +229,7 @@ are advisory and do not affect counts, fail-fast, observation, or the exit code.
 | `-f FILE` | Attach context file (repeatable) |
 | `--fork [REF]` | Fork into a new session while preserving source agent/model/skills (`REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions) |
 | `--fork-fresh [REF]` | Fork into a new session and allow `-m`, `-a`, and `--skills` overrides (`REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions) |
-| `--from [REF]` | Start a new spawn seeded with prior context from a spawn ref (`p123`) or chat/session ref (`c123`). `REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions. Does not fork transcript lineage; a chat or a primary's spawn shows the session, with the report of the spawn that ran it; with no report to show, the block lists the catch-up steps: the work item's recorded state, `session log <chat> --tail 20`, then `session search`. Also inherits the source's work item as a fallback (see Work Precedence below). `<machine>/<id>` reads a session on a saved machine: that machine sends the same block's contents (never the transcript), every ID in it reads `<machine>/<id>` so its commands run there, and its work item is inherited only when this project has one with that name (otherwise a warning says it was skipped). Both machines need Meridian 0.29.4 or newer. |
+| `--from [REF]` | Start a new spawn seeded with prior context from a spawn ref (`p123`) or chat/session ref (`c123`). `REF` defaults to `$MERIDIAN_SPAWN_ID` inside Meridian sessions. Does not fork transcript lineage; a chat or a primary's spawn shows the session, with the report of the spawn that ran it; with no report to show, the block lists the catch-up steps: the work item's recorded state, `session log <chat> --tail 20`, then `session search`. Also inherits the source's work item as a fallback (see Work Precedence below). `<machine>/<id>` reads a session on a saved machine: that machine sends the same block's contents (never the transcript), every ID in it reads `<machine>/<id>` so its commands run there, and its work item is inherited only when this project has one with that name (otherwise a warning says it was skipped). Both machines need a Meridian that has this; an older one there is named in the error. |
 | `--desc "label"` | Human-readable label in dashboards |
 | `--work SLUG\|current` | On launch, attach to that work item (overrides ambient and --from inheritance). On `spawn list`, include only spawns of that item: a primary belongs to the item its session is attached to, and only while it runs. Composes with the other `spawn list` filters |
 | `--task-dir PATH` | Override source-edit directory for this spawn/fork (must exist) |
@@ -592,7 +592,9 @@ on (`spawn show|status|wait|children|cancel|done|rearm`, `spawn report show --sp
 `session log|search|export|repair|relocate|archive`, `message`, `--continue`, `--fork`, `--fork-fresh`). A
 reference the command only reads runs it here, and is looked up there by a read: `--from
 NAME/ID` (on `meridian` and `meridian spawn`) gets what `--from` shows for that session from
-NAME, and `inbox offer`'s session its kind and project. A message ID is never a reference: name
+NAME, and `inbox offer`'s session its kind and project. `--from` asks with `meridian spawn
+context ID`, which is internal to that call, hidden from help and not for people or scripts:
+its output may change in any release. A message ID is never a reference: name
 another machine's inbox with `--machine`.
 
 There, the command starts in that machine's home directory, which counts as no project unless

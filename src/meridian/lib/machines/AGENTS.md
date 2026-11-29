@@ -52,10 +52,10 @@ Calls to other machines over plain SSH.
   `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere.
 - A command that needs a fact from another machine to go on here asks it through
   `ask.ask_machine`: one read, its JSON object back, `effect="none"`. `--from <machine>/<id>`
-  asks `meridian spawn context <id>` (hidden), which resolves the source there as a local
-  `--from` would and returns its payload, never its transcript. A read added after a release
-  passes `since`: an older build refuses it as a `usage` error, which then says to update it
-  there, so such a read must be one an older build refuses without acting.
+  asks `meridian spawn context <id>` (hidden, internal to the call), which resolves the source
+  there as a local `--from` would and returns its payload, never its transcript. A read that
+  fails there for anything but "not found", on an older build than this one, says to update it
+  there: a new read must be one an older build refuses without acting.
 - Way back (`cli/machine_back.py`): candidate targets are tested from the other machine over
   `/bin/sh -s` (script and candidates on stdin, none on the command line), then the other side
   runs `<path> machine add <target>` and the saved list is read again to say what happened.

@@ -7,6 +7,7 @@ import re
 from collections.abc import Sequence
 from typing import Literal
 
+from meridian import __version__
 from meridian.lib.machines.resolve import MachineError, this_machine
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
 from meridian.lib.state.saved_machines import SavedMachine
@@ -23,17 +24,15 @@ def base_caller() -> dict[str, object]:
     return {"machine": here.name, "machine_id": here.id}
 
 
-def ask_machine(
-    target: SavedMachine, argv: Sequence[str], *, since: str | None = None
-) -> dict[str, object]:
+def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
     """The JSON object a read prints on another machine, for a command that needs a fact
     from there to go on here. Nothing is changed there. Raises ``MachineError`` with the
     kind the other side gave, when it gave one; its text is the other side's words, which
     the caller makes fit to print.
 
-    *since* is the release that added the read. A build older than that doesn't know it and
-    refuses it as a ``usage`` error, which then reads as a ``version`` one. The read must be
-    one such a build refuses without acting."""
+    A read that fails there for any reason but "not found", on a build older than this one,
+    is a ``version`` error: that build may not know the read. A read added in a release must
+    be one an older build refuses without acting."""
 
     from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
 
@@ -53,11 +52,11 @@ def ask_machine(
     command = f"`meridian {' '.join(argv)}` on {target.name}"
     if result.exit != 0:
         kind, text = _error(result)
-        if kind == "usage" and since is not None and _release(result.version) < _release(since):
+        if kind != "not_found" and _release(result.version) < _release(__version__):
             raise MachineError(
                 "version",
-                f"{command} needs Meridian {since} or newer there, and {target.name} has "
-                f"{result.version}: update it there (`uv tool install --upgrade meridian-cli`)",
+                f"{target.name} runs Meridian {result.version}, this machine {__version__}: "
+                "update it there (`uv tool install --upgrade meridian-cli`)",
             )
         raise MachineError(kind, f"{command} failed: {text[:300]}")
     try:

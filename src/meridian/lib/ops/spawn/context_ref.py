@@ -2,7 +2,6 @@ import re
 from pathlib import Path
 from typing import Final
 
-import structlog
 from pydantic import TypeAdapter, ValidationError
 
 from meridian.lib.core.context_ref import (
@@ -12,6 +11,7 @@ from meridian.lib.core.context_ref import (
 )
 from meridian.lib.core.refs import RefNotFound, is_chat_id, is_spawn_id, parse_ref
 from meridian.lib.machines.ask import ask_machine
+from meridian.lib.machines.caller import is_machine_call, machine_label
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.work_attachment import resolve_active_work_id
@@ -19,16 +19,14 @@ from meridian.lib.state import session_store, spawn_store, work_store
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.work_state import is_work_slug
 
 from .query import read_report, read_spawn_row
-
-logger = structlog.get_logger(__name__)
 
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _CONTEXT_REF: Final = TypeAdapter[ContextRef](ContextRef)
 _CONTEXT_READ: Final = ("spawn", "context")
 """The read that resolves a ``--from`` source on its own machine, for one on another."""
-_CONTEXT_READ_SINCE: Final = "0.29.4"
 
 
 def _is_machine_ref(value: str) -> bool:
@@ -83,8 +81,12 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
     try:
         machine = other_machine([normalized], option_machine=None)
     except MachineError as exc:
+        if exc.kind == "not_found" and is_machine_call():
+            raise ValueError(_sent_here(normalized)) from exc
         raise ValueError(exc.text) from exc
     if machine is not None:
+        if is_machine_call():
+            raise ValueError(_sent_here(normalized))
         return _remote_context_ref(machine, parse_ref(normalized).value, project_root)
 
     located = locate(project_root, normalized)
@@ -120,40 +122,61 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
     return _session_context_ref_from_record(chat, project_root)
 
 
+def _sent_here(ref: str) -> str:
+    """Why a command another machine sent here can't read *ref*, which names a machine."""
+
+    here = machine_label()
+    return (
+        f"--from {ref}: this command was sent to {here} (`--machine`), and a command sent to "
+        f"another machine can't call one itself. Drop `--machine` to launch where you are, or "
+        f"run the command on {here}."
+    )
+
+
 def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) -> ContextRef:
     """What ``--from`` shows for *ref_id* on *machine*, resolved there: its report, its session
-    pointer and the steps to catch up, never its transcript. Its work item counts only when
-    this project has one by that name: the new session can attach only to an item here."""
+    pointer and the steps to catch up, never its transcript."""
 
     shown = f"{machine.name}/{ref_id}"
     try:
-        answer = ask_machine(machine, [*_CONTEXT_READ, ref_id], since=_CONTEXT_READ_SINCE)
+        answer = ask_machine(machine, [*_CONTEXT_READ, ref_id])
     except MachineError as exc:
-        # Its own "not found" hints at `--machine` and `-C`, which `--from` can't pass.
-        why = f"{machine.name} has no session `{ref_id}`" if exc.kind == "not_found" else exc.text
+        # Its own "not found" hints at `--machine` and `-C`, and "too large" at `--tail`,
+        # none of which `--from` can pass.
+        if exc.kind == "not_found":
+            why = f"{machine.name} has no session `{ref_id}`"
+        elif exc.kind == "too_large":
+            why = (
+                f"what {machine.name} sends for it is over the size limit, likely a very large "
+                f"report: read it with `meridian spawn show {shown}` instead"
+            )
+        else:
+            why = exc.text
         raise ValueError(f"--from {shown}: {why}") from exc
     unreadable = f"--from {shown}: {machine.name} sent an answer this build can't read"
     try:
         found = _CONTEXT_REF.validate_python(answer)
     except ValidationError as exc:
         raise ValueError(unreadable) from exc
-    # The IDs go into commands the block names: only ID-shaped text is used.
+    # The IDs go into commands the block names: only ID-shaped text is used. The other
+    # fields are rendered as one line each (`core/context_ref.py`).
     if found.ref_kind == "session":
         ids = (found.chat_id, found.primary_spawn_id)
     else:
         ids = (found.spawn_id, found.chat_id)
     if not all(value is None or is_chat_id(value) or is_spawn_id(value) for value in ids):
         raise ValueError(unreadable)
-    found = found.model_copy(update={"machine": machine.name})
-    if found.work_id is None or work_store.work_item_exists(
+    # Its work item is looked up here by name, and named in a command.
+    if found.work_id is not None and not is_work_slug(found.work_id):
+        raise ValueError(unreadable)
+    # An item by that name here is the one the new session attaches to: show its goal.
+    # Whether it is inherited is decided with the other sources (`resolve_launch_inputs`).
+    goal = found.work_goal
+    if found.work_id is not None and work_store.work_item_exists(
         resolve_project_paths(project_root).root_dir, found.work_id
     ):
-        return found
-    logger.warning(
-        f"{shown} is on work item `{found.work_id}`, which this project doesn't have, so the "
-        "new session doesn't take it from there"
-    )
-    return found.model_copy(update={"work_id": None, "work_goal": None})
+        goal = _work_goal(project_root, found.work_id)
+    return found.model_copy(update={"machine": machine.name, "work_goal": goal})
 
 
 def _work_goal(project_root: Path, work_id: str | None) -> str | None:
