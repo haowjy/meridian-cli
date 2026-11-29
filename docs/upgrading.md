@@ -1,5 +1,32 @@
 # Upgrade notes
 
+## Every Codex launch writes the same three rules files
+
+New in this release; it replaces the per-sandbox choice of rules files in
+[the previous section](#codex-children-can-run-spawn-done-and-rearm-in-their-sandbox).
+
+- **Every Codex launch writes `$CODEX_HOME/rules/meridian.rules`, `meridian-message.rules`
+  and `meridian-inbox.rules`** if they are missing or differ, whatever its sandbox (unset
+  and `danger-full-access` included), profile or spawn capability. On a Codex home with no
+  Meridian rules yet, the first Codex launch of any kind adds them, and from then on every
+  Codex session using that home can run `meridian spawn …`, `meridian message …` and
+  `meridian inbox …` outside its sandbox. The command still refuses what the session may not
+  do: a Meridian-launched session whose profile may not spawn can't start a child, and
+  `spawn done` and `rearm` take only the caller's own spawns.
+- **A spawn-capable Codex child with `sandbox` unset can spawn again**, and is held to a
+  `read-only`, offline floor: Codex chooses its sandbox from its own config and the
+  project's trust, so Meridian assumes the narrowest it may choose. Its child must set
+  `sandbox: read-only` (or get `--sandbox read-only`); one with no sandbox set, or a wider
+  one, is refused. Set `sandbox:` in the parent's profile to give it a wider floor.
+- **`meridian-spawn-done.rules` and `meridian-spawn-rearm.rules` are no longer written**:
+  `meridian.rules` already covers both commands. Copies that 0.29.3 wrote are left in place;
+  Meridian never removes a rules file. Delete them by hand if you like.
+- **Codex sessions an older build started keep no floor.** One started with `sandbox` unset
+  recorded no floor, and once the files exist its `meridian spawn` leaves the sandbox, so it
+  could start a child of any sandbox. Restart such sessions after upgrading. The same holds
+  after a rollback: an older build leaves the three files in place and records no floor for
+  an unset sandbox, so delete `meridian.rules` by hand when rolling back.
+
 ## Codex children can run `spawn done` and `rearm` in their sandbox
 
 New in this release. A Codex spawn left with `sandbox` unset runs in Codex's own default,

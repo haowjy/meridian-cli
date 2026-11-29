@@ -1849,11 +1849,11 @@ def bind_launch_context(
         )
     caller_boundary = CallerBoundary.from_policy(
         permission_policy,
-        effective=project_effective_policy(
+        floor=project_effective_policy(
             harness.id,
             permission_policy,
             native_config=resolved_request.execution_policy.native_config,
-        ),
+        ).floor,
         pid_namespace=current_pid_namespace(),
     ).to_env_value()
     child_context_env[CALLER_BOUNDARY_ENV] = caller_boundary

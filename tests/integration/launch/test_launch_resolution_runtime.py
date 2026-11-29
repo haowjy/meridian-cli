@@ -88,11 +88,11 @@ def test_launch_direnv_policy_uses_snapshot_and_propagates(
     boundary = CallerBoundary.from_env_value(env[CALLER_BOUNDARY_ENV])
     assert boundary == CallerBoundary.from_policy(
         preview.binding.spec.permission_policy,
-        effective=project_effective_policy(
+        floor=project_effective_policy(
             preview.harness.id,
             preview.binding.spec.permission_policy,
             native_config=preview.binding.spec.native_config,
-        ),
+        ).floor,
         pid_namespace=current_pid_namespace(),
     )
     assert ("ANTHROPIC_API_KEY" not in env) == expected

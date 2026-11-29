@@ -36,7 +36,7 @@ from meridian.lib.harness.codex_rollout import (
     find_attachable_rollout_session_id,
     resolve_codex_home,
 )
-from meridian.lib.harness.codex_rules import completion_signals_reach_runtime
+from meridian.lib.harness.codex_rules import RULES_FILES
 from meridian.lib.harness.codex_tool_hook import check_hooks_list
 from meridian.lib.harness.connections.base import (
     MAX_HARNESS_MESSAGE_BYTES,
@@ -257,7 +257,8 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         spec = self._launch_spec
         if spec is None:
             return True
-        return completion_signals_reach_runtime(spec.permission_policy, spec.codex_runtime)
+        # ``meridian.rules`` lets ``spawn done`` and ``rearm`` out of Codex's sandbox.
+        return RULES_FILES[0].name in spec.codex_runtime.rules_files_in_place
 
     @property
     def observer_endpoint(self) -> ObserverEndpoint | None:

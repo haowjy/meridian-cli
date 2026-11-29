@@ -259,7 +259,7 @@ def _prepare_spawn_create(
                 child_harness,
                 spec.permission_policy,
                 native_config=spec.native_config,
-            ),
+            ).widest,
             requested_sandbox=spec.permission_policy.sandbox,
             harness=str(child_harness),
         )

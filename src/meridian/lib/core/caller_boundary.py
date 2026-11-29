@@ -24,10 +24,6 @@ if TYPE_CHECKING:
     from meridian.lib.core.permission_policy import PermissionPolicy
 
 CALLER_BOUNDARY_ENV = "_MERIDIAN_CALLER_BOUNDARY"
-_UNSET_SANDBOX_GUIDE = (
-    "https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md"
-    "#codex-children-can-run-spawn-done-and-rearm-in-their-sandbox"
-)
 SANDBOX_BLOCKED_SENTENCE = (
     "this command ran inside the session's sandbox, which blocks the connection. Only a "
     "command of its own (no `cd … &&`, no pipe, no `VAR=1` in front) leaves the sandbox: one "
@@ -71,15 +67,15 @@ class CallerBoundary:
         cls,
         policy: PermissionPolicy,
         *,
-        effective: EffectivePolicy,
+        floor: EffectivePolicy,
         pid_namespace: str | None,
     ) -> CallerBoundary:
-        """Take the boundary from what the caller's harness enforces for its policy."""
+        """Take the boundary from the floor the caller's harness holds its children to."""
 
         return cls(
             pid_namespace=pid_namespace,
-            sandbox=effective.sandbox,
-            network=(effective.network if effective.sandbox in CONSTRAINED_SANDBOX_MODES else None),
+            sandbox=floor.sandbox,
+            network=(floor.network if floor.sandbox in CONSTRAINED_SANDBOX_MODES else None),
             has_spawn_capability=policy.has_spawn_capability,
         )
 
@@ -155,10 +151,9 @@ def _sandbox_remedy(boundary: CallerBoundary) -> str:
 
     if boundary.sandbox == "default":
         return (
-            "The agent profile sets no `sandbox:`, so the harness runs its own default "
-            "sandbox and Meridian lets no command out of it but `meridian spawn done` and "
-            "`meridian spawn rearm`. To run `meridian spawn` and other Meridian commands "
-            f"here, set `sandbox:` in the agent profile (see {_UNSET_SANDBOX_GUIDE})."
+            "The agent profile sets no `sandbox:`, so the sandbox comes from the harness's "
+            "own settings and Meridian lets no command out of it; set `sandbox:` in the "
+            "agent profile."
         )
     if not boundary.has_spawn_capability:
         return (
@@ -175,7 +170,7 @@ def _recorded_sandbox() -> CallerBoundary | None:
     """The launcher's boundary when this process may be inside a sandbox it recorded.
 
     Unlike ``inside_launcher_sandbox``, an unset sandbox counts: the harness may run one
-    of its own (Codex does, read-only).
+    of its own (Claude does when its settings enable one).
     """
 
     raw = os.environ.get(CALLER_BOUNDARY_ENV)
@@ -296,12 +291,18 @@ class CallerBoundaryCheck:
         if caller is None:
             return
         if SANDBOX_MODE_WEAKNESS[child.sandbox] > SANDBOX_MODE_WEAKNESS[caller.sandbox]:
-            note = (
-                f" Harness '{harness}' runs sandbox '{requested_sandbox}' as "
-                f"'{child.sandbox}'; route the child to a harness that enforces it."
-                if SANDBOX_MODE_WEAKNESS[child.sandbox] > SANDBOX_MODE_WEAKNESS[requested_sandbox]
-                else ""
-            )
+            if SANDBOX_MODE_WEAKNESS[child.sandbox] > SANDBOX_MODE_WEAKNESS[requested_sandbox]:
+                note = (
+                    f" Harness '{harness}' runs sandbox '{requested_sandbox}' as "
+                    f"'{child.sandbox}'; route the child to a harness that enforces it."
+                )
+            elif child.sandbox == "default":
+                note = (
+                    " The child sets no sandbox, so its harness chooses one; pass "
+                    f"`--sandbox {caller.sandbox}` or set `sandbox:` in its profile."
+                )
+            else:
+                note = ""
             raise ValueError(
                 f"Child spawn refused: sandbox '{child.sandbox}' is weaker than "
                 f"caller floor '{caller.sandbox}'.{note}"

@@ -77,8 +77,27 @@ class EffectivePolicy:
     network: NetworkPolicy
 
 
+@dataclass(frozen=True)
+class EffectiveBounds:
+    """What a harness applies to one launch, from both sides of the child-spawn guardrail.
+
+    ``widest`` is what a floored caller checks the launch against as its child; ``floor`` is
+    what the launch holds its own children to. They differ where the harness chooses the
+    sandbox from inputs Meridian doesn't read: the floor is then the narrowest it may choose.
+    """
+
+    widest: EffectivePolicy
+    floor: EffectivePolicy
+
+    @classmethod
+    def exact(cls, policy: EffectivePolicy) -> EffectiveBounds:
+        return cls(widest=policy, floor=policy)
+
+
 # What a harness that enforces neither sandbox nor network gives every launch.
-UNENFORCED_POLICY = EffectivePolicy(sandbox="danger-full-access", network=UNENFORCED_NETWORK)
+UNENFORCED_POLICY = EffectiveBounds.exact(
+    EffectivePolicy(sandbox="danger-full-access", network=UNENFORCED_NETWORK)
+)
 NativeNetworkT = TypeVar("NativeNetworkT", covariant=True)
 
 
@@ -622,6 +641,7 @@ __all__ = [
     "Allow",
     "ApprovalMode",
     "CommandMatch",
+    "EffectiveBounds",
     "EffectivePolicy",
     "EnforcementReport",
     "Host",
