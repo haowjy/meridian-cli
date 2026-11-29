@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.autosync.clones import require_outside_clone
 from meridian.lib.context.runtime import RuntimeContext
@@ -358,8 +358,6 @@ class WorkTaskDirOutput(BaseModel):
 
     task_dir: str
     warning: str | None = None
-    # Why task_dir is the project root though one is recorded; the command prints it on stderr.
-    note: str | None = Field(default=None, exclude=True)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
@@ -421,6 +419,7 @@ def work_start_sync(
         )
         task_dir_warning = f"Set task_dir to {resolved_task_dir.as_posix()}."
 
+    here = work_store.task_dir_here(item)
     leave_warning = _leave_scope_warning(
         project_root=project_root,
         project_state_dir=project_state_dir,
@@ -455,9 +454,10 @@ def work_start_sync(
             slug_warning,
             reattach_warning,
             task_dir_warning,
+            here.note(project_root),
             leave_warning,
         ),
-        task_dir=(here.path.as_posix() if (here := work_store.task_dir_here(item)).path else None),
+        task_dir=here.path.as_posix() if here.path is not None else None,
     )
 
 
@@ -736,8 +736,7 @@ def work_task_dir_sync(
         if here.path is None:
             return WorkTaskDirOutput(
                 task_dir=project_root.as_posix(),
-                warning=warning,
-                note=here.note(project_root),
+                warning=_merge_warnings(warning, here.note(project_root)),
             )
         return WorkTaskDirOutput(task_dir=here.path.as_posix(), warning=warning)
 

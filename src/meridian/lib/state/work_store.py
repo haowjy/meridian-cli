@@ -60,7 +60,7 @@ def work_item_exists(runtime_root: Path, work_id: str) -> bool:
 @dataclass(frozen=True)
 class TaskDirHere:
     """A work item's task folder on this machine: ``path`` is ``None`` when the item has none
-    here, and ``elsewhere`` names the machine when the recorded one is on another."""
+    here, and ``elsewhere`` says where the recorded one is when that is not here."""
 
     work_id: str
     path: Path | None = None
@@ -70,8 +70,8 @@ class TaskDirHere:
         if self.elsewhere is None:
             return None
         return (
-            f"Work item '{self.work_id}' task folder is on {self.elsewhere}; "
-            f"using {destination.as_posix()} here."
+            f"Work item '{self.work_id}' task folder is {self.elsewhere}; using "
+            f"{destination.as_posix()} here; run 'meridian work task-dir <dir>' to update it."
         )
 
 
@@ -90,12 +90,21 @@ def task_dir_here(item: WorkItem) -> TaskDirHere:
 
     if item.task_dir is None:
         return TaskDirHere(item.name)
-    owner = item.task_dir_owner
+    recorded = TaskDirHere(item.name, Path(item.task_dir).expanduser().resolve())
+    owner = item.task_dir_machine
+    # No record, or one for a path an older build has since replaced: the path counts
+    # on whichever machine reads it.
+    if owner is None or owner.task_dir != item.task_dir:
+        return recorded
     # Without a usable identity here there is nothing to compare: the path stands.
-    here = machine_identity_or_none() if owner is not None else None
-    if owner is not None and here is not None and owner.id != here.id:
-        return TaskDirHere(item.name, elsewhere=_machine_name(owner.id, owner.name))
-    return TaskDirHere(item.name, Path(item.task_dir).expanduser().resolve())
+    here = machine_identity_or_none()
+    if here is None or owner.id == here.id:
+        return recorded
+    name = _machine_name(owner.id, owner.name)
+    if name == here.name:
+        # A removed machine.json gives this machine a new ID under its old name.
+        return TaskDirHere(item.name, elsewhere="recorded by an earlier identity of this machine")
+    return TaskDirHere(item.name, elsewhere=f"on {name}")
 
 
 def item_task_dir(runtime_root: Path, work_id: str) -> TaskDirHere:

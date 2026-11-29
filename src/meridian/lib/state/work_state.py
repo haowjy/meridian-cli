@@ -169,16 +169,6 @@ class WorkItem(BaseModel):
         return self.status
 
     @property
-    def task_dir_owner(self) -> TaskDirMachine | None:
-        """The machine ``task_dir`` is on; ``None`` when nothing says (no record, or one for
-        another path), and the path is taken to be on whichever machine reads it."""
-
-        record = self.task_dir_machine
-        if self.task_dir is None or record is None or record.task_dir != self.task_dir:
-            return None
-        return record
-
-    @property
     def worktree_path(self) -> str | None:
         return self.worktree.path
 

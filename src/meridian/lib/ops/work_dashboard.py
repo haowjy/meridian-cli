@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
@@ -266,8 +266,7 @@ class WorkShowOutput(BaseModel):
     worktree_path: str | None = None  # full absolute path; None = no worktree
     worktree_exists: bool | None = None  # None = no worktree; True/False = exists/missing
     worktree_pending: bool = False  # creation interrupted
-    # Why task_dir is unset here though one is recorded; the command prints it on stderr.
-    note: str | None = Field(default=None, exclude=True)
+    warning: str | None = None
 
     def to_cli_wire(self) -> dict[str, object]:
         wire: dict[str, object] = {
@@ -300,6 +299,8 @@ class WorkShowOutput(BaseModel):
         }
         if self.goal is not None:
             wire["goal"] = self.goal
+        if self.warning is not None:
+            wire["warning"] = self.warning
         return wire
 
     def to_cli_output(
@@ -562,7 +563,7 @@ def work_show_sync(
         created_at=item.created_at,
         work_dir=work_dir_display(project_root, project_state_dir, item.name),
         task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
-        note=task_dir.note(project_root),
+        warning=task_dir.note(project_root),
         spawns=tuple(active_rows),
         spawn_counts=dict(sorted(spawn_counts.items())),
         sessions=_work_sessions_for_work_id(

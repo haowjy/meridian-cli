@@ -124,7 +124,8 @@ def test_task_dir_counts_only_on_the_machine_that_recorded_it(tmp_path: Path) ->
     payload["task_dir_machine"]["id"] = "aaaaaaaaaaaa"
     status_path.write_text(json.dumps(payload), encoding="utf-8")
     elsewhere = work_store.item_task_dir(runtime_root, item.name)
-    assert (elsewhere.path, elsewhere.elsewhere) == (None, payload["task_dir_machine"]["name"])
+    assert elsewhere.path is None
+    assert elsewhere.note(tmp_path) is not None
 
     # A build without the field moves task_dir and keeps the record: it no longer applies.
     payload["task_dir"] = (tmp_path / "moved").as_posix()

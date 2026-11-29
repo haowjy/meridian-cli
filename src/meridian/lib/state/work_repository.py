@@ -408,7 +408,8 @@ def _task_dir_on_this_machine(item: WorkItem) -> str | None:
 
 
 def work_item_paths(item: WorkItem) -> tuple[str, ...]:
-    """The item's paths on this machine, the ones a relocation here may rewrite."""
+    """The paths a relocation here may rewrite: ``task_dir`` only when it is on this machine,
+    the worktree paths whatever machine they are on (#1128)."""
 
     return tuple(
         path
