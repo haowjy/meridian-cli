@@ -25,7 +25,7 @@ class Session:
         self.root = root
         self.proc = root / "proc"
         self.proc.mkdir()
-        busy_path(self.proc, CONVERSATION).parent.mkdir()
+        busy_path(self.proc, CONVERSATION).parent.mkdir(parents=True)
         self.transcript = (
             native_store() / CONVERSATION / ".system_generated" / "logs" / "transcript_full.jsonl"
         )

@@ -96,8 +96,8 @@ Agents route to their configured model and harness automatically. Each spawn get
 ## Uninstalling
 
 `uv tool uninstall meridian-cli` removes only the command. Meridian can also leave a sync
-service, Codex rule files, files in your projects' harness folders and its state in
-`~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
+service, Codex rule files, a rule in Antigravity's settings, files in your projects' harness
+folders and its state in `~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
 harness's own store (`~/.claude`, `~/.codex`, …) and remain resumable without Meridian;
 Pi sessions are the exception, kept under `~/.meridian` (step 8 below).
 
@@ -109,9 +109,10 @@ state a Meridian session runs on.
 Uninstall Meridian (the meridian-cli package) from this machine. It does not clean up after
 itself, so find each piece below and show me the exact paths you found. Ask me before you
 stop, edit or delete anything, one group at a time, because I may want to keep some of it.
-Touch only the Meridian pieces named here, never a harness's own config or sessions. If
-MERIDIAN_HOME is set, it replaces ~/.meridian everywhere below. Steps 1 to 6 need the
-`meridian` command, so do them before step 7.
+Touch only the Meridian pieces named here, never a harness's own config or sessions
+beyond the one Antigravity entry in step 4. If MERIDIAN_HOME is set, it replaces
+~/.meridian everywhere below. Steps 1 to 6 need the `meridian` command, so do them before
+step 7.
 
 1. Running work. Check that no Meridian session or spawn is running (`meridian spawn list`
    in each project). Run `meridian machine list`; on each machine it names I may want to
@@ -139,10 +140,14 @@ MERIDIAN_HOME is set, it replaces ~/.meridian everywhere below. Steps 1 to 6 nee
    that project, so ask before deleting it. Skip this step for a project that keeps
    using Mars.
 
-4. Codex rule files. Delete the files named meridian*.rules in ~/.codex/rules/, and in the
+4. Harness rules. Delete the files named meridian*.rules in ~/.codex/rules/, and in the
    rules/ folder of any other CODEX_HOME I use. Each one lets every Codex session run a
    `meridian` command outside its sandbox. Leave default.rules and every other file there
    alone: they are Codex's or mine.
+   In ~/.gemini/antigravity-cli/settings.json (Antigravity's settings), remove the one
+   entry `read_file(<Meridian home>/agy/watch)` from `permissions.allow`, where <Meridian
+   home> is ~/.meridian written out in full. It lets every agy sandbox read that folder.
+   Edit only that entry and keep the file valid JSON.
 
 5. Shell completion, if `meridian completion install` ever ran. The script is at
    ~/.local/share/bash-completion/completions/meridian, ~/.zsh/completions/_meridian,

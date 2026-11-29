@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -129,15 +130,31 @@ def process_dir(pid: int) -> Path | None:
     return None if birth is None else agy_root() / f"{pid}-{birth}"
 
 
-def process_dirs() -> list[tuple[Path, bool]]:
-    """Every ``agy`` process directory, with whether that process (birth-matched) still runs."""
+# ``<pid>-<birth>``, the name ``process_dir`` gives; ``process_birth`` maps to this alphabet.
+_PROCESS_NAME = re.compile(r"([0-9]+)-([A-Za-z0-9_]+)")
 
-    root = agy_root()
+
+def named_process_dir(name: str) -> Path | None:
+    """The process directory a name like ``process_dir``'s picks, or None for any other name.
+
+    The watcher gets the name on a command line the model types, and finds its directory
+    by it rather than by the ``agy`` PID, which ``agy``'s terminal sandbox hides on Linux.
+    """
+
+    return agy_root() / name if _PROCESS_NAME.fullmatch(name) else None
+
+
+def process_dirs(under: Path | None = None) -> list[tuple[Path, bool]]:
+    """Every ``agy`` process directory, with whether that process (birth-matched) still runs.
+
+    ``under`` is ``agy_root()`` by default; ``watch_root()`` lists the processes' watch parts.
+    """
+
     found: list[tuple[Path, bool]] = []
-    for path in sorted(root.glob("*-*")):
-        pid, _, birth = path.name.partition("-")
-        if path.is_dir() and pid.isdigit() and birth:
-            found.append((path, process_birth(int(pid)) == birth))
+    for path in sorted((under or agy_root()).glob("*-*")):
+        match = _PROCESS_NAME.fullmatch(path.name)
+        if match and path.is_dir():
+            found.append((path, process_birth(int(match[1])) == match[2]))
     return found
 
 
@@ -191,11 +208,47 @@ def write_seen(proc_dir: Path, conversation_id: str, offset: int, transcript: st
     )
 
 
+def watch_root() -> Path:
+    """The one part of ``agy_root()`` that ``agy``'s terminal sandbox can read.
+
+    ``user_settings.py`` grants ``read_file`` on it so the watcher can run in the sandbox.
+    It holds only what the watcher reads: per ``agy`` process, the watch locks and busy
+    marks; per conversation, the inbox stamp. Never put message text, a sender, a request,
+    a script or anything secret in it: every sandboxed command of every ``agy`` session can
+    read and list it.
+    """
+
+    return agy_root() / "watch"
+
+
+def process_watch_dir(proc_dir: Path) -> Path:
+    """The process directory's part in ``watch_root()``, under the same name."""
+
+    return watch_root() / proc_dir.name
+
+
 def busy_path(proc_dir: Path, conversation_id: str) -> Path:
     """Empty file: a turn of this conversation is running. ``guard.sh`` creates it on every
     ``PreInvocation``; the ``Stop`` hook removes it when the turn ends."""
 
+    return process_watch_dir(proc_dir) / "busy" / conversation_id
+
+
+def legacy_busy_path(proc_dir: Path, conversation_id: str) -> Path:
+    """Where a ``guard.sh`` from before the watch subtree marks busy: a project whose ``.agy/``
+    was not synced since. Read, and removed at ``Stop``, until 0.31.0."""
+
     return proc_dir / "busy" / conversation_id
+
+
+def busy_since(proc_dir: Path, conversation_id: str) -> int | None:
+    """When the busy mark was last touched (ns), None when there is none."""
+
+    touched: list[int] = []
+    for path in (busy_path(proc_dir, conversation_id), legacy_busy_path(proc_dir, conversation_id)):
+        with suppress(OSError):
+            touched.append(path.stat().st_mtime_ns)
+    return max(touched, default=None)
 
 
 def asked_path(proc_dir: Path, conversation_id: str) -> Path:
@@ -214,11 +267,24 @@ def ask_backoff_path(proc_dir: Path, conversation_id: str) -> Path:
 def watch_lock_path(proc_dir: Path, conversation_id: str) -> Path:
     """Empty file a running watcher holds an ``flock`` on; the lock is the fact, not the file."""
 
+    return process_watch_dir(proc_dir) / f"{conversation_id}.lock"
+
+
+def legacy_watch_lock_path(proc_dir: Path, conversation_id: str) -> Path:
+    """The lock a watcher started before the watch subtree holds. Read until 0.31.0."""
+
     return proc_dir / "watch" / f"{conversation_id}.lock"
 
 
 def inbox_path(conversation_id: str) -> Path:
     return agy_root() / "inbox" / f"{conversation_id}.jsonl"
+
+
+def inbox_stamp_path(conversation_id: str) -> Path:
+    """Empty file that exists exactly while the conversation's inbox holds entries, replaced
+    (a new inode) on every change to it: the watcher's view of the inbox, which it can't read."""
+
+    return watch_root() / "stamps" / conversation_id
 
 
 def inflight_path(conversation_id: str) -> Path:
@@ -262,22 +328,29 @@ __all__ = [
     "asked_path",
     "briefed_path",
     "busy_path",
+    "busy_since",
     "delivers_agents",
     "inbox_path",
+    "inbox_stamp_path",
     "inflight_path",
     "is_safe_id",
     "launch_script_dir",
+    "legacy_busy_path",
+    "legacy_watch_lock_path",
+    "named_process_dir",
     "native_store",
     "open_conversations",
     "process_birth",
     "process_dir",
     "process_dirs",
+    "process_watch_dir",
     "read_json",
     "read_seen_offset",
     "request_path",
     "row_path",
     "seen_path",
     "watch_lock_path",
+    "watch_root",
     "write_private_json",
     "write_seen",
 ]

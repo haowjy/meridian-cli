@@ -49,6 +49,7 @@ from meridian.lib.harness.agy.state import (
     launch_script_dir,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
+from meridian.lib.harness.agy.user_settings import SettingsRefused, ensure_watcher_grant
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -330,6 +331,25 @@ _REFERENCE_REASON = "reference files are not passed to the printed command"
 _NO_NETWORK_REASON = "agy has no network flag Meridian can set"
 _NO_COMPACTION_REASON = "agy has no compaction flag"
 
+
+def _add_watcher_grant() -> tuple[str, ...]:
+    """Put the watcher's grant in agy's ``settings.json`` before the printed command runs.
+
+    The hook adds it too, but ``agy`` reads the file only at start, so only a write before
+    the command reaches the session it starts. A refusal is a warning: the command still
+    works, without a watcher.
+    """
+
+    try:
+        ensure_watcher_grant()
+    except (SettingsRefused, OSError) as exc:
+        return (
+            f"{exc}. Without its rule in agy's settings.json, the message watcher of the "
+            "session this command starts can't see Meridian's state in agy's sandbox.",
+        )
+    return ()
+
+
 _PRINTED = PrintedLaunchPorts(
     refused_options={
         "--fork": _FORK_REASON,
@@ -354,6 +374,7 @@ _PRINTED = PrintedLaunchPorts(
         "and is not attached to the work item."
     ),
     script_dir=launch_script_dir,
+    before_print=_add_watcher_grant,
 )
 
 register_harness(

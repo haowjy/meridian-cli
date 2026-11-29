@@ -1,5 +1,36 @@
 # Upgrade notes
 
+## agy's message watcher runs in its sandbox
+
+New in this release. The plugin's `Stop` hook used to ask the model to start
+`meridian harness-watch agy` with `BypassSandbox true`, and models refused it as a sandbox
+bypass, so an idle `agy` session never woke for a Meridian message. The watcher now runs
+inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
+
+- **Meridian writes one rule into `agy`'s own settings.** Before `meridian agy` prints its
+  command, and when a conversation registers in any session the plugin runs in, Meridian adds
+  `"read_file(<home>/.meridian/agy/watch)"` (under `MERIDIAN_HOME` when set) to
+  `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, if it is missing. It
+  lets every `agy` sandbox, and `agy`'s file tools, read that one folder, which holds only
+  the watcher's locks, busy marks and per-conversation inbox stamps: no message text. Every
+  other key and rule is kept; a file that doesn't parse is left alone. Meridian adds the
+  rule again whenever it is missing and never removes it.
+- **Run `meridian mars sync` in each project that uses `agy`.** The plugin's hook script
+  now marks a running turn under `~/.meridian/agy/watch/`. Until a sync rewrites it, the
+  watcher can't see that a turn is running and may wake the session mid-turn; the rest of
+  Meridian reads both places until 0.31.0. Then restart every running `agy` session: its
+  plugin server still runs the old build, whose idle notices read only the old place, so
+  after the sync it sees every turn as idle.
+- **An `agy` started by hand may need one restart.** `agy` reads the file only when it
+  starts. A session started with the command `meridian agy` prints has the rule from its
+  first turn. One you start by hand before the rule is there gets a watcher that says it
+  can't see Meridian's state; from the next `agy` start it works.
+- **`--agy-pid` is deprecated.** `meridian harness-watch agy` takes `--process
+  <pid>-<birth>`. A session started before the upgrade may still start the watcher with
+  `--agy-pid`, which works, warns, and is removed in 0.31.0.
+- **Rollback:** an older build ignores the rule and asks for the bypass again. To remove
+  the rule, delete that one entry from `permissions.allow` ([Uninstalling](../README.md#uninstalling)).
+
 ## Every Codex launch writes the same three rules files
 
 New in this release; it replaces the per-sandbox choice of rules files in

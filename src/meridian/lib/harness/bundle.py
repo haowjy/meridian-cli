@@ -137,6 +137,9 @@ class PrintedLaunchPorts:
     workspace_note: str
     # Where a command too long for a shell line spills.
     script_dir: Callable[[], Path]
+    # Readies the machine for the command, once per printed launch, just before it prints
+    # (never for ``--dry-run``); returns warnings to print with it.
+    before_print: Callable[[], tuple[str, ...]]
 
 
 @dataclass(frozen=True)
