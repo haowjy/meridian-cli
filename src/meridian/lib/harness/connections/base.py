@@ -197,6 +197,18 @@ class HarnessRequest:
     """What the model tried, in a line a person can read (the command, the permission)."""
 
 
+# A runtime request, surfaced on the connection's event stream: an approval or a question
+# the harness put to the person. Each payload carries ``request_id``; ``request/opened``
+# also carries the ask under ``params``.
+RUNTIME_REQUEST_OPENED: Final = "request/opened"
+RUNTIME_REQUEST_RESOLVED: Final = "request/resolved"
+RUNTIME_REQUEST_FAILED: Final = "request/failed"
+RUNTIME_REQUEST_CANCELLED: Final = "request/cancelled"
+RUNTIME_REQUEST_CLOSED: Final = frozenset(
+    {RUNTIME_REQUEST_RESOLVED, RUNTIME_REQUEST_FAILED, RUNTIME_REQUEST_CANCELLED}
+)
+
+
 class PrimaryRuntimeRequestPolicy(StrEnum):
     """Runner policy for runtime requests during primary-session launches."""
 
@@ -268,7 +280,7 @@ class InteractiveHandler:
     ) -> None:
         await self._event_sink(
             RawHarnessEvent(
-                event_type="request/opened",
+                event_type=RUNTIME_REQUEST_OPENED,
                 payload={
                     "request_id": request.request_id,
                     "request_type": request.request_type,
@@ -468,6 +480,11 @@ class HarnessConnection(Generic[SpecT], ABC):
 __all__ = [
     "MAX_HARNESS_MESSAGE_BYTES",
     "MAX_INITIAL_PROMPT_BYTES",
+    "RUNTIME_REQUEST_CANCELLED",
+    "RUNTIME_REQUEST_CLOSED",
+    "RUNTIME_REQUEST_FAILED",
+    "RUNTIME_REQUEST_OPENED",
+    "RUNTIME_REQUEST_RESOLVED",
     "AutoAcceptHandler",
     "ConnectionCapabilities",
     "ConnectionConfig",

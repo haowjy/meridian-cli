@@ -269,10 +269,10 @@ profile), `work_id` (the spawn's chat's current work item, as `spawn show`
 reports it) and `idle`. A running primary's row (and `spawn show --json`) also
 carries `activity`: `turn_active` while its harness is in a turn, whatever
 started it (a typed prompt, a wake, a peer message, a task notification),
-`waiting` while the agent has stopped until the person answers an approval or a
-question (Pi and Claude today; Codex and OpenCode show `turn_active`; on Claude a
-background subagent's question counts after the main turn has ended), `idle`
-between turns, `starting` and `finalizing` around a launch, and `unknown` when
+`waiting` while the agent can't go on until the person answers an approval or a
+question it raised (Pi, Claude, Codex and OpenCode; on Claude, Codex and OpenCode a
+background subagent's question counts between turns too), `idle` between turns,
+`starting` and `finalizing` around a launch, and `unknown` when
 the harness has reported nothing (the moment after launch, or a session an older
 build launched). `idle` is `null` unless the spawn is active, its harness
 session has an open idle stretch, and the harness reports `idle` or nothing; otherwise it is `{"since", "warm_until", "ttl_estimated"}`, ISO-8601

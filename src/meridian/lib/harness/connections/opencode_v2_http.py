@@ -23,12 +23,16 @@ import time
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import ClassVar, cast
+from urllib.parse import quote
 
 import aiohttp
 
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import project_managed_primary_backend_command
 from meridian.lib.harness.connections.base import (
+    RUNTIME_REQUEST_CANCELLED,
+    RUNTIME_REQUEST_OPENED,
+    RUNTIME_REQUEST_RESOLVED,
     ConnectionCapabilities,
     ConnectionConfig,
     ObserverEndpoint,
@@ -55,6 +59,7 @@ from meridian.lib.harness.projections.project_opencode_streaming import (
 from meridian.lib.harness.projections.projection_errors import HarnessCapabilityMismatch
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.telemetry.lifecycle import StartupPhase
+from meridian.lib.utils.json_shapes import json_object
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +72,13 @@ _V2_OUTCOME_EVENTS: dict[str, str] = {
 }
 
 _RECONCILE_TIMEOUT_SECONDS = 5.0
+
+# A form is the question tool's dialog. It ends with ``form.replied`` (answered) or
+# ``form.cancelled`` (dismissed).
+_FORM_CLOSED_EVENTS: dict[str, str] = {
+    "form.replied": "accept",
+    "form.cancelled": "reject",
+}
 
 
 def _v2_session_id(body: object | None) -> str | None:
@@ -150,6 +162,9 @@ class OpenCodeV2Connection(OpenCodeV1Connection):
         self._stdout_drain_task: asyncio.Task[None] | None = None
         self._initial_prompt_posted_at: float | None = None
         self._subscribed_stream: aiohttp.ClientResponse | None = None
+        # Open question forms: the person answers them in the TUI, never Meridian.
+        self._open_forms: set[str] = set()
+        self._location_directory: str | None = None
 
     @property
     def observer_endpoint(self) -> ObserverEndpoint | None:
@@ -475,6 +490,120 @@ class OpenCodeV2Connection(OpenCodeV1Connection):
             return
         super()._note_tui_session(event)
 
+    async def _dispatch_inbound_event(self, event: RawHarnessEvent) -> bool:
+        """Also surface each question form as a runtime request, open until it closes.
+
+        The form's own events still reach subscribers. Forms skip the request
+        handler: the person answers them in the TUI, and a reply from Meridian is
+        not one the handler could make.
+        """
+
+        if event.event_type == "form.created":
+            form = json_object(event.payload.get("form"))
+            form_id = form.get("id") if form is not None else None
+            if form is not None and isinstance(form_id, str) and form_id not in self._open_forms:
+                self._open_forms.add(form_id)
+                await self._inject_form_event(
+                    RUNTIME_REQUEST_OPENED, form_id, {"params": dict(form)}
+                )
+        decision = _FORM_CLOSED_EVENTS.get(event.event_type)
+        if decision is not None:
+            await self._close_form(
+                event.payload.get("id"), RUNTIME_REQUEST_RESOLVED, {"decision": decision}
+            )
+        return await super()._dispatch_inbound_event(event)
+
+    async def _close_form(
+        self, form_id: object, event_type: str, fields: dict[str, object]
+    ) -> None:
+        if isinstance(form_id, str) and form_id in self._open_forms:
+            self._open_forms.discard(form_id)
+            await self._inject_form_event(event_type, form_id, fields)
+
+    async def _inject_form_event(
+        self, event_type: str, form_id: str, fields: dict[str, object]
+    ) -> None:
+        await self.inject_runtime_event(
+            RawHarnessEvent(
+                event_type=event_type,
+                payload={
+                    "request_id": form_id,
+                    "request_type": "user_input",
+                    "method": "form.created",
+                    **fields,
+                },
+                harness_id=HarnessId.OPENCODE.value,
+                raw_text=None,
+            )
+        )
+
+    async def _after_stream_reopened(self) -> None:
+        """Close the asks and forms answered while the stream was closed.
+
+        The stream is live-only, so their replies never arrive. When the server
+        can't say what is still open, all of them close: a request that stays open
+        for good keeps the primary reading ``waiting`` and stops stall detection.
+        """
+
+        if not self._pending_requests and not self._open_forms:
+            return
+        still_open = await self._list_open_asks()
+        gone_forms = [
+            form_id
+            for form_id in self._open_forms
+            if still_open is None or form_id not in still_open
+        ]
+        await self._clear_stale_pending_requests(
+            reason="stream_reconnected",
+            request_ids=None if still_open is None else set(self._pending_requests) - still_open,
+        )
+        for form_id in gone_forms:
+            await self._close_form(
+                form_id, RUNTIME_REQUEST_CANCELLED, {"reason": "stream_reconnected"}
+            )
+
+    async def _list_open_asks(self) -> set[str] | None:
+        """Ids of the permission asks and forms the server holds open, None if unknown.
+
+        Both listings are per location, so they include the asks of subagents.
+        """
+
+        try:
+            if self._location_directory is None:
+                session_id = quote(self._session_id or "", safe="")
+                status, body, _ = await self._get_json(
+                    f"/api/session/{session_id}", timeout=_RECONCILE_TIMEOUT_SECONDS
+                )
+                session = _v2_session_data(body) if status in self._SUCCESS_STATUSES else None
+                location = json_object(session.get("location")) if session is not None else None
+                directory = location.get("directory") if location is not None else None
+                if not isinstance(directory, str) or not directory:
+                    raise ValueError("session has no location")
+                self._location_directory = directory
+            query = f"location%5Bdirectory%5D={quote(self._location_directory, safe='')}"
+            still_open: set[str] = set()
+            for path in ("/api/permission/request", "/api/form"):
+                status, body, _ = await self._get_json(
+                    f"{path}?{query}", timeout=_RECONCILE_TIMEOUT_SECONDS
+                )
+                listing = json_object(body) if status in self._SUCCESS_STATUSES else None
+                rows = listing.get("data") if listing is not None else None
+                if not isinstance(rows, list):
+                    raise ValueError(f"{path} answered {status} without a data array")
+                for raw_row in cast("list[object]", rows):
+                    row = json_object(raw_row)
+                    row_id = row.get("id") if row is not None else None
+                    if isinstance(row_id, str):
+                        still_open.add(row_id)
+            return still_open
+        except (TimeoutError, OSError, aiohttp.ClientError, ValueError) as exc:
+            logger.warning(
+                "OpenCode open asks not re-checked after a stream reconnect; closing them: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+            return None
+
     async def _subscribe_before_prompt(self) -> None:
         # ``/api/event`` is live-only: a turn that ends before the drain attaches
         # would lose its text, and ``events()`` must stay open for a held child.
@@ -556,6 +685,8 @@ class OpenCodeV2Connection(OpenCodeV1Connection):
                 await task
         self._server_password = None
         self._subscribed_stream = None  # closed with the client
+        self._open_forms = set()
+        self._location_directory = None
         await super()._cleanup_runtime()
 
 
