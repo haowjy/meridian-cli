@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.28.6] - 2026-11-29
+
+### Added
+- `meridian spawn list --json` and `spawn show --json` `activity` can now be `waiting`: a running primary's agent can't go on until you answer an approval or a question it raised. Pi, Claude, Codex and OpenCode primaries report it. agy primaries don't, and still show `turn_active`. On Claude, Codex and OpenCode, a background subagent's question counts too, even after the main turn has ended. Answering, denying or dismissing returns the row to `turn_active`, or to `idle` when no turn runs; `idle` is `null` while waiting. It is reported with idle notifications off too. `meridian idle activity` accepts `waiting`. Older builds show such a row as `unknown`.
+
+### Fixed
+- An OpenCode primary whose event stream reconnected while a permission was open no longer keeps that permission pending for the rest of the session. The stuck permission had also turned off stall detection.
+
 ## [0.28.5] - 2026-11-28
 
 ### Changed
