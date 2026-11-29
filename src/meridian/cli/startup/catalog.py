@@ -46,10 +46,11 @@ class CommandDescriptor:
     # "Check there before running it again."
     repeat: str | None = None
     # True, over the parsed arguments, when this form needs a terminal or a stream that lives
-    # as long as the command: it can't run on another machine, and ``live_text`` says why.
+    # as long as the command: it can't run on another machine, and ``live_text`` says why
+    # (``{machine}`` is its name, ``{ssh}`` its SSH target).
     live: Callable[[Mapping[str, object]], bool] | None = None
     live_text: str = (
-        "this needs a terminal on {machine}: run it there, for example in a herdr pane on {machine}"
+        "this needs a terminal on {machine}: run it in a terminal there (`ssh {ssh}` opens one)"
     )
     # True, over the parsed arguments, when this form works in a project: the one ``-C`` names,
     # else the current directory's. Set by hand, as ``effect`` is: a ``*_rootless`` class says
@@ -264,24 +265,30 @@ def _write_runtime(
     )
 
 
-def _unless_global(arguments: Mapping[str, object]) -> bool:
-    return not arguments.get("all_projects")
+@dataclass(frozen=True)
+class Unless:
+    """A ``needs_project`` for a command that needs a project unless one of *parameters* is
+    given; *instead* names them for the refusal of a call with no project."""
+
+    parameters: tuple[str, ...]
+    instead: str
+
+    def __call__(self, arguments: Mapping[str, object]) -> bool:
+        return not any(arguments.get(parameter) for parameter in self.parameters)
 
 
-def _search_needs_project(arguments: Mapping[str, object]) -> bool:
-    """A search of all runtime roots or of one file needs none; one by ID finds its own."""
+_unless_global = Unless(("all_projects",), "`--global` (every project)")
+# A search of all runtime roots or of one file needs none; one by ID finds its own.
+_search_needs_project = Unless(
+    ("global_scope", "file_path"), "`--global` (every project) or a file"
+)
 
-    return not (arguments.get("global_scope") or arguments.get("file_path"))
 
-
-def _unless_named(parameter: str) -> Callable[[Mapping[str, object]], bool]:
+def _unless_named(parameter: str) -> Unless:
     """A command over a path that defaults to the current directory needs a project only when
     the path isn't given."""
 
-    def needs(arguments: Mapping[str, object]) -> bool:
-        return parameter not in arguments
-
-    return needs
+    return Unless((parameter,), "a path on that machine")
 
 
 def _message_needs_project(arguments: Mapping[str, object]) -> bool:
@@ -802,8 +809,16 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
 
 COMMAND_CATALOG = CommandCatalog(_COMMAND_DESCRIPTORS)
 
+# `meridian --version`, which has no command path: sent to another machine, it reports that
+# machine's version.
+VERSION_DESCRIPTOR: Final = _read_rootless(
+    (), "Print the version.", effect="none", needs_project=_never
+)
+
 __all__ = [
     "COMMAND_CATALOG",
+    "VERSION_DESCRIPTOR",
     "CommandCatalog",
     "CommandDescriptor",
+    "Unless",
 ]

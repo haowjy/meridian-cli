@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 import meridian
 from meridian import __version__
 from meridian.lib.config.project_root import resolve_project_root_resolution
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform import get_home_path
 from meridian.lib.state.user_paths import get_user_home
 
@@ -115,8 +116,10 @@ class MarsAgentNotFoundError(FileNotFoundError):
     def __init__(self, code: str, message: str) -> None:
         if code == "agent_not_found":
             message = (
-                f"{message}\nList the agents Mars finds: meridian spawn subagents --all\n"
-                "Install one for every project: meridian mars --user add <source>"
+                f"{message}\nList the agents Mars finds: "
+                f"{command_for_reader('meridian spawn subagents --all', needs_project=True)}\n"
+                "Install one for every project: "
+                f"{command_for_reader('meridian mars --user add <source>')}"
             )
         super().__init__(message)
 

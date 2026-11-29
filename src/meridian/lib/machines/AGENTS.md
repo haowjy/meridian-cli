@@ -16,7 +16,8 @@ Calls to other machines over plain SSH.
   child's process group at `limit` and when its stdin reaches EOF: without a terminal, killing
   the caller's `ssh` leaves the remote command running.
 - A call `main` sends for a command (`cli/machine_forward.forward_or_parse`) passes back what
-  the other side printed and its exit status untouched. Meridian writes its own error only
+  the other side printed and its exit status untouched, stderr first: the two arrive apart, and
+  a command's stderr mostly comes before its result. Meridian writes its own error only
   when there is no whole answer. Then the command's catalog descriptor says what it means:
   `effect="none"` is `unreachable`, anything else `maybe_delivered` with the descriptor's
   `repeat` sentence, or "check there before running it again".
@@ -38,6 +39,9 @@ Calls to other machines over plain SSH.
   them. `machine run` still reads version 1, under its old trust, until 0.30.0
   (`.context/TODO`); it adds the request's `v` to `_MERIDIAN_MACHINE_CALL`, where the
   caller block can't set it.
+- A `meridian …` command printed for the reader to run goes through
+  `caller.command_for_reader`: on a call from another machine it gets `--machine <this machine>`
+  (and `-C` for one that needs a project), since the reader is over there.
 - `machine_forward.other_machine` is the one place that turns references into another
   machine and refuses two machines: for the whole command, for `message`'s library path and
   for `inbox offer`'s session. `call_machine` is the one place that refuses a third machine,

@@ -7,6 +7,7 @@ from pathlib import Path
 import psutil
 
 from meridian.lib.core.types import SpawnId
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.spawn.cleanup import (
     cancel_managed_primary,
     terminate_recorded_spawn_scopes,
@@ -139,7 +140,7 @@ def require_managed_processes_gone(metadata: PrimaryMetadata | None, spawn_id: s
         time.sleep(0.05)
     raise ValueError(
         f"{spawn_id} has processes from its last run that could not be stopped; "
-        "run `meridian doctor`"
+        f"run `{command_for_reader('meridian doctor', needs_project=True)}`"
     )
 
 

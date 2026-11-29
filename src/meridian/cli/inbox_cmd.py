@@ -41,6 +41,7 @@ from meridian.lib.inbox.store import (
     release,
     take,
 )
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.machines.resolve import MachineError
 from meridian.lib.message.address import local_machine_name
 from meridian.lib.message.result import Failed, MessageResult, print_result
@@ -132,7 +133,8 @@ def _require_visible(caller: InboxCaller, found: Entry, *, all_projects: bool) -
 
 def _held_by(claim: Claim | None) -> str:
     if claim is None:
-        return " (its claim file can't be read; `meridian inbox release` from a terminal clears it)"
+        release = command_for_reader("meridian inbox release")
+        return f" (its claim file can't be read; `{release}` from a terminal clears it)"
     who = ", ".join((claim.by.label(), *([claim.via.label()] if claim.via else [])))
     return f" by {who} since {_stamp(claim.at)}"
 
@@ -157,7 +159,11 @@ def _reply_command(message: Message) -> str | None:
     """The command that answers the sender, built here from a checked address: a message
     never hands a reader a command of its own."""
 
-    return f'meridian message {message.reply_to} "…"' if message.reply_to else None
+    if not message.reply_to:
+        return None
+    command = f'meridian message {message.reply_to} "…"'
+    # An address that names its machine (`<machine>/<id>`) means the same on every machine.
+    return command if "/" in message.reply_to else command_for_reader(command)
 
 
 def _claim_json(claim: Claim | None) -> dict[str, object] | None:
@@ -221,7 +227,8 @@ def _list_text(found: Entry, now: datetime, taker_running: bool | None, names: _
         line += f"  taken{_held_by(found.claim)}"
         if taker_running is False:
             line += (
-                f" (that session is no longer running: `meridian inbox release {found.id}` "
+                " (that session is no longer running: "
+                f"`{command_for_reader(f'meridian inbox release {found.id}')}` "
                 "from a terminal puts the message back)"
             )
     quoted = json.dumps(preview(found.message.text), ensure_ascii=False)

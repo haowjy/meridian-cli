@@ -21,10 +21,10 @@ from pathlib import Path
 from meridian.lib.core.refs import RefNotFound, parse_ref
 from meridian.lib.ops.locate import (
     Untracked,
-    legacy_hint,
     local_ref,
     locate,
     require_project_dir,
+    unclaimed_hint,
 )
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.platform.python_module import module_argv
@@ -61,7 +61,7 @@ def _owner_project(ref: str, project_root: Path, *, unnamed: bool) -> Path | Non
     claimed = claim_root(parsed.value)
     if claimed is None and unnamed:
         # With no project named, an ID is found by its claim or not at all.
-        raise RefNotFound(parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, None))
+        raise RefNotFound(parsed.value, parsed.kind, hint=unclaimed_hint(parsed, None))
     own = None if unnamed else resolve_runtime_root_for_read(project_root)
     if claimed is None or (own is not None and same_runtime_root(claimed, own)):
         return None

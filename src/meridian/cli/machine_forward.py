@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ from typing import (
 from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.invocation import get_global_options
 from meridian.cli.params import Stdin, Target
-from meridian.cli.startup.catalog import CommandDescriptor
+from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error, prints_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
 from meridian.lib.core.refs import parse_ref
@@ -141,8 +142,8 @@ def forward_or_parse(
     """Run the command on the machine it names and exit, or return its parse to run it here.
 
     *raw_args* is the argv as typed, *cleaned_args* without global options and ``--``'s
-    passthrough, *machine_name* what ``--machine`` said. ``None`` is help and ``--version``,
-    which stay here. Called inside the invocation scope, with the commands registered and
+    passthrough, *machine_name* what ``--machine`` said. ``None`` is help, which stays
+    here. Called inside the invocation scope, with the commands registered and
     nothing prepared yet. A parse error exits here, in the command's own error shape.
     """
 
@@ -188,7 +189,10 @@ def _parse(
         # Cyclopts prints its own error and exits.
         command, arguments = parse_command(app, cleaned_args, print_error=True, exit_on_error=True)
     if isinstance(getattr(command, "__self__", None), App):
-        return None  # `App.help_print` or `App.version_print`
+        # `App.version_print` runs where `--machine` says; `App.help_print` stays here.
+        if command.__name__ != "version_print":
+            return None
+        return ParsedCommand(VERSION_DESCRIPTOR, {}, (), reads_stdin=False)
     targets: list[str] = []
     reads_stdin = False
     hints = get_type_hints(_unwrapped(command), include_extras=True)
@@ -237,7 +241,8 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
 
     descriptor = parsed.descriptor
     if descriptor is not None and descriptor.live is not None and descriptor.live(parsed.arguments):
-        refuse(descriptor, "refused", descriptor.live_text.format(machine=target.name))
+        text = descriptor.live_text.format(machine=target.name, ssh=shlex.quote(target.ssh))
+        refuse(descriptor, "refused", text)
     stdin = None
     if parsed.reads_stdin:
         try:
@@ -285,9 +290,11 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     if failure is not None:
         fail(target.name, *failure)
     assert isinstance(result, Answered)
-    sys.stdout.write(result.stdout)
-    sys.stdout.flush()
+    # The two streams arrive apart, so their interleaving is lost. A command's stderr is
+    # mostly what it says before its result (warnings, "waiting for"), so it goes first.
     sys.stderr.write(result.stderr)
+    sys.stderr.flush()
+    sys.stdout.write(result.stdout)
     raise SystemExit(result.exit)
 
 

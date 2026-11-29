@@ -25,6 +25,7 @@ from meridian.lib.core.launch_policy_snapshot import (
 from meridian.lib.core.refs import is_spawn_id
 from meridian.lib.core.spawn_start import SpawnStartMetadata, derive_display_label
 from meridian.lib.core.types import ChatId, HarnessSessionId, SpawnId
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state.atomic import atomic_publish_dir
@@ -762,7 +763,8 @@ def quarantine_hint(reports: Sequence[SpawnStateQuarantineReport]) -> str:
         for version, ids in sorted(newer.items())
     ]
     if broken:
-        parts.append(f"{len(broken)} spawns; run `meridian doctor`: {', '.join(broken)}")
+        doctor = command_for_reader("meridian doctor", needs_project=True)
+        parts.append(f"{len(broken)} spawns; run `{doctor}`: {', '.join(broken)}")
     return "; ".join(parts)
 
 

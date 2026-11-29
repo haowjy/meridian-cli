@@ -10,6 +10,7 @@ from typing import Generic, TypeVar
 import structlog
 
 from meridian.lib.core.logging import warning_cache_scope
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform.atomic import atomic_symlink, atomic_write_text
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state import work_store
@@ -259,7 +260,8 @@ def create_work_item(
     ) -> _MutationResult[WorkItem]:
         if active_dir is not None or archived_dir is not None:
             raise ValueError(
-                f"Work item '{slug}' already exists. Use `meridian work switch {slug}`."
+                f"Work item '{slug}' already exists. Use "
+                f"`{command_for_reader(f'meridian work switch {slug}', needs_project=True)}`."
             )
         active = active_work_dir(paths, slug)
         active.mkdir(parents=True, exist_ok=False)

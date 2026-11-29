@@ -18,6 +18,7 @@ from meridian.lib.catalog.mars_cli import (
     mars_location,
     parse_mars_root,
 )
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 
 _logger = logging.getLogger(__name__)
@@ -371,7 +372,8 @@ def format_upgrade_availability(
             f"{prefix}{within_count} {within_noun} available within your pinned "
             f"constraint: {within_deps}."
         )
-        lines.append("      Run `meridian mars upgrade` to apply.")
+        upgrade = command_for_reader("meridian mars upgrade", needs_project=True)
+        lines.append(f"      Run `{upgrade}` to apply.")
     if availability.beyond_constraint:
         beyond_count = len(availability.beyond_constraint)
         beyond_noun = "version" if beyond_count == 1 else "versions"
@@ -384,7 +386,8 @@ def format_upgrade_availability(
             f"{prefix}{beyond_count} newer {beyond_noun} available beyond your pinned "
             f"constraint: {beyond_deps}."
         )
-        lines.append("      Edit mars.toml to bump the version, then run `meridian mars sync`.")
+        sync = command_for_reader("meridian mars sync", needs_project=True)
+        lines.append(f"      Edit mars.toml to bump the version, then run `{sync}`.")
     return tuple(lines)
 
 

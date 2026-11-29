@@ -13,6 +13,7 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import NativeStoreReader
 from meridian.lib.harness.native_witness import FileWitness, Witness, file_witness
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.session_target import SessionLogTarget, TranscriptSource
 from meridian.lib.ops.session_transcript import (
     ParsedSessionTranscript,
@@ -256,7 +257,9 @@ class SearchProjection:
                 file_witness(source.locator) if isinstance(source.witness, FileWitness) else None
             )
             if before and not rebuild and before.size > LAZY_SOURCE_BYTES:
-                self.errors[key] = "over lazy source cap — run meridian session index rebuild"
+                self.errors[key] = "over lazy source cap — run " + command_for_reader(
+                    "meridian session index rebuild", needs_project=True
+                )
                 return None
             budget = None if rebuild else TranscriptBudget(deadline, LAZY_SOURCE_BYTES)
             target = SessionLogTarget(

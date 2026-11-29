@@ -9,6 +9,7 @@ from meridian.lib.autosync.clones import require_outside_clone
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.session_links import Execution, execution_owners
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.context import resolve_active_work_scope
 from meridian.lib.ops.runtime import (
     ResolvedRoots,
@@ -484,7 +485,9 @@ def work_update_sync(
         )
     if current.status == "done" and payload.status is not None:
         raise ValueError(
-            f"Work item '{current.name}' is done. Use `meridian work reopen {current.name}` first."
+            f"Work item '{current.name}' is done. Use "
+            f"`{command_for_reader(f'meridian work reopen {current.name}', needs_project=True)}` "
+            "first."
         )
     item = work_repository.update_work_item(
         project_state_dir,

@@ -7,6 +7,7 @@ from pathlib import Path
 from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
 from meridian.lib.core.domain import is_terminal_spawn_status
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import (
@@ -81,7 +82,8 @@ def _busy_error(
             f"continue after it exits, or --fork {chat_id}"
         )
     return ValueError(
-        f"{spawn_id} is still running; use meridian message {spawn_id} or --fork {spawn_id}"
+        f"{spawn_id} is still running; use `{command_for_reader(f'meridian message {spawn_id}')}` "
+        f"or --fork {spawn_id}"
     )
 
 
@@ -115,7 +117,8 @@ def resolve_continue_target(
             command = "meridian --continue" if kind == "primary" else "meridian spawn --continue"
             raise ValueError(
                 f"{chat_id} is {target.kind} {target.id}'s conversation; "
-                f"`{command} {target.id}` makes it a {kind}, or --fork {chat_id}"
+                f"`{command_for_reader(f'{command} {target.id}')}` makes it a {kind}, "
+                f"or --fork {chat_id}"
             )
         raise ValueError(
             f"Chat {chat_id} belongs to {target.id}, which runs under a different caller; "

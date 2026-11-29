@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.core.types import normalize_mars_target_name
 from meridian.lib.core.util import FormatContext
+from meridian.lib.machines.caller import command_for_reader
 
 
 def _empty_content() -> dict[str, list[str]]:
@@ -181,6 +182,9 @@ def maybe_set_primary_agent(
         if isinstance(current_agent_raw, str) and current_agent_raw.strip():
             if current_agent_raw == declared_primary_agent:
                 return PrimaryAgentAction(action="already_set", agent=declared_primary_agent)
+            set_default = command_for_reader(
+                f"meridian config set primary.agent {declared_primary_agent}", needs_project=True
+            )
             return PrimaryAgentAction(
                 action="differs",
                 agent=declared_primary_agent,
@@ -189,7 +193,7 @@ def maybe_set_primary_agent(
                     f"Package recommends '{declared_primary_agent}' as primary agent. "
                     f"Current primary is '{current_agent_raw}'. "
                     f"Run `meridian -a {declared_primary_agent}` to try it, "
-                    f"or `meridian config set primary.agent {declared_primary_agent}` "
+                    f"or `{set_default}` "
                     f"to change your default."
                 ),
             )

@@ -22,7 +22,7 @@ from meridian.lib.core.domain import (
     is_terminal_spawn_status,
 )
 from meridian.lib.core.sink import NullSink, OutputSink
-from meridian.lib.machines.caller import is_machine_call
+from meridian.lib.machines.caller import command_for_reader, is_machine_call
 from meridian.lib.ops.locate import (
     resolve_spawn_targets,
 )
@@ -99,16 +99,16 @@ def _build_wait_timeout_message(pending_spawn_ids: set[str], elapsed_secs: float
         "Check progress:",
     ]
     for spawn_id in sorted_ids[:3]:
-        lines.append(f"  meridian session log {spawn_id} --tail")
+        lines.append(f"  {command_for_reader(f'meridian session log {spawn_id} --tail')}")
     if len(sorted_ids) > 3:
         lines.append(f"  ... (+{len(sorted_ids) - 3} more)")
 
     lines.extend(
         [
             "",
-            f"If active, re-wait: meridian spawn wait {ids_joined}",
-            f"If stuck, cancel:   meridian spawn cancel {sorted_ids[0]}"
-            + (" ..." if len(sorted_ids) > 1 else ""),
+            f"If active, re-wait: {command_for_reader(f'meridian spawn wait {ids_joined}')}",
+            f"If stuck, cancel:   {command_for_reader(f'meridian spawn cancel {sorted_ids[0]}')}"
+            + (" (and each other one)" if len(sorted_ids) > 1 else ""),
         ]
     )
 
@@ -269,9 +269,14 @@ def _emit_wait_set(
     runtime_roots: Mapping[str, Path],
     sink: OutputSink,
 ) -> None:
+    """List the spawns this wait will wait for, before it does; nothing when every one has
+    finished already, since its result follows at once."""
+
     entries: list[SpawnListEntry] = []
     for spawn_id in spawn_ids:
         row = read_spawn_row(project_root, spawn_id, runtime_root=runtime_roots[spawn_id])
+        if row is not None and _spawn_is_terminal(row.status):
+            continue
         entries.append(
             SpawnListEntry(
                 spawn_id=spawn_id,
@@ -283,7 +288,9 @@ def _emit_wait_set(
             )
         )
 
-    header = f"Waiting for {len(spawn_ids)} pending spawn(s)"
+    if not entries:
+        return
+    header = f"Waiting for {len(entries)} pending spawn(s)"
     if chat_id:
         header += f" for chat {chat_id}"
     header += ":"

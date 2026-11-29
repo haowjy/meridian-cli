@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict
 import meridian
 from meridian.lib.autosync.state import autosync_dir, daemon_running, service_off_path
 from meridian.lib.core.util import FormatContext
-from meridian.lib.machines.caller import machine_label
+from meridian.lib.machines.caller import command_for_reader, machine_label
 from meridian.lib.platform import IS_WINDOWS
 from meridian.lib.platform.atomic import atomic_replace, atomic_write_text
 from meridian.lib.platform.python_module import installed_executable
@@ -67,7 +67,7 @@ class ServiceResult(BaseModel):
         if self.action == "removed":
             return (
                 f"Removed the service{unit}. Autosync is off on {machine_label()} until "
-                "`meridian sync service install`."
+                f"`{command_for_reader('meridian sync service install')}`."
             )
         verb = {
             "installed": "Installed",

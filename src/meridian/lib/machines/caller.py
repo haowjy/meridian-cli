@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, cast, get_args
@@ -155,6 +156,26 @@ def machine_label() -> str:
     return here.name if here is not None else "the machine you called"
 
 
+def command_for_reader(command: str, *, needs_project: bool = False) -> str:
+    """*command*, a ``meridian`` command printed for whoever reads the output to run, as they
+    run it. In a command another machine asked for, that reader is on the other machine: the
+    command gets ``--machine <this machine>`` and, when it *needs_project*, ``-C`` with this
+    command's project, since a command sent here has no current project. Global options go
+    last, so it still begins with its command words."""
+
+    if not is_machine_call():
+        return command
+    from meridian.lib.config.project_root import resolve_project_root_resolution
+    from meridian.lib.state.machine_identity import machine_identity_or_none
+
+    here = machine_identity_or_none()
+    command += f" --machine {here.name if here is not None else '<this machine>'}"
+    if needs_project:
+        root = resolve_project_root_resolution().project_root
+        command += f" -C {shlex.quote(root.as_posix())}"
+    return command
+
+
 def max_depth_to_send() -> str:
     """The ``max_depth`` that binds a session here, for a command it sends to another
     machine (``env_registry`` caller limit): this project's, or a lower one its own caller
@@ -168,12 +189,14 @@ def max_depth_to_send() -> str:
     return str(here if ceiling is None else min(here, ceiling))
 
 
-def project_needed_text(what: str) -> str:
-    """Why *what*, in a command another machine asked for, can't run without a project."""
+def project_needed_text(what: str, *, instead: str | None = None) -> str:
+    """Why *what*, in a command another machine asked for, can't run without a project, and
+    *instead*, what else the command takes that needs none."""
 
     return (
         f"{what} has no current project on the machine you called: "
         "add `-C <a path on that machine>` or `--project <id>`"
+        + (f", or {instead}" if instead else "")
     )
 
 
@@ -188,6 +211,7 @@ def require_own_session(what: str) -> None:
 __all__ = [
     "MACHINE_CALL_ENV",
     "MachineCaller",
+    "command_for_reader",
     "is_machine_call",
     "machine_call_caller",
     "machine_label",

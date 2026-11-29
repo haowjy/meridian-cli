@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, computed_field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import (
     resolve_project_authority,
     resolve_roots_for_read,
@@ -148,6 +149,10 @@ class SessionSearchOutput(BaseModel):
         return "\n".join(lines)
 
 
+def _rebuild() -> str:
+    return command_for_reader("meridian session index rebuild", needs_project=True)
+
+
 def _normalize_content(value: str) -> str:
     return " ".join(value.split())
 
@@ -190,11 +195,7 @@ def iter_session_subset_search(
             f"unbound: no verified native session for {chat_id}"
             if key is None
             else projection.errors.get(key)
-            or (
-                "index refreshing — run meridian session index rebuild"
-                if key not in projection.fresh
-                else None
-            )
+            or (f"index refreshing — run {_rebuild()}" if key not in projection.fresh else None)
         )
         yield SubsetSearchStep(chat_id, chat_id in matched, error)
 

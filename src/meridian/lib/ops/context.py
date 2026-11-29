@@ -23,6 +23,7 @@ from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.cwd import inheritable_task_dir, resolve_effective_task_dir
 from meridian.lib.launch.session_links import execution_link_chat, republish_chat_links
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import (
     RuntimeAuthoritySnapshot,
     resolve_runtime_authority_for_read,
@@ -69,7 +70,8 @@ def render_context_lines(
     if active_work_dir is not None:
         lines.append(f"work: {_display_path('MERIDIAN_ACTIVE_WORK_DIR', active_work_dir)}")
     else:
-        lines.append("work: (no active work item — run 'meridian work start')")
+        start = command_for_reader("meridian work start", needs_project=True)
+        lines.append(f"work: (no active work item — run '{start}')")
 
     if resolved.work_archive is not None:
         lines.append(

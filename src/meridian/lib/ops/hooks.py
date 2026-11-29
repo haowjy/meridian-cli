@@ -23,6 +23,7 @@ from meridian.lib.hooks.types import (
     HookEventName,
     HookResult,
 )
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import (
     resolve_project_authority,
     resolve_runtime_authority_for_read,
@@ -460,7 +461,7 @@ def hooks_run_sync(payload: HookRunInput) -> HookRunOutput:
         raise ValueError(
             f"Hook '{hook_name}' cannot run manually: {run_event!r} fires for a message filed "
             "in the machine inbox and has no message to pass here. Send one with "
-            "`meridian message inbox`."
+            f"`{command_for_reader('meridian message inbox')}`."
         )
     if run_event != effective_hook.event:
         effective_hook = replace(effective_hook, event=run_event)

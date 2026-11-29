@@ -18,6 +18,7 @@ from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.hooks.config import load_hooks_config_report
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.config_surface import build_config_surface
 from meridian.lib.ops.mars import (
     check_upgrade_availability,
@@ -215,6 +216,12 @@ class GlobalReport:
     pruned_adhoc_dirs: int = 0
     warnings: tuple[DoctorWarning, ...] = ()
     repaired: tuple[str, ...] = ()
+
+
+def _doctor(options: str = "") -> str:
+    return command_for_reader(
+        f"meridian doctor{' ' if options else ''}{options}", needs_project=True
+    )
 
 
 def _telemetry_cleanup_stats(stats: RetentionStats) -> TelemetryCleanupStats:
@@ -445,7 +452,8 @@ def _doctor_local(
         )
         if pi_recovery.unbound:
             legacy_pi_summary += (
-                f"; inspect one with `meridian session repair cN` (e.g. {pi_recovery.unbound[0]})"
+                f"; inspect one with `{command_for_reader('meridian session repair cN')}` "
+                f"(e.g. {pi_recovery.unbound[0]})"
             )
 
     # Unlike the startup pass, doctor ignores the marker: the read warning sends people here.
@@ -495,7 +503,7 @@ def _doctor_local(
                 message=(
                     f"{len(legacy.deferred)} spawn row(s) without a launch lock (mostly from "
                     "before 0.10.18) may still have a runner from an older Meridian; run "
-                    "`meridian doctor` again after it exits to finish them: "
+                    f"`{_doctor()}` again after it exits to finish them: "
                     + ", ".join(row.spawn_id for row in legacy.deferred)
                 ),
                 payload={"spawn_ids": [row.spawn_id for row in legacy.deferred]},
@@ -509,8 +517,9 @@ def _doctor_local(
                     f"{len(legacy.unsettled)} spawn row(s) without a launch lock (mostly from "
                     "before 0.10.18) are still active with no outcome, and their runner is "
                     "gone; Meridian does not record an outcome for them on its own. "
-                    "`meridian spawn cancel <id>` records it, and the next `meridian doctor` "
-                    "finishes the rewrite: " + ", ".join(row.spawn_id for row in legacy.unsettled)
+                    f"`{command_for_reader('meridian spawn cancel <id>')}` records it, and the "
+                    f"next `{_doctor()}` finishes the rewrite: "
+                    + ", ".join(row.spawn_id for row in legacy.unsettled)
                 ),
                 payload={"spawn_ids": [row.spawn_id for row in legacy.unsettled]},
             )
@@ -661,7 +670,7 @@ def _doctor_local(
                 code="dead_spawns_unfinalized",
                 message=(
                     "Spawns whose runner is gone have no persisted outcome; "
-                    "`meridian doctor --kill-orphans` records it and reaps their processes: "
+                    f"`{_doctor('--kill-orphans')}` records it and reaps their processes: "
                     + ", ".join(unpersisted)
                 ),
                 payload={"spawn_ids": unpersisted},

@@ -9,6 +9,7 @@ from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
 
 
@@ -86,7 +87,7 @@ def render_delivery(rows: Sequence["SpawnDetailOutput"]) -> str:
         ):
             lines.append(task_dir_line(row.task_cwd, row.work_id))
         if row.report_body is None:
-            lines.append(f"meridian spawn show {row.spawn_id}")
+            lines.append(command_for_reader(f"meridian spawn show {row.spawn_id}"))
         else:
             lines.append("Report of this run (the spawn has since continued):")
             lines.append(row.report_body)
@@ -326,11 +327,9 @@ class SpawnActionOutput(BaseModel):
             return None
         if self.session_log_available is False:
             return None
-        if self.session_log_available is True:
-            return f"meridian session log {self.spawn_id}"
-        if self.status == "failed":
+        if self.session_log_available is not True and self.status == "failed":
             return None
-        return f"meridian session log {self.spawn_id}"
+        return command_for_reader(f"meridian session log {self.spawn_id}")
 
     def to_wire(self) -> dict[str, object]:
         wire: dict[str, object] = {"status": self.status}
@@ -1111,6 +1110,9 @@ class SpawnDetailOutput(BaseModel):
     def _has_report(self) -> bool:
         return self.report_summary is not None or self.report_body is not None
 
+    def _report_command(self) -> str:
+        return command_for_reader(f"meridian spawn report show {self.spawn_id}")
+
     def report_section(self) -> str | None:
         report_text = self._normalized_report_body()
         if report_text is None:
@@ -1120,7 +1122,7 @@ class SpawnDetailOutput(BaseModel):
     def transcript_command(self) -> str | None:
         if not self.session_log_available:
             return None
-        return f"meridian session log {self.spawn_id}"
+        return command_for_reader(f"meridian session log {self.spawn_id}")
 
     def _has_distinct_task_cwd(self) -> bool:
         if self.authority_root is None or self.task_cwd is None:
@@ -1287,7 +1289,7 @@ class SpawnDetailOutput(BaseModel):
         if self._has_distinct_task_cwd():
             lines.append(self._task_dir_line())
         if self._has_report():
-            lines.append(f"Report: meridian spawn report show {self.spawn_id}")
+            lines.append(f"Report: {self._report_command()}")
         failure_line = self._failure_line_for_compact_or_moderate()
         if failure_line is not None:
             label, value = failure_line
@@ -1393,12 +1395,12 @@ class SpawnDetailOutput(BaseModel):
             ("Cost", cost_value),
             (
                 "Report",
-                f"meridian spawn report show {self.spawn_id}" if self._has_report() else None,
+                self._report_command() if self._has_report() else None,
             ),
             ("Last message", self.last_message),
             (
                 "Progress",
-                f"meridian session log {self.spawn_id}"
+                command_for_reader(f"meridian session log {self.spawn_id}")
                 if is_active_spawn_status(self.status)
                 else None,
             ),
@@ -1444,17 +1446,21 @@ class SpawnSubagentsOutput(BaseModel):
     # Why the default view is empty, so the caller learns `--all` instead of seeing nothing.
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
 
+    @staticmethod
+    def _all_command() -> str:
+        return command_for_reader("meridian spawn subagents --all", needs_project=True)
+
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
         if self.empty == "no_current_agent":
             return (
-                "No calling agent to filter by; run `meridian spawn subagents --all` "
+                f"No calling agent to filter by; run `{self._all_command()}` "
                 "to list every installed agent."
             )
         if self.empty == "no_declared_agents":
             return (
                 "Your `subagents:` list names no agent to offer; run "
-                "`meridian spawn subagents --all` to list every installed agent."
+                f"`{self._all_command()}` to list every installed agent."
             )
         lines: list[str] = []
         for agent in self.agents:
@@ -1644,7 +1650,7 @@ class SpawnWaitMultiOutput(BaseModel):
             return (
                 f"Wait checkpoint{elapsed}.\n"
                 "Discovery still pending (history index busy); "
-                "run `meridian spawn wait` again."
+                f"run `{command_for_reader('meridian spawn wait')}` again."
             )
         lines = [f"Wait checkpoint{elapsed}. Still pending:"]
         for sid in self.checkpoint_pending_ids:
@@ -1662,13 +1668,8 @@ class SpawnWaitMultiOutput(BaseModel):
             if hold is not None:
                 lines.append(hold.format_line())
         lines.append("")
-        if self.checkpoint_chat_id:
-            lines.append("Run `meridian spawn wait` again to continue.")
-        elif self.checkpoint_pending_ids:
-            ids_str = " ".join(self.checkpoint_pending_ids)
-            lines.append(f"Run `meridian spawn wait {ids_str}` again to continue.")
-        else:
-            lines.append("Run `meridian spawn wait` again to continue.")
+        ids = "" if self.checkpoint_chat_id else " ".join(("", *self.checkpoint_pending_ids))
+        lines.append(f"Run `{command_for_reader(f'meridian spawn wait{ids}')}` again to continue.")
         return "\n".join(lines)
 
     def to_cli_wire(self) -> dict[str, object]:
