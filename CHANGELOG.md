@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.4] - 2026-11-29
+
+### Fixed
+- `meridian message` to a Claude session no longer prints a note about Claude's
+  `crossSessionInbound` setting on every message. The note shows until the receiving session
+  is restarted on this version.
+
 ## [0.29.3] - 2026-11-29
 
 ### Fixed
