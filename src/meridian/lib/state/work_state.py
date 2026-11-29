@@ -12,7 +12,14 @@ from pathlib import Path, PurePath
 from typing import Literal
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_serializer,
+    field_validator,
+)
 
 from meridian.lib.core.logging import warn_once
 from meridian.lib.state.paths import (
@@ -112,12 +119,46 @@ def _normalize_worktree_path_text(path: str) -> str:
     return path.replace("\\", "/")
 
 
+class MachinePath(BaseModel):
+    """A path in synced state, with the machine it names a path on. The work store syncs to
+    every machine, and the same path elsewhere is another folder or none.
+
+    It sits beside the plain field older builds read and repeats its path: a build without
+    the record rewrites the plain field and keeps the record as an unknown field, and a
+    record for an older path says nothing.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    id: str
+    name: str
+    path: str
+
+
+def _machine_path_or_none(value: object) -> MachinePath | None:
+    # A record that doesn't parse is no record; the item keeps its other fields.
+    try:
+        return None if value is None else MachinePath.model_validate(value)
+    except ValidationError:
+        return None
+
+
+def _omit_none(value: object) -> bool:
+    # Absent, not null, when unset: a build without the field warns about each file that has it.
+    return value is None
+
+
 class WorktreeMetadata(BaseModel):
+    """Written by builds before 0.2.11, which managed worktrees; later builds only read and
+    relocate it."""
+
     model_config = ConfigDict(frozen=True, extra="allow")
 
     path: str | None = None
+    path_machine: MachinePath | None = Field(default=None, exclude_if=_omit_none)
     branch: str | None = None
     repo_path: str | None = None
+    repo_path_machine: MachinePath | None = Field(default=None, exclude_if=_omit_none)
     name: str | None = None
     pending: bool = False
     managed: bool = False
@@ -131,20 +172,15 @@ class WorktreeMetadata(BaseModel):
             return _normalize_worktree_path_text(value)
         return value
 
+    @field_validator("path_machine", "repo_path_machine", mode="before")
+    @classmethod
+    def _machine(cls, value: object) -> MachinePath | None:
+        return _machine_path_or_none(value)
 
-class TaskDirMachine(BaseModel):
-    """The machine a ``task_dir`` names a path on. The work store syncs to every machine, and
-    the same path elsewhere is another folder or none.
 
-    It repeats the path it was written for: a build without this field rewrites ``task_dir``
-    and keeps the record as an unknown field, and a record for an older path says nothing.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="allow")
-
-    id: str
-    name: str
-    task_dir: str
+# A work item's absolute paths, each a path on the machine its ``MachinePath`` names.
+PathField = Literal["task_dir", "worktree.path", "worktree.repo_path"]
+PATH_FIELDS: tuple[PathField, ...] = ("task_dir", "worktree.path", "worktree.repo_path")
 
 
 class WorkItem(BaseModel):
@@ -157,7 +193,7 @@ class WorkItem(BaseModel):
     created_at: str
     archived_at: str | None = None
     task_dir: str | None = None
-    task_dir_machine: TaskDirMachine | None = None
+    task_dir_machine: MachinePath | None = None
     worktree: WorktreeMetadata = Field(default_factory=WorktreeMetadata)
     stored_state_extras: dict[str, object] = Field(default_factory=dict, exclude=True)
     metadata_requires_newer_meridian: bool = Field(default=False, exclude=True)
@@ -169,12 +205,32 @@ class WorkItem(BaseModel):
         return self.status
 
     @property
-    def worktree_path(self) -> str | None:
-        return self.worktree.path
-
-    @property
     def worktree_pending(self) -> bool:
         return self.worktree.pending
+
+    def recorded(self, field: PathField) -> tuple[str | None, MachinePath | None]:
+        """*field*'s stored path and the record of its machine, unchecked: read it through
+        ``work_store.path_here``."""
+
+        match field:
+            case "task_dir":
+                return self.task_dir, self.task_dir_machine
+            case "worktree.path":
+                return self.worktree.path, self.worktree.path_machine
+            case "worktree.repo_path":
+                return self.worktree.repo_path, self.worktree.repo_path_machine
+
+    def with_path(
+        self, field: PathField, path: str | None, machine: MachinePath | None
+    ) -> WorkItem:
+        match field:
+            case "task_dir":
+                return self.model_copy(update={"task_dir": path, "task_dir_machine": machine})
+            case "worktree.path":
+                worktree = {"path": path, "path_machine": machine}
+            case "worktree.repo_path":
+                worktree = {"repo_path": path, "repo_path_machine": machine}
+        return self.model_copy(update={"worktree": self.worktree.model_copy(update=worktree)})
 
 
 class StoredWorkItemState(BaseModel):
@@ -190,20 +246,24 @@ class StoredWorkItemState(BaseModel):
     created_at: str
     archived_at: str | None
     task_dir: str | None
-    # Absent, not null, when unset: a build without the field warns about each file that has it.
-    task_dir_machine: TaskDirMachine | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    task_dir_machine: MachinePath | None = Field(default=None, exclude_if=_omit_none)
     worktree: WorktreeMetadata
 
     @field_validator("task_dir_machine", mode="before")
     @classmethod
-    def _task_dir_machine(cls, value: object) -> object:
-        # A record that doesn't parse is no record; the item keeps its other fields.
-        try:
-            return None if value is None else TaskDirMachine.model_validate(value)
-        except ValidationError:
-            return None
+    def _task_dir_machine(cls, value: object) -> MachinePath | None:
+        # 0.29 builds before `path` wrote the path as `task_dir`.
+        record = json_object(value)
+        if record is not None and "path" not in record and "task_dir" in record:
+            value = {**record, "path": record["task_dir"]}
+        return _machine_path_or_none(value)
+
+    @field_serializer("task_dir_machine")
+    def _task_dir_machine_for_older_builds(
+        self, record: MachinePath | None
+    ) -> dict[str, object] | None:
+        # 0.29 builds before `path` read only `task_dir`, and ignore a record without it.
+        return None if record is None else {**record.model_dump(), "task_dir": record.path}
 
     @field_validator("status")
     @classmethod

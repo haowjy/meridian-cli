@@ -457,7 +457,7 @@ def work_dashboard_sync(
         ),
     ):
         item = items_by_name.get(work_id)
-        wt_path = item.worktree_path if item is not None else None
+        wt_path = work_store.path_here(item, "worktree.path").path if item is not None else None
         wt_pending = item.worktree_pending if item is not None else False
         wt_display: str | None = None
         wt_exists: bool | None = None
@@ -552,7 +552,7 @@ def work_show_sync(
             active_rows.append(_dashboard_spawn(spawn))
     active_rows.sort(key=lambda spawn: _spawn_id_sort_key(spawn.id))
 
-    wt_path = item.worktree_path
+    wt_path = work_store.path_here(item, "worktree.path").path
     wt_exists: bool | None = None
     if wt_path is not None:
         wt_exists = Path(wt_path).is_dir()

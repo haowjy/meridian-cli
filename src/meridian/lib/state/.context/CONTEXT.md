@@ -192,22 +192,34 @@ Work items live under the configured `[context.work]` root. Marked projects may
 use project-relative paths; ad-hoc read resolution does not fall back to them.
 See `docs/configuration.md` for context-path resolution.
 
-A work item's `task_dir` is a path on one machine, and the work store syncs to all of
-them. `task_dir_machine` records that machine's ID and name, and the path it was written
-for; `work_store.task_dir_here()` is the one reader that decides whether the path counts
-here, and every reader goes through it (cwd resolution, the item's `task` link,
-`work show`, `work start`, `work task-dir`). The path counts here only when it is a folder
-here and no record puts it on another machine; otherwise every reader acts exactly as if
-none were set (0.29's documented contract) and prints a note naming the remedy. A record from this machine's earlier identity
-(a removed `machine.json` gives a new ID under the old name) also counts as elsewhere. A
-record whose path differs from `task_dir` is ignored: a pre-0.29 build rewrites `task_dir`
-and keeps the record as an unknown field. No record (older items, or no readable machine
-identity) leaves existence to decide, so a path written on another machine or since
-deleted here reads as "not a folder on this machine", and is never resolved: on macOS
-`/home` resolves to `/System/Volumes/Data/home`, a path that names nothing. Relocation asks
-only the record (`task_dir_recorded_elsewhere`), because after a move the old path never
-exists. The field is omitted, not null, when unset, so 0.28 warns only about
-items that have it; a version bump would make 0.28 refuse to change the item at all.
+A work item has three absolute paths, `task_dir`, `worktree.path` and `worktree.repo_path`,
+each a path on one machine, and the work store syncs to all of them. Beside each, a
+`MachinePath` record (`task_dir_machine`, `worktree.path_machine`,
+`worktree.repo_path_machine`) holds that machine's ID and name and repeats the path it was
+written for. `work_store.path_here(item, field)` is the one reader: it returns the path only
+on the machine the record names, and elsewhere reports where it is instead. A record from
+this machine's earlier identity (a removed `machine.json` gives a new ID under the old name)
+also counts as elsewhere. A record whose path differs from the plain field is ignored: an
+older build rewrites the field and keeps the record as an unknown one. With no record (older
+items, or no readable machine identity) the path counts as this machine's. Relocation
+(`work_item_paths`, `move_work_item_paths`) asks only `path_here`, because after a move the
+old path never exists, and records each path it moves as this machine's. Worktree paths
+have had no writer but relocation since 0.2.11, and nothing acts on one but display and
+relocation, so an unrecorded one follows the same rule as `task_dir`: one rule for all
+three, and an old item on its own machine keeps its paths.
+
+`work_store.task_dir_here()` adds the folder test for the task folder, and every reader of
+it goes through that (cwd resolution, the item's `task` link, `work show`, `work start`,
+`work task-dir`). The folder counts here only when `path_here` returns it and it is a folder
+here; otherwise every reader acts exactly as if none were set (0.29's documented contract)
+and prints a note naming the remedy. A path not here is never resolved: on macOS `/home`
+resolves to `/System/Volumes/Data/home`, a path that names nothing.
+
+Each record is omitted, not null, when unset, so a build without it warns only about items
+that have it; a version bump would make 0.28 refuse to change the item at all. 0.29 builds
+before `path` wrote `task_dir_machine`'s path as `task_dir` and read only that key, so the record
+is read from either key and written with both, until one minor release after the release
+that adds `path`.
 
 Work metadata reads tolerate, preserve, and warn about unknown fields. A newer `v`
 gets a compatibility marker displayed as `requires-newer-meridian`; it never

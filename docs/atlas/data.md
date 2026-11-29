@@ -120,7 +120,9 @@ found from outside its project.
 Work items: a directory per item with its `__status.json` and its files. By default the
 directory is under the runtime root. A project can point it at a git clone that the
 `meridian-sync` daemon keeps in sync, under `~/.meridian/git/`. Where the directory sits, active
-or archived, is the item's state.
+or archived, is the item's state. Its absolute paths (`task_dir`, `worktree.path`,
+`worktree.repo_path`) each carry a record of the machine they were written on, and count only
+there (`work_store.path_here`).
 
 - Kind: store
 - Paths: `src/meridian/lib/state/work_repository.py`, `src/meridian/lib/state/work_store.py`
