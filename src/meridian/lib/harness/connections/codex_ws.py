@@ -254,7 +254,8 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
     def completion_signals_available(self) -> bool:
 
         # `spawn done`/`rearm` write runtime state: only their rules files let them out of a
-        # read-only sandbox, and an unset sandbox is Codex's default, read-only.
+        # read-only sandbox, and an unset sandbox is Codex's default, read-only
+        # (`codex_rules_files`).
         spec = self._launch_spec
         if spec is None or spec.permission_policy.sandbox in {
             "workspace-write",

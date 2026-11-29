@@ -87,14 +87,14 @@ def _spawn_cancel_output_from_outcome(outcome: CancelOutcome) -> SpawnActionOutp
     )
 
 
-def _row_in_cancel_scope(
+def _row_in_caller_scope(
     row: SpawnRecord,
     *,
     include_others: bool,
     descendant_ids: set[str] | None,
     caller_chat_id: str | None,
 ) -> bool:
-    """Return whether a row falls within the caller's cancel scope.
+    """Return whether a row falls within the spawns a caller may control.
 
     include_others=True: unrestricted (all non-primary running spawns).
     descendant_ids set:  nested-spawn caller — only this subtree.
@@ -116,8 +116,21 @@ def _resolve_signal_spawn(
     spawn_id: str | None,
     ctx: RuntimeContext | None,
 ) -> tuple[SpawnRecord, Path]:
-    """The spawn to signal and the runtime root it lives in."""
+    """The spawn to signal and the runtime root it lives in.
 
+    The target must be the caller itself or a spawn below it (a caller with no spawn ID: a
+    spawn of its chat). Sandboxes let these commands write outside them, so this scope, not
+    the sandbox, keeps a session from closing or rearming spawns it doesn't own.
+    """
+
+    resolved_context = runtime_context(ctx)
+    caller_spawn_id = str(resolved_context.spawn_id or "").strip() or None
+    caller_chat_id = (resolved_context.chat_id or "").strip() or None
+    if caller_spawn_id is None and caller_chat_id is None:
+        raise ValueError(
+            "No session context (MERIDIAN_SPAWN_ID and MERIDIAN_CHAT_ID not set): a spawn can "
+            "be signalled only by itself or by the session or spawn that started it."
+        )
     candidate = resolve_caller_spawn_id(spawn_id, ctx)
     target = resolve_spawn_target(project_root, candidate, runtime_root=runtime_root)
     record = spawn_store.get_spawn(target.runtime_root, target.spawn_id)
@@ -125,6 +138,21 @@ def _resolve_signal_spawn(
         raise RefNotFound(target.spawn_id, "spawn")
     if record.record_mode == "historical":
         raise ValueError("Historical records have no live process ownership")
+    if record.id != caller_spawn_id and not _row_in_caller_scope(
+        record,
+        include_others=False,
+        descendant_ids=(
+            None
+            if caller_spawn_id is None
+            else descendant_id_set(caller_spawn_id, indexed_spawn_scan(target.runtime_root).records)
+        ),
+        caller_chat_id=caller_chat_id,
+    ):
+        caller = caller_spawn_id or f"chat {caller_chat_id}"
+        raise ValueError(
+            f"Spawn {record.id} is not {caller} or a spawn it started; a spawn can be "
+            "signalled only by itself or by the session or spawn that started it."
+        )
     return record, target.runtime_root
 
 
@@ -396,7 +424,7 @@ def spawn_cancel_all_sync(
         if row.status in ACTIVE_SPAWN_STATUSES
         and (work_id is None or spawn_work_id(row, active_work_ids) == work_id)
         and (payload.include_primaries or (row.kind or "").strip() != "primary")
-        and _row_in_cancel_scope(
+        and _row_in_caller_scope(
             row,
             include_others=payload.include_others,
             descendant_ids=descendant_ids,

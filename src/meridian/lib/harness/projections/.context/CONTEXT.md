@@ -86,11 +86,12 @@ are partial because local services remain reachable. `read-only` stays offline. 
 network denies access in constrained Claude and Codex sandboxes. Pi and OpenCode
 report restrictions unenforced. Under every Codex sandbox but `danger-full-access`,
 Meridian-owned user rules files grant the launch's outside-sandbox prefixes
-(`codex_rules_files`: `meridian spawn done` and `rearm` for every launch, `meridian spawn`
+(`codex_rules_files`: `meridian spawn done` and `rearm` under `read-only` or unset, where
+the sandbox can't write the runtime roots `workspace-write` gets as writable roots, `meridian spawn`
 only with spawn capability, `meridian message` and `meridian inbox` for a primary too) for
 every session using that Codex home; a write failure is reported without blocking launch.
-An unset sandbox counts: Codex's own default is read-only, which cannot write the runtime
-state the completion commands write.
+An unset sandbox counts: Codex's own default is read-only. A command gets a rules file only
+where the sandbox can't write what it writes.
 
 ## OpenCode
 

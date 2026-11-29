@@ -6,10 +6,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from meridian.lib.core.permission_policy import PermissionPolicy
+from meridian.lib.core.permission_policy import PermissionPolicy, SandboxMode
 from meridian.lib.harness.codex_rollout import resolve_codex_home
 from meridian.lib.launch.launch_types import CodexRuntimeResolution
 from meridian.lib.launch.permissions import (
+    COMPLETION_COMMANDS,
     INBOX_PLATFORM_COMMAND,
     MESSAGE_PLATFORM_COMMAND,
     SPAWN_DONE_PLATFORM_COMMAND,
@@ -53,17 +54,31 @@ RULES_FILES: tuple[RulesFile, ...] = (
 )
 
 
+_RUNTIME_UNWRITABLE_SANDBOXES: frozenset[SandboxMode] = frozenset({"default", "read-only"})
+
+
 def codex_rules_files(policy: PermissionPolicy) -> tuple[RulesFile, ...]:
     """The rules files a launch writes: one per command it may run outside its sandbox.
 
     Codex has no per-launch rule, so a launch writes only the grants it was given, and none
     when Meridian turns Codex's sandbox off. An unset sandbox is Codex's own default, which
-    is read-only unless the user's Codex config says otherwise, so it needs them too.
+    is read-only unless the user's Codex config says otherwise, so it needs them too. A
+    command needs its file only where the sandbox can't write what it writes: the completion
+    commands write only runtime state, which ``workspace-write`` gets as writable roots and
+    read-only cannot write.
     """
 
     if policy.sandbox == "danger-full-access":
         return ()
     granted = {command.command for command in policy.outside_sandbox_commands}
+    if policy.sandbox in _RUNTIME_UNWRITABLE_SANDBOXES:
+        completion = {command.command for command in COMPLETION_COMMANDS}
+        granted |= {
+            command.command
+            for rule in policy.platform_rules
+            for command in rule.commands
+            if command.command in completion
+        }
     return tuple(file for file in RULES_FILES if file.command in granted)
 
 
