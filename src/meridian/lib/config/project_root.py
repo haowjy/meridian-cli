@@ -29,6 +29,34 @@ def has_project_marker(root: Path) -> bool:
     return (resolved_root / "meridian.toml").is_file() or (resolved_root / "mars.toml").is_file()
 
 
+def git_dir(root: Path) -> Path | None:
+    """The git directory of the checkout at *root*: its ``.git`` directory, or where a ``.git``
+    file's ``gitdir:`` line points. ``None`` outside git or for a ``.git`` file naming no
+    directory."""
+
+    entry = root / ".git"
+    if entry.is_dir():
+        return entry.resolve()
+    try:
+        first = entry.read_text(encoding="utf-8").partition("\n")[0].strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    prefix, _, raw_target = first.partition(":")
+    if prefix.strip().lower() != "gitdir" or not raw_target.strip():
+        return None
+    target = (root / Path(raw_target.strip()).expanduser()).resolve()
+    return target if target.is_dir() else None
+
+
+def is_linked_worktree(root: Path) -> bool:
+    """Whether *root* is a ``git worktree add`` checkout, by its files alone (no ``git``): its
+    git directory holds ``commondir``. A submodule's (``.git/modules/...``) and a
+    ``clone --separate-git-dir``'s don't, so they count as checkouts."""
+
+    directory = git_dir(root)
+    return directory is not None and (directory / "commondir").is_file()
+
+
 def resolve_project_root_resolution(
     explicit: Path | None = None,
     *,
