@@ -6,6 +6,20 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.7] - 2026-11-29
+
+### Fixed
+- `meridian --from <machine>/<id>` and `meridian spawn --from <machine>/<id>` now read a session
+  on a saved machine instead of refusing it. That machine sends what `--from` shows for one of
+  its own sessions (report, status, session pointer, work item), never the transcript. Every ID
+  and catch-up command in the block reads `<machine>/<id>`, so it works where the new session
+  runs. The source's work item is inherited only when this project has an item with that name,
+  and a warning says when it was skipped. Both machines need this release; an older one there
+  gets "<machine> runs Meridian X, this machine Y: update it there", followed by what it said.
+- A work item name that is no slug (`..`, an absolute path) no longer counts as a work item, so
+  a session record or another machine's answer can't point a session's work directory outside
+  the work root.
+
 ## [0.29.6] - 2026-11-29
 
 ### Upgrade notes
