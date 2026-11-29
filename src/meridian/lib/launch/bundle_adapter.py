@@ -499,7 +499,7 @@ def _unknown_name_message(report: RouteDecisionReport) -> str | None:
         harnesses[0] if len(harnesses) == 1 else f"{', '.join(harnesses[:-1])} or {harnesses[-1]}"
     )
     return (
-        f"no alias here and no model of {checked} is named {names}.\n"
+        f"{names} is not an alias here or a model of {checked}.\n"
         "Aliases come from the [models] table of the project's mars.toml and of your Mars "
         "user level; `meridian mars models list` shows the models and aliases known here."
     )
