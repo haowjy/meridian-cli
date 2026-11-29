@@ -54,7 +54,8 @@ type Activity = 'idle' | 'turn_active' | 'waiting'
 
 /** A tool call whose verdict was `ask`. An ask goes to the mode's decider: auto mode's classifier draws nothing, so `open` waits for the dialog itself. */
 type Ask = {
-  tool: string
+  /** Loop, tool and input: what `classic.PermissionRequest`, which names no call, is matched on. */
+  key: string
   /** The loop that made the call; a loop's `turn.complete` drops its asks. */
   agentId: string | undefined
   open: boolean
@@ -130,8 +131,8 @@ type State = {
   running: boolean
   /** Calls asked of the person, by `tool_use_id`, until answered or resolved. */
   asks: Map<string, Ask>
-  /** The activity last queued for Meridian (the turn end's `arm` records `idle`), so a repeated edge or render sends nothing. */
-  shown: Activity | undefined
+  /** The activity Meridian last recorded (the turn end's `arm` records `idle`). A failed report leaves it, so the next edge sends again. */
+  reported: Activity | undefined
   /** The last main-loop answer that was not a prompt's: a prompt turn's arm sends it, so the your-turn notice never reads the prompt's reply. */
   lastAnswer: string | undefined
   /** When the prompt box was last touched or a main-loop turn last ended, as `$.clock.now()` answered it; kept as the pending answer so hooks never wait on it. */
@@ -158,7 +159,7 @@ function newState(): State {
     prompt: undefined,
     running: false,
     asks: new Map(),
-    shown: undefined,
+    reported: undefined,
     lastAnswer: undefined,
     lastActivity: Promise.resolve(Number.NEGATIVE_INFINITY),
   }
@@ -244,7 +245,8 @@ function who(armed: Armed): string[] {
 /** Tells Meridian a turn edge, whatever the idle config says: `spawn list` shows it. */
 async function reportActivity($: EngineInterface, s: State, activity: Activity): Promise<void> {
   const problem = failure(await cli($, s, ['activity', activity, '--harness', HARNESS], { interactive: false }))
-  if (problem !== undefined) note($, s, `activity ${activity} failed: ${problem}`)
+  if (problem === undefined) s.reported = activity
+  else note($, s, `activity ${activity} failed: ${problem}`)
 }
 
 /** Any open dialog is a wait, a background subagent's after the main turn ended included: the person is the one holding it up. */
@@ -253,13 +255,21 @@ function currentActivity(s: State): Activity {
   return s.running ? 'turn_active' : 'idle'
 }
 
-/** Queues the activity the session is in now, once per change, in hook order with the rest of the queue. Never under print mode. */
+/**
+ * Queues a report of the activity the session is in when the queue reaches it, in hook order with the rest of the queue; it sends
+ * nothing when Meridian already holds it, so quick flips collapse and a repeated edge or render costs no call. Never under print mode.
+ */
 function sync($: EngineInterface, s: State): void {
   if (s.headless) return
-  const activity = currentActivity(s)
-  if (activity === s.shown) return
-  s.shown = activity
-  void enqueue(s, () => reportActivity($, s, activity))
+  void enqueue(s, async () => {
+    const activity = currentActivity(s)
+    if (activity !== s.reported) await reportActivity($, s, activity)
+  })
+}
+
+/** Which call a dialog is for: `classic.PermissionRequest` names none, so loop, tool and input stand in for it. */
+function askKey(agentId: string | undefined, tool: string, input: unknown): string {
+  return JSON.stringify([agentId ?? null, tool, input])
 }
 
 function openDialog($: EngineInterface, s: State, ask: Ask | undefined): void {
@@ -268,14 +278,7 @@ function openDialog($: EngineInterface, s: State, ask: Ask | undefined): void {
   sync($, s)
 }
 
-/** The call's row runs: its dialog was allowed. A row drawn before any dialog leaves the ask alone. */
-function allowed($: EngineInterface, s: State, id: string | undefined): void {
-  if (id === undefined || s.asks.get(id)?.open !== true) return
-  s.asks.delete(id)
-  sync($, s)
-}
-
-/** The call resolved (ran, was denied, or Esc dropped it): whatever it asked is over. */
+/** The call runs or resolved (allowed, denied, Esc, or settled with no dialog): whatever it asked is over. */
 function resolved($: EngineInterface, s: State, id: string | undefined): void {
   if (id !== undefined && s.asks.delete(id)) sync($, s)
 }
@@ -838,9 +841,6 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       s.running = false
       touched($, s)
-      if (!s.headless) s.shown = 'idle' // the arm below, or the report here, records it
-      // Idle off arms nothing, so the turn's end is reported alone (any reason: an Esc or an error ends it too).
-      if (s.inert && !s.headless) void enqueue(s, () => reportActivity($, s, 'idle'))
     }
     if (e.agentId === undefined && !s.inert) {
       const epoch = s.epoch
@@ -851,19 +851,14 @@ export const register: Register = on => {
       if (prompt !== undefined) s.prompt = undefined
       else s.lastAnswer = e.answer
       void enqueue(s, async () => {
-        let ended = false
-        try {
-          const choice = prompt !== undefined ? await finishPrompt($, s, prompt, e.reason, e.answer) : undefined
-          // The prompt's reply must not become the your-turn notice's excerpt.
-          ended = await armTask($, s, epoch, prompt !== undefined ? s.lastAnswer : e.answer, tasks)
-          if (prompt !== undefined && choice === 'compact-now') void compactNow($, s, prompt, epoch, compactions)
-        } finally {
-          // A failed, timed-out or skipped arm must not leave the turn reading as running.
-          if (!ended) await reportActivity($, s, 'idle')
-        }
+        const choice = prompt !== undefined ? await finishPrompt($, s, prompt, e.reason, e.answer) : undefined
+        // The prompt's reply must not become the your-turn notice's excerpt.
+        if (await armTask($, s, epoch, prompt !== undefined ? s.lastAnswer : e.answer, tasks)) s.reported = 'idle'
+        if (prompt !== undefined && choice === 'compact-now') void compactNow($, s, prompt, epoch, compactions)
       })
     }
-    // Queued after the turn end's idle, so a subagent's dialog still open wins.
+    // Runs after the arm: reports the end when the arm did not record it (idle off, or a failed, timed-out or skipped arm), and a
+    // subagent's dialog still open puts `waiting` back over the arm's `idle`.
     sync($, s)
     return next(e)
   })
@@ -897,17 +892,20 @@ export const register: Register = on => {
       }
     }
     const verdict = await next(e)
-    if (e.tool_use_id !== undefined && verdict.decision === 'ask') s.asks.set(e.tool_use_id, { tool: e.tool, agentId: e.agentId, open: false })
+    if (e.tool_use_id !== undefined && verdict.decision === 'ask') s.asks.set(e.tool_use_id, { key: askKey(e.agentId, e.tool, e.input), agentId: e.agentId, open: false })
     return verdict
   })
 
   // -- waiting: a dialog asks the person ---------------------------------------
   // Render hooks run per draw and repeat: they only record the edge, and hand the drawing back untouched.
 
-  // Fires when an ask reaches the dialog, never for one auto mode's classifier settles. It names no call; dialogs queue in ask order.
+  // Fires when an ask reaches the dialog, never for one auto mode's classifier settles. It names no call, so it is matched on loop,
+  // tool and input. Identical pending calls in one loop take the oldest: a call leaves `asks` once its row runs, so a wrong pick can
+  // only be one still waiting on its own decision, and its run or resolution ends the wait early, never late.
   on('classic.PermissionRequest', async ($, e, next) => {
+    const key = askKey(e.agent_id, e.tool_name, e.tool_input)
     for (const ask of s.asks.values()) {
-      if (!ask.open && ask.tool === e.tool_name) {
+      if (!ask.open && ask.key === key) {
         openDialog($, s, ask)
         break
       }
@@ -919,13 +917,14 @@ export const register: Register = on => {
     openDialog($, s, s.asks.get(e.requestId))
     return next(e)
   })
-  // Allow: the call's row runs about 20 ms later, while PostToolUse waits for the command to end.
+  // Allow: the call's row runs about 20 ms later, while PostToolUse waits for the command to end. A row that runs with no dialog
+  // passed its check without one, so it leaves `asks` too.
   on('ui.render', { component: 'ToolUse' }, ($, e, next) => {
-    if (e.props.isRunning) allowed($, s, e.props.tool_use_id)
+    if (e.props.isRunning) resolved($, s, e.props.tool_use_id)
     return next(e)
   })
   on('ui.render', { component: 'ToolGroup' }, ($, e, next) => {
-    for (const call of e.props.calls) if (call.isRunning) allowed($, s, call.tool_use_id)
+    for (const call of e.props.calls) if (call.isRunning) resolved($, s, call.tool_use_id)
     return next(e)
   })
   // Deny and Esc resolve the call with an error; it wraps the dialog and the tool.
