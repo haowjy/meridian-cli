@@ -22,7 +22,6 @@ from meridian.cli.output import emit as emit_output
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
-from meridian.lib.state.saved_machines import SavedMachine
 
 
 class Caller(BaseModel):
@@ -56,17 +55,14 @@ class GlobalOptions(BaseModel):
     sink: OutputSink | None = None
     explicit_format: OutputFormat | None = None
     project_root: Path | None = None
-    directory_explicit: bool = False
+    """The root to install (``chdir``, ``MERIDIAN_PROJECT_DIR``): ``-C``'s, or the folder
+    ``--project`` found when it is not the current project."""
+    project_named: bool = False
+    """The user named the project, by ``-C`` or ``--project``, whether or not a root is
+    installed."""
     caller: Caller | None = None
     # Startup's decision that a primary launch prints a command (``launch_prints``).
     prints_launch: bool = False
-    # The command as typed without global options, and without ``--``'s passthrough: what a
-    # command that crosses to another machine sends.
-    argv: tuple[str, ...] = ()
-    # ``--machine`` naming another machine: the command runs there, and ``-C`` is not applied
-    # here. ``remote_directory`` is the ``-C`` text as typed, a path on that machine.
-    machine: SavedMachine | None = None
-    remote_directory: str | None = None
 
 
 class Emitter(Protocol):

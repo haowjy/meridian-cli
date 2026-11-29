@@ -128,6 +128,58 @@ def test_guidance_follows_the_model_context_across_resume_and_compaction(
     assert run_hook("PreInvocation", pid, payload) is None
 
 
+def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flag is process-wide: an older conversation in that process never gains a profile."""
+
+    pid = os.getpid()
+    rev = agy_home / "rev.md"
+    rev.write_text(
+        "---\nname: rev\nskills:\n  load: [a]\n  available: [b, a]\n---\n\n# Rev\n\nReview it.\n"
+    )
+    # Mars resolves the name; the parity test runs the real one.
+    monkeypatch.setattr(
+        "meridian.lib.ops.mars.mars_resolve_agent",
+        lambda _cwd, _name: rev,
+    )
+    monkeypatch.setenv("_MERIDIAN_AGY_AGENT", "rev")
+    monkeypatch.setenv("_MERIDIAN_AGY_DELIVER_PROFILE", "1")
+
+    def step(kind: str, text: str = "") -> str:
+        return json.dumps({"type": kind, "content": text}, separators=(",", ":")) + "\n"
+
+    fresh = _payload("c1", agy_home, cwd=str(agy_home))
+    profile, *_ = _messages(run_hook("SessionStart", pid, fresh))
+    assert profile.startswith("# Agent Profile: rev\n")
+    assert "# Rev\n\nReview it." in profile
+    assert profile.endswith(
+        "Load these skills before starting, unless they are already in your context: /a. "
+        "Load these skills when the task fits: /b."
+    )
+
+    # Opened in the same process, a conversation the model already answered gets none.
+    older = _payload("c2", agy_home, cwd=str(agy_home))
+    transcript = Path(json.loads(older)["transcriptPath"])
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(step("USER_INPUT", "hi") + step("PLANNER_RESPONSE", "hello"))
+    assert not any(
+        text.startswith("# Agent Profile")
+        for text in _messages(run_hook("SessionStart", pid, older))
+    )
+
+    # A profile block before a compaction comes back, even without the printed command's env.
+    monkeypatch.delenv("_MERIDIAN_AGY_AGENT")
+    monkeypatch.delenv("_MERIDIAN_AGY_DELIVER_PROFILE")
+    transcript.write_text(
+        step("SYSTEM_MESSAGE", profile) + step("PLANNER_RESPONSE", "ok") + step("CHECKPOINT", "s")
+    )
+    proc = process_dir(pid)
+    assert proc is not None
+    (proc / "seen" / "c2").unlink()
+    assert _messages(run_hook("PreInvocation", pid, older))[0] == profile
+
+
 def test_unwritable_markers_never_stop_the_inbox(agy_home: Path) -> None:
     pid = os.getpid()
     payload = _payload("c1", agy_home, cwd=str(agy_home))

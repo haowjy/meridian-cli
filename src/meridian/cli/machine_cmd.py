@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from typing import Annotated, Never
 
 from cyclopts import Parameter
@@ -10,9 +11,10 @@ from cyclopts import Parameter
 from meridian.cli.app_tree import machine_app
 from meridian.cli.invocation import get_global_options
 from meridian.cli.machine_add import add_machine_command
-from meridian.cli.machine_forward import base_caller, fail, forward_if_remote
+from meridian.cli.machine_forward import base_caller, fail
 from meridian.cli.machine_run import run_machine_call
 from meridian.lib.core.refs import is_machine_name
+from meridian.lib.core.types import HarnessId
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
 from meridian.lib.machines.discover import forget_cache
 from meridian.lib.machines.resolve import MachineError, this_machine
@@ -29,6 +31,7 @@ from meridian.lib.state.saved_machines import (
     remove_machine,
     update_saved_machines,
 )
+from meridian.lib.utils.json_shapes import json_object
 
 
 def _fail(text: str, kind: str = "failed") -> Never:
@@ -84,7 +87,6 @@ def machine_list() -> None:
     """Print the saved machines: name, SSH target, ID and former names. With `--json`:
     `{"machines": [{"name", "ssh", "id", "was"}]}`."""
 
-    forward_if_remote()
     try:
         machines = read_saved_machines()
     except SavedMachinesError as exc:
@@ -129,9 +131,11 @@ def machine_status(
         str | None, Parameter(show_default=False, help="One saved machine; default: all.")
     ] = None,
 ) -> None:
-    """Make one call to each named machine and print its name, version and what failed. With
-    `--json`: `{"machines": [{"name", "ok": true, "version"} or {"name", "ok": false,
-    "error": {"kind", "text"}}]}`. Exits 1 when any call failed."""
+    """Make one call to each named machine and print its name, version, which harnesses a
+    command sent there finds on its PATH, and what failed. With `--json`: `{"machines":
+    [{"name", "ok": true, "version", "harnesses": {"<harness>": true|false}} or {"name",
+    "ok": false, "error": {"kind", "text"}}]}`; `harnesses` is absent for a machine whose
+    Meridian is older. Exits 1 when any call failed."""
 
     try:
         machines = read_saved_machines()
@@ -145,7 +149,7 @@ def machine_status(
     for machine in chosen:
         result = call_machine(
             machine.ssh,
-            ["machine", "name"],
+            ["machine", "name", "--format", "json"],
             None,
             READ_LIMIT_SECONDS,
             machine.id,
@@ -153,8 +157,17 @@ def machine_status(
             label=machine.name,
         )
         if isinstance(result, Answered):
-            rows.append({"name": machine.name, "ok": True, "version": result.version})
+            row: dict[str, object] = {"name": machine.name, "ok": True, "version": result.version}
             line = f"{machine.name}  ok  meridian {result.version}"
+            harnesses = _harnesses(result)
+            if harnesses is not None:
+                row["harnesses"] = harnesses
+                found = [name for name, there in harnesses.items() if there]
+                missing = [name for name, there in harnesses.items() if not there]
+                line += f"  harnesses: {', '.join(found) or 'none'}"
+                if missing:
+                    line += f" (not on PATH: {', '.join(missing)})"
+            rows.append(row)
         else:
             kind = result.kind if isinstance(result, NotSent) else "unreachable"
             rows.append(
@@ -168,6 +181,26 @@ def machine_status(
     raise SystemExit(0 if all(row["ok"] for row in rows) else 1)
 
 
+def _harnesses(answer: Answered) -> dict[str, bool] | None:
+    """Which harnesses ``machine name --json`` there says it finds; ``None`` from an older
+    Meridian or an answer that isn't one. The names are the other side's words: only a known
+    harness is shown."""
+
+    try:
+        printed = json_object(json.loads(answer.stdout)) if answer.exit == 0 else None
+    except ValueError:
+        return None
+    reported = json_object(printed.get("harnesses")) if printed is not None else None
+    if reported is None:
+        return None
+    known = {harness.value for harness in HarnessId}
+    return {
+        name: there
+        for name, there in sorted(reported.items())
+        if name in known and isinstance(there, bool)
+    }
+
+
 def _caller() -> dict[str, object]:
     try:
         return base_caller()
@@ -178,14 +211,24 @@ def _caller() -> dict[str, object]:
 @machine_app.command(name="name")
 def machine_name() -> None:
     """Print this machine's name, the one other machines write in front of an ID. With
-    `--json`: `{"name", "id", "was"}`, the ID that never changes and the former names."""
+    `--json`: `{"name", "id", "was", "harnesses"}`, the ID that never changes, the former
+    names, and for each harness Meridian runs whether its program is on this command's PATH
+    (`machine status` shows it for a command sent here)."""
 
-    forward_if_remote()
     try:
         here = this_machine()
     except MachineError as exc:
         _fail(exc.text, exc.kind)
-    _print(_identity(here), here.name)
+    if get_global_options().output.format != "json":
+        print(here.name)
+        return
+    from meridian.lib.harness.registry import get_default_harness_registry
+
+    programs = get_default_harness_registry().programs()
+    harnesses = {
+        harness.value: shutil.which(program) is not None for harness, program in programs.items()
+    }
+    _print({**_identity(here), "harnesses": harnesses}, here.name)
 
 
 @machine_app.command(name="rename")
@@ -194,7 +237,7 @@ def machine_rename(
 ) -> None:
     """Rename this machine. Machines that saved it correct the name on their next call here, and
     a reference written with the old name still resolves. Refuses a name another saved machine
-    has. With `--json` it prints what `machine name --json` then prints."""
+    has. With `--json` it prints `{"name", "id", "was"}` as they now are."""
 
     if not is_machine_name(new_name):
         _fail(

@@ -17,15 +17,22 @@ formatter, preserving those forms in the parser for compatibility.
 anything heavy. Mars writes it into agy's `hooks.json` when Meridian ran the sync
 (`MERIDIAN_MANAGED=1`), and agy runs it before every tool call, so its cost is per shell
 command (~20 ms against ~240 ms through the passthrough). `mars hook` opens no project,
-so the passthrough's root and bundled-skill work buys it nothing. Keep `entrypoint.py`'s
+so the passthrough's walk-up start and `--provided-root` work buys it nothing. Keep `entrypoint.py`'s
 and `lib/mars_launch.py`'s module-level imports stdlib-only for the same reason;
 `meridian.dev.lints` rejects anything else they reach at load. Every Mars subprocess,
 this one included, takes its environment from `mars_launch.mars_env`: a variable Meridian
-passes Mars goes there.
+passes Mars goes there. A value that needs the Meridian config (`MERIDIAN_DELIVERS_AGENTS`)
+is a `mars_env` argument the caller computes, so `mars_launch` never imports the loader.
 
-Mars passthrough rejects package mutations in a bare directory unless `--user`
-is given, before injecting a root. This prevents Mars auto-init from writing a
-project marker there; plain `mars init` remains project authoring.
+The passthrough runs Mars in the working directory and lets Mars choose the root.
+It adds `--root` only as the walk-up start when Meridian's project is one the
+working directory is not inside, never under `--user` or a typed `--root`
+(`mars_cli.mars_location`). Commands that sync, `validate` included, get Meridian's
+bundle as `--provided-root`. Before an `add` or `link` without `--user`, a
+`mars doctor` probe asks whether Mars finds a project; on `project_not_found`
+the passthrough refuses, so Mars auto-init never writes a project marker in a
+bare directory (home is left to Mars, which refuses it). Plain `mars init`
+remains project authoring.
 
 ## Session browse
 

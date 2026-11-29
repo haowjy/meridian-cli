@@ -7,7 +7,7 @@ from typing import Annotated
 from cyclopts import App, Parameter
 
 from meridian.cli.ext_registration import register_extension_cli_group
-from meridian.cli.invocation import Emitter, emit
+from meridian.cli.invocation import Emitter, current_output_sink, emit
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.extensions.registry import get_command_registry
 from meridian.lib.ops.context import (
@@ -89,17 +89,18 @@ def _work_start(
         ),
     ] = None,
 ) -> None:
-    emit(
-        work_start_sync(
-            WorkStartInput(
-                label=label,
-                description=description,
-                goal=goal,
-                chat_id=_runtime_chat_id(),
-                task_dir=task_dir,
-            )
+    output = work_start_sync(
+        WorkStartInput(
+            label=label,
+            description=description,
+            goal=goal,
+            chat_id=_runtime_chat_id(),
+            task_dir=task_dir,
         )
     )
+    if output.warning:
+        current_output_sink().warning(output.warning)
+    emit(output)
 
 
 def _work_list(
@@ -138,7 +139,10 @@ def _work_show(
         Parameter(help=_CURRENT_ITEM_HELP),
     ] = "",
 ) -> None:
-    emit(work_show_sync(WorkShowInput(work_id=work_id)))
+    output = work_show_sync(WorkShowInput(work_id=work_id))
+    if output.warning:
+        current_output_sink().warning(output.warning)
+    emit(output)
 
 
 def _work_sessions(
@@ -282,15 +286,16 @@ def _work_task_dir(
         ),
     ] = False,
 ) -> None:
-    emit(
-        work_task_dir_sync(
-            WorkTaskDirInput(
-                task_dir=task_dir,
-                clear=clear,
-                chat_id=_runtime_chat_id(),
-            )
+    output = work_task_dir_sync(
+        WorkTaskDirInput(
+            task_dir=task_dir,
+            clear=clear,
+            chat_id=_runtime_chat_id(),
         )
     )
+    if output.warning:
+        current_output_sink().warning(output.warning)
+    emit(output)
 
 
 def _work_current(emit: Emitter) -> None:

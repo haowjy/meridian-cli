@@ -4,7 +4,7 @@ import errno
 import json
 import os
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from meridian.lib.core.permission_policy import (
@@ -138,6 +138,19 @@ class CallerBoundary:
         )
 
 
+def boundary_from_caller(value: str) -> str:
+    """A calling machine's boundary as this machine sets it (``env_registry`` caller limit)."""
+
+    try:
+        parsed = CallerBoundary.from_env_value(value)
+    except ValueError:
+        raise ValueError("its caller boundary can't be read") from None
+    # The caller's PID namespace means nothing here. This side's is the command's, which runs
+    # outside the caller's sandbox; with none, a floored boundary would read as "can't tell"
+    # (`inside_launcher_sandbox`) and every message or inbox error would blame the sandbox.
+    return replace(parsed, pid_namespace=current_pid_namespace()).to_env_value()
+
+
 def inside_launcher_sandbox() -> bool | None:
     """Whether this process runs inside the sandbox its launching session recorded.
 
@@ -242,6 +255,7 @@ __all__ = [
     "SANDBOX_BLOCKED_SENTENCE",
     "CallerBoundary",
     "CallerBoundaryCheck",
+    "boundary_from_caller",
     "current_pid_namespace",
     "inside_launcher_sandbox",
 ]

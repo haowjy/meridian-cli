@@ -18,7 +18,7 @@ Full command surface. Use `--help` on any command for flags and options.
 | `meridian spawn list` | See running and recently finished spawns (default: active view, limit 20) |
 | `meridian spawn list --profile reviewer` | Show spawns launched with the `reviewer` profile |
 | `meridian spawn list --primary` | Show only primary spawns (top-level sessions) |
-| `meridian spawn list --global` | Running sessions in every project on this machine, each row with its `project_root` |
+| `meridian spawn list --global` | Running sessions in every project on this machine, each row with its `project_root`, `project_id` and `project_name` |
 | `meridian spawn list --work SLUG\|current --view all --limit N` | Show a work item's spawn history, finished ones included; set `N` to the number of spawns to list |
 | `meridian spawn subagents` | List the agents in the calling agent's `subagents:` list, with descriptions and routing markers |
 | `meridian spawn subagents --all` | List every installed agent, including `model-invocable: false` ones and those outside the caller's list |
@@ -129,21 +129,76 @@ After a `/clear` the run is in a new chat, so `meridian message` refuses its old
 in the sender line or `continue_chat_id`.
 `cancel` on a primary still needs `--force`.
 
+### Choosing a project
+
+A command runs in the project of its working directory. `-C <path>` names another folder, as
+`git -C` does. `--project <id>` names a project by its ID, the `id` under `[project]` in its
+`meridian.toml`, and means `-C <the folder this machine holds that project in>`. It is
+accepted wherever `-C` is:
+
+```bash
+meridian work list --project mellow-hollow-brood
+meridian --project mellow-hollow-brood                        # start a session there
+meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
+```
+
+- Meridian knows a folder once a command that reads or writes the project's state has run
+  in it (`spawn list`, `work list`, `context`, a spawn, a session). It records the folder
+  under `~/.meridian/projects/<id>/roots/`. A recorded folder counts only while it exists
+  and the folder's `meridian.toml` still gives that ID. For a folder Meridian doesn't know
+  yet, run such a command there once, or use `-C`.
+- A folder with no `meridian.toml` (or `mars.toml`) has an ad-hoc ID, `adhoc.<name>.<hash>`,
+  made from its path (`meridian context` and `meridian doctor` show it). `--project` takes
+  that ID too, and finds the folder in `~/.meridian/projects/<id>/origin.json`. A moved
+  ad-hoc folder is a different project.
+- A git linked worktree is never picked, nor a worktree whose main checkout was moved or
+  deleted. Two clones of one project are refused, both listed, with `error.kind`
+  `ambiguous` in `--json` output: run with `-C <the clone you want>`. A project with no
+  known folder is refused with `not_found`, listing its worktrees and the recorded folders
+  that no longer hold it.
+- When the project you are in already has that ID (you are in one of its linked
+  worktrees, or in a session started from it), nothing moves: relative paths such as
+  `-f notes/x.md` still resolve from where you are. The command still counts as naming its
+  project, as with `-C`: `--continue` of a session from another project is refused rather
+  than moved there, and a call from another machine isn't refused for lacking a project.
+- `--project` and `-C` together are a usage error. `--project` after `mars` is mars's own
+  argument. With `--machine`, the other machine resolves the ID against its own folders.
+- It is not `message inbox --project-id` (see [The Machine Inbox](#the-machine-inbox)),
+  which labels a message with the project it is for and needs no checkout of it.
+
+### Project names
+
+Beside its ID a project has a display name, for people: `project_name` in `context --json`
+(and a `project_name:` line in `context` and `config show`), in every `spawn list --json`
+row including `--global`, and in `inbox list`/`read`/`take` for a message filed for a
+project (whose text header reads `project Alpha (mellow-hollow-brood)`). It is
+`[project] name` in `meridian.toml` (see
+[Configuration](configuration.md#repository-layout)), else the folder's name. Both are read
+from the folder `--project` would pick, so a linked worktree shows its checkout's name;
+with no such folder (two clones, only worktrees, none recorded) each row or command reads
+its own folder (a linked worktree reads its main checkout when that is the same project), and an inbox message for a
+project shows its ID when the machine knows no one folder of it and the command runs in
+none. A name with a control character in it, or over 100 characters, is never shown. The name resolves nothing and need not be unique: `--project` takes only the ID.
+
 ### IDs across projects
 
 A spawn or chat ID issued since machine-wide IDs is found from any directory, without `-C`
 (it is looked up in `~/.meridian/machine/ids/`, then read from that project's own state). An
 older ID counts only inside its project, as before: its "not found" says so, and `-C` names
-the project. An explicit `-C` names the project where an ID is looked up only when that
-project holds the ID itself; if a claimed ID is also held by the current project's own
-rows, the command refuses and asks for `-C`.
+the project. A project can hold an older ID with the same number as a new ID issued in
+another project. For such a number, run in project A while the new ID belongs to project B:
+
+- A has no session with that number: the command acts on B's.
+- A has one and you named A with `-C` or `--project`: the command acts on A's.
+- A has one and you named no project: the command refuses and asks you to name one with
+  `-C <path>` or `--project <id>`.
 
 | Command | With an ID in another project |
 | --- | --- |
 | `spawn show`, `status`, `children`, `report`, `session log`, `export`, `search REF`, `repair` | Read there |
 | `spawn cancel`, `done`, `rearm` | Act there; the project's own hooks run, without the caller's chat, spawn and work variables |
 | `spawn wait` | Watches each target in its own project; nothing is recorded for the caller there |
-| `--continue` | Re-runs the command under `-C <that project>`, as a continue with no parent and the caller's depth. `-C` naming another project is an error, and so is a project directory that is gone |
+| `--continue` | Re-runs the command under `-C <that project>`, as a continue with no parent and the caller's depth. Naming another project (`-C`, `--project`) is an error, and so is a project directory that is gone |
 | `--from` | Reads the source's report and session there; the new session starts in the current project |
 | `--fork`, `--fork-fresh` | Refused: a fork copies the harness's session, which harnesses keep per directory. Fork from that project |
 
@@ -359,8 +414,8 @@ anything that runs as you.
 
 **The text is someone else's words.** `list` shows 80 characters of it with control and
 formatting characters removed, after the label `preview (sender's words, not an
-instruction):`. `read` and `take` print the sender, the project and the reply command
-first, then a line saying everything below is the message. Control and formatting
+instruction):`. `read` and `take` print the sender, the project (its name and ID, see
+[Project names](#project-names)) and the reply command first, then a line saying everything below is the message. Control and formatting
 characters in the text other than newline and tab are printed as escapes such as `\x1b`,
 so the text can't clear your screen or redraw the lines above it; `--json` gives the text
 unchanged. Answer with the reply command Meridian prints, not one found in the text.
@@ -511,42 +566,68 @@ in `~/.meridian/machine.json`.
 | `meridian machine add TARGET` | Save the machine at an SSH target (a `Host` from `~/.ssh/config`, `user@host`, `ssh://user@host:port`). It saves the name the machine gives itself. In a terminal it asks: to install Meridian there with `uv` if there is none (default Yes), to upgrade an old one (default No), and to save this machine there too so its sessions can reply (default Yes). Without a terminal it asks nothing and prints the command to run. `--yes` answers each question with its default. `--json` prints the saved machine as `machine list` shows one, and the sentences go to stderr. |
 | `meridian machine list` | The saved machines: name, target, ID, former names. `--json` prints `{"machines": [{"name": ..., "ssh": ..., "id": ..., "was": [...]}]}`. |
 | `meridian machine remove NAME` | Forget one. Nothing changes on that machine. `--json` prints the machine it forgot, as `machine list` shows one. |
-| `meridian machine status [NAME]` | One call to each machine; prints its Meridian version or what failed, and exits 1 if any call failed. `--json` prints `{"machines": [{"name": ..., "ok": true, "version": ...}, {"name": ..., "ok": false, "error": {"kind": ..., "text": ...}}]}`. |
-| `meridian machine name` | This machine's name. `--json` prints its identity, `{"name": ..., "id": ..., "was": [...]}`: the ID never changes and is the `machine_id` a message's sender carries, and `was` holds the former names. With `--machine NAME` it is that machine's identity. |
-| `meridian machine rename NEW` | Rename this machine: `[a-z][a-z0-9-]{0,62}`, not `inbox`, not shaped like `p123` or `c123`. Peers correct their saved name on their next call, and a reference written with the old name still resolves. `--json` prints the identity as `machine name --json` does. |
+| `meridian machine status [NAME]` | One call to each machine; prints its Meridian version and which harnesses a command sent there finds on its `PATH`, or what failed, and exits 1 if any call failed. `--json` prints `{"machines": [{"name": ..., "ok": true, "version": ..., "harnesses": {"claude": true, ...}}, {"name": ..., "ok": false, "error": {"kind": ..., "text": ...}}]}`; `harnesses` is absent for a machine with an older Meridian. |
+| `meridian machine name` | This machine's name. `--json` prints its identity, `{"name": ..., "id": ..., "was": [...], "harnesses": {...}}`: the ID never changes and is the `machine_id` a message's sender carries, `was` holds the former names, and `harnesses` says for each harness Meridian runs whether its program is on this command's `PATH`. With `--machine NAME` it is that machine's identity. |
+| `meridian machine rename NEW` | Rename this machine: `[a-z][a-z0-9-]{0,62}`, not `inbox`, not shaped like `p123` or `c123`. Peers correct their saved name on their next call, and a reference written with the old name still resolves. `--json` prints `{"name": ..., "id": ..., "was": [...]}`. |
 
-**Reading, messaging and the inbox cross; nothing else does.**
-`spawn list|show|status|children`, `spawn report show`, `session log|search`, `message`,
-`machine list|name` and `inbox list|read|take|release|offer` take `--machine NAME` (after
-the command words); those that take a session reference also take `NAME/ID`, such as
+**Any command runs on a saved machine as if typed there.** Add `--machine NAME` (after the
+command words, but before `mars`: `meridian --machine NAME mars list`), or name the session the command acts on as `NAME/ID`, such as
 `jimyao-minibox/c2041`:
 
 ```bash
 meridian spawn list --global --machine jimyao-minibox
 meridian session log jimyao-minibox/c2041 --tail 5
 meridian message jimyao-minibox/c2041 "the PR is up"
+meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 ```
 
-The reference goes to the other machine unchanged and its own `meridian` runs the command
-there, with no current project: a new ID resolves by its claim, an older one needs
-`--machine NAME -C <path on that machine>`, and `spawn list` and `session search` need
-`--global` (or `-C <path on that machine>`). A call can't reach a third machine: a command that
-another machine started and that names yet another machine is refused. A command that doesn't cross, or a global option other than `-C`, `--json` and
-`--format` (`--config`, `--harness`, `--yes`, `--no-input`), is refused before anything
-connects. Two machines in one command is an error, and so is `-C` beside `NAME/ID` without
-`--machine`: `-C` would be applied here.
+What the command prints there, and its exit status, come back unchanged. Every option goes as
+typed and means what it means there: `-C`, `--prompt-file`, `-f` and `--config` are paths on
+that machine, and a missing one says "not found on NAME". Text `-` (`message`'s text,
+`--prompt-file -`, `spawn rearm --reason-file -`) sends this side's stdin; no other `-` reads it.
+`--json` and `--format` are resolved here and sent, so the output is what it would be here.
+
+Only a reference that says where the command runs moves it: a spawn or chat ID the command acts
+on (`spawn show|status|wait|children|cancel|done|rearm`, `spawn report show --spawn`,
+`session log|search|export|repair|relocate|archive`, `message`, `--continue`, `--fork`, `--fork-fresh`). A
+reference the command only reads runs it here: `spawn --from NAME/ID` and `inbox offer`'s
+session are refused here or looked up there by a read. A message ID is never a reference: name
+another machine's inbox with `--machine`.
+
+There, the command starts in that machine's home directory, which counts as no project unless
+you name one, even when the home directory holds a `meridian.toml`. A command that takes a
+spawn or chat ID runs in the project the ID's claim names, with no `-C`: reading it (`spawn
+show`, `session log`, `message`), waiting on it, cancelling it, or continuing it. An ID from
+before 0.28 has no claim and needs `--machine NAME -C <path on that machine>` or `--project
+<id>`. Any other command that works in a project (`spawn`, `work list`, `spawn stats`, `config
+show`, `doctor`, `hooks run`, `init`, `mars`) needs `-C` or `--project` and is refused without
+them; `spawn list` and `session search` take `--global` instead. Commands about the machine itself need neither:
+`machine`, `inbox`, a message to `NAME/inbox`, `skills`, `ext list`, `artifact list`. A `-C` to a
+directory that isn't there fails, here as there.
+
+The command there is bounded as its caller is here: the caller's session kind, spawn depth,
+`max_depth` and sandbox floor go with it. A child session can't `inbox take` there, a spawn
+there counts from the caller's depth toward the lower of the two machines' `max_depth`, and a
+sandboxed caller can't start a less sandboxed spawn there. The command gets the `PATH` that a shell there gave the last
+`meridian` a person typed in a terminal, so harnesses a login shell adds are found (`meridian
+machine status` says which); with none recorded it gets SSH's. What needs a terminal or a stream there is refused
+before anything connects: a primary launch (not `--dry-run`), `session browse`, `serve`,
+`streaming serve`, `sync run`, `telemetry tail`, and a spawn without `--bg`, whose supervisor
+would end with the connection (run `meridian spawn wait ID --machine NAME` for a `--bg` one:
+nothing tells you when it finishes). A call can't reach a third machine: a command that
+another machine started and that calls yet another machine is refused. Two machines in one
+command is an error. Help (`-h`) and `--version` are this build's.
 
 A call that fails says why in `--json` as `{"ok": false, "machine": ..., "error": {"kind":
 ..., "text": ...}}`. Kinds beyond the message kinds: `unreachable` (nothing was sent, safe to
 run again), `auth`, `host_key` (background calls accept only host keys already known; run
-`meridian machine add` in a terminal), `version` (Meridian there is missing or too old),
-`refused`, `too_large`. A spawn or chat the other machine doesn't have is `not_found`, with
-the machine's name at the start of `text`; any other error the command gave there is `failed`.
-A `machine` command that fails on this machine prints the same object without `machine`.
-On this machine the same miss prints `{"error": "Spawn 'p12' not found", "exit_code": 1,
-"kind": "not_found"}`. For `message`, a connection that ends after the request was written is
-`maybe_delivered`: it may have arrived and was not resent. A message to a cold session is held
-there, as here (`--wake` crosses).
+`meridian machine add` in a terminal), `version` (Meridian there is missing or too old: update it there),
+`refused`, `too_large`. A command that ran there and failed prints its own error, as it does
+there. A `machine` command that fails on this machine prints the same object without
+`machine`. When the request was sent and no whole answer came back (the connection ended, the
+hour limit passed), a command that changes nothing is `unreachable`; any other is
+`maybe_delivered`, with what to check before running it again. A call may take up to an hour
+there; a forwarded `spawn wait` stops before that and reports its own timeout.
 
 **Inside a harness sandbox, only `meridian spawn …`, `meridian message` and `meridian
 inbox` reach another machine.** A harness lets a command out of its sandbox by its first
@@ -629,6 +710,12 @@ of the item needs no write to any session:
   as `--task-dir`; and the pin of the execution that launched it. A child of an
   execution that follows its item or the project root inherits no pin, so it follows
   `work task-dir` and `work switch` too.
+
+An item's checkout is a path on the machine that set it, and the work store syncs to
+other machines. On any other machine the item has no checkout: commands there run as if
+none were set, and `meridian task-dir`, `work task-dir`, `work show`, `work start` and a
+spawn print a one-line note naming the machine it is on (in `warning` with `--json`). An item set by a release before 0.29 says
+nothing about its machine, and its path is used wherever it exists.
 
 The chat in the path is the execution's own: a primary's entry chat (the one its
 launch named, which survives a `/clear` rotation) and a spawn's own chat. A primary
@@ -721,9 +808,6 @@ prints each conflicting file with both sides.
 | `meridian sync status` | The service, the daemon's liveness, and each clone's state (the contexts that name it) (`synced`, `retrying`, `stopped`, `pending`, `off`), the running step and since when, branch, ahead/behind, watch mode, last success, and the reason and fix when stopped. A daemon that isn't running, or a state file this meridian can't read, shows as `pending` with the cause in `note`. `--json` for scripts |
 | `meridian sync service install` | Install the user service and start it; also repairs a missing unit, a moved install or a stopped daemon, and undoes `uninstall`. Works for any install and home (a non-default home gets its own service name) |
 | `meridian sync service uninstall` | Stop and remove the user service and write `autosync/service.off`, so a later launch doesn't install it again |
-
-`meridian sync conflict list|show|resolve` were removed; for one minor release `list` prints
-a pointer and no conflicts, and `show` and `resolve` print it and exit 1.
 
 A clone is `stopped` when its last pass conflicted or left the default branch, when passes
 have failed for 15 minutes, or when its worker reported nothing for 15 minutes.
@@ -927,15 +1011,20 @@ only. Those events are not visible through `tail`, `query`, or `status`.
 | `meridian mars init [--link DIR]` | Initialize mars project (`mars.toml`) and optionally create the initial link target in the same command |
 | `meridian mars add SOURCE` | Add an agent/skill package source |
 | `meridian mars remove NAME` | Remove a dependency and prune its installed items |
-| `meridian mars sync` | Compile packages into `.mars/`; materialize configured harness targets. Keeps each dependency at its locked version and names the ones with a newer release; `upgrade` moves them |
+| `meridian mars sync` | Compile packages and your user-level items into `.mars/`; materialize configured harness targets. Passes Meridian's bundle as `--provided-root meridian@<version>=<dir>`, so `.agy` gets Meridian's skills; every other command that syncs (`add`, `link`, `upgrade`, …) passes it too. Keeps each dependency at its locked version and names the ones with a newer release; `upgrade` moves them |
 | `meridian mars link DIR` | Link compiled output into a harness tool directory |
 | `meridian mars unlink DIR` | Remove a link target |
 | `meridian mars list` | Show installed agents, skills, and bootstrap docs by name and description |
 | `meridian mars upgrade [NAME]` | Move dependencies to their newest compatible release and sync. The only command that does |
 | `meridian mars check [PATH]` | Validate a package's schema, structure, and plugin output |
-| `meridian mars provide <provider>@<version>=<dir>` | Install a host's own skills under `.mars/skills/`; `meridian mars sync` runs it for Meridian's bundle |
 | `meridian mars repair` | Rebuild managed state from config and dependencies |
 | `meridian mars doctor` | Check for drift and integrity issues |
+
+`meridian mars --user <command>` runs a command against your Mars user level (forwarded as
+`mars --user`; needs Mars 0.41.0 or newer). Without `--user` or `--root`, Mars runs in the
+working directory and chooses the root from Meridian's project (as `--root` when the working
+directory is outside it): the nearest `mars.toml`, and for lookups the user level when there is
+none. See [Mars configuration](configuration/mars.md#user-packages-and-bare-directories).
 
 Mars also has `adopt`, `override`, `rename`, `resolve`, `outdated`, `why`, `cache`,
 `version`, `build`, `validate`, `export`, `agents`, and `skills`; run `meridian mars <command> --help`, or read Mars's
@@ -962,11 +1051,18 @@ hooks, harness defaults, and primary-session defaults.
 - without `mars.toml`, it shells through `meridian mars init --link DIR`
 - with `mars.toml`, it shells through `meridian mars link DIR`
 
+Both run `mars init` before writing `meridian.toml`. Mars refuses your home directory, which
+is never a project, so init leaves home unchanged and prints Mars's message pointing at
+`meridian mars --user add`. Any Mars error during init is printed before it exits with Mars's
+code.
+
 `meridian bootstrap --add ... --link ...` runs this same setup flow, then launches a guided bootstrap primary session.
 
 Meridian CLI processes default `MERIDIAN_MANAGED=1` in their environment, while preserving an explicit outer override. Mars uses this signal to suppress native agent emission to harness directories — agents are read by Meridian from `.mars/agents/`, not duplicated into `.claude/agents/` etc. `[settings.meridian.agent_copy] harnesses = ["claude"]` is the selective override when `.claude` is an effective managed target; it materializes qualifying Claude-native copies even under managed mode or `agent_emission = "never"`.
 
-In Claude launches, native `Agent()` follows that same boundary: generic `Agent` is allowed only when Mars installed at least one agent into `.claude` (recorded in `.mars/native-agents.json` by the last sync, whatever caused it: `agent_copy` in any Mars config layer, `agent_emission = "always"`, or a bare `mars sync` run outside Meridian). Without it, use `meridian spawn`. Claude built-ins (`Explore`, `Plan`, `General-purpose` / `general-purpose`) stay denied.
+Meridian never launches `agy`, so managed mode alone would still have Mars write `.agy/agents/`. `meridian mars` also sets `MERIDIAN_DELIVERS_AGENTS=agy` while agy's custom-agent setting is off (the default): Meridian's plugin delivers agy's profiles itself, so Mars writes no agy agent files and removes the ones it wrote. Only the subcommands that write get it, so a malformed config never breaks `meridian mars models` and the other read-only ones. See [antigravity.md](antigravity.md#the-profile-without---agent).
+
+In Claude launches, native `Agent()` follows that same boundary: generic `Agent` is allowed only when Mars installed at least one agent into `.claude` (`mars agents list` reports it from the last sync, whatever caused it: `agent_copy` in any Mars config layer, `agent_emission = "always"`, or a bare `mars sync` run outside Meridian). Without it, use `meridian spawn`. Claude built-ins (`Explore`, `Plan`, `General-purpose` / `general-purpose`) stay denied.
 
 Headless Claude spawns are allowed by default. To prevent `meridian spawn -a <agent>` from launching them, set:
 
@@ -982,18 +1078,10 @@ See [agent-profiles.md](agent-profiles.md) for the agent profile format includin
 
 ### Bundled Meridian skills
 
-`meridian skills list` shows the operational skills shipped with Meridian and does
-not create or update `.mars/`. `meridian skills NAME [RESOURCE-PATH]` reads one.
-In a project with `mars.toml`, the named read first asks Mars to install the current
-bundle under `.mars/skills/` (`mars provide`); it reads only names Mars reports as
-provided and falls back to the wheel when Mars cannot provide them (a Mars older than
-0.20 has no `mars provide`; a held lock; an interrupted sync, which `meridian mars sync`
-recovers; a bundle Mars refuses) or their installed `SKILL.md` is missing or invalid. Unknown names are rejected before asking Mars to provide. In a
-bare directory it reads the wheel without initializing the user Mars root.
-
-The rendered skill body is the same from either source. Its `Files:` line names the
-directory actually read, so a Mars-provided skill points at
-`<project>/.mars/skills/<name>/` and its resource reads use that same copy.
+`meridian skills list` shows the operational skills shipped with Meridian.
+`meridian skills NAME [RESOURCE-PATH]` reads one. Both read the installed Meridian package
+only: they run no Mars command and never create or update `.mars/`, in a project or not. The
+rendered skill's `Files:` line names that package directory. Unknown names are rejected.
 
 ## Spawn Statuses
 

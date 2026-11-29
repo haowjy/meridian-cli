@@ -34,11 +34,21 @@ OPTIONS: tuple[Option, ...] = (
     ),
     Option("--format TEXT", "Set output format: text or json.", False),
     Option("--json", "Emit command output as JSON.", False),
-    Option("-C, --directory PATH", "Resolve project root from this path instead of CWD.", True),
+    Option(
+        "-C, --directory PATH",
+        "Run in the project at this path instead of the working directory, as `git -C` does.",
+        True,
+    ),
+    Option(
+        "--project ID",
+        "Run in the project with this ID, as -C <the folder this machine holds it in> would "
+        "(not `message inbox --project-id`).",
+        True,
+    ),
     Option(
         "--machine NAME",
-        "Run a reading or messaging command on a saved machine (`meridian machine -h`); "
-        "goes after the command words.",
+        "Run the command on a saved machine as if typed there (`meridian machine -h`); goes "
+        "after the command words, but before `mars`. Paths are paths on that machine.",
         True,
     ),
     Option("--config TEXT", "Path to a user config TOML overlay.", False),

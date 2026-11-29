@@ -1,7 +1,7 @@
 """``meridian inbox``: list, read, take, release and offer the machine inbox's messages.
 
-Each command takes `--machine <name>` and then runs on that machine: this side checks the
-caller's role and sends who is calling, and prints what comes back.
+Each command takes `--machine <name>` and then runs on that machine as typed there (``main``
+sends it), which decides what the caller may do.
 
 A message's text is another party's words. ``list`` shows 80 cleaned characters of it
 after a fixed label; ``read`` and ``take`` print everything Meridian says first and the
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Final, Never, get_args
@@ -22,7 +22,7 @@ from cyclopts import Parameter
 
 from meridian.cli.app_tree import inbox_app
 from meridian.cli.invocation import get_global_options
-from meridian.cli.machine_forward import ask_machine, forward_if_remote, other_machine
+from meridian.cli.machine_forward import ask_machine, other_machine
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.caller_boundary import SANDBOX_DENIAL_ERRNOS, inside_launcher_sandbox
 from meridian.lib.core.refs import parse_ref
@@ -41,11 +41,11 @@ from meridian.lib.inbox.store import (
     release,
     take,
 )
-from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, READ_LIMIT_SECONDS
 from meridian.lib.machines.resolve import MachineError
 from meridian.lib.message.address import local_machine_name
 from meridian.lib.message.result import Failed, MessageResult, print_result
 from meridian.lib.state.machine_identity import machine_identity_or_none
+from meridian.lib.state.project_identity import ProjectNames
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.utils.json_shapes import json_list, json_object
 from meridian.plugin_api.types import SpawnKind
@@ -114,25 +114,12 @@ def _refuse(text: str) -> Never:
 
 def _require_changer(caller: InboxCaller, what: str) -> None:
     if not caller.may_change:
+        who = f"{caller.kind} session" if caller.kind is not None else "session"
+        whose = "" if caller.kind is not None else ", whose role its machine couldn't read"
         _refuse(
-            f"{what} is for a primary session or a terminal; this is {caller.kind} session "
-            f"{caller.spawn_id}. It may run `meridian inbox list` and `read`."
+            f"{what} is for a primary session or a terminal; this is {who} "
+            f"{caller.spawn_id}{whose}. It may run `meridian inbox list` and `read`."
         )
-
-
-_REPEAT_IS_SAFE: Final = "Run it again: a repeat is safe."
-
-
-def _cross(
-    caller: InboxCaller, *, may_have: str | None = None, limit: int = READ_LIMIT_SECONDS
-) -> None:
-    """Run the command on the machine `--machine` names and exit with its answer; return
-    when it runs here. Called once the caller's role has been checked: the request carries
-    who is calling, not what it may do."""
-
-    from meridian.cli.message import inbox_caller_block
-
-    forward_if_remote(caller=lambda: inbox_caller_block(caller), limit=limit, may_have=may_have)
 
 
 def _require_visible(caller: InboxCaller, found: Entry, *, all_projects: bool) -> None:
@@ -181,23 +168,42 @@ def _offers_json(found: Entry) -> list[dict[str, object]]:
     return [offer.model_dump(mode="json") for offer in found.offers]
 
 
-def _summary_parts(found: Entry) -> list[str]:
+type _Names = Callable[[str], str]
+
+
+def _names() -> _Names:
+    """A message's project's display name, for one command, which runs in a folder that may
+    be one of that project's."""
+
+    names, here = ProjectNames(), resolve_project_root_resolution().project_root
+    return lambda project: names.of(project, here)
+
+
+def _project_json(message: Message, names: _Names) -> dict[str, object]:
+    if message.project is None:
+        return {}
+    return {"project_name": names(message.project)}
+
+
+def _summary_parts(found: Entry, names: _Names) -> list[str]:
     message = found.message
     parts = [f"from {message.sender.label()}"]
     if message.via is not None:
         parts.append(message.via.label())
     if message.project is not None:
-        parts.append(f"project {message.project}")
+        name = names(message.project)
+        shown = message.project if name == message.project else f"{name} ({message.project})"
+        parts.append(f"project {shown}")
     parts.append(f"{_size(message)} B")
     if found.offers:
         parts.append("offered to " + ", ".join(dict.fromkeys(offer.to for offer in found.offers)))
     return parts
 
 
-def _list_json(found: Entry, taker_running: bool | None) -> dict[str, object]:
+def _list_json(found: Entry, taker_running: bool | None, names: _Names) -> dict[str, object]:
     message = found.message
     payload = message.model_dump(mode="json", exclude_none=True, exclude={"text", "reply_to"})
-    payload |= {
+    payload |= _project_json(message, names) | {
         "id": found.id,
         "size": _size(message),
         "preview": preview(message.text),
@@ -208,9 +214,9 @@ def _list_json(found: Entry, taker_running: bool | None) -> dict[str, object]:
     return payload
 
 
-def _list_text(found: Entry, now: datetime, taker_running: bool | None) -> str:
+def _list_text(found: Entry, now: datetime, taker_running: bool | None, names: _Names) -> str:
     age = _age((now - found.message.received).total_seconds())
-    line = f"{found.id}  {age}  " + "  ".join(_summary_parts(found))
+    line = f"{found.id}  {age}  " + "  ".join(_summary_parts(found, names))
     if found.claim is not None:
         line += f"  taken{_held_by(found.claim)}"
         if taker_running is False:
@@ -226,18 +232,23 @@ def _print_message(found: Entry) -> None:
     """Print one message as ``read`` and ``take`` do."""
 
     message = found.message
+    names = _names()
     reply = _reply_command(message)
-    payload = message.model_dump(mode="json", exclude_none=True) | {
-        "id": found.id,
-        "size": _size(message),
-        "taken": _claim_json(found.claim),
-        "offered": _offers_json(found),
-        "reply_command": reply,
-    }
+    payload = (
+        message.model_dump(mode="json", exclude_none=True)
+        | _project_json(message, names)
+        | {
+            "id": found.id,
+            "size": _size(message),
+            "taken": _claim_json(found.claim),
+            "offered": _offers_json(found),
+            "reply_command": reply,
+        }
+    )
     age = _age((datetime.now(UTC) - message.received).total_seconds())
     lines = [
         f"{found.id}, received {_stamp(message.received)} ({age} ago)",
-        *_summary_parts(found),
+        *_summary_parts(found, names),
     ]
     if found.claim is not None:
         lines.append(f"taken{_held_by(found.claim)}")
@@ -280,7 +291,6 @@ def cmd_inbox_list(
     with _inbox_command() as caller:
         if all_projects:
             _require_changer(caller, "--all")
-        _cross(caller)
         now = datetime.now(UTC)
         machine = machine_identity_or_none()
         here = resolve_project_root_resolution().project_root
@@ -289,9 +299,10 @@ def cmd_inbox_list(
             for item in entries(taken=taken)
             if caller.may_see(item.message.project, all_projects=all_projects)
         ]
-        text = "\n".join(_list_text(item, now, running) for item, running in found)
+        names = _names()
+        text = "\n".join(_list_text(item, now, running, names) for item, running in found)
         _print(
-            {"messages": [_list_json(item, running) for item, running in found]},
+            {"messages": [_list_json(item, running, names) for item, running in found]},
             text or ("No messages taken." if taken else "No messages waiting."),
         )
 
@@ -307,7 +318,6 @@ def cmd_inbox_read(
     with _inbox_command() as caller:
         if all_projects:
             _require_changer(caller, "--all")
-        _cross(caller)
         found = entry(message_id)
         _require_visible(caller, found, all_projects=all_projects)
         _print_message(found)
@@ -327,7 +337,6 @@ def cmd_inbox_take(
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox take`")
-        _cross(caller, may_have=f"{message_id} may have been taken. {_REPEAT_IS_SAFE}")
         via = via_from_flags(via_program, None, via_sender)
         _require_visible(caller, entry(message_id), all_projects=all_projects)
         _print_message(
@@ -341,14 +350,6 @@ def cmd_inbox_release(message_id: Annotated[str, Parameter(help=_ID_HELP)]) -> N
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox release`")
-        # A session releases only its own claim; a terminal releases anyone's.
-        repeat = (
-            "Read the message before you run this again: from a terminal, a repeat also "
-            "releases a claim another session has made since."
-            if caller.is_terminal
-            else _REPEAT_IS_SAFE
-        )
-        _cross(caller, may_have=f"{message_id} may have been released. {repeat}")
         released = release(message_id, caller.party(machine_identity_or_none()))
         _print(
             {"id": message_id},
@@ -428,15 +429,12 @@ def cmd_inbox_offer(
                 text,
                 sender_spawn_id=sender.spawn_id if sender else None,
                 sender_project_root=sender.project_root if sender else None,
-                directory_explicit=options.directory_explicit,
             )
         )
 
     def find(message: Message) -> Target:
         try:
-            away = other_machine(
-                [session], option_machine=None, directory_explicit=options.directory_explicit
-            )
+            away = other_machine([session], option_machine=None)
             if away is None:
                 return local_target(session, resolve_project_root_resolution().project_root)
             return _remote_target(away, parse_ref(session).value, message)
@@ -445,11 +443,6 @@ def cmd_inbox_offer(
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox offer`")
-        _cross(
-            caller,
-            may_have=f"{message_id} may have been offered. {_REPEAT_IS_SAFE}",
-            limit=MESSAGE_LIMIT_SECONDS,
-        )
         offered = offer(message_id, session, find=find, send=send, now=_now_to_the_second())
         receiver = offered.delivered.receiver
         to: dict[str, object] = {"spawn_id": receiver.spawn_id, "chat_id": receiver.chat_id}

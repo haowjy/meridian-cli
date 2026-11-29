@@ -10,19 +10,17 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from meridian.lib.catalog.agent_copy import agent_copy_enabled
 from meridian.lib.catalog.catalog_session import CatalogSession
 from meridian.lib.catalog.model_aliases import AliasEntry
 from meridian.lib.config.context_config import (
     ContextConfig,
     ContextSourceType,
 )
-from meridian.lib.config.harness_models import PiHarnessProfileConfig
+from meridian.lib.config.harness_models import HarnessProfileConfig, PiHarnessProfileConfig
 from meridian.lib.config.loader import (
     load_config,
-    resolve_allow_builtin_agents_for_launch,
-    resolve_opencode_version_for_launch,
-    resolve_pi_harness_profile_for_launch,
+    load_config_for_launch,
+    resolve_pi_harness_profile,
 )
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.config.project_paths import ProjectConfigPaths
@@ -74,6 +72,7 @@ from meridian.lib.launch.session_links import (
 from meridian.lib.launch.workspace_projection import (
     project_workspace_roots,
 )
+from meridian.lib.ops.mars import MarsAgentInventory
 from meridian.lib.platform import IS_POSIX
 from meridian.lib.state import work_repository
 from meridian.lib.state.native_identity import PrecreatedSession
@@ -286,6 +285,8 @@ class PreparedLaunchSurface:
     primary_mode: bool
     has_spawn_capability: bool
     model_selection: ModelSelectionContext | None
+    # The last sync installed agents natively into this harness: its own agent tool stays usable.
+    native_agent_copy: bool
     alias_catalog: dict[str, AliasEntry] | None = None
     # Original launch request preserved for LaunchContext.request compatibility.
     # `request` carries the resolved request used by bind.
@@ -870,6 +871,7 @@ def compile_prepared_policy_surface(
     project_root: Path,
     harness_registry: HarnessRegistry,
     catalog: CatalogSession,
+    mars_agents: MarsAgentInventory | None,
     dry_run: bool = False,
 ) -> PreparedPolicySurface:
 
@@ -908,6 +910,7 @@ def compile_prepared_policy_surface(
         SurfacePolicyInput(
             surface=runtime.composition_surface,
             catalog=catalog,
+            mars_agents=mars_agents,
             layers=(cli_overrides, env_overrides),
             config_overrides=config_overrides,
             config=config,
@@ -1195,7 +1198,10 @@ def prepare_launch_surface(
     request: SpawnRequest,
     runtime: LaunchRuntime,
     prepared_policy: PreparedPolicySurface,
+    mars_agents: MarsAgentInventory | None,
 ) -> PreparedLaunchSurface:
+    """``mars_agents``: the launch's one ``mars agents list``, None when Mars cannot answer."""
+
     project_paths = prepared_policy.project_paths
     policies = prepared_policy.resolved_policy
     if request.agent_opt_out:
@@ -1424,6 +1430,9 @@ def prepare_launch_surface(
         primary_mode=profile is not None and profile.mode == "primary",
         has_spawn_capability=has_spawn_capability(profile),
         model_selection=model_selection,
+        native_agent_copy=(
+            mars_agents is not None and mars_agents.installs_natively(harness.id.value)
+        ),
         alias_catalog=policies.alias_catalog,
         launch_request=request,
     )
@@ -1587,12 +1596,14 @@ def bind_launch_context(
     if model_selection is not None and model_selection.harness_model_id is not None:
         effective_model = model_selection.harness_model_id
 
-    allow_builtin_agents = resolve_allow_builtin_agents_for_launch(
-        harness_id=harness.id.value,
+    launch_config = load_config_for_launch(
         config_snapshot=runtime.config_snapshot,
         project_root=project_paths.project_root,
     )
-    native_agent_copy = agent_copy_enabled(project_paths.project_root, harness.id)
+    harness_profile = getattr(launch_config.harness, harness.id.value, None)
+    allow_builtin_agents = (
+        isinstance(harness_profile, HarnessProfileConfig) and harness_profile.allow_builtin_agents
+    )
     platform_tool_rules, platform_rules = launch_permission_rules(
         tool_rules=resolved_request.tool_rules,
         profile_tool_rules=profile_tool_rules,
@@ -1600,7 +1611,7 @@ def bind_launch_context(
         spawn=runtime.composition_surface == LaunchCompositionSurface.SPAWN_PREPARE,
         primary=runtime.composition_surface == LaunchCompositionSurface.PRIMARY,
         has_spawn_capability=prepared.has_spawn_capability,
-        native_agent_copy=native_agent_copy,
+        native_agent_copy=prepared.native_agent_copy,
         allow_builtin_agents=allow_builtin_agents,
     )
     network = resolved_request.execution_policy.network
@@ -1627,10 +1638,7 @@ def bind_launch_context(
 
     is_primary_launch = runtime.composition_surface == LaunchCompositionSurface.PRIMARY
     pi_harness_profile = (
-        resolve_pi_harness_profile_for_launch(
-            config_snapshot=runtime.config_snapshot,
-            project_root=project_paths.project_root,
-        )
+        resolve_pi_harness_profile(base_profile=launch_config.harness.pi)
         if harness.id == HarnessId.PI
         else None
     )
@@ -1676,15 +1684,7 @@ def bind_launch_context(
     # Resolve before restoring the environment, then carry the decision to
     # descendants even when direnv originally supplied the setting itself.
     launch_env_overrides["MERIDIAN_IGNORE_DIRENV"] = str(ignore_direnv).lower()
-    if harness.id == HarnessId.OPENCODE:
-        # The config preference reaches the launch env below, where bind resolves it
-        # against the installed binary (``bind_launch_spec``) and descendants inherit it.
-        launch_env_overrides["MERIDIAN_HARNESS_OPENCODE_VERSION"] = (
-            resolve_opencode_version_for_launch(
-                config_snapshot=runtime.config_snapshot,
-                project_root=project_paths.project_root,
-            )
-        )
+    launch_env_overrides.update(harness.launch_env_from_config(launch_config))
     child_context_env = build_child_runtime_env_overrides(
         project_paths=project_paths,
         runtime_root=runtime_root,

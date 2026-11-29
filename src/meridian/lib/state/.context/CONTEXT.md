@@ -67,6 +67,37 @@ defer import without a marker, and restored historical records stay inert. OpenC
 validation opens the live database read-only; SQLite may touch WAL shared-memory
 read marks, but not native source bytes.
 
+### One-time rewrite of old spawn rows
+
+`spawn/legacy_rows.py` rewrites rows older builds wrote in the format this build writes:
+v2 rows (0.3.42 and older) become v3, dogfood flat boundary fields fold into v3, and a
+finished row without `launch.lock` (mostly from before 0.10.18) gets one. The readers for
+all three stay, for rows the pass has not reached. The file written is the upgraded raw
+object, validated but not re-serialized: a model dump would drop nested keys this build
+ignores and older builds read (0.3.43 to 0.19 read `launch_policy_snapshot` keys such as
+`schema_version` and `bundle_inventory_prompt`). Each row is re-read under the history gate
+(shared) and its spawn lock, written atomically, and marked in `HistoryChanges`; content
+goes before the lock file, so a crash between them leaves a v3 lockless row the next pass
+finishes. A newer build's row and a restored historical row are never touched.
+
+Two rows wait. One whose old runner may be alive keeps its bytes (a v2 runner cannot read
+v3; a dogfood row is still rewritten, since its runner reads the result) and blocks the
+marker. An active lockless row whose runner is gone keeps no lock: crash repair and
+`doctor --kill-orphans` refuse to finalize lockless rows on PID evidence, and a free lock
+would hand them that authority. A cancel naming it records the outcome; doctor then adds
+the lock. These rows do not block the marker, because no later pass would change them.
+
+`legacy-spawn-rows-v1.json` in the runtime root means no later pass of this build would
+change anything, so only a deferred row holds it back; rows this build cannot read stay
+as they are and doctor reports them. The startup background pass runs only without it;
+`meridian doctor` always runs, because the once-per-process read warning sends people
+there. An older build sharing the home can write an old-format row after the marker (a
+0.3.42 spawn writes v2); that is inherent and needs no code, since the readers stay and
+doctor still rewrites it. The chat journal's
+`harness_session_ids` arrays are not rewritten: no release wrote one with an ID in it
+(only `[]` inside 0.5.0 to 0.6.7 `historical_import` records), so they carry nothing, and
+rewriting an append-only journal other builds append to is not worth an empty key.
+
 ### Conversation model selections
 
 `session_store` projects `model_selection` events separately from session liveness
@@ -122,9 +153,56 @@ lifetime gates sit outside the deletable project root and are never unlinked.
 Real-launch materialization pre-creates the exact lock inode;
 launch bind only projects that path and remains write-free.
 
+It also records where this machine holds each project, which `find_project_root` reads for
+`--project <id>`. A committed project gets `projects/<id>/roots/<key>.json`, `<key>` being
+the first 16 hex characters of the SHA-256 of the folder's resolved path: one write-once file
+per folder, since clones and worktrees share an ID. `record_project_root` writes it, called
+from `ensure_project_identity` and from startup's read preparations. An ad-hoc project's one
+folder is its `origin.json`. Both are written under the lifetime lock held shared, so they
+don't race the prune that holds it exclusive. The writer never raises: an exception there
+would drop the command's project root or fail a spawn.
+
+The record is a hint, and `find_project_root` checks each folder it names:
+
+- A committed folder counts while it exists and its `meridian.toml` gives the ID. An ad-hoc
+  folder counts while it exists, has no project marker, and `_adhoc_project_id` of its path
+  is still the ID; pruning shares the first two tests through `adhoc_origin_state`.
+- `git_layout` (`lib/config/project_root.py`) rules out a linked worktree and a folder whose
+  `.git` names no git directory (`broken`), which git can't use.
+- Two folders left raise `ProjectLookupError` with kind `ambiguous`; none, kind `not_found`.
+
+`ProjectNames` gives every output site a project's display name (`project_name`), so no site
+has its own rule. It reads `[project] name`, else the folder's name, from the one folder
+`find_project_root` would pick (the same `_known_folders` scan, without its "already here"
+shortcut, which hands over the tables it read), so a worktree shows its checkout's name; with
+no single folder, from the row's or command's own folder while that holds the project, a
+linked worktree replaced by its main checkout (`config/project_root.main_checkout`) when that
+holds the project too; with
+neither, the ID. `_project_table` is the one reader of `[project]`, for the ID and the name.
+A name is never shown with a control character (`_is_control`: category Cc, a line or
+paragraph separator, a bidi embedding, override or isolate; a ZWJ passes) or over 100
+characters: a bad
+`name` falls back to the folder name, a bad folder name to the ID. One instance serves one command and
+caches the scan per ID and the read per folder: a `spawn list --global` pays once per
+project, not per row, and a long-lived process never holds a stale name. A bad `name` warns
+once, saying why: a name never fails a read. `set_project_id` adds the ID to a
+`[project]` table that holds only a `name`, keeping it; builds before 0.29 refused that.
+
 Work items live under the configured `[context.work]` root. Marked projects may
 use project-relative paths; ad-hoc read resolution does not fall back to them.
 See `docs/configuration.md` for context-path resolution.
+
+A work item's `task_dir` is a path on one machine, and the work store syncs to all of
+them. `task_dir_machine` records that machine's ID and name, and the path it was written
+for; `work_store.task_dir_here()` is the one reader that decides whether the path counts
+here, and every reader goes through it (cwd resolution, the item's `task` link,
+`work show`, `work start`, relocation). A record from this machine's earlier identity
+(a removed `machine.json` gives a new ID under the old name) also counts as elsewhere; the
+note says so and names the remedy. A record whose path differs from `task_dir` is ignored: a
+pre-0.29 build rewrites `task_dir` and keeps the record as an unknown field. No record
+(older items, or no readable machine identity) means the path counts on whichever
+machine reads it. The field is omitted, not null, when unset, so 0.28 warns only about
+items that have it; a version bump would make 0.28 refuse to change the item at all.
 
 Work metadata reads tolerate, preserve, and warn about unknown fields. A newer `v`
 gets a compatibility marker displayed as `requires-newer-meridian`; it never

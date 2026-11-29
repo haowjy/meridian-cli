@@ -1,42 +1,41 @@
 import logging as std_logging
 import sys
+import threading
 from collections.abc import Callable, Generator, Hashable
 from contextlib import contextmanager
-from contextvars import ContextVar
 
 import structlog
 
-_WARNING_KEYS: ContextVar[set[Hashable] | None] = ContextVar(
-    "_WARNING_KEYS",
-    default=None,
-)
+# The keys warned in the open scope (a command), else in the process: an unscoped loop warns
+# once, not per read. Module state, not a ContextVar: a thread the command starts (background
+# repairs) gets a fresh context and would warn again what the command already warned.
+_PROCESS_WARNING_KEYS: set[Hashable] = set()
+_scope_keys: set[Hashable] | None = None
+# A launch's main thread and its repair thread load config at the same moment.
+_keys_lock = threading.Lock()
 
 
 @contextmanager
 def warning_cache_scope() -> Generator[None]:
 
-    if _WARNING_KEYS.get() is not None:
+    global _scope_keys
+    if _scope_keys is not None:
         yield
         return
-    token = _WARNING_KEYS.set(set())
+    _scope_keys = set()
     try:
         yield
     finally:
-        _WARNING_KEYS.reset(token)
-
-
-# Outside any scope the process is the scope: an unscoped loop warns once, not per read.
-_PROCESS_WARNING_KEYS: set[Hashable] = set()
+        _scope_keys = None
 
 
 def warn_once(key: Hashable, emit: Callable[[], None]) -> None:
 
-    seen = _WARNING_KEYS.get()
-    if seen is None:
-        seen = _PROCESS_WARNING_KEYS
-    if key in seen:
-        return
-    seen.add(key)
+    with _keys_lock:
+        seen = _PROCESS_WARNING_KEYS if _scope_keys is None else _scope_keys
+        if key in seen:
+            return
+        seen.add(key)
     emit()
 
 

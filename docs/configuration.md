@@ -10,9 +10,11 @@ Meridian now has two configuration surfaces:
   state retention, work/context/workspace roots, hooks, harness defaults, and
   primary-session defaults.
 
-Meridian reads agents and skills from project packages first, then user packages
-under `~/.meridian/mars/.mars/`, then the copies built into Meridian. Project routing config,
-targets, aliases, and the models cache still come from the active Mars root.
+Mars chooses the root: the nearest project `mars.toml`, else your Mars user level
+(`~/.mars/`). A project's sync installs your user-level packages beside its own, the
+project's winning a name both have; outside a project, Mars reads the user level's store. The
+copies built into Meridian answer only names neither holds. Project routing config, targets,
+aliases, and the models cache come from the root Mars chose.
 Harness-specific directories such as `.claude/`, `.codex/`, `.opencode/`, and
 `.pi/` are Mars targets, not Meridian discovery roots.
 
@@ -65,6 +67,23 @@ A directory with `meridian.toml` or `mars.toml` uses **committed identity**. The
 machine-managed ID is stable across moves and is shared by clones and worktrees
 when `meridian.toml` is committed. A `mars.toml`-only project is committed but
 unminted; its next Meridian write adds the ID to `meridian.toml`.
+
+`name` in the same table is the project's display name, shown beside its ID (`project_name`
+in `meridian context --json`, `spawn list` and the inbox). It is optional, need not be
+unique and resolves nothing; without it the name is the folder's name. Meridian reads it
+from the folder `--project <id>` would pick, so a linked worktree shows its checkout's
+name, and keeps it when it adds the ID. Like `id`, it is read from `meridian.toml` only:
+a `[project]` table in `meridian.local.toml` is ignored. A value that is not a string, is
+empty, holds a control character (a line separator or bidi control counts) or is over 100 characters is ignored with a warning naming
+the file and why. A Meridian build older than 0.29 can't add an ID
+to a `[project]` table that holds only a `name`, so where one shares the folder, set `name`
+after the ID exists.
+
+```toml
+[project]
+id = "calm-river-stone"
+name = "Billing service"
+```
 
 An ID you set by hand is one or more components joined by `/` (`team/proj`), each
 printable, none of them empty or starting with `.`, at most 255 characters in all, and
@@ -120,6 +139,7 @@ Canonical keys accepted by `meridian config set/get/reset`:
 | `harness.codex` | str | Default model for Codex harness |
 | `harness.opencode` | str | Default model for OpenCode harness |
 | `harness.opencode.version` | `auto` \| `v1` \| `v2` | OpenCode backend version (default `auto`) |
+| `harness.agy.custom_agent` | bool | Run the profile as an agy custom agent (`--agent`). Off by default because Google bills custom-agent conversations at about 4x the Gemini quota since agy 1.5.17; off, the session runs agy's default agent and Meridian's plugin delivers the profile ([Antigravity](antigravity.md#the-profile-without---agent)). Takes effect at the next `meridian mars sync` and fresh `meridian agy` launch. Env: `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |
 | `output.show` | array[str] | Stream categories shown |
 | `output.verbosity` | str\|null | `quiet\|normal\|verbose\|debug` |
 | `state.retention_days` | int | TTL for stale state pruning (`-1` = never, `0` = immediate, default `30`) |
@@ -191,8 +211,8 @@ before the mode was recorded replays as `inline`. A fork is a new launch and use
 the current setting.
 
 The pointer paths are absolute. Run the comparison in a project with its own
-`mars.toml`: skills that come from the user Mars root (`~/.meridian/mars`) sit
-outside the directories a harness is granted, and a strict permission mode may
+`mars.toml`: outside one, skills come from the Mars user level's store
+(`~/.mars/`), which sits outside the directories a harness is granted, and a strict permission mode may
 refuse to read them.
 
 ## Ignoring direnv during harness launches

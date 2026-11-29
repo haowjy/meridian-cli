@@ -138,9 +138,10 @@ def _hit(ref: Ref, root: Path, found: SpawnRecord | session_store.SessionRecord)
 
 
 def local_ref(parsed: Ref) -> Ref:
-    """``<machine>/<id>`` for this machine is the bare ID, whichever command it reaches; for
-    another machine it is an error here. A command that crosses has forwarded such a reference
-    before it gets this far, so what arrives is a command that may not."""
+    """``<machine>/<id>`` for this machine is the bare ID; for another machine it is an error.
+    A reference that says where the command runs (a ``Target`` parameter) sent the command to
+    that machine before it got here, so what arrives is one the command reads here
+    (``spawn --from``)."""
 
     if parsed.kind == "inbox":
         raise ValueError(INBOX_IS_NO_SESSION)
@@ -153,10 +154,19 @@ def local_ref(parsed: Ref) -> Ref:
         raise ValueError(exc.text) from exc
     if isinstance(target, SavedMachine):
         raise ValueError(
-            f"`{parsed.machine}/{parsed.value}` names another machine, and this command "
-            "doesn't reach another machine"
+            f"`{parsed.machine}/{parsed.value}` names another machine, and this reference is "
+            "read on this one: name a session here"
         )
     return Ref("spawn" if is_spawn_id(parsed.value) else "chat", parsed.value)
+
+
+def local_id(raw: str) -> str:
+    """*raw* with this machine's ``<machine>/`` dropped, for a command that matches the IDs it
+    is given as text; any other reference unchanged. Another machine's raises, as
+    ``local_ref``."""
+
+    parsed = parse_ref(raw)
+    return local_ref(parsed).value if parsed.kind == "machine" else raw.strip()
 
 
 def locate(
@@ -190,14 +200,14 @@ def locate(
     if own is None:
         if parsed.kind == "native":
             return Untracked(parsed.value)
-        raise RefNotFound(parsed.value, parsed.kind, legacy_hint=_legacy_hint(parsed, claimed))
+        raise RefNotFound(parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, claimed))
     located = _locate_in(parsed, own, harness=harness, claimed=claimed)
     if isinstance(located, Untracked):
         return located
     return replace(located, project_root=project_root)
 
 
-def _legacy_hint(ref: Ref, claimed: Path | None) -> str | None:
+def legacy_hint(ref: Ref, claimed: Path | None) -> str | None:
     """How to name the project of an ID that was issued before claims, or ``None`` when the ID
     isn't one: it has a claim, the user already named the project, no claim of its kind
     exists on this machine (nothing says which numbers are old), or its number is above the
@@ -210,8 +220,9 @@ def _legacy_hint(ref: Ref, claimed: Path | None) -> str | None:
     if lowest is None or int(ref.value[1:]) >= lowest:
         return None
     if is_machine_call():
-        return f"`--machine {this_machine().name} -C <path on that machine>`"
-    return "-C"
+        machine = f"--machine {this_machine().name}"
+        return f"`{machine} -C <path on that machine>` or `{machine} --project <id>`"
+    return "-C <path> or --project <id>"
 
 
 def _locate_in(
@@ -228,7 +239,7 @@ def _locate_in(
             found = _read_id(parsed, root)
             if found is None:
                 raise RefNotFound(
-                    parsed.value, parsed.kind, legacy_hint=_legacy_hint(parsed, claimed)
+                    parsed.value, parsed.kind, legacy_hint=legacy_hint(parsed, claimed)
                 )
             return _hit(parsed, root, found)
         case "native":
@@ -338,6 +349,8 @@ __all__ = [
     "SpawnHit",
     "Untracked",
     "chat_spawn",
+    "legacy_hint",
+    "local_id",
     "local_ref",
     "locate",
     "locate_run",

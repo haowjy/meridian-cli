@@ -17,8 +17,10 @@ from meridian.lib.launch.context import PreparedLaunchSurface
 from meridian.lib.launch.continue_launch import ContinueHold
 from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
 from meridian.lib.launch.request import LaunchArgvIntent, SpawnRequest
+from meridian.lib.machines.caller import MACHINE_CALL_ENV, is_machine_call
 from meridian.lib.platform.detach import detached_popen_kwargs
 from meridian.lib.state.launch_lock import HANDOFF_ENV, LaunchSlot
+from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.paths import resolve_project_paths
 from meridian.lib.state.spawn.model import (
     BACKGROUND_LAUNCH_MODE,
@@ -44,8 +46,6 @@ from .execute_init import (
     _write_params_json,
     build_spawn_mars_runtime,
     build_spawn_reservation,
-    depth_exceeded_output,
-    depth_limits,
     resolve_spawn_work_id,
 )
 from .execute_runner import launch_prepared_spawn
@@ -350,8 +350,11 @@ def execute_spawn_background(
         stdout_path = launch.background_stdout
         stderr_path = launch.background_stderr
 
-        # This launches Meridian's background worker, not a harness child.
+        # This launches Meridian's background worker, not a harness child. A worker started
+        # by a call from another machine outlives the call: as a call it would have no
+        # project and could never call back.
         launch_env = dict(os.environ)
+        launch_env.pop(MACHINE_CALL_ENV, None)
         launch_env.update(
             _spawn_background_worker_env(
                 project_root=execution_contract.control_root,
@@ -428,11 +431,20 @@ def execute_spawn_background(
                 session_log_available=False,
             )
 
+        caller_wait_command = None
+        if is_machine_call():
+            # No session here is the caller's: no completion notice reaches it.
+            here = machine_identity_or_none()
+            caller_wait_command = (
+                f"meridian spawn wait {spawn_id_text} --machine "
+                f"{here.name if here is not None else '<this machine>'}"
+            )
         # The detached worker outlives this invocation, so returning must not wait for it.
         return SpawnActionOutput(
             command="spawn.create",
             status="running",
             spawn_id=spawn_id_text,
+            caller_wait_command=caller_wait_command,
             message=_BACKGROUND_SUBMIT_MESSAGE,
             model=request.model or "",
             harness_id=request.harness or "",
@@ -643,8 +655,6 @@ def execute_spawn_blocking(
 
 
 __all__ = [
-    "depth_exceeded_output",
-    "depth_limits",
     "execute_spawn_background",
     "execute_spawn_blocking",
     "launch_prepared_spawn",

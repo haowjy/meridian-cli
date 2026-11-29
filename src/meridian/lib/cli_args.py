@@ -35,6 +35,7 @@ TOP_LEVEL_VALUE_FLAGS = frozenset(
         "--timeout",
         "-C",
         "--directory",
+        "--project",
         "--mode",
         "--machine",
     }

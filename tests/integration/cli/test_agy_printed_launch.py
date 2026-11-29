@@ -35,5 +35,7 @@ def test_printed_launch_writes_nothing_but_its_script(
 
     out = capsys.readouterr().out.strip()
     assert out.startswith(("(cd ", "sh ")) and "agy" in out
-    new = _files(home, project) - before
+    # The printed command carries MERIDIAN_MACHINE_ID, which creates the machine's
+    # identity file on first need; that is the machine's, not this launch's.
+    new = _files(home, project) - before - {home / "machine.json"}
     assert all(path.suffix == ".sh" and "launch" in path.parts for path in new), new

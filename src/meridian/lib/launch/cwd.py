@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -118,6 +119,26 @@ def _validated_scope_task_dir(task_dir: Path) -> Path:
     raise ValueError(f"Spawn scope task_dir does not exist: {resolved}")
 
 
+class _ItemTaskDirs:
+    """Looks up work items' task folders on this machine, keeping the one it set aside
+    because it is on another machine: the resolution then runs as if none were recorded,
+    and says so where it lands."""
+
+    def __init__(self, project_state_dir: Path) -> None:
+        self._project_state_dir = project_state_dir
+        self._set_aside: work_store.TaskDirHere | None = None
+
+    def __call__(self, work_id: str) -> Path | None:
+        here = work_store.item_task_dir(self._project_state_dir, work_id)
+        if here.elsewhere is not None:
+            self._set_aside = here
+        return here.path
+
+    def warning(self, warning: str | None, destination: Path) -> str | None:
+        note = self._set_aside.note(destination) if self._set_aside is not None else None
+        return "\n".join(part for part in (note, warning) if part) or None
+
+
 def inheritable_task_dir(project_root: Path, spawn_id: str | None) -> Path | None:
     # In managed runs the environment value is a link, not an explicit pin to inherit.
     normalized_spawn_id = (spawn_id or "").strip()
@@ -135,6 +156,25 @@ def resolve_effective_task_dir(
     inherited_task_dir: Path | None = None,
     work_id: str | None = None,
 ) -> EffectiveTaskDir:
+    recorded = _ItemTaskDirs(project_state_dir)
+    effective = _resolve_effective_task_dir(
+        project_root=project_root,
+        recorded=recorded,
+        spawn_id=spawn_id,
+        inherited_task_dir=inherited_task_dir,
+        work_id=work_id,
+    )
+    return replace(effective, warning=recorded.warning(effective.warning, effective.task_dir))
+
+
+def _resolve_effective_task_dir(
+    *,
+    project_root: Path,
+    recorded: Callable[[str], Path | None],
+    spawn_id: str | None,
+    inherited_task_dir: Path | None,
+    work_id: str | None,
+) -> EffectiveTaskDir:
     resolved_project_root = project_root.expanduser().resolve()
     normalized_spawn_id = (spawn_id or "").strip() or None
     normalized_work_id = (work_id or "").strip() or None
@@ -148,7 +188,7 @@ def resolve_effective_task_dir(
             )
 
     if normalized_work_id is not None:
-        work_path = work_store.item_task_dir(project_state_dir, normalized_work_id)
+        work_path = recorded(normalized_work_id)
         if work_path is not None:
             if work_path.is_dir():
                 return EffectiveTaskDir(task_dir=work_path, source="work-item")
@@ -222,6 +262,29 @@ def resolve_task_cwd(
     ambient_work_id: str | None = None,
     caller_cwd: str | Path | None = None,
 ) -> TaskCwdResolution:
+    recorded = _ItemTaskDirs(project_state_dir)
+    resolution = _resolve_task_cwd(
+        authority_root,
+        recorded=recorded,
+        explicit_task_dir=explicit_task_dir,
+        explicit_work_id=explicit_work_id,
+        inherited_task_dir=inherited_task_dir,
+        ambient_work_id=ambient_work_id,
+        caller_cwd=caller_cwd,
+    )
+    return replace(resolution, warning=recorded.warning(resolution.warning, resolution.task_cwd))
+
+
+def _resolve_task_cwd(
+    authority_root: Path,
+    *,
+    recorded: Callable[[str], Path | None],
+    explicit_task_dir: str | Path | None,
+    explicit_work_id: str | None,
+    inherited_task_dir: str | Path | None,
+    ambient_work_id: str | None,
+    caller_cwd: str | Path | None,
+) -> TaskCwdResolution:
     resolved_authority_root = authority_root.resolve()
     explicit_override = str(explicit_task_dir).strip() if explicit_task_dir is not None else ""
     if explicit_override:
@@ -241,7 +304,7 @@ def resolve_task_cwd(
     ambient_selected_work_id = (ambient_work_id or "").strip() or None
 
     if selected_work_id is not None:
-        explicit_path = work_store.item_task_dir(project_state_dir, selected_work_id)
+        explicit_path = recorded(selected_work_id)
         if explicit_path is None:
             return TaskCwdResolution(
                 task_cwd=resolved_authority_root,
@@ -279,7 +342,7 @@ def resolve_task_cwd(
             )
 
     if selected_work_id is None and ambient_selected_work_id is not None:
-        ambient_path = work_store.item_task_dir(project_state_dir, ambient_selected_work_id)
+        ambient_path = recorded(ambient_selected_work_id)
         if ambient_path is None:
             return TaskCwdResolution(
                 task_cwd=resolved_authority_root,

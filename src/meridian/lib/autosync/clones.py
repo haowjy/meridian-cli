@@ -6,16 +6,16 @@ import hashlib
 import os
 from pathlib import Path
 
+from meridian.lib.config.project_root import git_layout
 from meridian.lib.state.user_paths import get_user_home
 
 
 def enclosing_clone(path: Path) -> Path | None:
     """Return the clone under ``<home>/git/`` that holds ``path``, or ``None``.
 
-    A clone is a directory directly under the realpath of ``<home>/git/`` with a ``.git``
-    directory. Pure path operations and one ``stat``: no git runs, so a broken repository
-    still counts. Linked worktrees sit beside the clone (``<slug>.worktrees/``) and have
-    no ``.git`` directory there, so they pass.
+    A clone is a git checkout directly under the realpath of ``<home>/git/`` that is no
+    linked worktree. Pure path operations: no git runs, so a broken repository still counts.
+    Linked worktrees sit beside the clone (``<slug>.worktrees/``), so they pass.
     """
 
     git_root = Path(os.path.realpath(get_user_home() / "git"))
@@ -27,7 +27,7 @@ def enclosing_clone(path: Path) -> Path | None:
     if not relative.parts:
         return None
     clone = git_root / relative.parts[0]
-    return clone if (clone / ".git").is_dir() else None
+    return clone if git_layout(clone) == "checkout" else None
 
 
 def clone_key(clone_path: Path) -> str:

@@ -63,16 +63,22 @@ class RefNotFound(ValueError):
         # Where the claim says the ID lives, when the row is no longer there (reclaimed or
         # pruned): a reader that can recover rows from history looks in this root.
         self.claimed_root = claimed_root
-        text = (
+        self._missing = (
             f"No spawn matches '{ref}'"
             if kind == "selector"
             else f"{_KIND_LABEL[kind]} '{ref}' not found"
         )
+        self._hint = ""
         if legacy_hint is not None:
-            text += (
+            self._hint = (
                 f". '{ref}' was issued before machine-wide IDs; name its project with {legacy_hint}"
             )
-        super().__init__(text)
+        super().__init__(self._missing + self._hint)
+
+    def text_on(self, where: str) -> str:
+        """The message with *where* (`` on M``, or empty) after what was not found."""
+
+        return f"{self._missing}{where}{self._hint}"
 
 
 _PROJECT_NAMED: ContextVar[bool] = ContextVar("meridian_project_named", default=False)
@@ -80,7 +86,8 @@ _PROJECT_NAMED: ContextVar[bool] = ContextVar("meridian_project_named", default=
 
 @contextmanager
 def project_named_scope(named: bool) -> Generator[None]:
-    """Mark that the user named the current project (``-C``) for this invocation.
+    """Mark that the user named the current project (``-C``, ``--project``) for this
+    invocation.
 
     An ID that is claimed for another project and also held, unclaimed, by the named
     project means the named project: that is how a caller picks one of the two.
@@ -105,7 +112,7 @@ class RefAmbiguous(ValueError):
         self.ref = ref
         super().__init__(
             f"'{ref}' names a session in {here} and one in {there}; "
-            "add -C to say which project you mean"
+            "say which project you mean with -C <path> or --project <id>"
         )
 
 

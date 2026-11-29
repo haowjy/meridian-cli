@@ -8,9 +8,10 @@ exactly for these, and their launch is printed (``PrintedLaunchPorts``).
 Their package holds what runs inside the person's session: ``commands.run_command(argv)``
 for ``meridian harness-hook|harness-mcp|harness-watch <harness> ...``, and
 ``notices.send_owed_notices()`` for work a closed session left. It also says where the
-sessions live: ``state.native_store()``; the package's ``adapter.py`` reads them. Callers use
-this module and never name a harness. A new one is a package with those and its name in
-``core/types.PLUGIN_HOSTED``.
+sessions live: ``state.native_store()``; the package's ``adapter.py`` reads them. And
+whether its plugin delivers agent profiles, so Mars writes no native agent files for it:
+``state.delivers_agents(config)``. Callers use this module and never name a harness. A new
+one is a package with those and its name in ``core/types.PLUGIN_HOSTED``.
 ``harness-watch`` is the background command that wakes an idle session; ``harness-hook`` also
 runs at the end of every turn. Imports nothing heavy: both dispatch from ``cli/entrypoint.py``
 and the hook runs before every model call.
@@ -20,8 +21,12 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from meridian.lib.core.types import PLUGIN_HOSTED
+
+if TYPE_CHECKING:
+    from meridian.lib.config.models import MeridianConfig
 
 _COMMANDS = ("harness-hook", "harness-mcp", "harness-watch")
 _PACKAGES = {name: f"meridian.lib.harness.{name}" for name in PLUGIN_HOSTED}
@@ -57,6 +62,21 @@ def native_store(name: str) -> str | None:
     return str(importlib.import_module(f"{_PACKAGES[name]}.state").native_store())
 
 
+def delivered_agents(config: MeridianConfig) -> tuple[str, ...]:
+    """The plugin-hosted harnesses whose plugin delivers the agent profile, sorted.
+
+    A writing Mars command takes them as ``mars_env(delivers_agents=...)``, so a sync writes
+    no native agent files for them; each package's ``state.delivers_agents(config)`` answers
+    for its harness.
+    """
+
+    return tuple(
+        name
+        for name, package in sorted(_PACKAGES.items())
+        if importlib.import_module(f"{package}.state").delivers_agents(config)
+    )
+
+
 def send_owed_notices() -> None:
     """Tell the senders of messages that closed sessions never showed their model."""
 
@@ -65,6 +85,7 @@ def send_owed_notices() -> None:
 
 
 __all__ = [
+    "delivered_agents",
     "is_plugin_hosted",
     "native_store",
     "run_command",

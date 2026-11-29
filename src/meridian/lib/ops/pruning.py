@@ -12,7 +12,6 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.config.models import ADHOC_STALE_RETENTION_DAYS
-from meridian.lib.config.project_root import has_project_marker
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.refs import is_spawn_id
 from meridian.lib.platform.locking import lock_file, try_lock_file
@@ -24,7 +23,8 @@ from meridian.lib.state.paths import RuntimePaths
 from meridian.lib.state.project_identity import (
     ADHOC_PROJECT_ID_PREFIX,
     ADHOC_TOUCH_INTERVAL_SECONDS,
-    AdHocOrigin,
+    RootRecord,
+    adhoc_origin_state,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_aggregate import delete_published_spawn
@@ -181,7 +181,7 @@ def _adhoc_activity(
     runtime_root: Path,
     *,
     context_root: Path,
-) -> tuple[int, float, AdHocOrigin | None]:
+) -> tuple[int, float, RootRecord | None]:
     size_bytes, tree_mtime = _tree_activity(runtime_root)
     _, context_tree_mtime = _tree_activity(context_root)
     origin_path = runtime_root / "origin.json"
@@ -189,7 +189,7 @@ def _adhoc_activity(
         origin_mtime: float | None = origin_path.stat().st_mtime
     except OSError:
         origin_mtime = None
-    origin = read_model(origin_path, AdHocOrigin)
+    origin = read_model(origin_path, RootRecord)
     latest = max(tree_mtime, context_tree_mtime, origin_mtime or 0.0)
 
     spawn_scan = spawn_store.list_spawns(runtime_root)
@@ -211,18 +211,12 @@ def _adhoc_activity(
     return size_bytes, latest, origin
 
 
-def _adhoc_reason(origin: AdHocOrigin | None) -> tuple[str, str | None]:
-    if origin is None:
-        return "adhoc-path-gone", None
-    source_path = Path(origin.path).expanduser()
-    try:
-        if not source_path.is_dir():
-            return "adhoc-path-gone", source_path.as_posix()
-        if has_project_marker(source_path):
-            return "adhoc-shadowed", source_path.as_posix()
-    except OSError:
-        return "adhoc-path-gone", source_path.as_posix()
-    return "adhoc-idle", source_path.as_posix()
+_ADHOC_REASONS = {"gone": "adhoc-path-gone", "shadowed": "adhoc-shadowed", "live": "adhoc-idle"}
+
+
+def _adhoc_reason(origin: RootRecord | None) -> tuple[str, str | None]:
+    state, path = adhoc_origin_state(origin)
+    return _ADHOC_REASONS[state], path.as_posix() if path is not None else None
 
 
 def _scan_adhoc_project_dir(

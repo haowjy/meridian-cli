@@ -1,0 +1,3 @@
+- In 0.30.0, remove request version 1: `ACCEPTED_REQUEST_VERSIONS` in `call.py` becomes
+  `(2,)`, and `InboxCaller.role_checked_there` (`lib/inbox/caller.py`) and
+  `MachineCaller.request_version` (`caller.py`) go, with the version-1 trust they carry.

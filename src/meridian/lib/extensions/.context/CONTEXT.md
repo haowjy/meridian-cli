@@ -11,7 +11,7 @@ Meridian's own, so there is no first-party flag to check. A third-party extensio
 its trust rule with the loader that registers it.
 
 Handlers run in a worker thread so a slow operation does not stall the MCP server's
-event loop. `asyncio.to_thread` copies the caller's context, so a handler runs inside
-the `warning_cache_scope()` that `cli/main.py` opens for the whole process. For
+event loop. A handler, like any thread, runs inside the `warning_cache_scope()` that
+`cli/main.py` opens for the whole process. For
 `meridian serve` that scope spans the server's lifetime: a warning prints once per
 server, not once per call.

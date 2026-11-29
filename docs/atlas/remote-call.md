@@ -39,8 +39,10 @@ flowchart LR
 
 ## caller
 
-The sending session. Who it is (machine ID, chat ID, project) goes in the request, so the
-receiver can say who wrote and how to answer.
+The sending session. Who it is (machine ID, chat ID, project, and its `kind` from its record)
+goes in the request, so the receiver can say who wrote, how to answer, and whether it may
+change the inbox. Its limits go too: every variable `env_registry` marks a caller limit (its
+spawn depth, its `max_depth` and its caller boundary).
 
 - Kind: client
 
@@ -48,15 +50,16 @@ receiver can say who wrote and how to answer.
 
 `call.call_machine` returns one of three answers. `NotSent` means no ready line came, so nothing
 was sent and a repeat is safe (`unreachable`, `auth`, `host_key`). `Unanswered` means the
-request went out and no whole result came back: a command that changes state reports
-`maybe_delivered` and says whether to repeat it. `Answered` carries the exit code, stdout and
-stderr. It never sends twice by itself.
+request went out and no whole result came back: a command whose catalog descriptor has
+`effect="none"` reports `unreachable`, any other `maybe_delivered` with what to check before
+repeating it. `Answered` carries the exit code, stdout and stderr, which reach the caller
+unchanged. It never sends twice by itself.
 
 - Kind: module
-- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`
+- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/cli/machine_forward.py`
 
-Time limits are kept together in `call.py`: 15 s for the ready line, 30 s for a read, 70 s for a
-message.
+Time limits are kept together in `call.py`: 15 s for the ready line, an hour for a command sent
+there, 30 s for a read a command here needs to go on, 70 s for a message such a command sends on.
 
 ## saved
 
@@ -89,19 +92,25 @@ connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 ## run
 
 `meridian machine run`, the receiving end. Nothing the user typed is on its command line. It
-checks the request's version, the caller's block, and that the caller's machine ID isn't its
-own (a copied home). It refuses a command that may not cross, checking a second time, and a
-third machine. An older build with no `machine run` fails before the ready line, and the caller
-reports both versions.
+checks the request's version (1 or 2; the caller sends 2), the caller's block and its limits,
+and that the caller's machine ID isn't its own (a copied home). It runs any command; the
+child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse a third machine. An older build
+that reads only version 1, or has no `machine run`, fails before the request is sent, and the
+caller says to update Meridian there.
 
 - Kind: module
 - Paths: `src/meridian/cli/machine_run.py`
 
 ## child
 
-The command runs as a child with only selected variables kept. Its `PATH` starts with a directory
-holding only `meridian`. `machine run` ends the child's process group at the request's limit, or
-when stdin closes, and still answers.
+The command runs as a child with only selected variables kept, plus the caller's limits; the
+caller boundary gets this machine's PID namespace. Its `PATH` starts with a directory holding
+only `meridian`, then the `PATH` recorded from the last `meridian` a person typed in a terminal
+here (`~/.meridian/machine/path`), else SSH's. With no `-C` or `--project`, a command that needs
+a project (`spawn`, `work list`, `config show` and the others whose catalog descriptor's
+`needs_project` says so) runs in the project that issued its spawn or chat ID, which the ID's
+claim records, or is refused with kind `usage`. `machine run` ends the child's process group at
+the request's limit, or when stdin closes, and still answers.
 
 - Kind: module
 

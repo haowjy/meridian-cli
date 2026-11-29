@@ -40,8 +40,8 @@ Task directory (where source reads, edits, git, builds, and tests run) is separa
 Inside a managed run, `MERIDIAN_TASK_DIR` is the execution's own per-chat link
 (`sessions/<chat>/task`), a projection of one rule and never an input to it.
 Precedence within a session: the execution's pin (`meridian task-dir set`, stored in
-per-spawn `scope.json`) → work-item `task_dir` (`meridian work task-dir`) → project
-root. Outside a managed run an exported `MERIDIAN_TASK_DIR` is an explicit checkout,
+per-spawn `scope.json`) → work-item `task_dir` (`meridian work task-dir`), on the machine
+that set it → project root. Outside a managed run an exported `MERIDIAN_TASK_DIR` is an explicit checkout,
 like `--task-dir`.
 
 Three things pin a checkout to one execution at launch: `--task-dir`, a launch from a
@@ -59,6 +59,8 @@ retargets the entire project/control root.
 | Variable | Purpose |
 |---|---|
 | `MERIDIAN_PROJECT_DIR` | Inherited project/control root; wins over literal CWD when set |
+| `MERIDIAN_PROJECT_ID` | Project ID, the `project_id` that `meridian context --json` prints: a committed project's ID from `meridian.toml`, or `adhoc.<slug>.<hash>` for a directory with no project marker. Set at launch: a session keeps the value it started with when the ID changes later (`meridian init` in an ad-hoc directory). Dropped by `-C` into another project, which sets its own |
+| `MERIDIAN_MACHINE_ID` | This machine's ID, the `id` in `$MERIDIAN_HOME/machine.json` (created on first need), set at launch. Unset when that file can't be read or created |
 | `MERIDIAN_TASK_DIR` | Source-edit directory: a stable per-chat symlink (`sessions/<chat>/task`) for every execution, primary or spawn. It follows `meridian task-dir`, `meridian work task-dir`, and `work switch`, survives a Claude `/clear` or `/resume` and the session exiting. Set/clear via `meridian task-dir` |
 | `MERIDIAN_CONFIG` | User config overlay path |
 | `MERIDIAN_HOME` | Override user state root (default `~/.meridian/`) |

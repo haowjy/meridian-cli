@@ -13,7 +13,9 @@ from meridian.cli.hooks_authority import (
     should_suppress_manual_hook_authority,
 )
 from meridian.cli.invocation import Emitter, emit
+from meridian.cli.utils import resolve_cli_project_root
 from meridian.lib.config.project_root import resolve_project_root_resolution
+from meridian.lib.core.refs import project_is_named
 from meridian.lib.extensions.registry import get_command_registry
 from meridian.lib.hooks.types import HookEventName
 from meridian.lib.ops.hooks import (
@@ -27,8 +29,10 @@ from meridian.lib.ops.hooks import (
 
 
 def _resolved_project_root() -> str:
-    # ignore_env=True: hooks commands resolve from actual CWD, not the
-    # inherited MERIDIAN_PROJECT_DIR of the calling session.
+    # A named project (`-C`, `--project`) is the one the hooks are for. Otherwise they are
+    # the working directory's, not the calling session's inherited MERIDIAN_PROJECT_DIR.
+    if project_is_named():
+        return resolve_cli_project_root().as_posix()
     return resolve_project_root_resolution(
         execution_cwd=Path.cwd().resolve(),
         ignore_env=True,

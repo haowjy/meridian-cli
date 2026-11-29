@@ -48,22 +48,11 @@ class ParsedGlobalOptions:
     output_explicit: bool
     forced_render_mode: RenderMode | None
     directory: str | None
-    directory_explicit: bool = False
+    project_id: str | None = None
     machine: str | None = None
-
-    def options_that_dont_cross(self) -> list[str]:
-        """The global options given that a call to another machine can't carry. ``main``
-        refuses them before connecting and ``machine run`` again on arrival, where the
-        request comes from the other side of a trust boundary."""
-
-        given = (
-            ("--config", self.config_file),
-            ("--harness", self.harness),
-            ("--yes", self.yes),
-            ("--no-input", self.no_input),
-            ("--mode", self.forced_render_mode),
-        )
-        return [flag for flag, value in given if value]
+    taken: tuple[tuple[str, int, int], ...] = ()
+    """Each global option removed from the argv: its name and the ``[start, end)`` of its
+    tokens."""
 
 
 def iter_positional_tokens(argv: Sequence[str]) -> Iterator[tuple[int, str]]:
@@ -114,6 +103,12 @@ def split_passthrough_args(argv: Sequence[str]) -> tuple[list[str], tuple[str, .
     return list(argv[:sep_idx]), tuple(argv[sep_idx + 1 :])
 
 
+def _select_harness(selected: str | None, requested: str) -> str:
+    if selected is not None and selected != requested:
+        raise SystemExit(f"Conflicting harness selections: '{selected}' and '{requested}'.")
+    return requested
+
+
 def extract_global_options(
     argv: Sequence[str],
     *,
@@ -124,20 +119,30 @@ def extract_global_options(
     config_file: str | None = None
     harness: str | None = None
     directory: str | None = None
+    project_id: str | None = None
     machine: str | None = None
     yes = False
     no_input = False
     output_explicit = False
     forced_render_mode: RenderMode | None = None
     cleaned: list[str] = []
+    taken: list[tuple[str, int, int]] = []
 
-    index = 0
-    while index < len(argv):
-        arg = argv[index]
-        if arg == "--":
-            cleaned.extend(argv[index:])
+    # The `mars` command's arguments are its own. Found over the whole argv, which knows the
+    # value flags: `mars` as a value (`-p mars`) is no command.
+    command = _first_positional_token_with_index(argv)
+    mars_at = command[0] if command is not None and command[1] == "mars" else None
+
+    index = start = kept = 0
+    while True:
+        # A step that moved past tokens and kept none removed a global option.
+        if index > start and len(cleaned) == kept:
+            taken.append((argv[start].partition("=")[0], start, index))
+        if index >= len(argv):
             break
-        if arg == "mars":
+        start, kept = index, len(cleaned)
+        arg = argv[index]
+        if arg == "--" or index == mars_at:
             cleaned.extend(argv[index:])
             break
         if arg == "--json":
@@ -189,6 +194,20 @@ def extract_global_options(
                 raise SystemExit("--directory requires a non-empty value")
             index += 1
             continue
+        if arg == "--project":
+            if index + 1 >= len(argv):
+                raise SystemExit("--project requires a value")
+            project_id = argv[index + 1].strip()
+            if not project_id:
+                raise SystemExit("--project requires a non-empty value")
+            index += 2
+            continue
+        if arg.startswith("--project="):
+            project_id = arg.partition("=")[2].strip()
+            if not project_id:
+                raise SystemExit("--project requires a non-empty value")
+            index += 1
+            continue
         if arg == "--machine":
             if index + 1 >= len(argv):
                 raise SystemExit("--machine requires a value")
@@ -209,22 +228,14 @@ def extract_global_options(
             requested_harness = argv[index + 1].strip()
             if not requested_harness:
                 raise SystemExit("--harness requires a non-empty value")
-            if harness is not None and harness != requested_harness:
-                raise SystemExit(
-                    f"Conflicting harness selections: '{harness}' and '{requested_harness}'."
-                )
-            harness = requested_harness
+            harness = _select_harness(harness, requested_harness)
             index += 2
             continue
         if arg.startswith("--harness="):
             requested_harness = arg.partition("=")[2].strip()
             if not requested_harness:
                 raise SystemExit("--harness requires a non-empty value")
-            if harness is not None and harness != requested_harness:
-                raise SystemExit(
-                    f"Conflicting harness selections: '{harness}' and '{requested_harness}'."
-                )
-            harness = requested_harness
+            harness = _select_harness(harness, requested_harness)
             index += 1
             continue
         if arg == "--yes":
@@ -264,15 +275,16 @@ def extract_global_options(
         cleaned.append(arg)
         index += 1
 
+    if directory is not None and project_id is not None:
+        raise SystemExit(
+            "--project and -C both name the project: give one, -C <path> or --project <id>"
+        )
+
     shortcut = _first_positional_token_with_index(cleaned)
     if shortcut is not None:
         shortcut_index, shortcut_value = shortcut
         if shortcut_value in HARNESS_SHORTCUT_NAMES:
-            if harness is not None and harness != shortcut_value:
-                raise SystemExit(
-                    f"Conflicting harness selections: '{harness}' and '{shortcut_value}'."
-                )
-            harness = shortcut_value
+            harness = _select_harness(harness, shortcut_value)
             del cleaned[shortcut_index]
 
     return cleaned, ParsedGlobalOptions(
@@ -280,12 +292,13 @@ def extract_global_options(
         config_file=config_file,
         harness=harness,
         directory=directory,
-        directory_explicit=directory is not None,
+        project_id=project_id,
         machine=machine,
         yes=yes,
         no_input=no_input,
         output_explicit=output_explicit,
         forced_render_mode=forced_render_mode,
+        taken=tuple(taken),
     )
 
 
