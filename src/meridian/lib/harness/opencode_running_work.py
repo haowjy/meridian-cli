@@ -7,7 +7,7 @@ arrives as a synthetic inbox message. It does not resume for a shell made throug
 false``), nor for a child session made any other way. So only work that a tool
 event of the primary named counts; the stream announces everything else too.
 
-A child that waits on a permission prompt does not count while the prompt is open:
+A child that waits on a permission prompt or a question does not count while it is open:
 it cannot finish until the user answers, so holding the "your turn" push for it
 would hide the one thing the user has to do. Answering the prompt is the user acting
 in the TUI, so it counts as their return.
@@ -24,7 +24,12 @@ from dataclasses import dataclass
 from typing import NamedTuple, cast
 from urllib.parse import quote
 
-from meridian.lib.harness.connections.base import RawHarnessEvent
+from meridian.lib.harness.connections.base import (
+    RUNTIME_REQUEST_CLOSED,
+    RUNTIME_REQUEST_OPENED,
+    RUNTIME_REQUEST_RESOLVED,
+    RawHarnessEvent,
+)
 from meridian.lib.harness.idle_types import BackgroundTask
 from meridian.lib.utils.json_shapes import json_object
 
@@ -59,11 +64,6 @@ _EXECUTION_ENDED = frozenset(
         "session.execution.interrupted",
     }
 )
-
-# Surfaced by the managed primary's permission broker, which consumes the raw
-# `permission.asked` and `permission.replied` events: `request/opened` carries the
-# ask under `params`, the others carry only the request id.
-_ASK_CLOSED = frozenset({"request/resolved", "request/failed", "request/cancelled"})
 
 
 @dataclass
@@ -159,11 +159,11 @@ class RunningWork:
         payload = event.payload
         event_type = event.event_type
         session_id = _text(payload.get("sessionID"))
-        if event_type == "request/opened":
+        if event_type == RUNTIME_REQUEST_OPENED:
             return self._ask_opened(payload)
-        if event_type in _ASK_CLOSED:
+        if event_type in RUNTIME_REQUEST_CLOSED:
             return self._ask_closed(
-                _text(payload.get("request_id")), answered=event_type == "request/resolved"
+                _text(payload.get("request_id")), answered=event_type == RUNTIME_REQUEST_RESOLVED
             )
         if event_type == "shell.created":
             info = json_object(payload.get("info"))

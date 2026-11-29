@@ -19,6 +19,15 @@ The SSE drain dispatches permission requests in background tasks: a reply POST c
 stall, and waiting inline would stop event consumption. Pending requests are registered
 before dispatch; unknown IDs fail rather than falling back to a session ID.
 
+V2 also surfaces each question form as a runtime request (`request/opened` with
+`request_type: "user_input"`, closed on `form.replied` or `form.cancelled`), injected
+straight onto the stream: the person answers forms in the TUI, so they skip the handler
+and the journal. The stream is live-only, so a reply sent while it was closed never
+arrives. After every reopen V2 lists the location's open permission requests and forms
+(`/api/permission/request`, `/api/form`) and closes the pending ones no longer listed,
+or all of them when the listing fails. A request left open for good would keep the
+primary `waiting` and, for a permission, its liveness key would block stall detection.
+
 A single startup deadline covers backend launch through session creation. Failed
 startup cleanup retains the lifecycle gate until publication is settled, even after a
 foreground timeout, so stop or another start cannot race a child between owners.

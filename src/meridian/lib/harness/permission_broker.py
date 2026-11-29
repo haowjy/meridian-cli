@@ -7,6 +7,10 @@ from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from meridian.lib.harness.connections.base import (
+    RUNTIME_REQUEST_CANCELLED,
+    RUNTIME_REQUEST_FAILED,
+    RUNTIME_REQUEST_OPENED,
+    RUNTIME_REQUEST_RESOLVED,
     HarnessConnection,
     HarnessRequest,
     RawHarnessEvent,
@@ -290,7 +294,7 @@ def _transition_to_event(
     if transition.status == "pending":
         payload["params"] = transition.payload
         return RawHarnessEvent(
-            event_type="request/opened",
+            event_type=RUNTIME_REQUEST_OPENED,
             payload=payload,
             harness_id=harness_id,
             raw_text=None,
@@ -299,7 +303,7 @@ def _transition_to_event(
         if transition.resolution:
             payload.update(transition.resolution)
         return RawHarnessEvent(
-            event_type="request/resolved",
+            event_type=RUNTIME_REQUEST_RESOLVED,
             payload=payload,
             harness_id=harness_id,
             raw_text=None,
@@ -308,7 +312,7 @@ def _transition_to_event(
         if transition.error is not None:
             payload["error"] = transition.error
         return RawHarnessEvent(
-            event_type="request/failed",
+            event_type=RUNTIME_REQUEST_FAILED,
             payload=payload,
             harness_id=harness_id,
             raw_text=None,
@@ -317,7 +321,7 @@ def _transition_to_event(
         if transition.error is not None:
             payload["reason"] = transition.error
         return RawHarnessEvent(
-            event_type="request/cancelled",
+            event_type=RUNTIME_REQUEST_CANCELLED,
             payload=payload,
             harness_id=harness_id,
             raw_text=None,
