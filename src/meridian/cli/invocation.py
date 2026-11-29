@@ -60,8 +60,6 @@ class GlobalOptions(BaseModel):
     project_named: bool = False
     """The user named the project, by ``-C`` or ``--project``, whether or not a root is
     installed."""
-    project_id: str | None = None
-    """``--project`` as typed, until ``main`` resolves it."""
     caller: Caller | None = None
     # Startup's decision that a primary launch prints a command (``launch_prints``).
     prints_launch: bool = False

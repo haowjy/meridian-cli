@@ -15,7 +15,7 @@ def test_an_id_that_is_a_command_word_is_no_command() -> None:
 
 
 def _options(argv: list[str]):
-    _, options, _ = cli_main._extract_global_options(argv)
+    _, options, _, _ = cli_main._extract_global_options(argv)
     return options
 
 

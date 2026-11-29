@@ -112,8 +112,9 @@ _group_commands_registered = False
 
 def _extract_global_options(
     argv: Sequence[str],
-) -> tuple[list[str], GlobalOptions, str | None]:
-    """The argv without global options, the options, and the machine ``--machine`` named."""
+) -> tuple[list[str], GlobalOptions, str | None, str | None]:
+    """The argv without global options, the options, the machine ``--machine`` named and the
+    ID ``--project`` named, which ``main`` resolves once the command runs here."""
 
     cleaned, parsed = _bootstrap_extract_global_options(
         argv,
@@ -146,9 +147,8 @@ def _extract_global_options(
         explicit_format=explicit_format,
         project_root=project_root,
         project_named=project_root is not None,
-        project_id=parsed.project_id,
     )
-    return cleaned, options, parsed.machine
+    return cleaned, options, parsed.machine, parsed.project_id
 
 
 def _split_passthrough_args(argv: Sequence[str]) -> tuple[list[str], tuple[str, ...]]:
@@ -1031,9 +1031,7 @@ def _resolve_named_project(
         )
     except ProjectLookupError as exc:
         refuse(descriptor, exc.kind, str(exc))
-    return options.model_copy(
-        update={"project_named": True, "project_root": root, "project_id": None}
-    )
+    return options.model_copy(update={"project_named": True, "project_root": root})
 
 
 def _record_typed_path(render_mode: RenderMode) -> None:
@@ -1339,7 +1337,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
 
     early_descriptor = classify_invocation(args, COMMAND_CATALOG)
     try:
-        cleaned_args, options, machine_name = _extract_global_options(args)
+        cleaned_args, options, machine_name, project_id = _extract_global_options(args)
     except SystemExit as exc:
         if (
             early_descriptor is not None
@@ -1405,8 +1403,8 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             )
         # Here, not before the parse: a command sent to another machine resolves its
         # `--project` there. Help resolves nothing.
-        if parsed is not None and options.project_id is not None:
-            options = _resolve_named_project(options, options.project_id, descriptor)
+        if parsed is not None and project_id is not None:
+            options = _resolve_named_project(options, project_id, descriptor)
     if parsed is not None:
         with invocation_scope(options), project_named_scope(options.project_named):
             _run_in_named_project(args, cleaned_args, parsed, options)
