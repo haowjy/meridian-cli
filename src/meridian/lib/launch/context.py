@@ -30,7 +30,7 @@ from meridian.lib.context.resolver import ResolvedContextPaths, resolve_context_
 from meridian.lib.core.caller_boundary import (
     CALLER_BOUNDARY_ENV,
     CallerBoundary,
-    current_pid_namespace,
+    sandbox_identity,
 )
 from meridian.lib.core.context_ref import ContextRef, render_context_refs
 from meridian.lib.core.execution_policy import NativeConfig
@@ -1858,7 +1858,7 @@ def bind_launch_context(
         # the harness chooses gives it no floor. A spawn records the narrowest, so it never
         # hands its children more than it may have.
         floor=bounds.widest if is_primary_launch else bounds.floor,
-        pid_namespace=current_pid_namespace(),
+        pid_namespace=sandbox_identity(),
     ).to_env_value()
     child_context_env[CALLER_BOUNDARY_ENV] = caller_boundary
     bind_env_overrides[CALLER_BOUNDARY_ENV] = caller_boundary

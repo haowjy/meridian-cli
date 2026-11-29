@@ -8,10 +8,12 @@ import os
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from meridian.lib.core.permission_policy import (
     CONSTRAINED_SANDBOX_MODES,
+    OUTSIDE_SANDBOX_COMMANDS,
     SANDBOX_MODE_WEAKNESS,
     EffectivePolicy,
     NetworkPolicy,
@@ -27,14 +29,19 @@ if TYPE_CHECKING:
     from meridian.lib.core.permission_policy import PermissionPolicy
 
 CALLER_BOUNDARY_ENV = "_MERIDIAN_CALLER_BOUNDARY"
+
+_ESCAPING = [f"`{command.command}`" for command in OUTSIDE_SANDBOX_COMMANDS]
+_ESCAPING_OR = f"{', '.join(_ESCAPING[:-1])} or {_ESCAPING[-1]}"
+_STANDALONE = "as a command of its own, with no `cd ... &&`, pipes, `$()`, or `VAR=1` prefix"
+
 SANDBOX_BLOCKED_SENTENCE = (
     "this command ran inside the session's sandbox, which blocks the connection. Only a "
     "command of its own (no `cd … &&`, no pipe, no `VAR=1` in front) leaves the sandbox: on "
-    "Codex, one that begins `meridian spawn`, `meridian message` or `meridian inbox`; on "
+    f"Codex, once Meridian has written its rules files, one that begins {_ESCAPING_OR}; on "
     "Claude, one that begins `meridian message` or `meridian inbox` in a primary session or "
     "one whose profile may spawn, and one that begins `meridian spawn` only in a session "
-    "whose profile may spawn. `meridian session …` and `meridian machine …` stay inside it. "
-    "A Claude session started before Meridian 0.28 has no grant for `meridian message` or "
+    "whose profile may spawn. Every other Meridian command stays inside it. A Claude "
+    "session started before Meridian 0.28 has no grant for `meridian message` or "
     "`meridian inbox`: restart it."
 )
 """What a failed connection is told when ``inside_launcher_sandbox()`` is true (the whole
@@ -59,10 +66,11 @@ def _seatbelt_identity() -> str | None:
         return None
     check.restype = ctypes.c_int
     check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-    return f"seatbelt:{int(check(os.getpid(), None, 0) == 1)}"
+    confined = check(os.getpid(), None, 0)
+    return f"seatbelt:{confined}" if confined in (0, 1) else None
 
 
-def current_pid_namespace() -> str | None:
+def sandbox_identity() -> str | None:
     """This process's sandbox identity, ``None`` where it can't be read.
 
     The PID namespace where procfs exposes it (Linux), else whether Seatbelt confines the
@@ -81,6 +89,7 @@ def current_pid_namespace() -> str | None:
 class CallerBoundary:
     """Guardrail facts recorded by the process that launched a harness."""
 
+    # The launcher's ``sandbox_identity()``, under the record key older builds read.
     pid_namespace: str | None
     sandbox: SandboxMode
     network: NetworkPolicy | None
@@ -164,32 +173,44 @@ def boundary_from_caller(value: str) -> str:
         parsed = CallerBoundary.from_env_value(value)
     except ValueError:
         raise ValueError("its caller boundary can't be read") from None
-    # The caller's PID namespace means nothing here. This side's is the command's, which runs
-    # outside the caller's sandbox; with none, a floored boundary would read as "can't tell"
-    # (`inside_launcher_sandbox`) and every message or inbox error would blame the sandbox.
-    return replace(parsed, pid_namespace=current_pid_namespace()).to_env_value()
+    # The caller's sandbox identity means nothing here. This side's is the command's, which
+    # runs outside the caller's sandbox; with none, a floored boundary would read as "can't
+    # tell" (`inside_launcher_sandbox`) and every message or inbox error would blame the sandbox.
+    return replace(parsed, pid_namespace=sandbox_identity()).to_env_value()
 
 
-def _sandbox_remedy(boundary: CallerBoundary) -> str:
-    """Why a command stayed inside this session's sandbox, and what lets it out."""
+def _spawn_remedy(boundary: CallerBoundary) -> str:
+    """What lets a ``meridian spawn`` that stayed inside this session's sandbox out of it."""
 
-    standalone = (
-        "run the `meridian` command as a standalone shell command, with no `cd ... &&`, "
-        "pipes, `$()`, or `VAR=1` prefix"
-    )
     if boundary.sandbox == "default":
         return (
             "The agent profile sets no `sandbox:`, so the sandbox comes from the harness. On "
-            f"Codex, a command of its own leaves it: {standalone}. On Claude none does: set "
-            "`sandbox:` in the agent profile."
+            f"Codex, run `meridian spawn` {_STANDALONE}. On Claude it can't leave that "
+            "sandbox: set `sandbox:` in the agent profile."
         )
-    if not boundary.has_spawn_capability:
-        return (
-            f"Only a command of its own leaves the sandbox: {standalone}. On Claude, "
-            "`meridian spawn` leaves it only in a session whose profile may spawn, and this "
-            "session's may not."
+    return f"Run `meridian spawn` {_STANDALONE}: only then does it leave the sandbox."
+
+
+def _state_write_remedy(boundary: CallerBoundary) -> str:
+    """What a Meridian command whose state write the session's sandbox refused can do."""
+
+    escaping = f"Only a command that begins {_ESCAPING_OR} leaves the sandbox, run {_STANDALONE}"
+    if boundary.sandbox == "default":
+        escaping += (
+            ", and only on Codex; on Claude none does, unless the agent profile sets `sandbox:`."
         )
-    return f"Only a command of its own leaves the sandbox: {standalone}."
+    elif not boundary.has_spawn_capability:
+        escaping += (
+            ". On Claude, `meridian spawn` leaves it only in a session whose profile may "
+            "spawn, and this session's may not."
+        )
+    else:
+        escaping += "."
+    return (
+        f"{escaping} Every other Meridian command that writes its state, such as "
+        "`meridian work done`, can't run from inside the sandbox: run it from a terminal, or "
+        "ask the session that started this one to run it."
+    )
 
 
 def _recorded_sandbox() -> CallerBoundary | None:
@@ -208,42 +229,40 @@ def _recorded_sandbox() -> CallerBoundary | None:
         return None
     if boundary.sandbox == "danger-full-access":
         return None
-    namespace = current_pid_namespace()
+    namespace = sandbox_identity()
     if boundary.pid_namespace is not None and namespace == boundary.pid_namespace:
         return None
     return boundary
 
 
-class SandboxedStateWriteError(PermissionError):
-    """Meridian's own state refused a write inside the session's sandbox; says why."""
+def sandboxed_state_write_text(error: OSError, *, state_root: Path) -> str | None:
+    """What a command is told when the session's sandbox refused a write to Meridian's state.
 
-    def __init__(self, error: OSError, boundary: CallerBoundary) -> None:
-        super().__init__(error.errno, error.strerror, error.filename)
-        self.message = (
-            f"Meridian can't write its state from inside this session's sandbox ({error}). "
-            f"{_sandbox_remedy(boundary)}"
-        )
+    ``None`` unless *error* is a sandbox's denial of a path under *state_root* and this
+    process may be inside the sandbox its launcher recorded.
+    """
 
-    def __str__(self) -> str:
-        return self.message
-
-
-def sandboxed_state_write_error(error: OSError) -> SandboxedStateWriteError | None:
-    """The explained error for a state write a recorded sandbox refused, else ``None``."""
-
-    if error.errno not in SANDBOX_DENIAL_ERRNOS:
+    if error.errno not in SANDBOX_DENIAL_ERRNOS or not isinstance(error.filename, str):
+        return None
+    if not Path(error.filename).is_relative_to(state_root):
         return None
     boundary = _recorded_sandbox()
-    return None if boundary is None else SandboxedStateWriteError(error, boundary)
+    if boundary is None:
+        return None
+    return (
+        f"Meridian can't write its state from inside this session's sandbox ({error}). "
+        f"{_state_write_remedy(boundary)}"
+    )
 
 
 def inside_launcher_sandbox() -> bool | None:
     """Whether this process runs inside the sandbox its launching session recorded.
 
-    ``True`` when the launcher recorded a constrained sandbox and this process is in
-    another PID namespace (the test ``meridian spawn`` makes); ``None`` when a
-    constrained sandbox was recorded and the namespaces can't be compared (macOS);
-    ``False`` otherwise.
+    ``True`` when the launcher recorded a constrained sandbox and this process's sandbox
+    identity differs from the one it recorded (the test ``meridian spawn`` makes); ``None``
+    when a constrained sandbox was recorded and either identity is missing (an older build,
+    or a platform where neither a PID namespace nor Seatbelt can be read); ``False``
+    otherwise.
     """
 
     raw = os.environ.get(CALLER_BOUNDARY_ENV)
@@ -255,7 +274,7 @@ def inside_launcher_sandbox() -> bool | None:
         return False
     if not boundary.is_floored:
         return False
-    namespace = current_pid_namespace()
+    namespace = sandbox_identity()
     if boundary.pid_namespace is None or namespace is None:
         return None
     return namespace != boundary.pid_namespace
@@ -284,11 +303,11 @@ class CallerBoundaryCheck:
         if caller.is_floored and not caller.has_spawn_capability:
             raise ValueError("Child spawn refused: caller profile has no spawn capability.")
         if not dry_run and caller.pid_namespace:
-            namespace = current_pid_namespace()
+            namespace = sandbox_identity()
             if namespace is not None and namespace != caller.pid_namespace:
                 raise ValueError(
                     "Cannot launch a child spawn from inside this session's sandbox. "
-                    f"{_sandbox_remedy(caller)}"
+                    f"{_spawn_remedy(caller)}"
                 )
         if not caller.is_floored:
             return cls(caller=None)
@@ -350,9 +369,8 @@ __all__ = [
     "SANDBOX_BLOCKED_SENTENCE",
     "CallerBoundary",
     "CallerBoundaryCheck",
-    "SandboxedStateWriteError",
     "boundary_from_caller",
-    "current_pid_namespace",
     "inside_launcher_sandbox",
-    "sandboxed_state_write_error",
+    "sandbox_identity",
+    "sandboxed_state_write_text",
 ]

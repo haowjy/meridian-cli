@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from meridian.lib.core.permission_policy import (
+    SPAWN_PLATFORM_COMMAND,
     Allow,
     Hosts,
     PermissionPolicy,
@@ -26,7 +27,6 @@ from meridian.lib.harness.projections.project_claude import (
     project_claude_spec_to_cli_args,
 )
 from meridian.lib.launch.launch_types import ClaudeRuntimeResolution, ResolvedLaunchSpec
-from meridian.lib.launch.permissions import SPAWN_PLATFORM_COMMAND
 from tests.support.launch import tool_rule
 
 _STRICT_OFFLINE_NETWORK = {

@@ -461,23 +461,25 @@ def _codex_report(
     if permissions.sandbox_mode is not None:
         sandbox_note = f"sandbox_mode={permissions.sandbox_mode}"
         sandbox_status = "native"
-        if not unconfined and rules_error is not None:
-            sandbox_status = "partial"
-            sandbox_note += (
-                "; Meridian could not write "
-                f"{rules_path or '$CODEX_HOME/rules/' + RULES_FILES[0].name}, so "
-                f"{ESCAPING_COMMANDS_TEXT} remain inside Codex's sandbox: {rules_error}"
-            )
-        elif not unconfined and rules_path is None:
-            sandbox_note += (
-                f"; a real launch would write {RULES_FILES_TEXT} under $CODEX_HOME/rules/ so "
-                f"{ESCAPING_COMMANDS_TEXT} can run outside Codex's sandbox"
-            )
-        elif not unconfined and rules_path is not None:
-            sandbox_note += (
-                f"; {ESCAPING_COMMANDS_TEXT} run outside Codex's sandbox via {RULES_FILES_TEXT} "
-                f"in {rules_path.rsplit('/', 1)[0]}, for every Codex session of this user"
-            )
+        if not unconfined:
+            if rules_error is not None:
+                sandbox_status = "partial"
+                sandbox_note += (
+                    "; Meridian could not write "
+                    f"{rules_path or '$CODEX_HOME/rules/' + RULES_FILES[0].name}, so "
+                    f"{ESCAPING_COMMANDS_TEXT} remain inside Codex's sandbox: {rules_error}"
+                )
+            elif rules_path is None:
+                sandbox_note += (
+                    f"; a real launch would write {RULES_FILES_TEXT} under $CODEX_HOME/rules/ "
+                    f"so {ESCAPING_COMMANDS_TEXT} can run outside Codex's sandbox"
+                )
+            else:
+                sandbox_note += (
+                    f"; {ESCAPING_COMMANDS_TEXT} run outside Codex's sandbox via "
+                    f"{RULES_FILES_TEXT} in {rules_path.rsplit('/', 1)[0]}, for every Codex "
+                    "session of this user"
+                )
         lines.append(
             ReportLine(
                 f"sandbox: {policy.sandbox}",

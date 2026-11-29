@@ -6,13 +6,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from meridian.lib.harness.codex_rollout import resolve_codex_home
-from meridian.lib.launch.launch_types import CodexRuntimeResolution
-from meridian.lib.launch.permissions import (
+from meridian.lib.core.permission_policy import (
     INBOX_PLATFORM_COMMAND,
     MESSAGE_PLATFORM_COMMAND,
     SPAWN_PLATFORM_COMMAND,
 )
+from meridian.lib.harness.codex_rollout import resolve_codex_home
+from meridian.lib.launch.launch_types import CodexRuntimeResolution
 from meridian.lib.platform.atomic import AtomicReplaceDurabilityError, atomic_write_text
 
 
@@ -37,9 +37,10 @@ class RulesFile:
 
 MERIDIAN_RULES_FILE_CONTENT = _rules_content(SPAWN_PLATFORM_COMMAND.command)
 
-# Every Codex launch writes all of these, whatever its policy: Codex has no per-launch rule,
-# so each file reaches every Codex session using that home anyway. ``meridian.rules`` also
-# lets out ``spawn done`` and ``rearm``. Meridian never removes a rules file, including the
+# One file per command in ``OUTSIDE_SANDBOX_COMMANDS``. Every Codex launch writes all of
+# them, whatever its policy: Codex has no per-launch rule, so each file reaches every Codex
+# session using that home anyway. ``meridian.rules`` also lets out ``spawn done`` and
+# ``rearm``. Meridian never removes a rules file, including the
 # ``meridian-spawn-done.rules`` and ``meridian-spawn-rearm.rules`` that 0.29.3 wrote.
 #
 # A file's content never changes once a release has written it: a build rewrites a file
