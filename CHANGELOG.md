@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-11-29
+
+### Fixed
+- `agy -p` (print mode) with the Meridian plugin no longer hangs after its turn until
+  `--print-timeout`. The plugin's `Stop` hook no longer asks the model to start the message
+  watcher when `agy` runs in print mode. Print mode waited for that background command
+  before exiting, and a session that exits after one turn has nothing for the watcher to
+  wake.
+
 ## [0.29.2] - 2026-11-29
 
 ### Fixed
