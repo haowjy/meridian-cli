@@ -186,7 +186,9 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   when its parent shell or the `agy` process is gone.
   `guard.sh` creates `busy/<conversation>` on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
-  per turn (`asked`) to start one; it never asks for a subagent or a cancelled turn. When it
+  per turn (`asked`) to start one; it never asks for a subagent, a cancelled turn or an `agy`
+  in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
+  which waits for non-daemon background commands before it exits. When it
   doesn't ask, it removes `busy` and `asked`. After two asks in a row end with no watcher, it
   skips 2 turn ends before asking again, then 4, 8, up to 32 (`backoff/<conversation>`); a
   `Stop` that sees a watcher running deletes that back-off file.

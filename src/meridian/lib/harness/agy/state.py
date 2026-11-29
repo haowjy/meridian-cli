@@ -89,6 +89,41 @@ def process_birth(pid: int) -> str | None:
     return re.sub(r"[^A-Za-z0-9]", "_", out) or None
 
 
+_PRINT_FLAGS = frozenset({"p", "print", "prompt"})
+
+
+def runs_print_mode(pid: int) -> bool:
+    """Whether this ``agy`` process was started with ``-p``, ``--print`` or ``--prompt``.
+
+    A print-mode ``agy`` runs one turn and exits, but waits first for every non-daemon
+    background command, so it must never be asked for the watcher. Its arguments come from
+    ``/proc/<pid>/cmdline`` on Linux, ``ps`` elsewhere. ``ps`` joins them with spaces, so on
+    macOS an ``-i`` prompt holding a bare ``-p`` word also reads as print mode. Go's flag
+    syntax: one or two dashes, an optional ``=value``.
+    """
+
+    try:
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+    except OSError:
+        try:
+            args = subprocess.run(
+                ["ps", "-o", "args=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            ).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            return False
+    for arg in args[1:]:
+        if arg == "--":
+            break
+        name, _, value = arg.lstrip("-").partition("=")
+        if arg.startswith("-") and name in _PRINT_FLAGS and value.lower() not in ("false", "0"):
+            return True
+    return False
+
+
 def process_dir(pid: int) -> Path | None:
     birth = process_birth(pid)
     return None if birth is None else agy_root() / f"{pid}-{birth}"
