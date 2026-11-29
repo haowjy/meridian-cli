@@ -747,8 +747,8 @@ them:
   `meridian message ...` and `meridian inbox ...` calls, from `read-only` and
   `workspace-write` Bash sandboxes, and only those explicit profile modes. If the profile leaves `sandbox` unset while Claude's
   own settings enable it, nested creation stays inside that sandbox and the PID-namespace
-  guard refuses it; set `sandbox:` in the profile. Claude's user settings also exclude the three prefixes in
-  every Claude session, whatever the profile. Codex maintains
+  guard refuses it; set `sandbox:` in the profile. Claude's user settings also exclude the
+  three prefixes in every Claude session, whatever the profile. Codex maintains
   `$CODEX_HOME/rules/meridian.rules`, `meridian-message.rules` and `meridian-inbox.rules`
   before every launch, whatever its sandbox or profile, allowing the same standalone
   prefixes outside Codex's sandbox. The whole matching command runs outside the sandbox,
@@ -759,6 +759,14 @@ them:
   only the caller's own spawns. Meridian owns and rewrites only those three files and never
   removes one; it does not touch other Codex rules files, including the
   `meridian-spawn-done.rules` and `meridian-spawn-rearm.rules` that 0.29.3 wrote.
+- **Spawn capability in the command.** Meridian's grants in a harness's user settings reach
+  every session of it, so the command decides: a Meridian-launched session whose record says
+  it may not spawn is refused `meridian spawn` (create, `--continue`, `--fork`, `--dry-run`),
+  `spawn cancel`, `spawn cancel-all`, `spawn message`, `work path`, `message` and `inbox`,
+  every command the launch rules grant only to a session that may spawn, on every harness and
+  with or without a sandbox. A primary always may. `spawn done`, `rearm`, `collect`, `ack` and
+  the read commands are not checked. A session with no record (not launched by Meridian) or a
+  record without `spawn` (an older build's) is not refused.
 - **Child-spawn CLI guardrail.** Every Meridian-launched harness receives its resolved
   sandbox, spawn capability, and Meridian-projected network in a launcher-owned boundary
   record. Only `read-only` and
@@ -772,7 +780,7 @@ them:
   caller that counts as `danger-full-access` has no floor, and a child that a sandboxed caller
   is refused because of its harness gets a refusal naming that harness. Pass `--harness claude` or `--harness codex` (or a model that
   routes there) to keep such a child. `spawn`, `spawn --continue`, and `spawn --fork` (including `--dry-run`)
-  refuse a floored caller whose profile cannot spawn, a child whose resolved sandbox is
+  refuse a child whose resolved sandbox is
   weaker, or a child whose projected network is not contained by the caller's. An offline
   child is contained by every caller; otherwise child allows must stay within caller allows
   and child denies must preserve caller denies. Each harness owns that pure projection,

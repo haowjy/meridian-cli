@@ -1866,6 +1866,7 @@ def bind_launch_context(
         # hands its children more than it may have.
         floor=bounds.widest if is_primary_launch else bounds.floor,
         pid_namespace=sandbox_identity(),
+        primary=is_primary_launch,
     ).to_env_value()
     child_context_env[CALLER_BOUNDARY_ENV] = caller_boundary
     bind_env_overrides[CALLER_BOUNDARY_ENV] = caller_boundary

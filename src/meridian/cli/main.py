@@ -86,12 +86,16 @@ from meridian.cli.startup.policy import (
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.cli.utils import parse_csv_list
 from meridian.env_registry import has_session_env, project_scoped_env_names
-from meridian.lib.core.caller_boundary import sandboxed_state_write_text
+from meridian.lib.core.caller_boundary import (
+    sandboxed_state_write_text,
+    spawn_capability_refusal,
+)
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
+from meridian.lib.launch.permissions import needs_spawn_capability
 from meridian.lib.machines.caller import (
     is_machine_call,
     machine_label,
@@ -1456,6 +1460,13 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             suppress=should_suppress_manual_hook_authority(argv=cleaned_args)
         ),
     ):
+        if descriptor is not None and not help_request:
+            invoked = " ".join(("meridian", *descriptor.command_path))
+            if (
+                needs_spawn_capability(invoked)
+                and (refusal := spawn_capability_refusal(invoked)) is not None
+            ):
+                refuse(descriptor, "refused", refusal)
         if not bootstrap_skipped:
             # A printed launch writes nothing, so startup treats it like a dry run.
             prints_launch = _launch_prints(

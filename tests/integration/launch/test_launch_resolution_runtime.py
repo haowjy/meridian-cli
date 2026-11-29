@@ -94,6 +94,7 @@ def test_launch_direnv_policy_uses_snapshot_and_propagates(
             native_config=preview.binding.spec.native_config,
         ).floor,
         pid_namespace=sandbox_identity(),
+        primary=True,
     )
     assert ("ANTHROPIC_API_KEY" not in env) == expected
 

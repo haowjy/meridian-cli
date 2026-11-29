@@ -140,6 +140,40 @@ def _user_wide_commands() -> tuple[PlatformCommand, ...]:
     return tuple(command for command in every if not _covered(command, every))
 
 
+# The grants the launch rules give only to a session that may spawn (``message`` and ``inbox``
+# also to a primary, which always may).
+_SPAWN_CAPABILITY_COMMANDS: tuple[PlatformCommand, ...] = (
+    _SPAWN_WORK_PATH_COMMAND,
+    SPAWN_PLATFORM_COMMAND,
+    MESSAGE_PLATFORM_COMMAND,
+    INBOX_PLATFORM_COMMAND,
+)
+
+
+def _grants(command: PlatformCommand, invoked: str) -> bool:
+    return invoked == command.command or (
+        command.match == "prefix" and invoked.startswith(f"{command.command} ")
+    )
+
+
+# Commands that touch only the caller's own children, which a session that may not spawn has
+# none of; Claude's spawn-watch hook runs them in every interactive session.
+_OWN_CHILDREN_COMMANDS: tuple[PlatformCommand, ...] = (
+    _prefix("meridian spawn collect"),
+    _prefix("meridian spawn ack"),
+)
+
+
+def needs_spawn_capability(invoked: str) -> bool:
+    """Whether the launch rules grant *invoked* (``meridian spawn cancel``) only to a session
+    that may spawn, so the command refuses it to one that may not."""
+
+    every = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS, *_OWN_CHILDREN_COMMANDS)
+    return any(_grants(command, invoked) for command in _SPAWN_CAPABILITY_COMMANDS) and not any(
+        _grants(command, invoked) for command in every
+    )
+
+
 # What a harness's user settings grant every session of it, Meridian's or not: every command
 # any launch may be granted, without those another prefix in the set already covers. A
 # session's own profile no longer narrows these where a harness reads them (Claude); the
@@ -226,4 +260,5 @@ def launch_permission_rules(
 __all__ = [
     "USER_WIDE_COMMANDS",
     "launch_permission_rules",
+    "needs_spawn_capability",
 ]

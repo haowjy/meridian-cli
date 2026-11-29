@@ -26,8 +26,9 @@ the entries. A launch keeps its own per-launch grants as the floor, so it never 
 file; user settings matter for sessions Meridian didn't start. Claude merges user
 `permissions.allow` and `sandbox.excludedCommands` into `--settings` (probed on 2.1.332), so
 the user entries also reach Meridian's launches: a launch whose profile was not given
-`meridian spawn` can still run it unless it is sandboxed (the CLI guardrail refuses a floored
-caller without spawn capability). OpenCode's entries are skipped where the person's list
+`meridian spawn` gets past Claude's check, so the CLI refuses it and every other command the
+launch rules grant only to a session that may spawn (`needs_spawn_capability` in
+`launch/permissions.py`, from the boundary record's `spawn`). OpenCode's entries are skipped where the person's list
 already has a rule for the same resource, so their rule stands; its launch's own grants come
 after a profile's denies in the reserved agent. `OPENCODE_CONFIG` names a file read in
 addition to the user config, so it is not edited. Pi has no permission file and asks

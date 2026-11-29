@@ -34,15 +34,18 @@ _ESCAPING = [f"`{command.command}`" for command in OUTSIDE_SANDBOX_COMMANDS]
 _ESCAPING_OR = f"{', '.join(_ESCAPING[:-1])} or {_ESCAPING[-1]}"
 _STANDALONE = "as a command of its own, with no `cd ... &&`, pipes, `$()`, or `VAR=1` prefix"
 
+# Where Meridian lets the escaping commands out: Codex's rules files, and Claude's user
+# settings (a launch whose profile was granted them also excludes them itself).
+_ESCAPE_GRANTS = (
+    "on Codex once Meridian has written its rules files, and on Claude once Meridian has "
+    "added its entries to Claude's user settings"
+)
+
 SANDBOX_BLOCKED_SENTENCE = (
     "this command ran inside the session's sandbox, which blocks the connection. Only a "
-    "command of its own (no `cd … &&`, no pipe, no `VAR=1` in front) leaves the sandbox: on "
-    f"Codex, once Meridian has written its rules files, one that begins {_ESCAPING_OR}; on "
-    "Claude, one that begins `meridian message` or `meridian inbox` in a primary session or "
-    "one whose profile may spawn, and one that begins `meridian spawn` only in a session "
-    "whose profile may spawn. Every other Meridian command stays inside it. A Claude "
-    "session started before Meridian 0.28 has no grant for `meridian message` or "
-    "`meridian inbox`: restart it."
+    "command of its own (no `cd … &&`, no pipe, no `VAR=1` in front) that begins "
+    f"{_ESCAPING_OR} leaves the sandbox, {_ESCAPE_GRANTS}. Every other Meridian command "
+    "stays inside it."
 )
 """What a failed connection is told when ``inside_launcher_sandbox()`` is true (the whole
 error, kind ``sandboxed``) or ``None`` (appended to the error it had)."""
@@ -93,7 +96,9 @@ class CallerBoundary:
     pid_namespace: str | None
     sandbox: SandboxMode
     network: NetworkPolicy | None
-    has_spawn_capability: bool
+    # Whether the launch may start children; ``None`` in a record an older build wrote without
+    # it, which is not refused.
+    has_spawn_capability: bool | None
 
     @classmethod
     def from_policy(
@@ -102,14 +107,18 @@ class CallerBoundary:
         *,
         floor: EffectivePolicy,
         pid_namespace: str | None,
+        primary: bool,
     ) -> CallerBoundary:
-        """Take the boundary from the floor the caller's harness holds its children to."""
+        """Take the boundary from the floor the caller's harness holds its children to.
+
+        A primary is the person's session, so it may spawn whatever its profile.
+        """
 
         return cls(
             pid_namespace=pid_namespace,
             sandbox=floor.sandbox,
             network=(floor.network if floor.sandbox in CONSTRAINED_SANDBOX_MODES else None),
-            has_spawn_capability=policy.has_spawn_capability,
+            has_spawn_capability=primary or policy.has_spawn_capability,
         )
 
     @property
@@ -146,11 +155,11 @@ class CallerBoundary:
         pid_namespace = payload.get("pid_namespace")
         sandbox = payload.get("sandbox")
         network = payload.get("network")
-        spawn = payload.get("spawn", False)
+        spawn = payload.get("spawn")
         if (
             (pid_namespace is not None and not isinstance(pid_namespace, str))
             or not isinstance(sandbox, str)
-            or not isinstance(spawn, bool)
+            or (spawn is not None and not isinstance(spawn, bool))
             or sandbox not in SANDBOX_MODE_WEAKNESS
         ):
             raise ValueError("Child spawn refused: caller boundary is invalid.")
@@ -179,37 +188,55 @@ def boundary_from_caller(value: str) -> str:
     return replace(parsed, pid_namespace=sandbox_identity()).to_env_value()
 
 
-def _spawn_remedy(boundary: CallerBoundary) -> str:
-    """What lets a ``meridian spawn`` that stayed inside this session's sandbox out of it."""
-
-    if boundary.sandbox == "default":
-        return (
-            "The agent profile sets no `sandbox:`, so the sandbox comes from the harness. On "
-            f"Codex, run `meridian spawn` {_STANDALONE}. On Claude it can't leave that "
-            "sandbox: set `sandbox:` in the agent profile."
-        )
-    return f"Run `meridian spawn` {_STANDALONE}: only then does it leave the sandbox."
+_SPAWN_REMEDY = (
+    f"Run `meridian spawn` {_STANDALONE}: only then does it leave the sandbox, {_ESCAPE_GRANTS}."
+)
 
 
 def _state_write_remedy(boundary: CallerBoundary) -> str:
     """What a Meridian command whose state write the session's sandbox refused can do."""
 
-    escaping = f"Only a command that begins {_ESCAPING_OR} leaves the sandbox, run {_STANDALONE}"
-    if boundary.sandbox == "default":
-        escaping += (
-            ", and only on Codex; on Claude none does, unless the agent profile sets `sandbox:`."
-        )
-    elif not boundary.has_spawn_capability:
-        escaping += (
-            ". On Claude, `meridian spawn` leaves it only in a session whose profile may "
-            "spawn, and this session's may not."
+    if boundary.has_spawn_capability is False:
+        escaping = (
+            "Only `meridian spawn done` and `meridian spawn rearm` leave the sandbox for a "
+            f"session whose profile may not spawn, run {_STANDALONE}, {_ESCAPE_GRANTS}."
         )
     else:
-        escaping += "."
+        escaping = (
+            f"Only a command that begins {_ESCAPING_OR} leaves the sandbox, run {_STANDALONE}, "
+            f"{_ESCAPE_GRANTS}."
+        )
     return (
         f"{escaping} Every other Meridian command that writes its state, such as "
         "`meridian work done`, can't run from inside the sandbox: run it from a terminal, or "
         "ask the session that started this one to run it."
+    )
+
+
+def spawn_capability_refusal(command: str) -> str | None:
+    """Why this session may not run *command*, one its launch rules grant only to a session
+    that may spawn; ``None`` when it may.
+
+    Only a session Meridian launched is checked: one with no record, an unreadable one, or one
+    an older build wrote without the field is not refused here.
+    """
+
+    raw = os.environ.get(CALLER_BOUNDARY_ENV)
+    if raw is None:
+        return None
+    try:
+        boundary = CallerBoundary.from_env_value(raw)
+    except ValueError:
+        return None
+    return _spawn_refusal(boundary, command)
+
+
+def _spawn_refusal(boundary: CallerBoundary, command: str) -> str | None:
+    if boundary.has_spawn_capability is not False:
+        return None
+    return (
+        f"`{command}` refused: this session's agent profile may not spawn, and only a session "
+        "that may spawn can run it. Ask the session that started this one to run it."
     )
 
 
@@ -300,14 +327,14 @@ class CallerBoundaryCheck:
             return cls(caller=None)
         caller = CallerBoundary.from_env_value(raw_boundary)
         # Before the sandbox check: leaving the sandbox wouldn't help this caller.
-        if caller.is_floored and not caller.has_spawn_capability:
-            raise ValueError("Child spawn refused: caller profile has no spawn capability.")
+        if (refusal := _spawn_refusal(caller, "meridian spawn")) is not None:
+            raise ValueError(refusal)
         if not dry_run and caller.pid_namespace:
             namespace = sandbox_identity()
             if namespace is not None and namespace != caller.pid_namespace:
                 raise ValueError(
                     "Cannot launch a child spawn from inside this session's sandbox. "
-                    f"{_spawn_remedy(caller)}"
+                    + _SPAWN_REMEDY
                 )
         if not caller.is_floored:
             return cls(caller=None)
@@ -373,4 +400,5 @@ __all__ = [
     "inside_launcher_sandbox",
     "sandbox_identity",
     "sandboxed_state_write_text",
+    "spawn_capability_refusal",
 ]
