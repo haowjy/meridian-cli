@@ -144,11 +144,14 @@ def named_process_dir(name: str) -> Path | None:
     return agy_root() / name if _PROCESS_NAME.fullmatch(name) else None
 
 
-def process_dirs() -> list[tuple[Path, bool]]:
-    """Every ``agy`` process directory, with whether that process (birth-matched) still runs."""
+def process_dirs(under: Path | None = None) -> list[tuple[Path, bool]]:
+    """Every ``agy`` process directory, with whether that process (birth-matched) still runs.
+
+    ``under`` is ``agy_root()`` by default; ``watch_root()`` lists the processes' watch parts.
+    """
 
     found: list[tuple[Path, bool]] = []
-    for path in sorted(agy_root().glob("*-*")):
+    for path in sorted((under or agy_root()).glob("*-*")):
         match = _PROCESS_NAME.fullmatch(path.name)
         if match and path.is_dir():
             found.append((path, process_birth(int(match[1])) == match[2]))

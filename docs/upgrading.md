@@ -18,7 +18,9 @@ inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
 - **Run `meridian mars sync` in each project that uses `agy`.** The plugin's hook script
   now marks a running turn under `~/.meridian/agy/watch/`. Until a sync rewrites it, the
   watcher can't see that a turn is running and may wake the session mid-turn; the rest of
-  Meridian reads both places until 0.31.0.
+  Meridian reads both places until 0.31.0. Then restart every running `agy` session: its
+  plugin server still runs the old build, whose idle notices read only the old place, so
+  after the sync it sees every turn as idle.
 - **An `agy` started by hand may need one restart.** `agy` reads the file only when it
   starts. A session started with the command `meridian agy` prints has the rule from its
   first turn. One you start by hand before the rule is there gets a watcher that says it

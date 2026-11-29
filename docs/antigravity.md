@@ -206,7 +206,9 @@ from its own transcript.
 
   After upgrading Meridian, run `meridian mars sync` in each project that uses `agy`: the
   plugin's hook script changed, and until a sync rewrites it a session there can be woken
-  in the middle of a turn.
+  in the middle of a turn. Then restart the `agy` sessions that were running: their plugin
+  server runs the build they started with, and after the sync its idle notices see every
+  turn as idle.
 
   In Auto mode a sandboxed command runs without asking, so starting the watcher asked
   nothing, with or without `command(meridian)` in `permissions.allow` (seen on `agy`

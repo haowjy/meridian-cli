@@ -21,10 +21,10 @@ from meridian.lib.harness.agy import inbox
 from meridian.lib.harness.agy.state import (
     open_conversations,
     process_dirs,
-    process_watch_dir,
     read_json,
     request_path,
     row_path,
+    watch_root,
 )
 from meridian.lib.message.reply import reply_tokens, saved_machine_by_id
 from meridian.lib.platform.python_module import module_argv
@@ -108,8 +108,12 @@ def send_owed_notices() -> None:
                 settle,
                 lambda conversation=conversation: conversation in open_conversations(),
             )
-        shutil.rmtree(process_watch_dir(proc), ignore_errors=True)
         shutil.rmtree(proc, ignore_errors=True)
+    # A process that never registered a conversation has a watch part but maybe no
+    # directory, so the watch parts are swept on their own.
+    for watch, alive in process_dirs(watch_root()):
+        if not alive:
+            shutil.rmtree(watch, ignore_errors=True)
 
 
 __all__ = ["send_owed_notices"]

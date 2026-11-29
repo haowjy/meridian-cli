@@ -125,6 +125,18 @@ def _stamp_signature(conversation: str) -> tuple[int, int] | None:
     return (stat.st_ino, stat.st_mtime_ns)
 
 
+def _offered(proc_dir: Path, conversation: str, stamp: tuple[int, int]) -> bool:
+    """Whether a model call began after the stamp was written: its ``PreInvocation`` offered
+    the message, so a stamp still there was not claimed (another process held the inbox),
+    and waking for it again could repeat without end. The busy mark's mtime is the last
+    model call's start; ``guard.sh`` rewrites the mark on every ``PreInvocation``."""
+
+    try:
+        return busy_path(proc_dir, conversation).stat().st_mtime_ns >= stamp[1]
+    except OSError:
+        return False
+
+
 def run(process: str, conversation: str) -> int:
     """Run until the session is idle and has a reason to wake; always returns 0."""
 
@@ -154,6 +166,10 @@ def run(process: str, conversation: str) -> int:
         time.sleep(0.05)
 
     noted = _stamp_signature(conversation)
+    if noted is not None and not _offered(proc_dir, conversation, noted):
+        # Queued after the turn's last model call, so no ``PreInvocation`` has offered it:
+        # an undelivered message, the reason to wake.
+        noted = None
     print(
         "Meridian watcher started. It exits when a Meridian message is waiting for this "
         "session while you are idle."
