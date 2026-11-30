@@ -160,10 +160,8 @@ def _hangup_group(child: subprocess.Popen[bytes]) -> None:
         os.killpg(child.pid, signal.SIGHUP)
     deadline = time.monotonic() + HANGUP_GRACE_SECONDS
     while time.monotonic() < deadline:
-        try:
-            os.killpg(child.pid, 0)
-        except ProcessLookupError:
-            return
+        if os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+            break
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
     with suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGKILL)

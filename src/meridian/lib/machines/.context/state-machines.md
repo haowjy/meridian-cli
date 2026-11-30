@@ -26,8 +26,8 @@ have neither a command deadline nor an output cap. Only `stdin.source=pass` forw
 near side's remaining stdin. `text` is already in the request; `none` supplies `/dev/null`.
 
 On the far side, stream stdout `POLLHUP`/`POLLERR` is hangup; stdin EOF is not. Hangup sends
-SIGHUP to the child's own process group, waits up to the shutdown grace while the group
-exists, then sends SIGKILL, all before reaping the child. A silent network loss can remain unnoticed on M until its TCP
+SIGHUP to the child's own process group, waits for the leader to exit without reaping it (or for the shutdown grace),
+then sends SIGKILL to the group, all before reaping the child. A silent network loss can remain unnoticed on M until its TCP
 connection fails; the streamed-call error names how to list, resume or cancel the session.
 A buffered call instead reports the incomplete answer.
 
