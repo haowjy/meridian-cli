@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.14] - 2026-11-30
+
+### Upgrade notes
+- Move reviewed command hooks from project/local or alternate config files to `~/.meridian/config.toml` (`MERIDIAN_HOME/config.toml` when set); `--config` and `MERIDIAN_CONFIG` cannot supply command hooks or machine-event rows. See [moving command hooks](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#command-hooks-load-only-from-user-config).
+
+### Fixed
+- Releases keep every merged PR's notes and use the highest release bump across the unreleased range, including merges that race with the release push.
+
+### Security
+- Load command hooks only from canonical user config, preventing repository-written hooks from running outside a harness sandbox or arriving by `git pull` and executing unasked. Project and local command rows are ignored with a warning; builtins remain configurable there.
+
 ## [0.29.13] - 2026-11-30
 
 ### Security
