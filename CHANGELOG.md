@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.12] - 2026-11-30
+
+### Deprecated
+- `meridian streaming serve` now warns on stderr and is marked deprecated in help. It will be removed in 0.31.0; use `meridian spawn` instead. Its caller checks stay in place until removal.
+
+### Security
+- `meridian streaming serve` now runs the caller checks `meridian spawn` runs. Before, a session at its `max_depth`, one whose profile may not spawn, or one floored to `read-only` could start a harness through it with a wider sandbox, such as `workspace-write`. Now it is refused with the same message `meridian spawn` gives, and its child is recorded with the caller's floor, so the child's own children are held to it too.
+
 ## [0.29.11] - 2026-11-30
 
 ### Upgrade notes
