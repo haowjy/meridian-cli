@@ -1,6 +1,8 @@
 # Upgrade notes
 
-## Machine calls in 0.30
+## 0.30.0
+
+### Machine calls
 
 Update saved machines to Meridian 0.30 before calling them from a 0.30 caller. The caller
 checks request-version support before sending any request bytes and refuses 0.29 machines
@@ -13,6 +15,63 @@ connection cancels a foreground spawn once the machine notices; use `--bg` and `
 for work that must survive a drop. After a silent network loss, use `spawn list --machine M`
 and `spawn cancel M/<id>` if it is still running; `--continue M/<id>` resumes a stopped
 session. A command whose own exit status is 255 now returns 254 to keep SSH failures distinct.
+
+## 0.29.15
+
+### Work lifecycle and notifications outside sandboxes
+
+New in this release. Sandboxed sessions can run `meridian work start`, `switch`,
+`done`, `rename`, `task-dir`, `update`, `delete`, `reopen`, `clear`, `path` and
+`meridian notify` outside the harness sandbox. `work path` still requires spawn
+capability. Root harness launches and Mars sync/check gain no escape grant.
+
+Start a new Meridian launch to install the added Codex rules files or Claude user
+settings entries. Existing sessions may need restarting to load them. agy uses the
+updated MCP tool after its server restarts. No work-store migration is needed.
+
+Codex rules files and Claude user settings entries are additive: installing an
+older Meridian build does not remove these grants. To revoke them after rollback,
+remove the added `meridian-work-*.rules` and `meridian-notify.rules` files from
+`$CODEX_HOME/rules/` and their matching Claude `permissions.allow` and
+`sandbox.excludedCommands` entries. Do not remove unrelated user rules.
+
+Command hooks load only from user config. The known ability for project config
+to redirect the work store to any directory remains unchanged
+([#1168](https://github.com/haowjy/meridian-cli/issues/1168)).
+
+## 0.29.14
+
+### Command hooks load only from user config
+
+New in this release (security fix). A `[[hooks]]` row containing `command` in
+project `meridian.toml`, `meridian.local.toml`, or an alternate file selected by
+`--config` or `MERIDIAN_CONFIG` no longer runs. This closes a
+sandbox escape: a sandboxed session could write a project hook and invoke a
+Meridian command that runs outside its sandbox. It also stops a hook arriving
+by `git pull` from executing without your choosing it.
+
+1. Run `meridian hooks list` or `meridian hooks check` in each project. Ignored
+   rows show the reason; the stderr warning names your user config path.
+2. Review each command and any script it calls. Move wanted rows, including
+   their `when` and `options`, into `~/.meridian/config.toml` (under
+   `MERIDIAN_HOME` if set). `--config` and `MERIDIAN_CONFIG` cannot supply command
+   hooks or machine-event rows: they may point at repository content. Remove migrated rows
+   from project, local and alternate config files. Do not copy commands from an
+   untrusted repository.
+3. Run `meridian hooks check` again. User hooks apply across projects; account
+   for that when moving a project-specific command: check `$MERIDIAN_PROJECT_DIR`
+   in the script and exit without doing work for other projects. Project-event
+   commands still run in the triggering project, so a relative script path refers to
+   that project. Machine-event commands (`inbox.received`) run in your home directory
+   instead.
+
+Builtin rows and their options stay in project config. Ignored command rows
+cannot override user rows. Warnings appear once per invocation on stderr,
+not in `--json` stdout. This warning period lasts one minor release; after
+that, command rows outside canonical user config become errors.
+
+No state migration is needed. Rolling back restores project command execution
+and the vulnerability; do not roll back to regain project hooks.
 
 ## Meridian's commands are allowed in Claude's and OpenCode's user settings
 

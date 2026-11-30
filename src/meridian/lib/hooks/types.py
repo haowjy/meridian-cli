@@ -51,8 +51,8 @@ EVENTS: dict[HookEventName, EventSpec] = {
     "inbox.received": EventSpec(60, frozenset(), machine=True),
 }
 
-# The one config layer a machine event's rows may come from.
-MACHINE_EVENT_SOURCE = "user"
+# The only config layer allowed to supply commands or machine-event rows.
+USER_HOOK_SOURCE = "user"
 
 
 def hooks_dispatch_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -97,8 +97,8 @@ class Hook:
 __all__ = [
     "EVENTS",
     "HOOK_CONTEXT_SCHEMA_VERSION",
-    "MACHINE_EVENT_SOURCE",
     "NOTIFICATION_EVENTS",
+    "USER_HOOK_SOURCE",
     "EventSpec",
     "Hook",
     "HookContext",
