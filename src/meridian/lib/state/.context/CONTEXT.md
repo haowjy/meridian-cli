@@ -199,9 +199,13 @@ each a path on one machine, and the work store syncs to all of them. Beside each
 written for. `work_store.path_here(item, field)` is the one reader: it returns the path only
 on the machine the record names, and elsewhere reports where it is instead. A record from
 this machine's earlier identity (a removed `machine.json` gives a new ID under the old name)
-also counts as elsewhere. A record whose path differs from the plain field is ignored: an
-older build rewrites the field and keeps the record as an unknown one. With no record (older
-items, or no readable machine identity) the path counts as this machine's. Relocation
+also counts as elsewhere; `work task-dir` repairs the task folder record after a reinstall
+that creates a new ID. A record whose path differs from the plain field cannot confirm
+ownership: older builds can rewrite the field and keep the stale record. Such a path cannot
+be shown or relocated anywhere until `work task-dir` repairs the task folder record, or the
+worktree is re-added with matching records. With a record but no readable machine identity
+here, the path also counts as elsewhere, and relocation leaves its record untouched. With
+no record (older items) the path counts as this machine's. Relocation
 (`work_item_paths`, `move_work_item_paths`) asks only `path_here`, because after a move the
 old path never exists, and records each path it moves as this machine's. Worktree paths
 have had no writer but relocation since 0.2.11, and nothing acts on one but display and

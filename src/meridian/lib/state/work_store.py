@@ -94,7 +94,7 @@ def _machine_name(machine_id: str, recorded_name: str) -> str:
 @dataclass(frozen=True)
 class PathHere:
     """One of a work item's paths on this machine: ``path`` when it is this machine's or no
-    record says whose, ``elsewhere`` naming where it is when a record puts it on another."""
+    record says whose, ``elsewhere`` saying why its recorded ownership cannot be confirmed."""
 
     path: str | None = None
     elsewhere: str | None = None
@@ -104,12 +104,14 @@ def path_here(item: WorkItem, field: PathField) -> PathHere:
     """The one answer to "what is *item*'s *field* on this machine"."""
 
     path, owner = item.recorded(field)
-    # No record, or one for a path an older build has since replaced: nothing says where.
-    if path is None or owner is None or owner.path != path:
+    if path is None or owner is None:
         return PathHere(path)
-    # Without a usable identity here there is nothing to compare.
+    if owner.path != path:
+        return PathHere(elsewhere="not confirmed by its machine record (recorded path differs)")
     here = machine_identity_or_none()
-    if here is None or owner.id == here.id:
+    if here is None:
+        return PathHere(elsewhere="not confirmed here (this machine's identity is unavailable)")
+    if owner.id == here.id:
         return PathHere(path)
     name = _machine_name(owner.id, owner.name)
     if name == here.name:

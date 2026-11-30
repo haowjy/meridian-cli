@@ -125,7 +125,8 @@ class MachinePath(BaseModel):
 
     It sits beside the plain field older builds read and repeats its path: a build without
     the record rewrites the plain field and keeps the record as an unknown field, and a
-    record for an older path says nothing.
+    record for an older path cannot confirm ownership anywhere. The path is not shown or
+    relocated until its record is repaired.
     """
 
     model_config = ConfigDict(frozen=True, extra="allow")
@@ -133,6 +134,15 @@ class MachinePath(BaseModel):
     id: str
     name: str
     path: str
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _normalize_path_separator(cls, value: object) -> object:
+        if isinstance(value, PurePath):
+            return value.as_posix()
+        if isinstance(value, str):
+            return _normalize_worktree_path_text(value)
+        return value
 
 
 def _machine_path_or_none(value: object) -> MachinePath | None:
