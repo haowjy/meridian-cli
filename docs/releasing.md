@@ -142,6 +142,13 @@ On push to `main`, `.github/workflows/release-on-merge.yml`:
   the `meridian.dev.lints` run in preflight fails when they disagree
 - Renders those sections together into `CHANGELOG.md` as `## [X.Y.Z] - YYYY-MM-DD` or `## [X.Y.Z-rc.N] - YYYY-MM-DD`
 - Creates commit `release: vX.Y.Z` or `release: vX.Y.Z-rc.N`
+- Before each push, re-collects every merged PR in the release commit's parent
+  range and checks that rendering them reproduces its committed `CHANGELOG.md`.
+  If `main` advances before the push, rebuilds the release on the new tip:
+  re-collects notes, reruns preflight, renders the new range and commits again.
+  It never rebases notes collected for an older range onto newer code. A newer
+  release or rewritten history stops the run instead; re-run to resolve the
+  release guard and version against that history.
 - Creates and pushes tag `vX.Y.Z` or `vX.Y.Z-rc.N`
 - Dispatches `.github/workflows/release.yml` with the tag (`gh workflow run release.yml --ref main -f tag=vX.Y.Z`) for PyPI publish. The workflow's own token pushes the commit and tag, and GitHub starts no workflow from such a push, so there is no personal access token or `RELEASE_TOKEN` secret to expire
 

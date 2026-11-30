@@ -65,6 +65,12 @@ When release is enabled, the workflow:
    renders the collected sections into `CHANGELOG.md` under
    `## [X.Y.Z] - YYYY-MM-DD` (or the RC heading).
 4. Commits `release: vX.Y.Z` or `release: vX.Y.Z-rc.N`.
+   Before each push, independently collects the PRs through the release's parent
+   and verifies that rendering them reproduces the committed changelog. If the
+   push loses a race to a newer merge, rebuilds on current `main`, collecting and
+   rendering the expanded range and rerunning preflight. It stops if a newer
+   release landed or history was rewritten, so a re-run can resolve the release
+   guard and version again.
 5. Creates and pushes `vX.Y.Z` or `vX.Y.Z-rc.N`.
 6. Dispatches `release.yml` with the tag. Pushes made with the workflow token start
    no workflow, so the dispatch (not the tag push) starts the publish; no

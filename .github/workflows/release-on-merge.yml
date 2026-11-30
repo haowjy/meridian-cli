@@ -539,48 +539,49 @@ jobs:
         if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
         run: scripts/preflight.sh full
 
-      - name: Update release files
-        if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
-        env:
-          NEXT_VERSION: ${{ steps.next_version.outputs.next_version }}
-          PYTHON_VERSION: ${{ steps.next_version.outputs.python_version }}
-        run: |
-          if ! python3 scripts/changelog-notes.py render \
-            --notes-json "${RUNNER_TEMP}/prs.json" \
-            --version "${NEXT_VERSION}" \
-            --date "$(date -u +%Y-%m-%d)"; then
-            echo "::error::A merged PR body's '## Changelog' section is missing or invalid (the error above names it), or CHANGELOG.md has content under '## [Unreleased]'. Edit the named PR body and/or move stale [Unreleased] entries out of CHANGELOG.md, then re-run this workflow."
-            exit 1
-          fi
-
-          # Writes every location in meridian.dev.versions.LOCATIONS and proves each landed:
-          # the release commit and tag must not go out with an old version, which
-          # release.yml's provenance check would only catch after the fact.
-          uv run python -m meridian.dev.versions write "${PYTHON_VERSION}"
-
-      - name: Commit release changes
-        if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
-        id: commit_release
-        env:
-          NEXT_VERSION: ${{ steps.next_version.outputs.next_version }}
-          TRIGGER_SHA: ${{ github.sha }}
-        run: |
-          mapfile -t version_files < <(uv run python -m meridian.dev.versions paths)
-          git add "${version_files[@]}" CHANGELOG.md
-          git commit -m "release: v${NEXT_VERSION}" -m "Release-Trigger: ${TRIGGER_SHA}"
-          echo "release_commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Push release commit and tag
         if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
         id: push_release
         env:
           NEXT_VERSION: ${{ steps.next_version.outputs.next_version }}
           TRIGGER_SHA: ${{ github.sha }}
-          RELEASE_COMMIT_SHA: ${{ steps.commit_release.outputs.release_commit_sha }}
+          PYTHON_VERSION: ${{ steps.next_version.outputs.python_version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           REPOSITORY: ${{ github.repository }}
           TAG_PUSH_TOKEN: ${{ github.token }}
         run: |
-          release_commit_sha="${RELEASE_COMMIT_SHA}"
+          release_date="$(date -u +%Y-%m-%d)"
+          notes_json="${RUNNER_TEMP}/prs.json"
+
+          prepare_release() {
+            python3 scripts/changelog-notes.py render \
+              --notes-json "${notes_json}" \
+              --version "${NEXT_VERSION}" --date "${release_date}"
+            uv run python -m meridian.dev.versions write "${PYTHON_VERSION}"
+            mapfile -t version_files < <(uv run python -m meridian.dev.versions paths)
+            git add "${version_files[@]}" CHANGELOG.md
+            git commit -m "release: v${NEXT_VERSION}" -m "Release-Trigger: ${TRIGGER_SHA}"
+          }
+
+          check_release_notes() {
+            # HEAD is the new release boundary; walk its parent to check the input range.
+            scripts/collect-release-notes.sh "${RUNNER_TEMP}/check-prs.json" \
+              --head HEAD^ --trigger-sha "${TRIGGER_SHA}"
+            git show HEAD^:CHANGELOG.md > "${RUNNER_TEMP}/base-changelog.md"
+            python3 scripts/changelog-notes.py render \
+              --notes-json "${RUNNER_TEMP}/check-prs.json" \
+              --changelog "${RUNNER_TEMP}/base-changelog.md" \
+              --version "${NEXT_VERSION}" --date "${release_date}" \
+              --dry-run > "${RUNNER_TEMP}/expected-changelog.md"
+            git show HEAD:CHANGELOG.md > "${RUNNER_TEMP}/committed-changelog.md"
+            if ! diff -u "${RUNNER_TEMP}/expected-changelog.md" "${RUNNER_TEMP}/committed-changelog.md"; then
+              echo "::error::Release changelog does not match every merged PR in its range; refusing to push."
+              exit 1
+            fi
+          }
+
+          prepare_release
           release_remote_url="https://x-access-token:${TAG_PUSH_TOKEN}@github.com/${REPOSITORY}.git"
 
           push_tag_with_retry() {
@@ -671,8 +672,8 @@ jobs:
           }
 
           for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              release_commit_sha="$(git rev-parse HEAD)"
+            check_release_notes
+            if git push --no-follow-tags origin HEAD:main; then
               break
             fi
 
@@ -681,15 +682,35 @@ jobs:
               exit 1
             fi
 
-            echo "::warning::Push to main failed on attempt ${attempt}; rebasing onto latest origin/main and retrying."
+            echo "::warning::Push to main failed on attempt ${attempt}; fetching latest origin/main before retrying."
             git fetch origin main --force
             if ! git merge-base --is-ancestor "${TRIGGER_SHA}" origin/main; then
               echo "::error::Trigger commit ${TRIGGER_SHA} is no longer an ancestor of origin/main; refusing to release."
               exit 1
             fi
-            git rebase origin/main
+            if git merge-base --is-ancestor HEAD origin/main; then
+              echo "::notice::Release commit already reached main; continuing with its tag."
+              break
+            fi
+            release_base="$(git rev-parse HEAD^)"
+            if ! git merge-base --is-ancestor "${release_base}" origin/main; then
+              echo "::error::Release base is no longer an ancestor of origin/main; refusing to release."
+              exit 1
+            fi
+            if [[ "$(git rev-parse origin/main)" != "${release_base}" ]]; then
+              if git log --first-parent --format=%s "${release_base}..origin/main" | grep '^release: v'; then
+                echo "::error::Another release reached main; re-run to resolve its version and release guard."
+                exit 1
+              fi
+              # Rebuild on the new base instead of rebasing a changelog for the old range.
+              git checkout -B main origin/main
+              scripts/collect-release-notes.sh "${notes_json}" --trigger-sha "${TRIGGER_SHA}"
+              scripts/preflight.sh full
+              prepare_release
+            fi
           done
 
+          release_commit_sha="$(git rev-parse HEAD)"
           if git rev-parse -q --verify "refs/tags/v${NEXT_VERSION}" >/dev/null; then
             tag_commit="$(git rev-parse "v${NEXT_VERSION}^{commit}")"
             if [[ "${tag_commit}" != "${release_commit_sha}" ]]; then

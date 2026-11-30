@@ -4,10 +4,11 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/collect-release-notes.sh OUT.json [--trigger-sha SHA]
+Usage: scripts/collect-release-notes.sh OUT.json [--trigger-sha SHA] [--head REF]
 
 Write [{"number": N, "body": "..."}] for every merged PR targeting main on the
-first-parent commits since the last "release: v" commit, oldest first.
+first-parent commits at REF (default HEAD) since the last "release: v" commit,
+oldest first. Use --head HEAD^ to check a release commit's input range.
 
 A rebase-merged PR owns several first-parent commits; entries are deduplicated
 by PR number, so its notes appear once. The trigger commit's PR is appended when
@@ -35,8 +36,14 @@ die() {
 
 output=""
 trigger_sha=""
+head="HEAD"
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --head)
+      [[ $# -ge 2 ]] || die "--head requires a commit reference"
+      head="$2"
+      shift 2
+      ;;
     --trigger-sha)
       [[ $# -ge 2 ]] || die "--trigger-sha requires a commit SHA"
       trigger_sha="$2"
@@ -58,8 +65,8 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "${output}" ]] || { usage >&2; exit 1; }
 
-if ! git rev-parse --verify --quiet HEAD >/dev/null; then
-  die "cannot read git history; run this script inside a repository with commits"
+if ! head="$(git rev-parse --verify --quiet "${head}^{commit}")"; then
+  die "cannot read --head; run this script inside a repository with that commit"
 fi
 # Match the subject, not the whole message: a merged PR body can contain a line
 # that starts with "release: v", and `git log --grep` would anchor on it.
@@ -69,11 +76,11 @@ while IFS=$'\t' read -r commit_hash commit_subject; do
     last_release="${commit_hash}"
     break
   fi
-done < <(git log --first-parent --format=$'%H\t%s' HEAD)
+done < <(git log --first-parent --format=$'%H\t%s' "${head}")
 if [[ -n "${last_release}" ]]; then
-  walk_range="${last_release}..HEAD"
+  walk_range="${last_release}..${head}"
 else
-  walk_range="HEAD"
+  walk_range="${head}"
 fi
 
 # Oldest first, so the renderer's order is the merge order.
@@ -169,7 +176,7 @@ if [[ -n "${trigger_sha}" ]]; then
 fi
 
 if (( collected == 0 )); then
-  die "no merged PRs between ${last_release:-the repository start} and HEAD${trigger_sha:+, nor for trigger ${trigger_sha}}; nothing to render"
+  die "no merged PRs between ${last_release:-the repository start} and ${head}${trigger_sha:+, nor for trigger ${trigger_sha}}; nothing to render"
 fi
 
 if ! jq -s '.' "${work}" >"${work}.out"; then
