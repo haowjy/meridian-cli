@@ -10,8 +10,9 @@ metadata:
 Print the command that launches the new lead from its brief. The user starts the new
 primary session; do not run the command yourself, except in the two cases below.
 
-- **The user's own instructions say how to open a terminal** (a herdr or tmux command, for
-  example): open one for the new lead with that command. Meridian never opens terminals.
+- **The user's instructions tell you to open a terminal for the lead, and how** (a herdr
+  or tmux command, for example): open one with that command. Instructions that only say how,
+  or say to open one when the user asks, are not enough. Meridian never opens terminals.
 - **Nobody will steer the lead** and its result returns to you: spawn it with
   `meridian spawn -a AGENT` instead, and stay in touch with `meridian message`. The spawn
   names your chat, so it can ask you for decisions and report to you when it finishes.
