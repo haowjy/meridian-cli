@@ -15,8 +15,8 @@ from meridian.cli.machine_forward import fail
 from meridian.cli.machine_run import run_machine_call
 from meridian.lib.core.refs import is_machine_name
 from meridian.lib.core.types import HarnessId
-from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
+from meridian.lib.machines.caller import MachineCaller, build_machine_caller
 from meridian.lib.machines.discover import forget_cache
 from meridian.lib.machines.resolve import MachineError, this_machine
 from meridian.lib.machines.results import Answered, NotSent
@@ -202,9 +202,9 @@ def _harnesses(answer: Answered) -> dict[str, bool] | None:
     }
 
 
-def _caller() -> dict[str, object]:
+def _caller() -> MachineCaller:
     try:
-        return base_caller()
+        return build_machine_caller(bare=True)
     except MachineError as exc:
         _fail(exc.text, exc.kind)
 

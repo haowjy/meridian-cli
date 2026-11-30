@@ -164,7 +164,7 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   one); one whose `project_id` is not a project ID (a session with no project sees
   every project's messages); and one whose `machine_id` is this machine's own (a copied
   home), whose sessions would pass for this machine's.
-- **What the calling side sends** is `cli/message.py:machine_caller_block`, the one block
+- **What the calling side sends** is `machines/caller.py:build_machine_caller`, the one block
   of every forwarded command. It finds the session's record as `resolve_caller` does (its
   own runtime root, then its ID's claim): a resolver from the environment alone disagreed
   with it for a session whose working directory was in another project. A session with

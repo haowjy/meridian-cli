@@ -11,7 +11,7 @@ import json
 import os
 import shlex
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, cast, get_args
 
@@ -47,6 +47,97 @@ class MachineCaller:
     request_version: int = 2
     """The request's ``v``, which ``machine run`` adds: a version-1 request carries no kind
     and no limits, and keeps the trust it had (``InboxCaller.may_change``)."""
+
+    limits: object = None
+    # Keep received keys, their order and unrecognized values intact when handing the
+    # block to the child. Parsing historically normalized only the reader's view.
+    _received: dict[str, object] | None = field(default=None, repr=False, compare=False)
+
+    def to_wire(self) -> dict[str, object]:
+        """The request caller block, preserving received fields and their order."""
+
+        if self._received is not None:
+            return dict(self._received)
+        fields: dict[str, object] = {"machine": self.machine, "machine_id": self.machine_id}
+        if self.limits is not None:
+            fields["limits"] = self.limits
+        if self.kind is not None:
+            fields["kind"] = self.kind
+        if self.spawn_id is not None:
+            fields.update(
+                spawn_id=self.spawn_id,
+                reply_id=self.reply_id,
+                claimed=self.claimed,
+                can_reply=self.can_reply,
+            )
+        if self.project_root is not None:
+            fields["project_root"] = self.project_root
+        if self.project_id is not None:
+            fields["project_id"] = self.project_id
+        return fields
+
+    def for_child(self, version: int) -> str:
+        """Limits become child variables; only machine run supplies the request's version."""
+
+        who = {key: value for key, value in self.to_wire().items() if key not in {"limits", "v"}}
+        return json.dumps({**who, "v": version})
+
+
+def build_machine_caller(*, bare: bool = False) -> MachineCaller:
+    """What the receiving machine needs about who is calling: the one caller block of every
+    command sent to another machine. The other machine believes it.
+
+    It carries the session's ``kind``, from its record, and as ``limits`` every variable
+    ``env_registry`` marks a caller limit, which the other machine sets on the command.
+    A session's record is found as the inbox finds its caller (``inbox.caller.resolve_caller``):
+    in its own runtime root, else where its ID's claim points, so a session working in another
+    project's directory is still itself. A session with no record is still that session,
+    which can't be answered, never a terminal, which may do more. ``reply_id`` is the sender's
+    current chat, else its spawn (not the environment: after a ``/clear`` the entry chat is a
+    past session). The bare form carries only the machine identity for internal reads and
+    machine discovery, as it did before session callers were carried.
+    """
+
+    from meridian.lib.machines.resolve import this_machine
+
+    here = this_machine()
+    if bare:
+        return MachineCaller(here.name, here.id)
+
+    from meridian.env_registry import caller_limits
+    from meridian.lib.message.reply import can_receive_reply
+    from meridian.lib.state.caller import caller_project_root, caller_runtime_root, caller_spawn_id
+    from meridian.lib.state.machine_ids import claim_root
+    from meridian.lib.state.runtime_root import runtime_root_project_id
+    from meridian.lib.state.spawn_status import read_derived
+
+    # A terminal has limits too: a person may run `meridian` in a shell a session started.
+    limits = caller_limits()
+    spawn_id = caller_spawn_id()
+    if spawn_id is None:
+        return MachineCaller(here.name, here.id, limits=limits)
+    own = caller_runtime_root()
+    root, record = own, None
+    for candidate in (own, claim_root(spawn_id)):
+        found = read_derived(candidate, spawn_id) if candidate is not None else None
+        if found is not None:
+            root, record = candidate, found
+            break
+    reply_id = (record.continue_chat_id or record.id) if record is not None else str(spawn_id)
+
+    project_root = caller_project_root()
+    return MachineCaller(
+        machine=here.name,
+        machine_id=here.id,
+        limits=limits,
+        kind=record.kind if record is not None else None,
+        spawn_id=str(spawn_id),
+        reply_id=reply_id,
+        claimed=claim_root(reply_id) is not None,
+        can_reply=record is not None and root is not None and can_receive_reply(record, root),
+        project_root=project_root.as_posix() if project_root is not None else None,
+        project_id=runtime_root_project_id(root) if root is not None else None,
+    )
 
 
 def _text(fields: Mapping[str, object], key: str) -> str | None:
@@ -122,6 +213,8 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         project_id=project_id,
         kind=cast("SpawnKind | None", kind),
         request_version=1 if version == 1 else 2,
+        limits=fields.get("limits"),
+        _received=dict(fields),
     )
 
 
@@ -229,6 +322,7 @@ def require_own_session(what: str) -> None:
 __all__ = [
     "MACHINE_CALL_ENV",
     "MachineCaller",
+    "build_machine_caller",
     "command_for_reader",
     "is_machine_call",
     "machine_call_caller",

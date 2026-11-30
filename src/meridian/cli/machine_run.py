@@ -29,7 +29,12 @@ from meridian.lib.machines.call import (
     READY_MARKER,
     RESULT_MARKER,
 )
-from meridian.lib.machines.caller import MACHINE_CALL_ENV, is_machine_call, parse_machine_caller
+from meridian.lib.machines.caller import (
+    MACHINE_CALL_ENV,
+    MachineCaller,
+    is_machine_call,
+    parse_machine_caller,
+)
 from meridian.lib.machines.discover import CHECK_WORD
 from meridian.lib.machines.ssh import CappedReader
 from meridian.lib.machines.typed_path import recorded_path
@@ -99,7 +104,7 @@ def _limits(raw: object) -> dict[str, str] | str:
 
 
 def _child_env(
-    caller: dict[str, object], version: int, limits: dict[str, str]
+    caller: MachineCaller, version: int, limits: dict[str, str]
 ) -> tuple[dict[str, str], str]:
     """The child's environment, and a warning for the caller when ``PATH`` had to fall back."""
 
@@ -122,10 +127,7 @@ def _child_env(
             f"command starts with {first}, so its `python3` comes first too\n"
         )
     env["PATH"] = os.pathsep.join(filter(None, [str(first), recorded_path() or env.get("PATH")]))
-    # The limits are the child's variables, not part of who is calling; `v` is the request's,
-    # which the caller block can't claim.
-    who = {key: value for key, value in caller.items() if key not in {"limits", "v"}}
-    env[MACHINE_CALL_ENV] = json.dumps({**who, "v": version})
+    env[MACHINE_CALL_ENV] = caller.for_child(version)
     return env, warning
 
 
@@ -133,7 +135,7 @@ def _run_child(
     argv: list[str],
     stdin: str | None,
     limit: int,
-    caller: dict[str, object],
+    caller: MachineCaller,
     version: int,
     limits: dict[str, str],
 ) -> dict[str, object]:
@@ -248,7 +250,7 @@ def run_machine_call(*, check: bool) -> None:
     if caller is None or parsed_caller is None:
         _emit(RESULT_MARKER, _refused("the request names no usable caller"))
         return
-    limits = _limits(caller.get("limits"))
+    limits = _limits(parsed_caller.limits)
     if isinstance(limits, str):
         _emit(RESULT_MARKER, _refused(f"the request's caller can't be bounded here: {limits}"))
         return
@@ -264,7 +266,7 @@ def run_machine_call(*, check: bool) -> None:
             ),
         )
         return
-    _emit(RESULT_MARKER, _run_child(argv, stdin, limit, caller, version, limits))
+    _emit(RESULT_MARKER, _run_child(argv, stdin, limit, parsed_caller, version, limits))
 
 
 def _parse_request(request: dict[str, object]) -> tuple[list[str], str | None, int, int] | None:
