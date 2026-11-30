@@ -6,6 +6,21 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.10] - 2026-11-30
+
+### Fixed
+- `meridian machine run` now refuses to run inside a command another machine sent here. A
+  call from another machine can't reach a third, and the nested run would have replaced who
+  was calling with what it was given.
+
+### Security
+- `meridian machine run` now refuses to run inside a Meridian session (one whose environment
+  has a spawn or chat ID, a spawn depth, a caller boundary or any other session variable).
+  Before, a session could pipe in a forged request to run a command without its depth and
+  sandbox limits, or with a made-up caller. A made-up caller with no session ID passed for a
+  person at a terminal of another machine, who may take, release and offer any inbox message
+  and read every project's. This check is a guard against accidents, not a security boundary.
+
 ## [0.29.9] - 2026-11-30
 
 ### Upgrade notes
