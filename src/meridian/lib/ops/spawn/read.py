@@ -23,7 +23,7 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_target,
 )
-from meridian.lib.ops.mars import mars_agent_view, mars_list_agents
+from meridian.lib.ops.mars import mars_agent_inventory, mars_agent_view
 from meridian.lib.ops.runtime import (
     runtime_context,
 )
@@ -354,7 +354,6 @@ def spawn_children_sync(
     sink: OutputSink | None = None,
     prepared: RuntimeReadContext | None = None,
 ) -> SpawnListOutput:
-    _ = sink
     project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,
         prepared=prepared,
@@ -618,6 +617,12 @@ def spawn_status_sync(
     )
 
 
+def _warn_all(sink: OutputSink | None, warnings: tuple[str, ...]) -> None:
+    if sink is not None:
+        for warning in warnings:
+            sink.warning(warning)
+
+
 def spawn_subagents_sync(
     payload: SpawnSubagentsInput,
     ctx: RuntimeContext | None = None,
@@ -635,8 +640,11 @@ def spawn_subagents_sync(
         harness.value
         for harness in spawn_excluded_harnesses(load_config(project_root).deny_headless_harnesses)
     ]
+    if payload.name is not None and payload.all:
+        raise ValueError("`--all` lists every agent; give it or an agent NAME, not both.")
     if payload.name is not None:
         view = mars_agent_view(project_root, payload.name, excluded)
+        _warn_all(sink, view.warnings)
         return SpawnSubagentsOutput(
             name=view.name,
             selected=view.selected,
@@ -652,7 +660,9 @@ def spawn_subagents_sync(
     agent = ((row.agent or "").strip() or None) if row is not None else None
     harness = (row.harness or "").strip() if row is not None else ""
 
-    catalog = mars_list_agents(project_root, excluded)
+    inventory = mars_agent_inventory(project_root, excluded)
+    _warn_all(sink, inventory.warnings)
+    catalog = inventory.agents
     caller = next((entry for entry in catalog if entry.name == agent), None)
     # The caller's `subagents:` list is advisory: the default view, with `--all` showing
     # what lies outside it.

@@ -1,0 +1,79 @@
+{
+ "mode": "subagent",
+ "models": [
+  {
+   "description": null,
+   "effort": null,
+   "harness": null,
+   "model": "opus",
+   "model_id": "opus",
+   "note": null,
+   "prompting": null,
+   "reason": {
+    "code": "no_route",
+    "message": "no installed, permitted harness offers `opus`"
+   },
+   "role": "default",
+   "runs": false
+  },
+  {
+   "description": null,
+   "effort": null,
+   "harness": null,
+   "model": "gpt55",
+   "model_id": "gpt55",
+   "note": null,
+   "prompting": null,
+   "reason": {
+    "code": "no_route",
+    "message": "no installed, permitted harness offers `gpt55`"
+   },
+   "role": "backup",
+   "runs": false,
+   "when": "Proving invariants, brute-forcing edge cases"
+  },
+  {
+   "description": null,
+   "effort": null,
+   "harness": null,
+   "model": "fable",
+   "model_id": "fable",
+   "note": null,
+   "prompting": null,
+   "reason": {
+    "code": "no_route",
+    "message": "no installed, permitted harness offers `fable`"
+   },
+   "role": "on-request",
+   "runs": false,
+   "when": "Rare full step-back review"
+  },
+  {
+   "description": "Fast sonnet route",
+   "effort": null,
+   "harness": "claude",
+   "model": "terra",
+   "model_id": "claude-sonnet-5-5",
+   "note": "Avoid low effort.",
+   "prompting": null,
+   "reason": null,
+   "role": "backup",
+   "runs": true
+  }
+ ],
+ "name": "reviewer",
+ "selected": {
+  "decided_by": {
+   "layer": "profile",
+   "path": "/proj/.mars/agents/reviewer.md"
+  },
+  "effort": null,
+  "fell_back_from": "opus",
+  "harness": "claude",
+  "model": "terra",
+  "model_id": "claude-sonnet-5-5",
+  "note": "Avoid low effort.",
+  "prompting": null
+ },
+ "source_path": "/proj/.mars/agents/reviewer.md"
+}

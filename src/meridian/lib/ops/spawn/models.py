@@ -18,6 +18,7 @@ from meridian.lib.launch.request import NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.mars import MarsModelRow, MarsRoute
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
+from meridian.lib.state.user_paths import get_user_home
 
 
 def task_dir_line(task_cwd: str | None, work_id: str | None) -> str:
@@ -1476,19 +1477,32 @@ class SpawnSubagentEntry(BaseModel):
 
 
 def _route_label(route: MarsRoute) -> str:
-    if route.model is None and route.harness is None:
-        return "no model"
-    parts = [route.model or "(harness default)", route.harness or "no route"]
+    if route.harness is None:
+        return f"{route.model} · can't run" if route.model else "can't run"
+    model = route.model or "(harness default)"
+    if route.fell_back_from:
+        model = f"{route.fell_back_from} → {model}"
+    parts = [model, route.harness]
     if route.effort:
         parts.append(route.effort)
     return " · ".join(parts)
+
+
+_DENY_SETTING = "[spawn] deny_headless_harnesses"
+
+
+def _spawn_words(text: str) -> str:
+    """Mars words a harness the launch rules out as ``--exclude-harness``, a flag the agent
+    never passed; for a spawn the setting supplied it."""
+
+    return text.replace("(--exclude-harness)", f"({_DENY_SETTING})")
 
 
 def _decided_by(route: MarsRoute) -> str:
     deciding = route.decided_by or {}
     path = deciding.get("path")
     if path:
-        home = str(Path.home())
+        home = str(get_user_home())
         return "~" + path[len(home) :] if path.startswith(home + "/") else path
     return deciding.get("layer") or ""
 
@@ -1515,29 +1529,27 @@ class SpawnSubagentsOutput(BaseModel):
     def _format_agent(self) -> str:
         assert self.selected is not None
         selected = self.selected
-        if selected.model is None and selected.harness is None:
-            first = f"{self.name} has no model to run on."
-        elif selected.model is None:
-            effort = f" · {selected.effort}" if selected.effort else ""
-            first = f"{self.name} runs on (harness default) · {selected.harness}{effort}"
-        elif selected.harness is None:
-            first = f"{self.name} can't run on {selected.model}: no permitted harness offers it."
+        if selected.harness is None:
+            first = (
+                f"{self.name} can't run: {_spawn_words(selected.error or 'no harness can run it')}"
+            )
         else:
-            model = selected.model
+            model = selected.model or "(harness default)"
             if selected.model_id and selected.model_id != model:
                 model = f"{model} ({selected.model_id})"
             effort = f" · {selected.effort}" if selected.effort else ""
             first = f"{self.name} runs on {model} · {selected.harness}{effort}"
+            if selected.fell_back_from:
+                first += f", in place of its default {selected.fell_back_from}"
         if path := _decided_by(selected):
             first += f"   [{path}]"
-        others = [row for row in self.models if row.model != selected.model]
         lines = [first]
-        if others:
+        if self.models:
             lines.append("Change it for one spawn with -m:")
-            name_width = max(len(row.model or "") for row in others)
-            role_width = max(len(_role_label(row)) for row in others)
-            effort_width = max(len(row.effort or "") for row in others)
-            for row in others:
+            name_width = max(len(row.model or "") for row in self.models)
+            role_width = max(len(_role_label(row)) for row in self.models)
+            effort_width = max(len(row.effort or "") for row in self.models)
+            for row in self.models:
                 cells = (
                     (row.model or "").ljust(name_width),
                     _role_label(row).ljust(role_width),
@@ -1595,7 +1607,7 @@ def _row_text(row: MarsModelRow) -> str:
         prefix = "passed over: " if row.reason.code == "passed_over" else ""
         if not row.runs:
             prefix = prefix or "can't run: "
-        return prefix + row.reason.message
+        return prefix + _spawn_words(row.reason.message)
     return " ".join(part for part in (row.when or row.description, row.note) if part)
 
 

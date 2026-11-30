@@ -1,0 +1,71 @@
+"""``spawn subagents`` against real ``mars agents`` output, captured from Mars 0.42.
+
+The fixtures under ``tests/fixtures/mars_0_42`` are Mars's stdout with ``route_trace`` removed
+and paths made generic; they carry the nulls (``description``, ``model``) the views must read.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from meridian.lib.catalog.mars_cli import MarsLocation
+from meridian.lib.ops import mars
+from meridian.lib.ops.spawn.models import SpawnSubagentEntry, SpawnSubagentsOutput
+
+FIXTURES = Path(__file__).parents[2] / "fixtures" / "mars_0_42"
+WARNING = "  warning: harness_order in /proj/mars.toml replaces the list in /home/u/config.toml\n"
+
+
+@pytest.fixture
+def mars_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        name = (
+            "agents_list"
+            if "list" in command
+            else f"agents_show_{command[command.index('show') + 1]}"
+        )
+        stdout = (FIXTURES / f"{name}.json").read_text(encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout, WARNING)
+
+    monkeypatch.setattr(mars, "resolve_mars_executable", lambda: "mars")
+    monkeypatch.setattr(mars, "mars_location", lambda _root=None: MarsLocation(cwd=tmp_path))
+    monkeypatch.setattr(mars, "mars_content_args", lambda: ())
+    monkeypatch.setattr(mars.subprocess, "run", run)
+    return calls
+
+
+def test_views_read_real_mars_output_and_print_nothing(
+    mars_calls: list[list[str]], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    inventory = mars.mars_agent_inventory(tmp_path, ["claude"])
+    by_name = {entry.name: entry for entry in inventory.agents}
+    entries = tuple(
+        SpawnSubagentEntry(name=e.name, mode=e.mode, default=e.default) for e in inventory.agents
+    )
+    listing = SpawnSubagentsOutput(agents=entries).format_text()
+    # A primary is routed without a spawn's exclusions: `meridian -a` applies none.
+    assert [("--exclude-harness" in call) for call in mars_calls] == [True, False]
+    assert by_name["lead"].default is not None and by_name["lead"].default.harness == "claude"
+    assert by_name["coder"].default is not None and by_name["coder"].default.harness == "claude"
+    assert "- coder [neon → terra · claude · medium]" in listing
+    assert inventory.warnings == (
+        "harness_order in /proj/mars.toml replaces the list in /home/u/config.toml",
+    )
+
+    view = mars.mars_agent_view(tmp_path, "reviewer")
+    text = SpawnSubagentsOutput(
+        name=view.name, selected=view.selected, models=view.models
+    ).format_text()
+    assert text.splitlines()[0].startswith(
+        "reviewer runs on terra (claude-sonnet-5-5) · claude, in place of its default opus"
+    )
+    assert "opus   default" in text
+    assert "no installed, permitted harness offers `opus`" in text
+    assert view.warnings == inventory.warnings
+    assert capsys.readouterr().err == ""
