@@ -1,7 +1,7 @@
 # A v3 machine call
 
 A call has no stored state. `call.py` owns the near side's fd handshake and attachments.
-Callers build `MachineRequest`; attachments bind its wire fields as `ReceivedRequest`.
+Callers build `MachineRequest`; attachments bind its wire fields as `WireRequest`.
 The encoder and decoder live together. Attachments start SSH and supply its fds, then own the accepted bytes. `cli/machine_run.py` owns
 acceptance and the child's lifetime. SSH is a new process per call.
 

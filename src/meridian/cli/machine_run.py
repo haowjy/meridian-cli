@@ -25,8 +25,7 @@ from meridian.lib.machines.call import (
     ANSWER_MARKER,
     HANGUP_GRACE_SECONDS,
     READY_MARKER,
-    MachineRequest,
-    ReceivedRequest,
+    WireRequest,
     RequestRefusal,
 )
 from meridian.lib.machines.caller import (
@@ -323,7 +322,7 @@ def run_machine_call(*, check: bool) -> None:
 __all__ = ["run_machine_call"]
 
 
-def _receive() -> tuple[ReceivedRequest, dict[str, str], str]:
+def _receive() -> tuple[WireRequest, dict[str, str], str]:
     identity = read_or_create_machine_identity()
     sys.stdout.buffer.write(b"\n")
     _emit(
@@ -348,7 +347,7 @@ def _receive() -> tuple[ReceivedRequest, dict[str, str], str]:
     if size > MAX_REQUEST_BYTES:
         raise RequestRefusal("the request is over the size limit", "too_large")
     try:
-        request = MachineRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
+        request = WireRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
     except (ValueError, UnicodeError) as exc:
         if isinstance(exc, RequestRefusal):
             raise

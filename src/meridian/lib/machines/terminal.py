@@ -28,6 +28,8 @@ class TerminalSshProcess:
         self.stderr = os.fdopen(read_fd, "rb", buffering=0)
         try:
             self._attrs = termios.tcgetattr(self._stdin_fd)
+            value = self._attrs[6][termios.VINTR]
+            self.interrupt = bytes([value]) if isinstance(value, int) else value
             tty.setraw(self._stdin_fd, termios.TCSANOW)
             self._gate, self._identity, self.master_fd = start_pty(
                 command=(

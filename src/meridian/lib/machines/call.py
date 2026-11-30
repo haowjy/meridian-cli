@@ -82,8 +82,17 @@ class MachineRequest:
     in_process_read: bool = field(default=False, kw_only=True)
     """Local permission set only by ask_machine after checking the read descriptor."""
 
+
+@dataclass(frozen=True)
+class WireRequest:
+    argv: list[str]
+    caller: MachineCaller
+    carried: dict[str, object] = field(default_factory=lambda: dict[str, object]())
+    stdin: MachineStdin = field(default_factory=MachineStdin)
+    term: dict[str, str] | None = None
+
     @classmethod
-    def decode(cls, raw: object) -> ReceivedRequest:
+    def decode(cls, raw: object) -> WireRequest:
         request = json_object(raw)
         if request is None:
             raise RequestRefusal("the request is not an object")
@@ -152,7 +161,7 @@ class MachineRequest:
                 raise RequestRefusal("terminal values must match [A-Za-z0-9._+-]{1,64}")
         elif "term" in request:
             raise RequestRefusal("only terminal stdin can carry terminal values")
-        return ReceivedRequest(
+        return WireRequest(
             cast("list[str]", argv),
             caller,
             carried,
@@ -162,12 +171,6 @@ class MachineRequest:
             ),
             cast("dict[str, str] | None", term),
         )
-
-
-@dataclass(frozen=True)
-class ReceivedRequest(MachineRequest):
-    stdin: MachineStdin = field(default_factory=MachineStdin)
-    term: dict[str, str] | None = None
 
     def encode(self) -> bytes:
         fields: dict[str, object] = {
@@ -202,27 +205,49 @@ class CallFds:
     stderr_cap: int | None = STDERR_CAP
     terminal: bool = False
     before_ready: bytearray = field(default_factory=bytearray)
+    held_keys: bytearray = field(default_factory=bytearray)
+    interrupt: bytes = b"\x03"
+
+    def hold_keys(self) -> None:
+        if not self.terminal:
+            return
+        fd = sys.stdin.fileno()
+        if select.select([fd], [], [], 0)[0]:
+            self.held_keys.extend(os.read(fd, 65536))
+        if self.interrupt in self.held_keys:
+            raise KeyboardInterrupt
 
     def pump(self, deadline: float, data: memoryview | None = None) -> int:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("the machine call reached its deadline")
+        self.hold_keys()
         readers = ([] if self.eof else [self.read_fd]) + ([] if self.err_eof else [self.stderr_fd])
         readable, writable, _ = select.select(
-            readers, [self.write_fd] if data else [], [], remaining
+            readers + ([sys.stdin.fileno()] if self.terminal else []),
+            [self.write_fd] if data else [],
+            [],
+            remaining,
         )
         if not readable and not writable:
             raise TimeoutError("the machine call reached its deadline")
+        self.hold_keys()
         for fd in readable:
+            if self.terminal and fd == sys.stdin.fileno():
+                continue
             chunk = _read(fd, terminal=self.terminal and fd == self.read_fd)
             if fd == self.read_fd:
                 self.pending.extend(chunk)
                 self.eof = not chunk
             else:
                 cap = self.stderr_cap if self.written else STDERR_CAP
-                self.stderr.extend(
-                    chunk if cap is None else chunk[: max(0, cap - len(self.stderr))]
-                )
+                if not self.written:
+                    self.stderr.extend(chunk)
+                    del self.stderr[:-STDERR_CAP]
+                else:
+                    self.stderr.extend(
+                        chunk if cap is None else chunk[: max(0, cap - len(self.stderr))]
+                    )
                 self.err_eof = not chunk
         if writable and data:
             try:
@@ -241,6 +266,7 @@ class CallFds:
                 raise ValueError("the handshake line is over the size limit")
             self.pump(deadline)
         end = self.pending.index(b"\n") + 1
+        self.hold_keys()
         line = bytes(self.pending[:end])
         del self.pending[:end]
         return line.rstrip(b"\r\n")
@@ -309,7 +335,8 @@ def handshake(
                 if ready is None:
                     return NotSent("failed", f"{label} sent a bad ready line")
                 break
-            fds.before_ready.extend((line + b"\n")[: max(0, STDERR_CAP - len(fds.before_ready))])
+            fds.before_ready.extend(line + b"\n")
+            del fds.before_ready[:-STDERR_CAP]
         deadline = min(deadline or float("inf"), time.monotonic() + CONNECT_SECONDS)
         checked = _check_ready(ready)
         if isinstance(checked, str):
@@ -368,6 +395,10 @@ def handshake(
         return Unanswered(str(exc)) if fds.written else NotSent("unreachable", str(exc))
 
 
+def _visible(text: str) -> str:
+    return "".join(char if char.isprintable() else f"\\x{ord(char):02x}" for char in text)
+
+
 def _correct_name(saved: SavedMachine, new_name: str, own_name: str) -> None:
     """The saved machine says it has a new name: record it. Never fails the call."""
 
@@ -413,10 +444,10 @@ class CallProcess(Protocol):
 class Attachment(Protocol):
     @property
     def deadline(self) -> float | None: ...
-    def bind(self, request: MachineRequest) -> ReceivedRequest: ...
+    def bind(self, request: MachineRequest) -> WireRequest: ...
     def start(self, target: str, path: str) -> tuple[CallProcess, CallFds]: ...
     def attach(
-        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
+        self, accepted: AcceptedConnection, process: CallProcess, request: WireRequest
     ) -> CallResult: ...
 
 
@@ -453,6 +484,7 @@ def call_machine(
         return NotSent("too_large", str(exc))
     path = binary or (read_cached_path(expect_id) if expect_id else None)
     discovered = False
+    held_keys = bytearray()
     with _stop_signals():
         while True:
             if path is None:
@@ -464,6 +496,7 @@ def call_machine(
                 path, discovered = found.path, True
             try:
                 process, fds = attachment.start(target, path)
+                fds.held_keys = held_keys
             except SshUnavailable as exc:
                 return NotSent("failed", str(exc))
             try:
@@ -480,28 +513,17 @@ def call_machine(
                         status = process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         return NotSent("unreachable", f"{label} closed stdout without a ready line")
-                    exited = SshExit(
-                        status,
-                        bytes(fds.stderr + fds.before_ready + fds.pending).decode(
-                            "utf-8", "replace"
-                        ),
-                    )
+                    diagnostics = fds.before_ready + fds.pending if fds.terminal else fds.stderr
+                    exited = SshExit(status, bytes(diagnostics).decode("utf-8", "replace"))
                     if status == 255:
                         return not_connected(exited, label, target)
                     if status < 0:
                         return NotSent("unreachable", f"the ssh call to {label} was interrupted")
-                    if fds.terminal and (fds.before_ready or fds.pending):
-                        text = (
-                            bytes(fds.before_ready + fds.pending).decode("utf-8", "replace").strip()
-                        )
-                        if text:
-                            return NotSent(
-                                "failed", f"`{path} machine run` fails on {target}: {text}"
-                            )
                     if discovered:
                         return NotSent(
                             "failed",
-                            f"`{path} machine run` fails on {target}: {exited.last_line or status}",
+                            f"`{path} machine run` fails on {target}: "
+                            f"{_visible(exited.last_line) if exited.last_line else status}",
                         )
                     path = None
                     continue
@@ -538,8 +560,8 @@ class Buffered:
     deadline: float
     text: str | None = None
 
-    def bind(self, request: MachineRequest) -> ReceivedRequest:
-        return ReceivedRequest(
+    def bind(self, request: MachineRequest) -> WireRequest:
+        return WireRequest(
             request.argv,
             request.caller,
             request.carried,
@@ -554,7 +576,7 @@ class Buffered:
         return _start_piped(target, path, STDERR_CAP)
 
     def attach(
-        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
+        self, accepted: AcceptedConnection, process: CallProcess, request: WireRequest
     ) -> CallResult:
         return attach_buffered(accepted, process, self.deadline)
 
@@ -568,13 +590,13 @@ class Streamed:
         if self.pass_ and self.text is not None:
             raise ValueError("streamed stdin can't be both text and pass-through")
 
-    def bind(self, request: MachineRequest) -> ReceivedRequest:
+    def bind(self, request: MachineRequest) -> WireRequest:
         stdin = (
             MachineStdin("text", self.text)
             if self.text is not None
             else MachineStdin("pass" if self.pass_ else "none")
         )
-        return ReceivedRequest(request.argv, request.caller, request.carried, stdin)
+        return WireRequest(request.argv, request.caller, request.carried, stdin)
 
     deadline: None = field(default=None, init=False)
 
@@ -582,7 +604,7 @@ class Streamed:
         return _start_piped(target, path, None)
 
     def attach(
-        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
+        self, accepted: AcceptedConnection, process: CallProcess, request: WireRequest
     ) -> CallResult:
         return attach_stream(accepted, process, pass_stdin=request.stdin.source == "pass")
 
@@ -591,12 +613,12 @@ class Streamed:
 class Terminal:
     deadline: None = field(default=None, init=False)
 
-    def bind(self, request: MachineRequest) -> ReceivedRequest:
+    def bind(self, request: MachineRequest) -> WireRequest:
         term = {key: os.environ[key] for key in ("TERM", "COLORTERM") if os.environ.get(key)}
         term.setdefault("TERM", "xterm-256color")
         if not all(TERM_VALUE_RE.fullmatch(value) for value in term.values()):
             raise RequestRefusal("TERM and COLORTERM must match [A-Za-z0-9._+-]{1,64}", "usage")
-        return ReceivedRequest(
+        return WireRequest(
             request.argv, request.caller, request.carried, MachineStdin("terminal"), term
         )
 
@@ -608,10 +630,11 @@ class Terminal:
             process.stderr.fileno(),
             stderr_cap=None,
             terminal=True,
+            interrupt=process.interrupt,
         )
 
     def attach(
-        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
+        self, accepted: AcceptedConnection, process: CallProcess, request: WireRequest
     ) -> CallResult:
         return attach_stream(accepted, process, pass_stdin=True)
 
@@ -702,7 +725,7 @@ def attach_stream(
     fds.pending.clear()
     readers = ([] if fds.eof else [fds.read_fd]) + ([] if fds.err_eof else [fds.stderr_fd])
     keyboard = sys.stdin.fileno() if pass_stdin else None
-    pending = bytearray()
+    pending = bytearray(fds.held_keys)
     if not pass_stdin:
         process.close_stdin()
     while readers or keyboard is not None or pending:
