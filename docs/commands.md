@@ -291,6 +291,14 @@ timestamps, paths, model) is hidden by default.
 | `--format json` | Structured JSON with report body and transcript command fields |
 | `--bg` | Spawn ID + wait instructions (unchanged) |
 
+When `harness_order` or `catalog_providers` (in `~/.mars/config.toml`, or a project's `mars.toml` or
+`mars.local.toml`, which replaces the user's list) passes over an agent's model, or an asked-for `-m` or
+`--harness` runs outside a list, the launch's first warning says so, in Mars's words: ``model `terra`
+passed over (codex is outside harness_order (~/.mars/config.toml)); running `sonnet` on `claude` ``. A
+primary launch (`meridian -a`) prints the same line with its other launch warnings, and `--format json`
+carries it in `warning`. With no list set nothing prints. Meridian shows Mars's `warnings` text as it is;
+the structured form is `routing.route_trace.limits` and each attempt's `passed_over` in the launch bundle.
+
 `spawn show` and `spawn status` default to a moderate tier: status/model/duration plus actionable failure context.
 Both also print `Agent:` (the spawn's agent profile) and `Work:` (the work item the chat is attached to now,
 which `work start`/`switch` may have changed since launch), each omitted when empty; JSON carries `agent` and `work_id`.
