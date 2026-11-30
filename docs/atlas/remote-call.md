@@ -94,7 +94,9 @@ connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 `meridian machine run`, the receiving end. Nothing the user typed is on its command line. It
 checks the request's version (1 or 2; the caller sends 2), the caller's block and its limits,
 and that the caller's machine ID isn't its own (a copied home). It runs any command; the
-child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse a third machine. An older build
+child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse a third machine, and `machine run`
+itself refuses to run under it, or in any Meridian session (`has_session_env`), where the
+request would be a local process's word: over SSH the environment has none. An older build
 that reads only version 1, or has no `machine run`, fails before the request is sent, and the
 caller says to update Meridian there.
 

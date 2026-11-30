@@ -35,6 +35,13 @@ Calls to other machines over plain SSH.
   caller boundary gets this side's PID namespace: the caller's means nothing here, and none
   reads as "can't tell whether this runs in the sandbox".
   The caller's `kind` comes from its record on the calling side, never its environment.
+- `machine run` believes the request because only SSH delivers it, with a clean environment.
+  It refuses to run where `env_registry.has_session_env` is true: in a session, the request
+  would be a local process's word for who is calling and with what limits, and a session
+  could pose as a person at a terminal of another machine. This is not a security boundary
+  (a same-user process can drop the variables, and an unsandboxed session can already write
+  `~/.meridian`); a sandboxed session reaches `machine run` outside its sandbox only if a
+  grant lets it out, and the grants cover only `spawn`, `message` and `inbox`.
 - Request version 2 carries `kind` and `limits`: an older machine must refuse it, not drop
   them. `machine run` still reads version 1, under its old trust, until 0.30.0
   (`.context/TODO`); it adds the request's `v` to `_MERIDIAN_MACHINE_CALL`, where the
@@ -49,7 +56,8 @@ Calls to other machines over plain SSH.
   machine and refuses two machines: for the whole command, for `message`'s library path,
   for `inbox offer`'s session and for each `--from` source. `call_machine` is the one place that refuses a third machine,
   from a command another machine asked for. A `--bg` spawn's worker starts without
-  `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere.
+  `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere. `machine run` also refuses to run
+  under `_MERIDIAN_MACHINE_CALL`, with its own message.
 - A command that needs a fact from another machine to go on here asks it through
   `ask.ask_machine`: one read, its JSON object back, `effect="none"`. `--from <machine>/<id>`
   asks `meridian spawn context <id>` (hidden, internal to the call), which resolves the source

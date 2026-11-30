@@ -4,7 +4,8 @@ Three lines go over the SSH channel: this side prints ``meridian-ready``, reads 
 line, runs the command as a child ``meridian`` process and prints ``meridian-result``. Any
 command runs, as if typed here; the child's ``_MERIDIAN_MACHINE_CALL`` keeps it from calling
 a third machine. The caller's limits (its spawn depth and caller boundary) are the child's
-variables, so it may do here what its caller may do there and no more. The child gets the
+variables, so it may do here what its caller may do there and no more. It refuses to run in
+a Meridian session, where the request would be a local process's word. The child gets the
 request's ``stdin`` as its own, because this process's stdin is the channel.
 """
 
@@ -21,14 +22,14 @@ from pathlib import Path
 from typing import Final
 
 from meridian import __version__
-from meridian.env_registry import ENV_VAR_BY_NAME
+from meridian.env_registry import ENV_VAR_BY_NAME, has_session_env
 from meridian.lib.machines.call import (
     ACCEPTED_REQUEST_VERSIONS,
     CALL_LIMIT_SECONDS,
     READY_MARKER,
     RESULT_MARKER,
 )
-from meridian.lib.machines.caller import MACHINE_CALL_ENV, parse_machine_caller
+from meridian.lib.machines.caller import MACHINE_CALL_ENV, is_machine_call, parse_machine_caller
 from meridian.lib.machines.discover import CHECK_WORD
 from meridian.lib.machines.ssh import CappedReader
 from meridian.lib.machines.typed_path import recorded_path
@@ -196,6 +197,19 @@ def _stop_when_caller_leaves(child: subprocess.Popen[bytes]) -> None:
 
 
 def run_machine_call(*, check: bool) -> None:
+    # The far side of a call runs this over SSH, with no session variables. Anywhere else,
+    # the request on stdin is a local process's word: who is calling, and with what limits.
+    # Not a security boundary: a process can drop these variables.
+    if is_machine_call():
+        raise ValueError(
+            "`meridian machine run` answers a call from another machine, and this command is "
+            "one: a call from another machine can't reach a third"
+        )
+    if has_session_env(os.environ):
+        raise ValueError(
+            "`meridian machine run` answers a call from another machine over SSH, and this runs "
+            "in a Meridian session: send the command with `meridian --machine <name> ...`"
+        )
     if check:
         print(CHECK_WORD)
         return
