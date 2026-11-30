@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+from meridian.lib.core.refs import parse_ref
 from meridian.lib.state.machine_identity import (
     MachineIdentity,
     MachineIdentityError,
@@ -60,4 +63,41 @@ def resolve_machine(name: str) -> MachineIdentity | SavedMachine:
     )
 
 
-__all__ = ["MachineError", "resolve_machine", "this_machine"]
+def other_machine(
+    refs: Sequence[str], *, option_machine: SavedMachine | None
+) -> SavedMachine | None:
+    """The one other machine *refs* and ``--machine`` name, or ``None`` when it is this one.
+
+    The one place that turns a reference into another machine: for the command as a whole,
+    for ``message``'s address, for ``inbox offer``'s session and for each ``--from`` source.
+    Raises ``MachineError`` for an unknown machine, two machines in one command, and a machine
+    beside a bare ID.
+    """
+
+    remote = {option_machine.id: option_machine} if option_machine is not None else {}
+    bare = False
+    own_named = False
+    for raw in refs:
+        try:
+            parsed = parse_ref(raw)
+        except ValueError as exc:
+            raise MachineError("usage", str(exc)) from exc
+        if parsed.machine is None:
+            bare = True
+            continue
+        resolved = resolve_machine(parsed.machine)
+        if isinstance(resolved, SavedMachine):
+            remote[resolved.id] = resolved
+        else:
+            own_named = True
+    if not remote:
+        return None
+    if len(remote) > 1 or own_named or (bare and option_machine is None):
+        raise MachineError(
+            "usage",
+            "two machines in one command: name one machine, in `--machine` or in the references",
+        )
+    return next(iter(remote.values()))
+
+
+__all__ = ["MachineError", "other_machine", "resolve_machine", "this_machine"]

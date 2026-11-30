@@ -333,19 +333,6 @@ def resolve_kb_dir(project_root: Path) -> Path | None:
     return resolve_project_paths(project_root).kb_dir
 
 
-def resolve_work_scratch_dir_for_project(
-    project_root: Path,
-    work_id: str,
-    *,
-    project_paths: ProjectPaths | None = None,
-) -> Path:
-
-    resolved_project_paths = project_paths or resolve_project_paths(project_root)
-    if resolved_project_paths.work_dir is None:
-        raise ValueError("Project has no identity; work path is unresolved.")
-    return resolved_project_paths.work_dir / work_id
-
-
 def resolve_spawn_dir(runtime_root: Path, spawn_id: SpawnId | str) -> Path:
 
     return runtime_root / "spawns" / str(spawn_id)

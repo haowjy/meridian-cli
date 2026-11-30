@@ -57,8 +57,6 @@ def install_shim(root: Path, *, behavior: str = "ok") -> None:
         f"cp {shlex.quote(str(root / '.meridian' / 'sessions.jsonl'))} "
         f"{shlex.quote(str(scratch / 'binding-at-exec'))}\n"
         f'printf "%s\\n" "$@" > {shlex.quote(str(scratch / "argv"))}\n'
-        'printf "%s\\n" "$PI_CODING_AGENT_SESSION_DIR" > '
-        f"{shlex.quote(str(scratch / 'env-store'))}\n"
         "id=; source=; session=; rpc=\n"
         'while [ "$#" -gt 0 ]; do\n'
         ' case "$1" in\n'
@@ -140,7 +138,6 @@ def assert_prebound(root: Path, chat_id: str) -> tuple[str, Path]:
     assert record is not None
     assert record.harness_session_id == native_id
     assert record.native_store == str(store)
-    assert (root.parent / "env-store").read_text().strip() == str(store)
     at_exec = [
         json.loads(line) for line in (root.parent / "binding-at-exec").read_text().splitlines()
     ]
@@ -195,24 +192,6 @@ def test_managed_passthrough_refuses_identity_flags(
     install_shim(pi_runtime)
     with pytest.raises(ValueError, match="managed identity refuses"):
         context(pi_runtime, primary=primary, extra_args=(flag,))
-    assert not (pi_runtime.parent / "argv").exists()
-
-
-@pytest.mark.parametrize("primary", [True, False])
-def test_collision_refuses_before_exec(
-    pi_runtime: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    primary: bool,
-) -> None:
-    install_shim(pi_runtime)
-    planned = context(pi_runtime, primary=primary).binding.spec.native_identity
-    assert planned is not None and planned.native_store is not None
-    store = Path(planned.native_store)
-    store.mkdir(parents=True, exist_ok=True)
-    (store / "unrelated-basename.jsonl").write_text('{"type":"session","id":"chosen-id"}\n')
-    monkeypatch.setattr("meridian.lib.harness.pi_identity.uuid.uuid4", lambda: "chosen-id")
-    with pytest.raises(ValueError, match="native_identity_collision"):
-        context(pi_runtime, primary=primary)
     assert not (pi_runtime.parent / "argv").exists()
 
 

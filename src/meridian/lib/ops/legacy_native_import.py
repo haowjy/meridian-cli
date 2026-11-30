@@ -534,17 +534,16 @@ class PiRecovery:
 
 
 def _pi_spawn_candidates(fact: RetainedChatFacts) -> list[NativeSessionEvidence]:
-    """Sessions in the chat's own spawn dirs (never the shared root) that fit cwd and time."""
+    """Sessions that fit cwd and time in the chat's own per-spawn folders: the layout older
+    builds used, and the folder their Pi sidecars recorded. Never a shared root."""
     from meridian.lib.harness.legacy_native_stores import (
+        pi_legacy_session_roots,
+        pi_legacy_spawn_dirs,
         pi_sessions_in,
-        pi_shared_session_root,
-        pi_spawn_session_dir,
     )
 
-    shared = pi_shared_session_root()
-    directories = {pi_spawn_session_dir(spawn_id) for spawn_id in fact.spawn_ids}
-    directories |= fact.session_dirs
-    directories.discard(shared)
+    directories = pi_legacy_spawn_dirs(fact.spawn_ids) | fact.session_dirs
+    directories.difference_update(pi_legacy_session_roots())
     return [
         evidence
         for directory in sorted(directories)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from meridian.lib.harness.pi_paths import resolve_pi_spawn_session_root
+from meridian.lib.harness.legacy_native_stores import pi_legacy_session_roots
 from meridian.lib.ops import diag
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
@@ -31,7 +31,7 @@ def test_repair_captures_every_orphan_primary_of_one_native_session(
     project = tmp_path / "repo"
     project.mkdir()
     runtime_root = resolve_project_runtime_root_for_write(project)
-    native_root = resolve_pi_spawn_session_root()
+    native_root = pi_legacy_session_roots()[0]
     native_root.mkdir(parents=True)
     (native_root / "timestamp_resumed-native.jsonl").write_text(
         json.dumps({"type": "session", "version": 3, "id": "resumed-native"}) + "\n"

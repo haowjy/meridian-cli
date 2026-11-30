@@ -8,7 +8,9 @@ to show it and to see whether a queued message reached the model, and
 the `subagents` folder of its conversation store, to tell a native subagent from a session,
 and the `executor_metadata` table of the conversation's SQLite database
 (`~/.gemini/antigravity-cli/conversations/<conversation>.db`, opened read-only), to notice
-that you cancelled a turn with Esc. Nothing else of `agy`'s is read.
+that you cancelled a turn with Esc. Nothing else of `agy`'s is read. It writes one thing of
+`agy`'s: the rule that lets its message watcher run in `agy`'s sandbox, in `agy`'s own
+`settings.json` (**Waking for messages**, below).
 
 ## Install
 
@@ -43,7 +45,8 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   block into `--prompt-interactive`. With `-p` as well, the prompt is that block, a blank line,
   then `## User message` and your text. The block carries the source's report and pointers, not
   its conversation; `meridian session log c12` reads the conversation.
-- **It writes nothing** except a script for a long command. A command over about 240 characters
+- **It writes nothing** except a script for a long command, and the message watcher's rule in
+  `agy`'s `settings.json` when it is missing (see Waking for messages). A command over about 240 characters
   or with a newline (a multi-line `-p`) is written to `~/.meridian/agy/launch/<id>.sh` and
   stdout is `sh <path>`. Expect that for nearly every real command: the work directory, the
   archive and the knowledge base are workspace roots, and each adds a `--add-dir <path>` that
@@ -93,7 +96,8 @@ meridian agy --continue c12                   # resume a chat; keeps its model, 
   in it replaces the same list elsewhere; your other keys and lists, `allow` included, reach
   `agy` as they would without Meridian. A file that can't be read is reported: an unreadable `settings.json`
   leaves your lists out of the value; an unreadable `--settings` is passed as you gave it,
-  without the agent's rules. `allow` is never written, and `ask` is left out under
+  without the agent's rules. `allow` is never written here (the watcher's one rule goes in
+  `settings.json`, under **Waking for messages**), and `ask` is left out under
   `--approval never` (`agy` ignores it there). Not caught: a command `agy` runs through a
   wrapper (`env`, a shell), rules with `$`, `..`, a glob or a wildcard inside the command,
   and tools other than `agy`'s file, command and MCP tools. An MCP deny is written under both
@@ -181,15 +185,36 @@ from its own transcript.
   less often (after 2 more turns, then 4, up to every 32), and asks every turn again once a
   watcher has run. A session that is in the middle of a turn is never woken.
 
-  The watcher runs outside `agy`'s terminal sandbox (`BypassSandbox`), because the sandbox
-  hides `~/.meridian`. If it starts inside the sandbox anyway, it says so and exits, and the
-  model starts it again. Starting it is a shell command, which the `meridian` tool approval
-  above does not cover, so `agy` may ask before each start. With
-  `"permissions": {"allow": ["command(meridian)"]}` in
-  `~/.gemini/antigravity-cli/settings.json` (the rule `agy`'s own "always allow for commands
-  that start with 'meridian'" writes), neither Auto nor accept-edits mode asked. Without it,
-  expect a prompt at each start (seen once in accept-edits mode; Auto mode without the rule,
-  and the narrower `command(meridian harness-watch)`, are untested).
+  The watcher runs inside `agy`'s terminal sandbox, which hides `~/.meridian`. So that it
+  can see the little it needs, Meridian adds one rule to `permissions.allow` in
+  `~/.gemini/antigravity-cli/settings.json`: `"read_file(<home>/.meridian/agy/watch)"`
+  (under `MERIDIAN_HOME` when that is set). That folder holds only the watcher's locks, the
+  marks that say a turn is running, and an empty file per conversation that changes when its
+  inbox does. Message text, senders and everything else of Meridian's stay outside it, so
+  no command in any `agy` sandbox can read them. Every sandboxed command, and `agy`'s own
+  file tools, can read and list the folder itself, which shows other sessions' conversation
+  IDs and when their messages arrive.
+
+  `meridian agy` adds the rule before it prints the command, and the plugin adds it when a
+  conversation registers, in any `agy` session it runs in, started by hand included. Either
+  adds it again whenever it is missing, because `agy`'s `/config` rewrites the file. Every
+  other key and rule in the file is kept, a symlinked file is written at its target, and a
+  file Meridian can't parse is left as it is (`meridian agy` warns; the plugin logs to
+  `~/.meridian/agy/hook-errors.log`). `agy` reads the file only when it starts, so an `agy`
+  you start by hand before the rule is there gets a watcher that says why it can't watch and
+  asks you to restart `agy`. To remove the rule, see [Uninstalling](../README.md#uninstalling).
+
+  After upgrading Meridian, run `meridian mars sync` in each project that uses `agy`: the
+  plugin's hook script changed, and until a sync rewrites it a session there can be woken
+  in the middle of a turn. Then restart the `agy` sessions that were running: their plugin
+  server runs the build they started with, and after the sync its idle notices see every
+  turn as idle.
+
+  In Auto mode a sandboxed command runs without asking, so starting the watcher asked
+  nothing, with or without `command(meridian)` in `permissions.allow` (seen on `agy`
+  1.5.20). In accept-edits mode `agy` may ask before each start unless you allow
+  `command(meridian)` (`agy`'s own "always allow for commands that start with 'meridian'"
+  writes that rule).
 
   A conversation you leave with `/new` keeps its watcher until `agy` exits. A message to it
   is acted on there, out of sight; resume it with `agy --conversation <id>` to see the reply.
@@ -244,9 +269,11 @@ messages.
 
 State is under `~/.meridian/agy/`: one directory per running `agy` process
 (`<pid>-<birth>`) with a request file per conversation (written by the hook), the row
-the server holds, and the watcher's per-conversation files (`busy/`, `asked/`, `watch/`,
-`backoff/`), all removed with the directory once that `agy` process is gone; and a
-message inbox per conversation. A server that is killed leaves its
+the server holds, and the ask's per-conversation files (`asked/`, `backoff/`); the same
+name under `watch/` with the watcher's lock and busy mark per conversation, both removed
+once that `agy` process is gone; a message inbox per conversation; and, under
+`watch/stamps/`, an empty file per conversation with queued messages. `watch/` is the one
+part `agy`'s sandbox can read. A server that is killed leaves its
 rows to recovery. See [`src/meridian/lib/harness/agy/`](../src/meridian/lib/harness/agy/)
 for the hook and server, and [`src/meridian/mars/`](../src/meridian/mars/) for what Mars
 installs.

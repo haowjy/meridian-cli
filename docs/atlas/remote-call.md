@@ -56,7 +56,7 @@ repeating it. `Answered` carries the exit code, stdout and stderr, which reach t
 unchanged, stderr first. It never sends twice by itself.
 
 - Kind: module
-- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/cli/machine_forward.py`
+- Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/lib/machines/ask.py`, `src/meridian/cli/machine_forward.py`
 
 Time limits are kept together in `call.py`: 15 s for the ready line, an hour for a command sent
 there, 30 s for a read a command here needs to go on, 70 s for a message such a command sends on.
@@ -94,7 +94,9 @@ connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 `meridian machine run`, the receiving end. Nothing the user typed is on its command line. It
 checks the request's version (1 or 2; the caller sends 2), the caller's block and its limits,
 and that the caller's machine ID isn't its own (a copied home). It runs any command; the
-child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse a third machine. An older build
+child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse a third machine, and `machine run`
+itself refuses to run under it, or in any Meridian session (`has_session_env`), where the
+request would be a local process's word: over SSH the environment has none. An older build
 that reads only version 1, or has no `machine run`, fails before the request is sent, and the
 caller says to update Meridian there.
 

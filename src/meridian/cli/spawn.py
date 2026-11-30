@@ -1516,6 +1516,19 @@ def _spawn_message(
     run_message(ref, message, wake)
 
 
+def _spawn_context(
+    emit: Emitter,
+    ref: Annotated[str, Target, Parameter(help=f"The source: {_INSPECT_REF_FORMS}.")],
+) -> None:
+    """Internal to machine calls: what `--from REF` carries, resolved on this machine, for
+    another machine's `--from`: the source's report, session pointer and work item, never its
+    transcript. Its output is that call's protocol, not an interface."""
+
+    from meridian.lib.ops.spawn.context_ref import resolve_context_ref
+
+    emit(resolve_context_ref(resolve_cli_project_root(), ref).model_dump(mode="json"))
+
+
 def _spawn_log_removed(
     spawn_id: Annotated[
         str,
@@ -1599,6 +1612,14 @@ def register_spawn_commands(app: App) -> None:
         show=False,
     )
     registered.add("spawn.message")
+    app.command(
+        partial(_spawn_context, emit),
+        name="context",
+        help="Internal to machine calls: what `--from REF` carries, for another machine's "
+        "`--from`. Not for people or scripts; its output may change in any release.",
+        show=False,
+    )
+    registered.add("spawn.context")
     app.command(
         _spawn_log_removed,
         name="log",

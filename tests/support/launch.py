@@ -169,6 +169,7 @@ def _direct_prepared_surface(
         ),
         profile_tool_rules=(),
         primary_mode=False,
+        profiled=False,
         has_spawn_capability=False,
         model_selection=None,
         native_agent_copy=False,

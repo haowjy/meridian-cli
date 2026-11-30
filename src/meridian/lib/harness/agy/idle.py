@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from meridian.lib.harness.agy import inbox
-from meridian.lib.harness.agy.state import busy_path, native_store
+from meridian.lib.harness.agy.state import busy_since, native_store
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
 from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
@@ -145,9 +145,8 @@ class TurnState:
         """``cancelled``: the mark is left over from an Esc. Callers serialize (the sensor's
         ``_observe_lock``): the reader keeps a baseline."""
 
-        try:
-            touched = busy_path(self._proc_dir, self._conversation).stat().st_mtime_ns
-        except OSError:
+        touched = busy_since(self._proc_dir, self._conversation)
+        if touched is None:
             self._touched = None
             return "idle"
         if touched != self._touched:

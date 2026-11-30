@@ -20,9 +20,9 @@ from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.legacy_native_stores import (
     LegacyNativeStores,
     claude_sessions_in,
+    pi_legacy_session_roots,
+    pi_legacy_spawn_dirs,
     pi_sessions_in,
-    pi_shared_session_root,
-    pi_spawn_session_dir,
 )
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.harness.registry import get_default_harness_registry
@@ -157,9 +157,9 @@ def _candidate_dirs(record: session_store.SessionRecord, fact: RetainedChatFacts
     if record.harness == "pi":
         directories = set(fact.session_dirs)
         if record.kind == "primary":
-            directories.add(pi_shared_session_root())
+            directories.update(pi_legacy_session_roots())
         else:
-            directories |= {pi_spawn_session_dir(spawn_id) for spawn_id in fact.spawn_ids}
+            directories |= pi_legacy_spawn_dirs(fact.spawn_ids)
         return sorted(directories)
     if record.harness == "claude":
         if record.native_store:

@@ -86,12 +86,17 @@ from meridian.cli.startup.policy import (
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.cli.utils import parse_csv_list
 from meridian.env_registry import has_session_env, project_scoped_env_names
-from meridian.lib.core.caller_boundary import sandboxed_state_write_text
+from meridian.lib.core.caller_boundary import (
+    launcher_boundary,
+    sandboxed_state_write_text,
+    spawn_refusal_text,
+)
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
+from meridian.lib.launch.permissions import needs_spawn_capability
 from meridian.lib.machines.caller import (
     is_machine_call,
     machine_label,
@@ -1368,8 +1373,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(1)
     effective_agent_mode = is_agent_render_mode(options.render_mode)
 
-    descriptor = classify_invocation(cleaned_args, COMMAND_CATALOG)
-
     resolved_format = _resolve_output_format_for_command(
         argv=cleaned_args,
         explicit_format=options.explicit_format,
@@ -1384,6 +1387,18 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             )
         }
     )
+
+    descriptor = classify_invocation(cleaned_args, COMMAND_CATALOG)
+    with invocation_scope(options):
+        if descriptor is not None and not _is_help_request(cleaned_args):
+            invoked = " ".join(("meridian", *descriptor.command_path))
+            boundary = launcher_boundary()
+            if (
+                boundary is not None
+                and boundary.refuses_spawning
+                and needs_spawn_capability(invoked, primary=boundary.primary is not False)
+            ):
+                refuse(descriptor, "refused", spawn_refusal_text(invoked))
 
     if effective_agent_mode and not cleaned_args:
         _print_agent_root_help()

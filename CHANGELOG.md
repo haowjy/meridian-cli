@@ -6,6 +6,81 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.10] - 2026-11-30
+
+### Fixed
+- `meridian machine run` now refuses to run inside a command another machine sent here. A
+  call from another machine can't reach a third, and the nested run would have replaced who
+  was calling with what it was given.
+
+### Security
+- `meridian machine run` now refuses to run inside a Meridian session (one whose environment
+  has a spawn or chat ID, a spawn depth, a caller boundary or any other session variable).
+  Before, a session could pipe in a forged request to run a command without its depth and
+  sandbox limits, or with a made-up caller. A made-up caller with no session ID passed for a
+  person at a terminal of another machine, who may take, release and offer any inbox message
+  and read every project's. This check is a guard against accidents, not a security boundary.
+
+## [0.29.9] - 2026-11-30
+
+### Upgrade notes
+- `meridian session relocate` of a Pi chat links its session file into the moved project's Pi folder and records that folder; the file itself stays put. A Pi part refused by a file in the way is finished by rerunning relocate with the same `--from` and `--to`. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#session-relocate-links-a-pi-session-into-the-moved-projects-folder).
+
+### Fixed
+- After `meridian session relocate`, plain `pi -r` in the moved project lists the Pi session. Before, only the header `cwd` changed, and the session stayed listed under the old project's folder.
+- A Pi relocate interrupted at any step finishes when rerun. When Pi's part is refused, the message prints `meridian session relocate <chat> --from <old> --to <new>`, which finishes it. Before, it printed the bare `meridian session relocate <chat>`, which fails once Meridian's own paths have moved.
+- A Claude chat launched from a task folder no longer gets a false "directory is gone" relocate prompt after a correct relocate.
+
+## [0.29.8] - 2026-11-30
+
+### Upgrade notes
+- New Pi sessions Meridian starts, primaries and spawns, are written to Pi's own session store (`~/.pi/agent/sessions/--<folder>--/`, or `PI_CODING_AGENT_SESSION_DIR`), not `~/.meridian/meridian-pi/sessions/`. Sessions older builds wrote stay where they are and keep resuming. Nothing to do. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#pi-sessions-meridian-starts-go-in-pis-own-store).
+
+### Fixed
+- Pi sessions Meridian starts are now native Pi sessions: plain `pi -r` and `pi --session <id>` find them, and deleting `~/.meridian` no longer loses them. Before, every one went under `~/.meridian/meridian-pi/sessions/`, with a folder per spawn, where Pi never looks.
+- A nested Meridian launch from inside a Pi session no longer inherits the parent's session folder as its own `PI_CODING_AGENT_SESSION_DIR`.
+
+## [0.29.7] - 2026-11-29
+
+### Fixed
+- `meridian --from <machine>/<id>` and `meridian spawn --from <machine>/<id>` now read a session
+  on a saved machine instead of refusing it. That machine sends what `--from` shows for one of
+  its own sessions (report, status, session pointer, work item), never the transcript. Every ID
+  and catch-up command in the block reads `<machine>/<id>`, so it works where the new session
+  runs. The source's work item is inherited only when this project has an item with that name,
+  and a warning says when it was skipped. Both machines need this release; an older one there
+  gets "<machine> runs Meridian X, this machine Y: update it there", followed by what it said.
+- A work item name that is no slug (`..`, an absolute path) no longer counts as a work item, so
+  a session record or another machine's answer can't point a session's work directory outside
+  the work root.
+
+## [0.29.6] - 2026-11-29
+
+### Upgrade notes
+- Meridian now adds one rule to Antigravity's `~/.gemini/antigravity-cli/settings.json`, `read_file(<home>/.meridian/agy/watch)`, so agy's message watcher can run inside agy's terminal sandbox. `meridian agy` adds it before printing a launch, and the plugin adds it when a conversation registers. Every other setting is kept, and the rule is added back whenever agy's `/config` drops it. Run `meridian mars sync` in each project that uses agy, because the plugin's hook script changed, then restart running agy sessions. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#agys-message-watcher-runs-in-its-sandbox).
+
+### Deprecated
+- `meridian harness-watch agy --agy-pid <pid>` is replaced by `--process <pid>-<birth>`. The old flag still works with a warning, so a session started before the upgrade can still start its watcher. It is removed in 0.31.0.
+
+### Fixed
+- An idle `agy` session wakes for Meridian messages again. The plugin no longer asks the model to start its message watcher with `BypassSandbox`, which models refused every turn. The watcher now runs inside agy's terminal sandbox and reads only a folder that holds no message text.
+
+## [0.29.5] - 2026-11-29
+
+### Upgrade notes
+- Every Codex launch, whatever its sandbox, profile or spawn capability, now writes `$CODEX_HOME/rules/meridian.rules`, `meridian-message.rules` and `meridian-inbox.rules` when they are missing or differ. On a Codex home with no Meridian rules yet, the first Codex launch of any kind adds them, and from then on every Codex session using that home can run `meridian spawn …`, `meridian message …` and `meridian inbox …` outside its sandbox; the command still refuses a session with a floor whose profile may not spawn, and `spawn done`/`rearm` take only the caller's own spawns. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#every-codex-launch-writes-the-same-three-rules-files).
+- `meridian-spawn-done.rules` and `meridian-spawn-rearm.rules` are no longer written (`meridian.rules` covers both commands); copies 0.29.3 wrote are left in place. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#every-codex-launch-writes-the-same-three-rules-files).
+- A Codex spawn with `sandbox` unset now holds its children to a `read-only`, offline floor: its child must be `read-only` (`sandbox: read-only` or `--sandbox read-only`), and one whose profile may not spawn is refused. A Codex primary with `sandbox` unset, with or without a profile, has no floor and can spawn, as Claude's can. Restart Codex spawns an older build started with `sandbox` unset. On rollback, 0.29.3 rewrites `meridian.rules` itself and gives an unset Codex spawn no floor; set `sandbox:` in every profile Codex spawns. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#every-codex-launch-writes-the-same-three-rules-files).
+- On macOS, Meridian tells whether a command runs inside the session's sandbox by asking whether Seatbelt confines it, as it compares PID namespaces on Linux: a `meridian spawn` that stayed inside (`cd … && meridian spawn …`) is refused up front, and an unrelated permission error in `meridian message`, `inbox` or a machine call is no longer blamed on the sandbox. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#every-codex-launch-writes-the-same-three-rules-files).
+
+### Fixed
+- A spawn-capable Codex child with `sandbox` unset can run `meridian spawn` again. 0.29.3 wrote it only the completion rules files, so on a Codex home without `meridian.rules` its `meridian spawn` stayed inside Codex's sandbox and failed.
+
+- A Meridian command whose write to its state the session's sandbox refused, such as `meridian work done`, printed a bare `Read-only file system` (or, for `spawn done`, advice to rerun it standalone, which doesn't help most commands). It now names the commands that can leave the sandbox (`meridian spawn`, `message`, `inbox`) and says to run any other from a terminal or ask the session above.
+
+### Security
+- A Codex spawn with `sandbox` unset was recorded with no floor, although Codex confines it, so once a `meridian.rules` let its `meridian spawn` out of the sandbox it could start a child with any sandbox, `danger-full-access` included. It now records a `read-only`, offline floor, and a Codex child with no sandbox set still counts as weaker than every floor. A primary, the person's own session, keeps no floor.
+
 ## [0.29.4] - 2026-11-29
 
 ### Fixed

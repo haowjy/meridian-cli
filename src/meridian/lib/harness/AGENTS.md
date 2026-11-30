@@ -54,6 +54,11 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
   `OPENCODE_CONFIG_CONTENT`**, built once at bind; connections never rewrite it. Every
   surface that opens or resumes a session must select the reserved policy agent, or the
   session runs without Meridian's permissions.
+- **A harness's user settings file belongs to the person.** An adapter names the file and
+  its entries in `user_settings()`; launch writes them only through
+  `user_settings.ensure_user_settings`, which appends missing entries, keeps every other byte
+  and leaves a file it can't parse alone; never remove or rewrite an entry, and write nothing
+  project-specific there ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
 - **`env_defaults()` fills missing or blank child values** from the launch context and
   effective child env, never ambient env. Forced adapter policy rides
   `project_launch_env()`.
@@ -180,11 +185,12 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
 - Idle wake (`watch.py`; the `Stop` hook and `guard.sh` are its other halves). `agy` wakes the
   agent when a background command it started exits, so the agent keeps `harness-watch agy`
   running. The watcher imports only `state.py`, reads state and writes none: it opens
-  `watch/<conversation>.lock` (which `Stop` creates) and holds its `flock` while it lives. It
-  exits, waking the agent, when the session is not busy and the inbox changed since it
+  its lock in `watch/` (which `Stop` creates) and holds its `flock` while it lives. It
+  exits, waking the agent, when the session is not busy and the inbox stamp changed since it
   started (keepwarm pings and the state reminder arrive as inbox messages). It exits silently
-  when its parent shell or the `agy` process is gone.
-  `guard.sh` creates `busy/<conversation>` on every
+  when its parent is gone (`getppid()` changes); it checks no PID of `agy`'s, so it works
+  inside the sandbox's own process list.
+  `guard.sh` creates the busy mark on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
   per turn (`asked`) to start one; it never asks for a subagent, a cancelled turn or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
@@ -202,10 +208,35 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   anything unreadable leaves the turn running. An Esc within about a second of any model
   invocation can be missed (no idle notice until the turn ends); a build that renumbers the
   enum could read a mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
-  its own process list and hides `~/.meridian`,
-  so the start command says `BypassSandbox true`, and a watcher that cannot see its state
-  prints a notice that it is sandboxed and exits. These files live in the `agy` process
-  directory, so the notice sweep's removal of it is their only cleanup. The message itself
+  its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
+  start command names the process directory (`--process <pid>-<birth>`, validated by
+  `state.named_process_dir`, since the model types it) and asks for no bypass, which models
+  refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
+  read-only, through `read_file(<watch_root()>)` in `permissions.allow` of agy's own
+  `settings.json` (`user_settings.py`). **Every sandboxed command of every agy session can
+  read and list `watch/`, so only the watcher's inputs go there**: per process
+  `watch/<pid>-<birth>/<conversation>.lock` (created by `watcher_running` outside the sandbox)
+  and `busy/<conversation>` (`guard.sh`), and per conversation `watch/stamps/<conversation>`,
+  an empty file `inbox.py` keeps in step with the inbox (present while it holds entries,
+  replaced on every change). Never message text, a sender, a request, a script or a secret.
+  The watcher waits on the stamp, never the inbox. A listing shows conversation IDs and
+  process names, and a read-only lock taken on another conversation's file makes its `Stop`
+  think a watcher runs (known limit). The hook adds the rule at every conversation's
+  registration when it is missing: the hook runs for a hand-started `agy` too, a per-session
+  `--settings` rule would not reach one, registration comes after agy's own start-up writes
+  to the file, and `/config` rewrites the file. agy reads the file only at start (probed on
+  1.5.20), so a rule the hook adds applies from the next start, and `meridian agy` adds it
+  too, before it prints (`PrintedLaunchPorts.before_print`, which runs once per printed
+  command and never for `--dry-run`). A file that doesn't parse is left alone and logged
+  (the hook) or warned about (`meridian agy`). A watcher that cannot open its lock says
+  which of the causes it can see (no `watch/`: the rule was missing when agy started; no
+  process folder; no lock) and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
+  also read the busy mark and lock at their old places in the process directory, for a
+  project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.
+  `--agy-pid` is the deprecated spelling a pre-upgrade session's model still
+  holds (`commands.py`). These files live in the `agy` process
+  directory and its part of `watch/`, so the notice sweep's removal of both is their only
+  cleanup. The message itself
   still arrives through `PreInvocation`.
 - `harness-mcp agy` (`mcp_server.py`, `holds.py`): the only writer of Meridian state for
   `agy`. It holds one row per primary conversation through `launch/primary_hold.py`, with

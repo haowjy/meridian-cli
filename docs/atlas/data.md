@@ -120,7 +120,9 @@ found from outside its project.
 Work items: a directory per item with its `__status.json` and its files. By default the
 directory is under the runtime root. A project can point it at a git clone that the
 `meridian-sync` daemon keeps in sync, under `~/.meridian/git/`. Where the directory sits, active
-or archived, is the item's state.
+or archived, is the item's state. Its absolute paths (`task_dir`, `worktree.path`,
+`worktree.repo_path`) each carry a record of the machine they were written on, and count only
+there (`work_store.path_here`).
 
 - Kind: store
 - Paths: `src/meridian/lib/state/work_repository.py`, `src/meridian/lib/state/work_store.py`
@@ -159,8 +161,8 @@ runtime root and spawn ID. A socket exists only while its spawn runs, and stale 
 ## native
 
 The harnesses' own stores: Claude Code under `~/.claude` (or `CLAUDE_CONFIG_DIR`), Codex under
-`~/.codex` (or `CODEX_HOME`), Pi under `~/.pi/agent` (spawned Pi sessions under
-`~/.meridian/meridian-pi/`), agy under `~/.gemini/antigravity-cli/`. Meridian reads them and
+`~/.codex` (or `CODEX_HOME`), Pi under `~/.pi/agent` (sessions older builds
+started under `~/.meridian/meridian-pi/sessions/`), agy under `~/.gemini/antigravity-cli/`. Meridian reads them and
 binds each chat to one session there, so every session can be resumed without Meridian.
 
 - Kind: store

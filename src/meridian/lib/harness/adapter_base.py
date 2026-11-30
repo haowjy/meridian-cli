@@ -26,6 +26,7 @@ from meridian.lib.harness.adapter import (
 from meridian.lib.harness.connections.base import RawHarnessEvent, ServerRequestHandler
 from meridian.lib.harness.launch_types import SessionSeed
 from meridian.lib.harness.native_witness import Witness
+from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -357,6 +358,17 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
 
         _ = child_env, child_cwd
         return ()
+
+    def user_settings(
+        self,
+        *,
+        spec: ResolvedLaunchSpec,
+        child_env: Mapping[str, str],
+        child_cwd: Path,
+    ) -> UserSettings | None:
+
+        _ = spec, child_env, child_cwd
+        return None
 
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
         """The launch's config values bind reads from the child env, which descendants

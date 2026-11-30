@@ -49,6 +49,11 @@ from meridian.lib.harness.bundle import (
     materialize_launch_spec,
     project_effective_policy,
 )
+from meridian.lib.harness.user_settings import (
+    UserSettings,
+    ensure_user_settings,
+    user_settings_problem,
+)
 from meridian.lib.inbox.count import launch_line
 from meridian.lib.launch.child_env import validate_child_env_keys
 from meridian.lib.launch.launch_types import (
@@ -152,7 +157,7 @@ from .spawn_guidance import (
     build_spawn_usage_contract,
     has_spawn_capability,
 )
-from .text_utils import sanitize_prior_output, strip_stale_report_paths
+from .text_utils import strip_stale_report_paths
 from .workspace import resolve_workspace_snapshot_for_launch
 
 if TYPE_CHECKING:
@@ -283,6 +288,7 @@ class PreparedLaunchSurface:
     runtime_seeds: PreparedLaunchRuntimeSeeds
     profile_tool_rules: tuple[ToolRule, ...]
     primary_mode: bool
+    profiled: bool
     has_spawn_capability: bool
     model_selection: ModelSelectionContext | None
     # The last sync installed agents natively into this harness: its own agent tool stays usable.
@@ -398,10 +404,9 @@ def resolve_task_context_inputs(
         reference_anchor=resolved_reference_anchor,
         kb_dir=resolve_kb_dir(resolved_authority_root),
     )
-    prior_output = render_context_refs(context_refs)
     return TaskContextInputs(
         reference_items=loaded_references,
-        prior_output=sanitize_prior_output(prior_output) if prior_output.strip() else "",
+        prior_output=render_context_refs(context_refs),
     )
 
 
@@ -1430,6 +1435,7 @@ def prepare_launch_surface(
         ),
         profile_tool_rules=profile_tool_rules,
         primary_mode=profile is not None and profile.mode == "primary",
+        profiled=profile is not None,
         has_spawn_capability=has_spawn_capability(profile),
         model_selection=model_selection,
         native_agent_copy=(
@@ -1841,6 +1847,9 @@ def bind_launch_context(
     environment_warnings = (
         *pin_warnings,
         *harness.launch_environment_warnings(child_env=env, child_cwd=child_cwd),
+        *_user_settings_warnings(
+            harness.user_settings(spec=spec, child_env=env, child_cwd=child_cwd)
+        ),
     )
     if environment_warnings:
         composition_warnings = (*composition_warnings, *environment_warnings)
@@ -1852,13 +1861,15 @@ def bind_launch_context(
         permission_policy,
         native_config=resolved_request.execution_policy.native_config,
     )
-    caller_boundary = CallerBoundary.from_policy(
-        permission_policy,
+    caller_boundary = CallerBoundary.from_floor(
         # A primary is the person's session: it records what its harness may apply, so a sandbox
         # the harness chooses gives it no floor. A spawn records the narrowest, so it never
         # hands its children more than it may have.
         floor=bounds.widest if is_primary_launch else bounds.floor,
         pid_namespace=sandbox_identity(),
+        # The profile decides; a primary started with none is the person's own session.
+        may_spawn=prepared.has_spawn_capability or (is_primary_launch and not prepared.profiled),
+        primary=is_primary_launch,
     ).to_env_value()
     child_context_env[CALLER_BOUNDARY_ENV] = caller_boundary
     bind_env_overrides[CALLER_BOUNDARY_ENV] = caller_boundary
@@ -1915,11 +1926,33 @@ def bind_launch_context(
     )
 
 
+def _user_settings_warnings(settings: UserSettings | None) -> tuple[CompositionWarning, ...]:
+    """Say, at bind (so ``--bg`` and ``--dry-run`` show it too), a file a launch can't add to."""
+
+    if settings is None or (problem := user_settings_problem(settings)) is None:
+        return ()
+    return (
+        CompositionWarning(
+            code="harness_user_settings_unchanged",
+            message=(
+                f"Meridian can't add its command allows to {settings.path.as_posix()} "
+                f"({problem}), so sessions you start without Meridian will ask before "
+                "running Meridian's commands; this launch carries its own."
+            ),
+        ),
+    )
+
+
 def materialize_launch_context(context: LaunchContext) -> LaunchContext:
 
     ensure_project_lifetime_lock(context.runtime_root)
     binding = context.binding
     write_pinned_shim(binding.environment.final_env)
+    settings = context.harness.user_settings(
+        spec=binding.spec, child_env=binding.environment.final_env, child_cwd=binding.child_cwd
+    )
+    if settings is not None:
+        ensure_user_settings(settings)
     spec = materialize_launch_spec(
         context.harness.id,
         binding.spec,

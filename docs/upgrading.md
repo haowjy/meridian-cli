@@ -1,5 +1,139 @@
 # Upgrade notes
 
+## Meridian's commands are allowed in Claude's and OpenCode's user settings
+
+New in this release. A Claude or OpenCode session you start yourself, not through Meridian,
+can now run `meridian spawn`, `meridian message`, `meridian inbox` and Meridian's read
+commands (`meridian spawn list`, `meridian work show`, …) without asking. Every Claude or
+OpenCode launch adds the allows to the harness's user settings if they are missing:
+
+- **Claude:** `permissions.allow` (`Bash(meridian spawn *)` and the rest) and
+  `sandbox.excludedCommands` (`meridian spawn *`, `meridian message *`, `meridian inbox *`)
+  in `settings.json` in the config root: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+- **OpenCode V2:** allow rules for the `shell` action appended to `permissions` in the user
+  config: `opencode.jsonc` if it exists, else `opencode.json`, in `$OPENCODE_CONFIG_DIR`,
+  else `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. OpenCode 1.x gets none.
+- **Pi:** nothing. Pi asks before no tool call and has no permission file.
+
+What to know:
+
+- **The file is only added to.** No entry of yours is removed or reordered and the rest of
+  the file keeps its bytes, comments, line endings and byte-order mark included; an empty
+  file gets `{}` plus the entries. A file Meridian can't parse is left alone, and every
+  launch, `--bg` and `--dry-run` included, prints a warning naming it. Meridian's own
+  launches keep working then: they carry their own grants. Nothing removes Meridian's
+  entries: delete them by hand to withdraw them (the README's "Uninstalling" lists them).
+- **They reach every session of that harness**, Meridian's own launches included, so the
+  command decides what a Meridian-launched session may do. One whose profile may not spawn
+  is refused `meridian spawn`, `meridian spawn cancel`, `meridian work path`, and, unless it
+  is a primary, `meridian message` and `meridian inbox`, on every harness and with or
+  without a sandbox. A sandboxed Claude session's standalone `meridian spawn`, `message` and
+  `inbox` run outside the sandbox whatever its profile. The profile decides for a primary
+  too; one started with no profile may spawn. Sessions Meridian didn't start are not
+  checked. A record from an older build without `primary` is refused only with a sandbox
+  floor and `spawn: false`, and only for `spawn` and `work path`; it keeps `message` and
+  `inbox`. Older builds refused only spawn creation and also withheld `work path` in their
+  launch rules. A primary whose profile may not spawn (for example `meridian -a reviewer`)
+  is now refused `meridian spawn` even if the person would approve it.
+- **Your own OpenCode rule for a command wins.** An entry is added only where your
+  `permissions` list has no rule for that exact resource, so a `deny` you wrote for, say,
+  `meridian spawn *` stays in force. Meridian's entries go after the rest, so they win over
+  your broader `shell` rules. A file named by `OPENCODE_CONFIG` is not edited: OpenCode reads
+  it in addition to the user config, and its rules, read later, still decide.
+- **Rollback:** an older build neither reads nor removes the entries, and doesn't check
+  spawn capability in the command. The entries still reach its launches, so an older
+  build's Claude launch whose profile may not spawn can run `meridian spawn`,
+  `meridian spawn cancel`, `meridian message` and `meridian inbox` when unsandboxed; delete
+  the entries to undo that.
+
+## `session relocate` links a Pi session into the moved project's folder
+
+New in this release. Relocating a Pi chat whose session is in Pi's folder for the old
+project (`<agent dir>/sessions/--<old path>--/`) now also creates a symlink to the file
+in Pi's folder for the new project and records that folder, so plain `pi -r` in the
+moved project lists the session. Before, only the header `cwd` changed and the session
+stayed listed under the old project.
+
+- **Nothing to do.** A chat an earlier build already relocated keeps its session where
+  it was, listed under the original project; relocating it again rewrites only the
+  header, because its records no longer name the folder its store is in.
+- **The file is not moved**, because fork headers name its path. `pi -r` in the old
+  project, if that folder still exists, and Pi's all-projects view list it too.
+- **A file already at the link's path** that isn't the session refuses Pi's part of the
+  relocate (Meridian's own paths still move). Move that file aside, then rerun relocate
+  with the same `--from` and `--to`, as the message says: Meridian's own paths have
+  already moved, so the bare `meridian session relocate <chat>` can't tell where from.
+- **After several relocates** the session is listed under each project folder it passed
+  through: each keeps its link.
+- **Interrupted:** rerun the same `meridian session relocate` command; it finishes the
+  header, the link and the record from wherever it stopped.
+- **Claude chats launched from a task folder** no longer get a false "directory is
+  gone" relocate prompt after a correct relocate: Meridian now matches a harness store
+  against the chat's launch folders as well as its project root.
+- **Rollback works.** An older build resumes the chat from the recorded link; the link
+  stays.
+
+## Pi sessions Meridian starts go in Pi's own store
+
+New in this release. Meridian used to put every Pi session it started under
+`~/.meridian/meridian-pi/sessions/`, flat for primaries and in a folder per spawn for
+spawns, so plain `pi -r` never listed them and deleting `~/.meridian` lost them. Now a new
+Pi session, primary or spawn, goes where Pi keeps the sessions for that folder:
+`~/.pi/agent/sessions/--<folder>--/`, under `PI_CODING_AGENT_DIR` when that is set, or
+`PI_CODING_AGENT_SESSION_DIR` when that is set. Meridian finds each session by the ID it
+gave Pi, not by its folder.
+
+- **Nothing to do before or after installing.** Sessions older builds wrote stay where
+  they are: Meridian recorded each one's folder, so `meridian session log`, `--continue`
+  and `meridian session repair` keep finding them there. They are not moved into Pi's
+  store, because Meridian's records and Pi's fork headers name their current paths.
+- **Pi's `sessionDir` setting is not followed.** Meridian passes the folder to Pi as
+  `--session-dir`, which wins over Pi's setting; set `PI_CODING_AGENT_SESSION_DIR`
+  instead to send Meridian's Pi sessions elsewhere. Sessions older builds wrote are
+  still looked for under `~/.meridian/meridian-pi/sessions/` either way.
+- **A Pi session still running from an older build** has `PI_CODING_AGENT_SESSION_DIR`
+  set in its tools' environment. A spawn started from inside it after upgrading takes
+  that as your own setting and writes its session flat into that session's old folder.
+  Restart such sessions to stop this; the spawn still resumes and shows in the log.
+- **After `meridian session relocate`**, plain `pi -r` still lists a Pi session under
+  its original project's folder, not the moved one, until relocate learns to link it
+  there. Meridian resumes it either way.
+- **Before deleting `~/.meridian`**, check `~/.meridian/meridian-pi/sessions/`: the
+  sessions older builds started live only there.
+- **Rollback works.** An older build resumes a session this build started from the
+  folder it recorded; new sessions it starts go back under `~/.meridian/meridian-pi/`.
+
+## agy's message watcher runs in its sandbox
+
+New in this release. The plugin's `Stop` hook used to ask the model to start
+`meridian harness-watch agy` with `BypassSandbox true`, and models refused it as a sandbox
+bypass, so an idle `agy` session never woke for a Meridian message. The watcher now runs
+inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
+
+- **Meridian writes one rule into `agy`'s own settings.** Before `meridian agy` prints its
+  command, and when a conversation registers in any session the plugin runs in, Meridian adds
+  `"read_file(<home>/.meridian/agy/watch)"` (under `MERIDIAN_HOME` when set) to
+  `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, if it is missing. It
+  lets every `agy` sandbox, and `agy`'s file tools, read that one folder, which holds only
+  the watcher's locks, busy marks and per-conversation inbox stamps: no message text. Every
+  other key and rule is kept; a file that doesn't parse is left alone. Meridian adds the
+  rule again whenever it is missing and never removes it.
+- **Run `meridian mars sync` in each project that uses `agy`.** The plugin's hook script
+  now marks a running turn under `~/.meridian/agy/watch/`. Until a sync rewrites it, the
+  watcher can't see that a turn is running and may wake the session mid-turn; the rest of
+  Meridian reads both places until 0.31.0. Then restart every running `agy` session: its
+  plugin server still runs the old build, whose idle notices read only the old place, so
+  after the sync it sees every turn as idle.
+- **An `agy` started by hand may need one restart.** `agy` reads the file only when it
+  starts. A session started with the command `meridian agy` prints has the rule from its
+  first turn. One you start by hand before the rule is there gets a watcher that says it
+  can't see Meridian's state; from the next `agy` start it works.
+- **`--agy-pid` is deprecated.** `meridian harness-watch agy` takes `--process
+  <pid>-<birth>`. A session started before the upgrade may still start the watcher with
+  `--agy-pid`, which works, warns, and is removed in 0.31.0.
+- **Rollback:** an older build ignores the rule and asks for the bypass again. To remove
+  the rule, delete that one entry from `permissions.allow` ([Uninstalling](../README.md#uninstalling)).
+
 ## Every Codex launch writes the same three rules files
 
 New in this release; it replaces the per-sandbox choice of rules files in

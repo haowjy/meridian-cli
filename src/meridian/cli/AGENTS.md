@@ -47,8 +47,9 @@ bootstrap, autosync and repairs: it parses without running the handler, reads `-
 and the values of `Target`-marked parameters (`params.py`), and either sends the raw argv
 there and exits, or returns the parse. Nothing is prepared here for a command that runs
 there, and no handler checks for another machine. Mark a parameter `Target` only when its
-reference says where the command runs; a reference the command resolves here (`spawn
---from`, `inbox offer`'s session) stays plain. Mark `Stdin` the parameters whose `-` reads
+reference says where the command runs; a reference the command reads while it runs here
+(`spawn --from`, `inbox offer`'s session) stays plain, and asks the other machine for what it
+needs (`lib/machines/ask.py`). Mark `Stdin` the parameters whose `-` reads
 stdin. A new descriptor sets `effect="none"` only when no form of it changes anything (a
 `_read_*` class says what startup prepares, not what the command does), `repeat` when
 repeating a lost call needs other advice, and `live` when a form needs a terminal or a

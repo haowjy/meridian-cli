@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import cast
 
 from meridian.lib.core.delivery import MessageSender
-from meridian.lib.harness.agy.state import agy_root, inbox_path, inflight_path
+from meridian.lib.harness.agy.state import agy_root, inbox_path, inbox_stamp_path, inflight_path
 from meridian.lib.platform import fcntl
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
@@ -149,6 +149,7 @@ def enqueue(
             os.fsync(fd)
         finally:
             os.close(fd)
+        _stamp(conversation_id)
     return entry
 
 
@@ -190,6 +191,29 @@ def _write_entries(path: Path, entries: list[InboxEntry]) -> None:
     )
 
 
+def _write_inbox(conversation_id: str, entries: list[InboxEntry]) -> None:
+    _write_entries(inbox_path(conversation_id), entries)
+    _stamp(conversation_id)
+
+
+def _stamp(conversation_id: str) -> None:
+    """Bring the watcher's stamp in line with the inbox, after every change to it, under
+    the conversation's lock. The stamp carries no content, only that the inbox changed and
+    is not empty. A crash before this call leaves it stale until the next change: a message
+    then waits for the next turn instead of waking the session."""
+
+    stamp = inbox_stamp_path(conversation_id)
+    try:
+        queued = inbox_path(conversation_id).stat().st_size > 0
+    except OSError:
+        queued = False
+    if not queued:
+        stamp.unlink(missing_ok=True)
+        return
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(stamp, "", durable=False)
+
+
 def _merge(*groups: list[InboxEntry]) -> list[InboxEntry]:
     """One entry per id, in first-seen order. A crash between two writes leaves an id in
     both files; the copy with more ``attempts`` wins (the later group's on a tie), so
@@ -215,7 +239,7 @@ def claim(conversation_id: str, transcript_path: str | None) -> list[InboxEntry]
         inbox = inbox_path(conversation_id)
         queued = [e for e in _read_entries(inbox) if not e.expired()]
         if not queued:
-            inbox.unlink(missing_ok=True)
+            _write_inbox(conversation_id, [])
             return []
         offset = _transcript_size(transcript_path)
         batch = [replace(e, attempts=e.attempts + 1, offset=offset) for e in queued]
@@ -224,7 +248,7 @@ def claim(conversation_id: str, transcript_path: str | None) -> list[InboxEntry]
             inflight_path(conversation_id),
             _merge(_read_entries(inflight_path(conversation_id)), batch),
         )
-        inbox.unlink(missing_ok=True)
+        _write_inbox(conversation_id, [])
         return batch
 
 
@@ -264,8 +288,7 @@ def confirm(conversation_id: str, transcript_path: str | None) -> None:
         retry = [e for e in missing if e.attempts < MAX_ATTEMPTS]
         if retry:
             # Inbox first: a crash between the two writes repeats entries, never loses them.
-            inbox = inbox_path(conversation_id)
-            _write_entries(inbox, _merge(retry, _read_entries(inbox)))
+            _write_inbox(conversation_id, _merge(retry, _read_entries(inbox_path(conversation_id))))
         _write_entries(
             flight,
             [
@@ -307,11 +330,11 @@ def settle_undelivered(
             if f"meridian:{e.id}]".encode() not in transcript
         ]
         # One file from here on: a crash between these two steps repeats entries, never loses.
-        _write_entries(inbox_path(conversation_id), owed)
+        _write_inbox(conversation_id, owed)
         inflight_path(conversation_id).unlink(missing_ok=True)
         for position, entry in enumerate(owed, start=1):
             settle(entry)
-            _write_entries(inbox_path(conversation_id), owed[position:])
+            _write_inbox(conversation_id, owed[position:])
 
 
 def _transcript_size(transcript_path: str | None) -> int | None:

@@ -8,31 +8,26 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.saved_machines import SavedMachinesError, read_saved_machines
 from meridian.lib.state.work_state import (
+    PathField,
     UnsupportedWorkStateVersion,
     WorkItem,
     active_work_dir,
     archived_work_dir,
+    is_work_slug,
     load_work_item_from_dir,
     locate_work_dirs,
     project_paths_for_work_store,
     serialize_work_item_state,
-    slugify,
     status_path,
     stored_state_from_item,
     warn_both_locations,
 )
 
 
-def _is_valid_work_slug(name: str) -> bool:
-    return bool(name) and slugify(name) == name
-
-
 def _list_work_item_dirs(root_dir: Path) -> list[Path]:
     if not root_dir.is_dir():
         return []
-    return [
-        child for child in root_dir.iterdir() if child.is_dir() and _is_valid_work_slug(child.name)
-    ]
+    return [child for child in root_dir.iterdir() if child.is_dir() and is_work_slug(child.name)]
 
 
 def work_item_needs_repair(runtime_root: Path, work_id: str) -> bool:
@@ -90,38 +85,49 @@ def _machine_name(machine_id: str, recorded_name: str) -> str:
     return next((entry.name for entry in saved if entry.id == machine_id), recorded_name)
 
 
-def task_dir_recorded_elsewhere(item: WorkItem) -> str | None:
-    """Where ``task_dir_machine`` puts the item's task folder, when that is another machine."""
+@dataclass(frozen=True)
+class PathHere:
+    """One of a work item's paths on this machine: ``path`` when it is this machine's or no
+    record says whose, ``elsewhere`` saying why its recorded ownership cannot be confirmed."""
 
-    owner = item.task_dir_machine
-    # No record, or one for a path an older build has since replaced: nothing says where.
-    if item.task_dir is None or owner is None or owner.task_dir != item.task_dir:
-        return None
-    # Without a usable identity here there is nothing to compare.
+    path: str | None = None
+    elsewhere: str | None = None
+
+
+def path_here(item: WorkItem, field: PathField) -> PathHere:
+    """The one answer to "what is *item*'s *field* on this machine"."""
+
+    path, owner = item.recorded(field)
+    if path is None or owner is None:
+        return PathHere(path)
+    if owner.path != path:
+        return PathHere(elsewhere="not confirmed by its machine record (recorded path differs)")
     here = machine_identity_or_none()
-    if here is None or owner.id == here.id:
-        return None
+    if here is None:
+        return PathHere(elsewhere="not confirmed here (this machine's identity is unavailable)")
+    if owner.id == here.id:
+        return PathHere(path)
     name = _machine_name(owner.id, owner.name)
     if name == here.name:
         # A removed machine.json gives this machine a new ID under its old name.
-        return "recorded by an earlier identity of this machine"
-    return f"on {name}"
+        return PathHere(elsewhere="recorded by an earlier identity of this machine")
+    return PathHere(elsewhere=f"on {name}")
 
 
 def task_dir_here(item: WorkItem) -> TaskDirHere:
-    """The one answer to "which task folder does *item* have on this machine"."""
+    """*item*'s task folder here: ``path_here``, and a folder on this machine."""
 
-    if item.task_dir is None:
+    recorded = path_here(item, "task_dir")
+    if recorded.elsewhere is not None:
+        return TaskDirHere(item.name, not_here=recorded.elsewhere)
+    if recorded.path is None:
         return TaskDirHere(item.name)
-    elsewhere = task_dir_recorded_elsewhere(item)
-    if elsewhere is not None:
-        return TaskDirHere(item.name, not_here=elsewhere)
-    path = Path(item.task_dir).expanduser()
+    path = Path(recorded.path).expanduser()
     # Deleted here, or written on a machine with no record of it: both read the same.
     # Resolving a path that is not here would rewrite it through this machine's
     # symlinks (`/home` is `/System/Volumes/Data/home` on macOS).
     if not path.is_dir():
-        return TaskDirHere(item.name, not_here=f"{item.task_dir}, not a folder on this machine")
+        return TaskDirHere(item.name, not_here=f"{recorded.path}, not a folder on this machine")
     return TaskDirHere(item.name, path.resolve())
 
 

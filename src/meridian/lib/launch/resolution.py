@@ -3,12 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from meridian.lib.core.context_ref import ContextRef
+import structlog
+
+from meridian.lib.core.context_ref import ContextRef, resolved_context_ref_value
+from meridian.lib.core.logging import warn_once
 from meridian.lib.launch.cwd import LaunchDirectoryContext, TaskCwdResolution, resolve_task_cwd
 from meridian.lib.launch.reference import validate_reference_paths
 from meridian.lib.state import work_store
 from meridian.lib.state.paths import resolve_kb_dir
-from meridian.lib.state.work_state import warn_missing_work_item
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -64,8 +68,9 @@ def resolve_launch_inputs(
         and normalized_explicit_work_id is None
         and normalized_ambient_work_id is None
     ):
-        # A `--from` source can name an item a rename or delete since removed (a spawn
-        # row, or a chat that ended): that name is no item, and no launch revives it.
+        # The one place a `--from` source's item is taken or skipped. The new session can
+        # attach only to an item in this project: one a rename or delete since removed, one
+        # in the source's other project, or one on the source's machine is no item here.
         for ref in context_refs:
             candidate = (ref.work_id or "").strip()
             if not candidate:
@@ -73,7 +78,14 @@ def resolve_launch_inputs(
             if work_store.work_item_exists(project_state_dir, candidate):
                 context_work_id = candidate
                 break
-            warn_missing_work_item(candidate)
+            source = resolved_context_ref_value(ref)
+            warn_once(
+                ("from-work-not-here", source, candidate),
+                lambda source=source, candidate=candidate: logger.warning(
+                    f"--from {source}: its work item `{candidate}` is not in this project, so "
+                    "the new session doesn't take it. Pass --work to name one."
+                ),
+            )
 
     effective_work_id = normalized_explicit_work_id or normalized_ambient_work_id or context_work_id
     task_explicit_work_id = normalized_explicit_work_id

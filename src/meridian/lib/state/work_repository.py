@@ -22,8 +22,10 @@ from meridian.lib.state.paths import (
     resolve_project_runtime_root_for_write,
 )
 from meridian.lib.state.work_state import (
+    PATH_FIELDS,
     STATUS_FILENAME,
-    TaskDirMachine,
+    MachinePath,
+    PathField,
     WorkItem,
     WorktreeMetadata,
     active_work_dir,
@@ -36,6 +38,7 @@ from meridian.lib.state.work_state import (
     slugify,
     status_path,
     stored_state_from_item,
+    validate_work_slug,
     warn_both_locations,
 )
 
@@ -69,17 +72,6 @@ def _has_artifacts(work_dir: Path) -> bool:
     if not work_dir.is_dir():
         return False
     return any(child.name != STATUS_FILENAME for child in work_dir.iterdir())
-
-
-def validate_work_slug(raw_name: str) -> str:
-
-    normalized = slugify(raw_name)
-    if not normalized or normalized != raw_name:
-        raise ValueError(
-            f"Invalid work item name '{raw_name}'. "
-            f"Use a slug (lowercase, hyphens, no spaces) — e.g. '{normalized or 'my-feature'}'."
-        )
-    return normalized
 
 
 def _normalize_goal(goal: str | None) -> str | None:
@@ -387,45 +379,27 @@ def update_work_item_task_dir(
     return _mutate_active_item(
         runtime_root,
         work_id,
-        lambda current: _with_task_dir(current, normalized_task_dir),
+        lambda current: _with_path(current, "task_dir", normalized_task_dir),
     )
 
 
-def _with_task_dir(item: WorkItem, task_dir: str | None) -> WorkItem:
-    """*item* with *task_dir*, recorded as a path on this machine."""
+def _with_path(item: WorkItem, field: PathField, path: str | None) -> WorkItem:
+    """*item* with *field* set to *path*, recorded as a path on this machine."""
 
-    here = machine_identity_or_none() if task_dir is not None else None
-    return item.model_copy(
-        update={
-            "task_dir": task_dir,
-            "task_dir_machine": (
-                TaskDirMachine(id=here.id, name=here.name, task_dir=task_dir)
-                if here is not None and task_dir is not None
-                else None
-            ),
-        }
+    here = machine_identity_or_none() if path is not None else None
+    return item.with_path(
+        field,
+        path,
+        MachinePath(id=here.id, name=here.name, path=path)
+        if here is not None and path is not None
+        else None,
     )
-
-
-def _task_dir_on_this_machine(item: WorkItem) -> str | None:
-    # The record alone decides: after a move the old path never exists, so a folder test
-    # would keep every task_dir from moving.
-    return item.task_dir if work_store.task_dir_recorded_elsewhere(item) is None else None
 
 
 def work_item_paths(item: WorkItem) -> tuple[str, ...]:
-    """The paths a relocation here may rewrite: ``task_dir`` only when it is on this machine,
-    the worktree paths whatever machine they are on (#1128)."""
+    """The paths a relocation here may rewrite: those on this machine."""
 
-    return tuple(
-        path
-        for path in (
-            _task_dir_on_this_machine(item),
-            item.worktree.path,
-            item.worktree.repo_path,
-        )
-        if path is not None
-    )
+    return tuple(path for field in PATH_FIELDS if (path := work_store.path_here(item, field).path))
 
 
 def move_work_item_paths(
@@ -435,13 +409,10 @@ def move_work_item_paths(
 ) -> None:
     """Rewrite the paths ``work_item_paths`` names, active or archived item alike.
 
-    ``move`` returns the new path, or None to leave one alone. A moved ``task_dir`` is
-    recorded as this machine's, like any other it is given. The write republishes
-    the item's ``task`` link, so the link follows the new ``task_dir``. Idempotent.
+    ``move`` returns the new path, or None to leave one alone. A moved path is recorded as
+    this machine's, like any other it is given. The write republishes the item's ``task``
+    link, so the link follows the new ``task_dir``. Idempotent.
     """
-
-    def moved(path: str | None) -> str | None:
-        return path if path is None else move(path) or path
 
     def mutate(
         _paths: ProjectPaths,
@@ -453,20 +424,12 @@ def move_work_item_paths(
         if work_dir is None:
             raise ValueError(f"Work item '{work_id}' not found")
         current = load_work_item_from_dir(work_dir, archived=active_dir is None)
-        task_dir = _task_dir_on_this_machine(current)
-        relocated = current
-        if task_dir is not None and (new_task_dir := moved(task_dir)) != task_dir:
-            relocated = _with_task_dir(current, new_task_dir)
-        updated = relocated.model_copy(
-            update={
-                "worktree": current.worktree.model_copy(
-                    update={
-                        "path": moved(current.worktree.path),
-                        "repo_path": moved(current.worktree.repo_path),
-                    }
-                ),
-            }
-        )
+        updated = current
+        for field in PATH_FIELDS:
+            # The record alone decides: after a move the old path never exists.
+            path = work_store.path_here(current, field).path
+            if path is not None and (moved := move(path)) is not None and moved != path:
+                updated = _with_path(updated, field, moved)
         if updated == current:
             return _MutationResult(None)
         return _MutationResult(None, (work_dir, updated))

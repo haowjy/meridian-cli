@@ -11,10 +11,11 @@ from cyclopts import Parameter
 from meridian.cli.app_tree import machine_app
 from meridian.cli.invocation import get_global_options
 from meridian.cli.machine_add import add_machine_command
-from meridian.cli.machine_forward import base_caller, fail
+from meridian.cli.machine_forward import fail
 from meridian.cli.machine_run import run_machine_call
 from meridian.lib.core.refs import is_machine_name
 from meridian.lib.core.types import HarnessId
+from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
 from meridian.lib.machines.discover import forget_cache
 from meridian.lib.machines.resolve import MachineError, this_machine

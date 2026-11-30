@@ -527,7 +527,10 @@ def run_primary_launch(
     context_sources = tuple(
         resolve_context_ref(project_root, ref) for ref in fork_resolution.resolved_context_from
     )
-    context_source = context_sources[0] if context_sources else None
+    # Lineage names a chat in this machine's records; another machine's is no such chat.
+    context_source = (
+        context_sources[0] if context_sources and context_sources[0].machine is None else None
+    )
     resolved_goal = normalize_goal(goal) or normalize_goal(source_goal)
 
     launch_harness = (
@@ -664,6 +667,7 @@ def run_primary_launch(
         assert launch_result.command_cwd is not None
         assert printed_ports is not None
         note = printed_ports.workspace_note if work.strip() or normalized_task_dir else None
+        prepared = printed_ports.before_print()
         return PrimaryLaunchOutput(
             message="Launch printed.",
             exit_code=0,
@@ -671,8 +675,9 @@ def run_primary_launch(
                 argv=launch_result.command,
                 cwd=launch_result.command_cwd,
                 env=launch_result.command_env,
-                warnings=tuple(
-                    item for item in (continue_warning, launch_result.warning, note) if item
+                warnings=(
+                    *(item for item in (continue_warning, launch_result.warning, note) if item),
+                    *prepared,
                 ),
                 script_dir=printed_ports.script_dir(),
             ),

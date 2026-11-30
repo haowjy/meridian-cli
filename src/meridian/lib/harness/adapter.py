@@ -36,6 +36,7 @@ from meridian.lib.harness.connections.base import (
 )
 from meridian.lib.harness.launch_types import SessionSeed
 from meridian.lib.harness.native_witness import Witness
+from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -254,7 +255,6 @@ class NativePrimaryRuntimeMetadata(BaseModel):
     runtime_kind: str | None = None
     runtime_path: str | None = None
     runtime_version: str | None = None
-    session_dir: str | None = None
     auth_policy: str | None = None
 
 
@@ -399,6 +399,17 @@ class HarnessAdapter(Protocol, Generic[AdapterSpecT]):
         child_env: Mapping[str, str],
         child_cwd: Path,
     ) -> tuple[CompositionWarning, ...]: ...
+
+    def user_settings(
+        self,
+        *,
+        spec: ResolvedLaunchSpec,
+        child_env: Mapping[str, str],
+        child_cwd: Path,
+    ) -> UserSettings | None:
+        """The user settings file where this harness lets sessions Meridian didn't start run
+        Meridian's commands, and the entries it needs; ``None`` when the harness has none."""
+        ...
 
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]: ...
 
