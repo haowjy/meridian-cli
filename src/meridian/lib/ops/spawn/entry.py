@@ -11,7 +11,7 @@ from meridian.lib.ops.runtime import inspect_runtime_authority_for_read, runtime
 from .models import SpawnActionOutput
 
 
-def refuse_child_launch(
+def check_child_launch(
     project_root: str | None,
     *,
     dry_run: bool,

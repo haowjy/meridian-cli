@@ -1,6 +1,6 @@
 # Spawn operations
 
-Create, continue and fork run `refuse_child_launch` before write bootstrap: caller
+Create, continue and fork run `check_child_launch` before write bootstrap: caller
 capability, sandbox identity, passthrough and depth. The deprecated `streaming serve`
 runs the same entry check, but its CLI startup writes project state before it can
 refuse. No refused launch leaves a spawn row. The launch bind holds each child to

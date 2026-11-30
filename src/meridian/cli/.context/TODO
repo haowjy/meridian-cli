@@ -13,3 +13,14 @@
   handler in `cli/spawn.py` stops calling `run_message` and loses the stderr deprecation
   line, and `SANDBOX_BLOCKED_SENTENCE` (`lib/core/caller_boundary.py`) loses its
   `meridian spawn message` clause.
+- In 0.31.0, remove deprecated `meridian streaming serve`: delete
+  `cli/streaming_serve.py` and its registration in `cli/misc_commands.py`, its
+  descriptor in `cli/startup/catalog.py` and help in `cli/command_groups.py`;
+  `tests/integration/launch/test_streaming_serve.py` and the streaming case in
+  `test_pi_run_boundary.py`; the docs mentions in `docs/commands.md` and
+  `docs/upgrading.md`; and the streaming-serve sentence in
+  `lib/ops/spawn/.context/CONTEXT.md`. Delete its otherwise unused production entry point,
+  `run_streaming_spawn` in `lib/launch/streaming_runner.py`, and the corresponding
+  case in `tests/platform/test_signals.py`. Keep `execute_with_streaming` and its
+  shared helpers: ordinary spawn execution still uses them. Remove streaming-serve
+  references from launch guidance and the shared terminal-arbitrator docstring too.

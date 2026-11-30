@@ -217,7 +217,7 @@ _GROUP_HELP: dict[str, GroupHelp] = {
     ),
     "streaming": GroupHelp(
         summary="Streaming layer commands (serve deprecated).",
-        long_help="Streaming layer commands. `streaming serve` is removed in 0.30.0; use `meridian spawn`.",
+        long_help="Streaming layer commands. `streaming serve` is removed in 0.31.0; use `meridian spawn`.",
     ),
     "test": GroupHelp(
         summary="Focused test and demo commands.",

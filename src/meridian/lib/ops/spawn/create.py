@@ -30,7 +30,7 @@ from meridian.lib.telemetry.observer import register_spawn_telemetry_observer
 from meridian.lib.telemetry.observers import register_debug_trace_observer
 from meridian.lib.telemetry.router import emit_telemetry
 
-from .entry import refuse_child_launch
+from .entry import check_child_launch
 from .execute import (
     execute_spawn_background,
     execute_spawn_blocking,
@@ -159,7 +159,7 @@ def run_spawn_creation_boundary(
             if existing_check is not None:
                 existing_check.enforce_passthrough_args(replayed_passthrough_args)
                 return existing_check
-            return refuse_child_launch(
+            return check_child_launch(
                 payload.project_root,
                 ctx=ctx,
                 dry_run=payload.dry_run,

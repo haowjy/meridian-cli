@@ -17,7 +17,7 @@ Contracts, wait scoping and delivery: [.context/CONTEXT.md](.context/CONTEXT.md)
   as a task dir inside a clone, so that spawn runs in the project root. The same predicate
   guards setting a task dir; `mint_committed_identity` refuses with its own message. Do not
   add a second test.
-- **Launch entry checks are ops-layer.** `entry.refuse_child_launch()` owns caller
+- **Launch entry checks are ops-layer.** `entry.check_child_launch()` owns caller
   capability, sandbox identity, passthrough and depth for child-launch commands. A depth
   refusal returns `max_depth_exceeded` with no row; `launch/` enforces the resolved floor.
 - **Import execution entry points from `execute.py` only**, never `execute_*` from
