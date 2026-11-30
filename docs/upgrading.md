@@ -18,9 +18,11 @@ by `git pull` from executing without your choosing it.
    from project, local and alternate config files. Do not copy commands from an
    untrusted repository.
 3. Run `meridian hooks check` again. User hooks apply across projects; account
-   for that when moving a project-specific command. Project-event commands still run in the
-   triggering project, so a relative script path refers to that project. Machine-event
-   commands (`inbox.received`) run in your home directory instead.
+   for that when moving a project-specific command: check `$MERIDIAN_PROJECT_DIR`
+   in the script and exit without doing work for other projects. Project-event
+   commands still run in the triggering project, so a relative script path refers to
+   that project. Machine-event commands (`inbox.received`) run in your home directory
+   instead.
 
 Builtin rows and their options stay in project config. Ignored command rows
 cannot override user rows. Warnings appear once per invocation on stderr,

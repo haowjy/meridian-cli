@@ -267,6 +267,7 @@ def hooks_from_spec(
     *,
     source: str,
     row_source: str,
+    canonical_user: bool,
 ) -> tuple[Hook, ...]:
 
     command = spec.command
@@ -336,7 +337,7 @@ def hooks_from_spec(
     for event in events:
         if not EVENTS[event].machine:
             continue
-        if source != USER_HOOK_SOURCE:
+        if not canonical_user:
             raise ValueError(
                 f"Invalid value for '{row_source}.event': {event!r} is a machine event, read "
                 f"only from the {USER_HOOK_SOURCE} config; this row never runs."

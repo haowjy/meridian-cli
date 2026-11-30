@@ -4,7 +4,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from meridian.lib.config.errors import warn_config
 from meridian.lib.config.layers import iter_config_layers
@@ -74,7 +74,14 @@ class HookConfigLoad:
         return self.config
 
 
-def _hooks_from_payload(payload: dict[str, object], *, source: str, file: Path) -> HookConfigLoad:
+def _hooks_from_payload(
+    payload: dict[str, object],
+    *,
+    source: str,
+    file: Path,
+    canonical_user: bool,
+    rows: Literal["commands", "builtins", "all"] = "all",
+) -> HookConfigLoad:
     hooks: list[Hook] = []
     errors: list[str] = []
     ignored: list[IgnoredHook] = []
@@ -84,19 +91,21 @@ def _hooks_from_payload(payload: dict[str, object], *, source: str, file: Path) 
         return HookConfigLoad(config=HooksConfig(hooks=()))
 
     try:
-        rows = hook_row_values(raw_hooks, source=f"{source}.hooks")
+        raw_rows = hook_row_values(raw_hooks, source=f"{source}.hooks")
     except ValueError as exc:
         return HookConfigLoad(config=HooksConfig(hooks=()), errors=(str(exc),))
 
-    for index, raw_row in enumerate(rows, start=1):
+    for index, raw_row in enumerate(raw_rows, start=1):
         row_source = f"{source}.hooks[{index}]"
         row = json_object(raw_row)
-        # Resolving a repository symlink after reading it could trust different contents.
-        if (
-            row is not None
-            and "command" in row
-            and (source != USER_HOOK_SOURCE or file != user_config_path())
-        ):
+        is_command = row is not None and "command" in row
+        if rows == "commands" and not is_command:
+            continue
+        if rows == "builtins" and row is not None and is_command:
+            # Commands are read separately from the canonical file. File identity
+            # here affects diagnostics only, never which commands can execute.
+            if canonical_user:
+                continue
             reason = (
                 f"command hooks load only from user config; move this row to '{user_config_path()}'"
             )
@@ -113,7 +122,11 @@ def _hooks_from_payload(payload: dict[str, object], *, source: str, file: Path) 
             spec = normalize_hook_row(raw_row, source=row_source, file=file)
             if spec is None:
                 continue
-            hooks.extend(hooks_from_spec(spec, source=source, row_source=row_source))
+            hooks.extend(
+                hooks_from_spec(
+                    spec, source=source, row_source=row_source, canonical_user=canonical_user
+                )
+            )
         except ValueError as exc:
             errors.append(_named_row_error(raw_row, exc))
     return HookConfigLoad(
@@ -156,31 +169,28 @@ def load_hooks_config_report(
     hooks: list[Hook] = list(_DEFAULT_HOOKS)
     errors: list[str] = []
     ignored: list[IgnoredHook] = []
-    layers = tuple(
-        iter_config_layers(
-            project_root,
-            authority=authority,
-            user_config=user_config,
-        )
+    canonical_path = user_config_path()
+    loaded = _hooks_from_payload(
+        {"hooks": read_user_only_section("hooks")},
+        source=USER_HOOK_SOURCE,
+        file=canonical_path,
+        canonical_user=True,
+        rows="commands",
     )
-    if not any(
-        layer.name == USER_HOOK_SOURCE and layer.path == user_config_path() for layer in layers
-    ):
-        raw_hooks = read_user_only_section("hooks")
-        if raw_hooks is not None:
-            rows = hook_row_values(raw_hooks, source="user.hooks")
-            commands = [
-                row
-                for row in rows
-                if (table := json_object(row)) is not None and "command" in table
-            ]
-            loaded = _hooks_from_payload(
-                {"hooks": commands}, source=USER_HOOK_SOURCE, file=user_config_path()
-            )
-            hooks.extend(loaded.config.hooks)
-            errors.extend(loaded.errors)
-    for layer in layers:
-        loaded = _hooks_from_payload(layer.payload, source=layer.name, file=layer.path)
+    hooks.extend(loaded.config.hooks)
+    errors.extend(loaded.errors)
+    for layer in iter_config_layers(project_root, authority=authority, user_config=user_config):
+        try:
+            canonical_user = layer.path.samefile(canonical_path)
+        except OSError:
+            canonical_user = False
+        loaded = _hooks_from_payload(
+            layer.payload,
+            source=layer.name,
+            file=layer.path,
+            canonical_user=canonical_user,
+            rows="builtins",
+        )
         hooks.extend(loaded.config.hooks)
         errors.extend(loaded.errors)
         ignored.extend(loaded.ignored)
@@ -189,11 +199,11 @@ def load_hooks_config_report(
         rows = ", ".join(f"{hook.source}:{hook.name}" for hook in ignored)
         warn_config(
             f"Ignoring command hooks outside user config ({rows}): {ignored[0].reason}. "
-            "Project command hooks will become an error after one minor release."
+            "Command hooks outside user config will become an error after one minor release."
         )
     return HookConfigLoad(
         config=HooksConfig(hooks=_apply_name_overrides(tuple(hooks))),
-        errors=tuple(errors),
+        errors=tuple(dict.fromkeys(errors)),
         ignored=tuple(ignored),
     )
 
@@ -209,7 +219,9 @@ def load_machine_hooks_config_report() -> HookConfigLoad:
     raw_hooks = read_user_only_section("hooks")
     if raw_hooks is None:
         return HookConfigLoad(config=HooksConfig(hooks=()))
-    loaded = _hooks_from_payload({"hooks": raw_hooks}, source=USER_HOOK_SOURCE, file=path)
+    loaded = _hooks_from_payload(
+        {"hooks": raw_hooks}, source=USER_HOOK_SOURCE, file=path, canonical_user=True
+    )
     return HookConfigLoad(
         config=HooksConfig(hooks=_apply_name_overrides(loaded.config.hooks)), errors=loaded.errors
     )

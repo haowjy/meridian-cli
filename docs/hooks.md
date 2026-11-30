@@ -157,6 +157,8 @@ prevents a sandboxed session, or a hook arriving by `git pull`, from running
 shell commands as you without your choosing them in user config. Review the
 command and any script it calls before moving it; a user hook pointing into a
 repository still runs that repository's script.
+A `MERIDIAN_HOME`, or a user `config.toml` symlink target, inside a directory a
+sandboxed session can write makes your hooks writable by that session.
 
 For eligible rows, precedence is: `default < user < project < local`, where `default` is Meridian's own `notify` routes. A row with the same name and event as a lower layer's replaces it. Execution is ordered by source first (`default`, then `user`, `project`, and `local`), then by descending priority within that source, then by declaration order. A priority value never moves a hook ahead of a hook from an earlier source.
 

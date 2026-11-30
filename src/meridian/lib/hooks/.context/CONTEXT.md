@@ -1,10 +1,14 @@
 # Hooks
 
-Command hooks and machine-event rows share `USER_HOOK_SOURCE`: only user config
-can supply them. The file must be the canonical `user_only.user_config_path()`;
+Command hooks and machine-event rows share a canonical-user-file flag: only user
+config can supply them. The file must be the canonical `user_only.user_config_path()`;
 `--config` and `MERIDIAN_CONFIG` can name repository content, so a layer named `user`
-is not enough. Commands from the canonical file still load when an override config
-is selected. Project and local rows containing `command` are excluded before
+is not enough. Lifecycle command rows are read once through
+`read_user_only_section("hooks")`; every config layer supplies builtin rows only.
+Commands from the canonical file still load when an override config is selected.
+`samefile` identifies already-loaded command rows for diagnostics, never for command
+execution. Machine-event validation uses the same canonical-file flag, not the layer
+name. Project and local rows containing `command` are excluded before
 validation and name overrides, including disabled rows and rows also naming a builtin.
 They cannot replace a user's command. Ignored rows are inspection diagnostics, never
 executable registry entries; manual `hooks run` must not revive them. The warning is
