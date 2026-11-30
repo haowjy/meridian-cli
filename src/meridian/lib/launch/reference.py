@@ -411,7 +411,7 @@ def reference_context_roots(project_root: Path, *, include_work: bool = False) -
     }
 
 
-def _reference_source(
+def resolve_reference_source(
     raw_path: str | Path,
     *,
     reference_anchor: Path,
@@ -427,7 +427,7 @@ def _reference_source(
     copy = reference_copies.get(str(raw_path), reference_copies.get(str(resolved), {}))
     if "context" in copy and (root := context_roots.get(copy["context"])) is not None:
         context_path = (root / copy["path"]).resolve()
-        if context_path.is_relative_to(root.resolve()) and context_path.is_file():
+        if context_path.is_relative_to(root.resolve()) and context_path.exists():
             return context_path, None
     if Path(raw_path).is_absolute() and "text" in copy:
         if len(copy["text"].encode("utf-8")) > MAX_FILE_SIZE_BYTES:
@@ -436,12 +436,19 @@ def _reference_source(
     from meridian.lib.machines.caller import machine_call_caller, machine_label
 
     caller = machine_call_caller()
-    if caller is not None or copy:
+    if copy or (caller is not None and caller.request_version != 2):
         sender = copy.get("machine", caller.machine if caller is not None else "the caller")
-        reason = copy.get("none", "relative references are looked up only on the receiving machine")
+        reason = copy.get("none", "no absolute-path copy was supplied")
+        remedy = (
+            " Relative references are looked up only on the receiving machine; "
+            "pass an absolute path to send a copy."
+            if not Path(raw_path).is_absolute()
+            else ""
+        )
         raise FileNotFoundError(
             f"reference path not found on {machine_label()}: {raw_path}; "
-            f"{sender} sent no copy ({reason})"
+            f"{sender} sent no copy ({reason}).{remedy}\n"
+            f"  Reference anchor: {reference_anchor}\n  Resolved path: {resolved}"
         )
     _ensure_reference_exists(
         resolved_path=resolved, raw_path=raw_path, reference_anchor=reference_anchor
@@ -459,7 +466,7 @@ def load_reference_items(
 ) -> tuple[ReferenceItem, ...]:
     loaded: list[ReferenceItem] = []
     for raw_path in paths:
-        resolved, copy = _reference_source(
+        resolved, copy = resolve_reference_source(
             raw_path,
             reference_anchor=reference_anchor.expanduser().resolve(),
             kb_dir=kb_dir,
@@ -494,7 +501,7 @@ def validate_reference_paths(
     context_roots: Mapping[str, Path] | None = None,
 ) -> tuple[Path, ...]:
     return tuple(
-        _reference_source(
+        resolve_reference_source(
             raw,
             reference_anchor=reference_anchor.expanduser().resolve(),
             kb_dir=kb_dir,
@@ -569,6 +576,7 @@ __all__ = [
     "measure_rendered_reference_block_bytes",
     "parse_template_assignments",
     "render_reference_blocks",
+    "resolve_reference_source",
     "resolve_template_variables",
     "substitute_template_variables",
     "validate_reference_paths",

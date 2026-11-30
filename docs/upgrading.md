@@ -25,8 +25,9 @@ name places on the receiving machine.
 
 Absolute `-f` references prefer the receiving machine's own file, then its corresponding
 kb or named-context file, then a labelled copy sent from the caller. Relative `-f` values
-are looked up only there. No named transport files are created. Work-context lookup is
-not enabled until a work join is proved.
+are looked up only there. No named transport files are created. Work-context lookup
+uses the receiving machine's joined item only after the join is proved and only for paths
+inside that item. Without a join, it falls back to the labelled copy.
 
 No migration or setup is needed. Spawn requests may now contain `reference_copies` beside
 `reference_files`, so background recomposition can use the copied text without the

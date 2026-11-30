@@ -8,7 +8,7 @@ import structlog
 from meridian.lib.core.context_ref import ContextRef, resolved_context_ref_value
 from meridian.lib.core.logging import warn_once
 from meridian.lib.launch.cwd import LaunchDirectoryContext, TaskCwdResolution, resolve_task_cwd
-from meridian.lib.launch.reference import reference_context_roots, validate_reference_paths
+from meridian.lib.launch.reference import reference_context_roots, resolve_reference_source
 from meridian.lib.state import work_store
 from meridian.lib.state.paths import resolve_kb_dir
 
@@ -157,23 +157,40 @@ def resolve_launch_inputs(
         authority_root=resolved_authority_root,
         task_cwd_resolution=task_cwd_resolution,
     )
-    validated_reference_files = validate_reference_paths(
-        reference_files,
-        reference_anchor=directory_context.reference_anchor,
-        kb_dir=resolve_kb_dir(resolved_authority_root),
-        reference_copies=reference_copies,
-        context_roots=reference_context_roots(resolved_authority_root) if reference_copies else {},
+    roots = (
+        reference_context_roots(resolved_authority_root, include_work=context_work_id is not None)
+        if reference_copies
+        else {}
     )
+    kb_dir = resolve_kb_dir(resolved_authority_root)
+    validated_reference_files: list[Path] = []
+    used_copies: dict[str, dict[str, str]] = {}
+    for raw in reference_files:
+        entry = (reference_copies or {}).get(raw)
+        if (
+            entry is not None
+            and entry.get("context") == "work"
+            and (not context_work_id or Path(entry["path"]).parts[0] != context_work_id)
+        ):
+            entry = {key: value for key, value in entry.items() if key not in {"context", "path"}}
+        resolved, copy = resolve_reference_source(
+            raw,
+            reference_anchor=directory_context.reference_anchor,
+            kb_dir=kb_dir,
+            reference_copies={raw: entry} if entry is not None else {},
+            context_roots=roots,
+        )
+        validated_reference_files.append(resolved)
+        if copy is not None:
+            used_copies[str(resolved)] = {key: copy[key] for key in ("text", "machine", "receiver")}
 
     return LaunchInputResolution(
         effective_work_id=effective_work_id,
         context_work_id=context_work_id,
         task_cwd_resolution=task_cwd_resolution,
         directory_context=directory_context,
-        reference_files=validated_reference_files,
-        reference_copies={
-            str(Path(path)): entry for path, entry in (reference_copies or {}).items()
-        },
+        reference_files=tuple(validated_reference_files),
+        reference_copies=used_copies,
         context_refs=tuple(
             ref.model_copy(update={"work_here": ref is joined_ref}) if ref.machine else ref
             for ref in context_refs
