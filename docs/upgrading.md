@@ -1,5 +1,26 @@
 # Upgrade notes
 
+## Work lifecycle and notifications outside sandboxes
+
+New in this release. Sandboxed sessions can run `meridian work start`, `switch`,
+`done`, `rename`, `task-dir`, `update`, `delete`, `reopen`, `clear`, `path` and
+`meridian notify` outside the harness sandbox. `work path` still requires spawn
+capability. Root harness launches and Mars sync/check gain no escape grant.
+
+Start a new Meridian launch to install the added Codex rules files or Claude user
+settings entries. Existing sessions may need restarting to load them. agy uses the
+updated MCP tool after its server restarts. No work-store migration is needed.
+
+Codex rules files and Claude user settings entries are additive: installing an
+older Meridian build does not remove these grants. To revoke them after rollback,
+remove the added `meridian-work-*.rules` and `meridian-notify.rules` files from
+`$CODEX_HOME/rules/` and their matching Claude `permissions.allow` and
+`sandbox.excludedCommands` entries. Do not remove unrelated user rules.
+
+Command hooks load only from user config. The known ability for project config
+to redirect the work store to any directory remains unchanged
+([#1168](https://github.com/haowjy/meridian-cli/issues/1168)).
+
 ## Command hooks load only from user config
 
 New in this release (security fix). A `[[hooks]]` row containing `command` in

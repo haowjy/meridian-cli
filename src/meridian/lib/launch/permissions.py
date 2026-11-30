@@ -5,6 +5,7 @@ from __future__ import annotations
 from meridian.lib.core.permission_policy import (
     INBOX_PLATFORM_COMMAND,
     MESSAGE_PLATFORM_COMMAND,
+    OUTSIDE_SANDBOX_COMMANDS,
     SPAWN_PLATFORM_COMMAND,
     PlatformCommand,
     PlatformRule,
@@ -21,10 +22,8 @@ def _exact(command: str) -> PlatformCommand:
     return PlatformCommand(command=command, match="exact")
 
 
-def _prefix(command: str, *, runs_outside_sandbox: bool = False) -> PlatformCommand:
-    return PlatformCommand(
-        command=command, match="prefix", runs_outside_sandbox=runs_outside_sandbox
-    )
+def _prefix(command: str) -> PlatformCommand:
+    return PlatformCommand(command=command, match="prefix")
 
 
 # What a child runs inside itself to answer Meridian's completion confirmation (the inherited
@@ -39,8 +38,8 @@ _COMPLETION_COMMANDS: tuple[PlatformCommand, ...] = (
 
 # Commands whose registered behavior reads or reports without mutating project/runtime authority.
 # Mars model-catalog reads may refresh their local caches while preserving that authority.
-# Keep mixed surfaces exact (task-dir and work task-dir) so their mutation forms remain governed by
-# the profile. CLI help used by the injected guidance is listed explicitly for the same reason.
+# Keep the read-only task-dir surface exact. Work lifecycle mutations have separate grants.
+# CLI help used by the injected guidance is listed explicitly.
 _READ_ONLY_COMMANDS: tuple[PlatformCommand, ...] = (
     _exact("meridian -h"),
     _exact("meridian --help"),
@@ -114,12 +113,24 @@ _READ_ONLY_COMMANDS: tuple[PlatformCommand, ...] = (
     _prefix("meridian work root"),
     _prefix("meridian work sessions"),
     _prefix("meridian work show"),
-    _exact("meridian work task-dir"),
 )
 
 # Preparing a delegated brief is part of spawn capability. ``work path`` may create parent
 # directories beneath the active work directory, so it is intentionally not a general read grant.
-_SPAWN_WORK_PATH_COMMAND = _prefix("meridian work path")
+_SPAWN_WORK_PATH_COMMAND = next(
+    command for command in OUTSIDE_SANDBOX_COMMANDS if command.command == "meridian work path"
+)
+_STATE_COMMANDS = tuple(
+    command
+    for command in OUTSIDE_SANDBOX_COMMANDS
+    if command
+    not in (
+        SPAWN_PLATFORM_COMMAND,
+        MESSAGE_PLATFORM_COMMAND,
+        INBOX_PLATFORM_COMMAND,
+        _SPAWN_WORK_PATH_COMMAND,
+    )
+)
 
 
 def _covered(command: PlatformCommand, by: tuple[PlatformCommand, ...]) -> bool:
@@ -132,10 +143,7 @@ def _user_wide_commands() -> tuple[PlatformCommand, ...]:
     every = (
         *_COMPLETION_COMMANDS,
         *_READ_ONLY_COMMANDS,
-        _SPAWN_WORK_PATH_COMMAND,
-        SPAWN_PLATFORM_COMMAND,
-        MESSAGE_PLATFORM_COMMAND,
-        INBOX_PLATFORM_COMMAND,
+        *OUTSIDE_SANDBOX_COMMANDS,
     )
     return tuple(command for command in every if not _covered(command, every))
 
@@ -227,12 +235,13 @@ def launch_permission_rules(
 ) -> tuple[tuple[ToolRule, ...], tuple[PlatformRule, ...]]:
     """Select ordinary platform denies and the remaining mechanism rules for a launch.
 
-    Every launch gets Meridian's completion and read commands. A primary, or a launch whose
-    profile can spawn, also gets ``meridian message`` and ``meridian inbox``: every primary
-    is told of waiting messages and offers. Only a launch whose profile can spawn gets
-    ``meridian spawn`` and ``meridian work path``. A harness's own defaults can close the
-    shell to a headless child even without tool rules, so these grants cannot depend on the
-    profile's shell rules. A compile whose shell is already open has nothing to add for them.
+    Every launch gets Meridian's completion, read, work lifecycle and notify commands.
+    A primary, or a launch whose profile can spawn, also gets ``meridian message`` and
+    ``meridian inbox``: every primary is told of waiting messages and offers.
+    Only a launch whose profile can spawn gets ``meridian spawn`` and ``meridian work path``.
+    A harness's own defaults can close the shell to a headless child even without tool rules,
+    so these grants cannot depend on the profile's shell rules. A compile whose shell is
+    already open has nothing to add for them.
     """
 
     capabilities = _native_subagent_capabilities(
@@ -251,7 +260,7 @@ def launch_permission_rules(
     rules: list[PlatformRule] = []
     if not allow_builtin_agents:
         rules.append(PlatformRule(kind="builtin-agents"))
-    commands = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS)
+    commands = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS, *_STATE_COMMANDS)
     if has_spawn_capability:
         commands = (*commands, _SPAWN_WORK_PATH_COMMAND, SPAWN_PLATFORM_COMMAND)
     if primary or has_spawn_capability:
