@@ -6,8 +6,8 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/collect-release-notes.sh OUT.json [--trigger-sha SHA] [--head REF]
 
-Write [{"number": N, "body": "..."}] for every merged PR targeting main on the
-first-parent commits at REF (default HEAD) since the last "release: v" commit,
+Write [{"number": N, "body": "...", "labels": ["release:patch"]}] for every merged
+PR targeting main on the first-parent commits at REF (default HEAD) since the last "release: v" commit,
 oldest first. Use --head HEAD^ to check a release commit's input range.
 
 A rebase-merged PR owns several first-parent commits; entries are deduplicated
@@ -98,7 +98,7 @@ if (( ${#walk_commits[@]} > CAP )); then
   die "${#walk_commits[@]} commits since the last release (${last_release:-repository start}) exceed the ${CAP}-commit cap; the walk fails rather than drop notes. The cap bounds the walk's one API call per commit. Cut the range with a manual release that carries the notes itself: scripts/manually-release.sh patch --no-collect --notes-file PATH"
 fi
 
-# Set `resolved` to the selected PR as {"number": N, "body": "..."} and
+# Set `resolved` to the selected PR with its number, body and label names, and
 # `skip_reason` to why a commit has no PR to render. Return 1 so the caller can
 # skip the commit without an API error.
 resolved=""
@@ -132,7 +132,7 @@ resolve_pr() {
     fi
     return 1
   fi
-  if ! resolved="$(jq -c '.[0] | {number, body: (.body // "")}' <<<"${candidates}")"; then
+  if ! resolved="$(jq -c '.[0] | {number, body: (.body // ""), labels: [.labels[]?.name]}' <<<"${candidates}")"; then
     die "cannot read the selected PR for commit ${commit_sha}"
   fi
   return 0

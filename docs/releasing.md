@@ -1,7 +1,8 @@
 # Releasing
 
-meridian-cli releases are automatic from normal PR merges to `main`. The PR's
-`release:*` label picks the kind; no label defaults to a prerelease (RC).
+meridian-cli releases are automatic from normal PR merges to `main`. The highest
+`release:*` label across the unreleased PRs picks the bump and kind;
+without a stable label, the release defaults to a prerelease (RC).
 
 ## What you do
 
@@ -37,9 +38,9 @@ when a release label is present.
 
 ### Minor and major releases collect on a release branch
 
-Each PR merged to `main` with `release:minor` or `release:major` cuts its own release. So
-a minor or major release never merges to `main` piece by piece: it is assembled on an
-integration branch named `release/v<X>.<Y>.0` (for a major, `release/v<X>.0.0`), even when
+A PR merged to `main` with `release:minor` or `release:major` requires that bump
+even when a nearby patch merge triggers the release job. So a minor or major
+release never merges to `main` piece by piece: it is assembled on an integration branch named `release/v<X>.<Y>.0` (for a major, `release/v<X>.0.0`), even when
 it starts as one PR. Every other minor or major change made before it ships joins the same
 branch, so users get one release with one set of upgrade notes. Patch-level changes still
 merge to `main` on their own.
@@ -59,7 +60,10 @@ merge to `main` on their own.
    branch; do not mark it ready just because one part PR has merged, and do not decide on
    your own that the part you landed is the last. Once the release is confirmed complete
    and the combined change passes the full gate, mark the release PR ready and merge it;
-   CI releases everything once.
+   CI releases everything once. If other merges race with that job, the release
+   still uses the release PR's minor/major label and combined notes. Range-wide
+   label selection does not authorize marking a draft ready or merging it before
+   Jimmy says the release is complete; part PRs remain outside the main range.
 
 Work that must ship separately (for example, a part another release depends on) gets its
 own release. Decide that when the work is planned, not at merge time.
@@ -128,27 +132,34 @@ belongs to the release job, so no PR needs to touch it.
 
 On push to `main`, `.github/workflows/release-on-merge.yml`:
 
-- Reads the selected merged PR label for the pushed commit
-- Defaults unknown `release:*` labels to RC
+- Reads the selected merged PR label for the pushed commit to decide whether to
+  start a release and whether an existing RC may be promoted to stable
 - Skips the release when the triggering PR is `release:skip` or its commit has no associated PR; a merged PR with no `release:*` label defaults to RC. A `release:skip` merge's notes are not lost: the next release, automatic or manual, collects them.
-- Computes the next stable (patch/minor/major) or next RC from git tags
 - Collects the `## Changelog` section of every merged PR since the last release
   commit, including `release:skip` merges, deduplicated by PR number (a rebase
   merge owns several commits), and skips direct pushes; the walk is capped at 200
   commits and fails above that rather than dropping entries
+- Reads labels from that same collection: `release:major` outranks `release:minor`,
+  then `release:patch` / `release:stable`, then RC. Missing, unknown, RC and skip
+  labels do not lower a stable bump elsewhere in the range. With no stable label,
+  computes the next patch RC. Computes the version from git tags on the first
+  build and every rebuild, so a cancelled queued run cannot lose its PR's bump
 - Writes the version to every location in `meridian.dev.versions.LOCATIONS`
   (`src/meridian/__init__.py`, the `meridian-sync` pin in `pyproject.toml`, and the
   crate's `Cargo.toml` and `Cargo.lock`, where a release candidate is spelled `-rc.N`);
   the `meridian.dev.lints` run in preflight fails when they disagree
 - Renders those sections together into `CHANGELOG.md` as `## [X.Y.Z] - YYYY-MM-DD` or `## [X.Y.Z-rc.N] - YYYY-MM-DD`
 - Creates commit `release: vX.Y.Z` or `release: vX.Y.Z-rc.N`
-- Before each push, re-collects every merged PR in the release commit's parent
-  range and checks that rendering them reproduces its committed `CHANGELOG.md`.
-  If `main` advances before the push, rebuilds the release on the new tip:
-  re-collects notes, reruns preflight, renders the new range and commits again.
+- If `main` advances before the push, rebuilds the release on the new tip:
+  re-collects notes and labels, reruns preflight, recomputes the version, renders
+  the new range and commits again. A newly included minor/major PR raises the
+  version before tagging. Each commit is built from its own range's collection;
+  no independent re-render check compares mutable PR bodies before pushing, so
+  a harmless body edit during the release window does not fail publication.
   It never rebases notes collected for an older range onto newer code. A newer
   release or rewritten history stops the run instead; re-run to resolve the
-  release guard and version against that history.
+  release guard and version against that history. After three failed pushes,
+  re-run the job, or the next release-enabled merge's run releases the range.
 - Creates and pushes tag `vX.Y.Z` or `vX.Y.Z-rc.N`
 - Dispatches `.github/workflows/release.yml` with the tag (`gh workflow run release.yml --ref main -f tag=vX.Y.Z`) for PyPI publish. The workflow's own token pushes the commit and tag, and GitHub starts no workflow from such a push, so there is no personal access token or `RELEASE_TOKEN` secret to expire
 
