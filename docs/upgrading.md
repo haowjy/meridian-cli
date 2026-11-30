@@ -30,7 +30,11 @@ What to know:
   without a sandbox. A sandboxed Claude session's standalone `meridian spawn`, `message` and
   `inbox` run outside the sandbox whatever its profile. The profile decides for a primary
   too; one started with no profile may spawn. Sessions Meridian didn't start are not
-  checked, and sessions an older build started only where sandboxed, as before.
+  checked. A record from an older build without `primary` is refused only with a sandbox
+  floor and `spawn: false`, and only for `spawn` and `work path`; it keeps `message` and
+  `inbox`. Older builds refused only spawn creation and also withheld `work path` in their
+  launch rules. A primary whose profile may not spawn (for example `meridian -a reviewer`)
+  is now refused `meridian spawn` even if the person would approve it.
 - **Your own OpenCode rule for a command wins.** An entry is added only where your
   `permissions` list has no rule for that exact resource, so a `deny` you wrote for, say,
   `meridian spawn *` stays in force. Meridian's entries go after the rest, so they win over

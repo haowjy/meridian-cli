@@ -745,10 +745,15 @@ them:
 - **Child-spawn escape.** Claude excludes a spawn-capable profile's standalone
   `meridian spawn ...` calls, and a primary's or spawn-capable profile's standalone
   `meridian message ...` and `meridian inbox ...` calls, from `read-only` and
-  `workspace-write` Bash sandboxes, and only those explicit profile modes. If the profile leaves `sandbox` unset while Claude's
-  own settings enable it, nested creation stays inside that sandbox and the PID-namespace
-  guard refuses it; set `sandbox:` in the profile. Claude's user settings also exclude the
-  three prefixes in every Claude session, whatever the profile. Codex maintains
+  `workspace-write` Bash sandboxes. Claude's user settings also exclude the three
+  prefixes in every Claude session, including one whose profile leaves `sandbox` unset
+  while Claude's own settings enable it. In a sandbox Meridian sets up,
+  `allowUnsandboxedCommands: false` means only those three prefixes leave. In the person's
+  own Claude sandbox, or Claude's own sandbox under an unset profile, Claude defaults
+  `allowUnsandboxedCommands` to true: any allowed Meridian command may be retried outside
+  it without a prompt. These allows are reads, help, `work path` and the three prefixes;
+  they do not grant root harness launches, `mars` mutations, `machine run`, `streaming serve`
+  or `config set`. Codex maintains
   `$CODEX_HOME/rules/meridian.rules`, `meridian-message.rules` and `meridian-inbox.rules`
   before every launch, whatever its sandbox or profile, allowing the same standalone
   prefixes outside Codex's sandbox. The whole matching command runs outside the sandbox,
@@ -769,8 +774,11 @@ them:
   `rearm` and the read commands are not checked, nor are `spawn collect` and `spawn ack`,
   which act only on the caller's own children (Claude's spawn-watch hook runs them in every
   interactive session). A session with no record (not launched by Meridian) is not refused;
-  a record an older build wrote is refused only where it has a floor, as before, and one
-  without `spawn` not at all.
+  a record an older build wrote without `primary` is refused only where it has a floor
+  and `spawn: false`, and then only for `spawn` and `work path`. It keeps `message` and
+  `inbox`, since older builds did not record whether it was a primary. Older builds
+  refused only spawn creation; their launch rules also withheld `work path`. A record
+  without `spawn` is not refused at all.
 - **Child-spawn CLI guardrail.** Every Meridian-launched harness receives its resolved
   sandbox, spawn capability, and Meridian-projected network in a launcher-owned boundary
   record. Only `read-only` and
@@ -809,7 +817,8 @@ them:
   assignment. The check is skipped where neither can be read.
 
 The floor is a guardrail against CLI escalation, not confinement against an agent that
-writes files. A sandbox plus spawn capability does **not** confine an adversarial agent:
+writes files. On Claude, a sandbox alone does **not** confine an adversarial agent; on
+Codex, a sandbox plus spawn capability does not:
 the escaped process reads runtime requests, session state, project hooks, workspace/context
 configuration, shell startup files, and executables that some sandboxed callers can modify.
 Codex's rule is also user-wide, so a Codex session not launched by Meridian has no floor

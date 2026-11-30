@@ -1373,8 +1373,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(1)
     effective_agent_mode = is_agent_render_mode(options.render_mode)
 
-    descriptor = classify_invocation(cleaned_args, COMMAND_CATALOG)
-
     resolved_format = _resolve_output_format_for_command(
         argv=cleaned_args,
         explicit_format=options.explicit_format,
@@ -1389,6 +1387,18 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             )
         }
     )
+
+    descriptor = classify_invocation(cleaned_args, COMMAND_CATALOG)
+    with invocation_scope(options):
+        if descriptor is not None and not _is_help_request(cleaned_args):
+            invoked = " ".join(("meridian", *descriptor.command_path))
+            boundary = launcher_boundary()
+            if (
+                boundary is not None
+                and boundary.refuses_spawning
+                and needs_spawn_capability(invoked, primary=boundary.primary is not False)
+            ):
+                refuse(descriptor, "refused", spawn_refusal_text(invoked))
 
     if effective_agent_mode and not cleaned_args:
         _print_agent_root_help()
@@ -1461,15 +1471,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             suppress=should_suppress_manual_hook_authority(argv=cleaned_args)
         ),
     ):
-        if descriptor is not None and not help_request:
-            invoked = " ".join(("meridian", *descriptor.command_path))
-            boundary = launcher_boundary()
-            if (
-                boundary is not None
-                and boundary.refuses_spawning
-                and needs_spawn_capability(invoked, primary=boundary.primary is True)
-            ):
-                refuse(descriptor, "refused", spawn_refusal_text(invoked))
         if not bootstrap_skipped:
             # A printed launch writes nothing, so startup treats it like a dry run.
             prints_launch = _launch_prints(

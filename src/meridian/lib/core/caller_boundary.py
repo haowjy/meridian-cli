@@ -238,7 +238,7 @@ def spawn_refusal_text(command: str) -> str:
 
     return (
         f"`{command}` refused: this session's agent profile may not spawn, and only a session "
-        "that may spawn can run it. Ask the session that started this one to run it."
+        "that may spawn can run it. Run it from a terminal or a session whose profile may spawn."
     )
 
 
