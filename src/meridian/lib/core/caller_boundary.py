@@ -383,8 +383,9 @@ class CallerBoundaryCheck:
                 )
             elif child.sandbox == "default":
                 note = (
-                    " The child sets no sandbox, so its harness chooses one; pass "
-                    f"`--sandbox {caller.sandbox}` or set `sandbox:` in its profile."
+                    " The child sets no sandbox, so its harness chooses one; set "
+                    f"`sandbox: {caller.sandbox}` in its profile. For `meridian spawn`, "
+                    f"you can also pass `--sandbox {caller.sandbox}`."
                 )
             else:
                 note = ""

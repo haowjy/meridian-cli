@@ -10,7 +10,7 @@ from meridian.lib.bootstrap.services import build_spawn_lifecycle_service_from_r
 from meridian.lib.config.project_paths import resolve_project_config_paths
 from meridian.lib.context.resolved import ResolvedContext
 from meridian.lib.context.runtime import RuntimeContext
-from meridian.lib.core.depth import caller_max_depth, current_meridian_depth, max_depth_reached
+from meridian.lib.core.depth import current_meridian_depth
 from meridian.lib.core.domain import PrimarySessionMetadata, Spawn
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.sink import OutputSink
@@ -31,7 +31,7 @@ from meridian.lib.state.spawn.model import LaunchMode
 from meridian.lib.state.work_state import resolve_work_scratch_dir_for_project
 
 from ..runtime import OperationRuntime, resolve_chat_id, resolve_runtime_root, runtime_context
-from .models import SpawnActionOutput, SpawnCreateInput
+from .models import SpawnCreateInput
 
 logger = structlog.get_logger(__name__)
 
@@ -93,29 +93,6 @@ def _emit_subrun_event(
     event_payload["parent"] = parent_id or None
     event_payload["ts"] = time.time()
     sink.event(event_payload)
-
-
-def depth_exceeded(
-    max_depth: int, *, ctx: RuntimeContext | None = None
-) -> SpawnActionOutput | None:
-    """Why this session may start no agent, or ``None`` when it may: at this project's
-    *max_depth*, or at a lower one its caller on another machine set."""
-
-    current_depth = runtime_context(ctx).depth
-    ceiling = caller_max_depth()
-    why = ""
-    if ceiling is not None and ceiling < max_depth:
-        max_depth, why = ceiling, f": this session's caller allows depth {ceiling}"
-    if not max_depth_reached(current_depth, max_depth):
-        return None
-    return SpawnActionOutput(
-        command="spawn.create",
-        status="failed",
-        message=f"Max agent depth ({max_depth}) reached{why}. Complete this task directly.",
-        error="max_depth_exceeded",
-        current_depth=current_depth,
-        max_depth=max_depth,
-    )
 
 
 def _spawn_background_worker_env(
@@ -410,6 +387,5 @@ __all__ = [
     "_write_params_json",
     "build_spawn_mars_runtime",
     "build_spawn_reservation",
-    "depth_exceeded",
     "resolve_spawn_work_id",
 ]

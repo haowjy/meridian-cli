@@ -1655,7 +1655,7 @@ def bind_launch_context(
     # this is where a child is held to the floor its caller recorded. A primary is the
     # person's own session and has no caller to answer to.
     if not is_primary_launch:
-        CallerBoundaryCheck.recorded(base_env).enforce(
+        CallerBoundaryCheck.recorded(os.environ).enforce(
             bounds.widest,
             requested_sandbox=permission_policy.sandbox,
             harness=str(harness.id),

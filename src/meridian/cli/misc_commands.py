@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Annotated, Literal, cast
 
@@ -94,6 +95,13 @@ def register_misc_commands(
             Parameter(name="--debug", help="Enable wire-level debug tracing."),
         ] = False,
     ) -> None:
+        """Deprecated: removed in 0.30.0. Use `meridian spawn` instead."""
+
+        print(
+            "meridian: `streaming serve` is deprecated and will be removed in 0.30.0; "
+            "use `meridian spawn` instead.",
+            file=sys.stderr,
+        )
         options = get_global_options()
         resolved_harness = (harness or options.harness or "").strip()
         if not resolved_harness:

@@ -102,6 +102,10 @@ gave Pi, not by its folder.
   sessions older builds started live only there.
 - **Rollback works.** An older build resumes a session this build started from the
   folder it recorded; new sessions it starts go back under `~/.meridian/meridian-pi/`.
+## `streaming serve` is deprecated
+
+`meridian streaming serve` warns on stderr and will be removed in 0.30.0. Use
+`meridian spawn` instead. Caller checks still apply until removal.
 
 ## agy's message watcher runs in its sandbox
 

@@ -16,7 +16,6 @@ from meridian.lib.bootstrap.services import (
     build_spawn_lifecycle_service_from_roots,
     prepare_for_runtime_write,
 )
-from meridian.lib.core.caller_boundary import CallerBoundaryCheck
 from meridian.lib.core.domain import TerminalSpawnStatus, parse_terminal_status
 from meridian.lib.core.types import launched_harnesses
 from meridian.lib.harness.connections.base import HarnessConnection
@@ -36,7 +35,9 @@ from meridian.lib.launch.session_scope import session_scope, warm_close_imports
 from meridian.lib.launch.spawn_prepare import prepare_spawn
 from meridian.lib.launch.streaming_runner import run_streaming_spawn
 from meridian.lib.ops.runtime import OperationRuntime
-from meridian.lib.ops.spawn.execute_init import build_spawn_mars_runtime, depth_exceeded
+from meridian.lib.ops.spawn.entry import refuse_child_launch
+from meridian.lib.ops.spawn.execute_init import build_spawn_mars_runtime
+from meridian.lib.ops.spawn.models import SpawnActionOutput
 from meridian.lib.platform.signals import signal_coordinator
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
@@ -70,10 +71,11 @@ async def streaming_serve(
         supported = ", ".join(item.value for item in launched_harnesses())
         raise ValueError(f"unsupported harness '{harness}'. Supported: {supported}")
 
-    # The checks `meridian spawn` runs before it touches state; binding the launch below
-    # holds the child to the caller's sandbox and network floor.
-    CallerBoundaryCheck.from_environment(dry_run=False)
-    prepared = prepare_for_runtime_write(resolve_cli_project_root())
+    project_root = resolve_cli_project_root()
+    refused = refuse_child_launch(project_root.as_posix(), dry_run=False)
+    if isinstance(refused, SpawnActionOutput):
+        raise ValueError(refused.message)
+    prepared = prepare_for_runtime_write(project_root)
     project_root = prepared.project_root
     if prepared.runtime_root is None:
         raise ValueError("Prepared runtime write context is missing runtime root.")
@@ -92,9 +94,6 @@ async def streaming_serve(
         prepared,
         harness_registry=get_default_harness_registry(),
     )
-    refused = depth_exceeded(operation_runtime.config.max_depth)
-    if refused is not None:
-        raise ValueError(refused.message)
     launch_runtime = build_spawn_mars_runtime(
         runtime=operation_runtime,
         runtime_root=runtime_root,

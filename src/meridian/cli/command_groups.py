@@ -216,8 +216,8 @@ _GROUP_HELP: dict[str, GroupHelp] = {
         long_help="Model catalog commands.",
     ),
     "streaming": GroupHelp(
-        summary="Streaming layer commands.",
-        long_help="Streaming layer commands.",
+        summary="Streaming layer commands (serve deprecated).",
+        long_help="Streaming layer commands. `streaming serve` is removed in 0.30.0; use `meridian spawn`.",
     ),
     "test": GroupHelp(
         summary="Focused test and demo commands.",

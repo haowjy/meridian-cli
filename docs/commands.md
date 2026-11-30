@@ -619,7 +619,7 @@ sandboxed caller can't start a less sandboxed spawn there. The command gets the 
 `meridian` a person typed in a terminal, so harnesses a login shell adds are found (`meridian
 machine status` says which); with none recorded it gets SSH's. What needs a terminal or a stream there is refused
 before anything connects: a primary launch (not `--dry-run`), `session browse`, `serve`,
-`streaming serve`, `sync run`, `telemetry tail`, and a spawn without `--bg`, whose supervisor
+`streaming serve` (deprecated; removed in 0.30.0, use `meridian spawn`), `sync run`, `telemetry tail`, and a spawn without `--bg`, whose supervisor
 would end with the connection (run `meridian spawn wait ID --machine NAME` for a `--bg` one:
 nothing tells you when it finishes). A call can't reach a third machine: a command that
 another machine started and that calls yet another machine is refused. Two machines in one
