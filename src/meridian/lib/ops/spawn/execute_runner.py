@@ -16,6 +16,7 @@ from meridian.lib.harness.adapter import (
     StreamEvent,
 )
 from meridian.lib.launch.artifact_io import write_projection_artifacts
+from meridian.lib.launch.cancellation import current_spawn_cancellation
 from meridian.lib.launch.composition_spawn import (
     bind_spawn_launch_context,
     compose_spawn_launch_surface,
@@ -352,9 +353,19 @@ async def launch_prepared_spawn(
     warning_observer: Callable[[str | None], None] | None = None,
 ) -> int:
 
+    cancellation = current_spawn_cancellation()
+
+    def check_cancelled() -> None:
+        exit_code = cancellation.exit_code if cancellation is not None else None
+        if exit_code is not None:
+            raise LaunchCancelledError(
+                "Launch cancelled by signal", exit_code=exit_code, error="terminated"
+            )
+
     handoff: PreparedExecutionHandoff
     prelaunch_state = HarnessPrelaunchState()
     try:
+        check_cancelled()
         handoff = await _prepare_execution_handoff(
             spawn=spawn,
             launch=launch,
@@ -397,7 +408,11 @@ async def launch_prepared_spawn(
         ):
             # The failure text a foreground caller reads must carry the relocate hint.
             warning_observer("\n".join(part for part in (request.warning, str(exc)) if part))
-        return 1
+        return (
+            cancellation.exit_code
+            if cancellation is not None and cancellation.exit_code is not None
+            else 1
+        )
 
     if warning_observer is not None:
         warning_observer(handoff.resolved_request.warning)
@@ -472,7 +487,11 @@ async def launch_prepared_spawn(
                 spawn_id=spawn.spawn_id,
                 exc=exc,
             )
-            return 1
+            return (
+                cancellation.exit_code
+                if cancellation is not None and cancellation.exit_code is not None
+                else 1
+            )
 
         return await _invoke_runner(
             handoff,

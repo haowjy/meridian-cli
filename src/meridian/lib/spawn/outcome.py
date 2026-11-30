@@ -19,6 +19,7 @@ class ExecutionTerminalFacts:
     cancellation_observed: bool = False
     durable_report_completion: bool = False
     terminal_status: TerminalSpawnStatus | None = None
+    cancellation_exit_code: int = 130
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ def resolve_execution_terminal_state(
     cancelled: bool = False,
     durable_report_completion: bool = False,
     terminal_status: TerminalSpawnStatus | None = None,
+    cancellation_exit_code: int = 130,
 ) -> tuple[TerminalSpawnStatus, int, str | None]:
     """Normalize one execution outcome into the persisted terminal state.
 
@@ -63,7 +65,7 @@ def resolve_execution_terminal_state(
     if terminal_status is not None:
         return terminal_status, exit_code, failure_reason
     if cancelled:
-        resolved_exit_code = exit_code if exit_code != 0 else 130
+        resolved_exit_code = exit_code if exit_code != 0 else cancellation_exit_code
         return "cancelled", resolved_exit_code, failure_reason
     if exit_code == 0:
         return "succeeded", 0, failure_reason
@@ -80,6 +82,7 @@ def resolve_execution_terminal_outcome(
         cancelled=facts.cancellation_observed,
         durable_report_completion=facts.durable_report_completion,
         terminal_status=facts.terminal_status,
+        cancellation_exit_code=facts.cancellation_exit_code,
     )
     return ExecutionTerminalOutcome(
         status=status,

@@ -46,6 +46,7 @@ from meridian.lib.ops.work_attachment import activate_work
 from meridian.lib.platform.launch_gate import ProcessIdentity
 from meridian.lib.platform.process_scope.base import scope_from_identity
 from meridian.lib.platform.signals import (
+    STOP_SIGNALS,
     SignalCallbackReceiver,
     signal_coordinator,
     signal_to_exit_code,
@@ -229,7 +230,7 @@ def run_primary_process_with_capture(
             received_signal = signum
 
     cancel_receiver = SignalCallbackReceiver(
-        target_signals=(signal.SIGTERM, signal.SIGHUP),
+        target_signals=STOP_SIGNALS,
         callback=request_cancel,
         escalate_on_repeat=True,
     )

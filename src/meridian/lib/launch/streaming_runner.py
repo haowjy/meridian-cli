@@ -42,6 +42,7 @@ from meridian.lib.launch.artifact_io import LifecycleLog, record_identity_failur
 from meridian.lib.launch.artifact_io import (
     append_runner_lifecycle_event as _append_runner_lifecycle_event,
 )
+from meridian.lib.launch.cancellation import current_spawn_cancellation
 from meridian.lib.launch.constants import (
     DEFAULT_INFRA_EXIT_CODE,
     REPORT_WATCHDOG_GRACE_SECONDS,
@@ -81,7 +82,11 @@ from meridian.lib.launch.runner_helpers import (
 )
 from meridian.lib.launch.session_scope import SessionAttempt
 from meridian.lib.launch.streaming.terminal_arbitrator import TriggerKind, arbitrate_terminal
-from meridian.lib.platform.signals import signal_coordinator, signal_to_exit_code
+from meridian.lib.platform.signals import (
+    STOP_SIGNALS,
+    signal_coordinator,
+    signal_to_exit_code,
+)
 from meridian.lib.safety.budget import Budget, BudgetBreach, LiveBudgetTracker
 from meridian.lib.safety.guardrails import run_guardrails
 from meridian.lib.spawn.outcome import ExecutionTerminalFacts
@@ -182,12 +187,13 @@ class StreamingRunConclusion:
         cancellation_observed = (
             self.cancellation_observed
             or self.failure_reason in {"cancelled", "terminated"}
-            or received_signal in {signal.SIGINT, signal.SIGTERM}
+            or received_signal is not None
         )
         return ExecutionTerminalFacts(
             exit_code=self.exit_code,
             failure_reason=self.failure_reason,
             cancellation_observed=cancellation_observed,
+            cancellation_exit_code=signal_to_exit_code(received_signal) or 130,
             durable_report_completion=(
                 self.extracted is not None and self.extracted.durable_report_completion
             ),
@@ -195,41 +201,34 @@ class StreamingRunConclusion:
         )
 
 
-def _install_signal_handlers(
+def _receive_cancel_signals(
     loop: asyncio.AbstractEventLoop,
     shutdown_event: asyncio.Event,
     received_signal: list[signal.Signals | None],
     on_signal: Callable[[signal.Signals], None] | None = None,
-) -> Callable[[], None] | None:
-    import threading
+) -> Callable[[], None]:
+    """Turn every cancel signal into ``shutdown_event``; return the call that stops it.
 
-    if threading.current_thread() is not threading.main_thread():
-        return None
+    The first signal is the one recorded; a repeat sets the event again and changes nothing.
+    """
 
-    previous_handlers: dict[int, Any] = {}
+    def _receive(signum: signal.Signals) -> None:
+        first = received_signal[0] is None
+        if first:
+            received_signal[0] = signum
 
-    def _handle(signum: int, frame: object) -> None:
-        if received_signal[0] is None:
-            received_signal[0] = signal.Signals(signum)
-            if on_signal is not None:
+        def notify() -> None:
+            if first and on_signal is not None:
                 with suppress(Exception):
-                    on_signal(received_signal[0])
-        loop.call_soon_threadsafe(shutdown_event.set)
+                    on_signal(signum)
+            shutdown_event.set()
 
-    # ProactorEventLoop does not support add_signal_handler.
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        try:
-            previous_handlers[int(signum)] = signal.getsignal(signum)
-            signal.signal(signum, _handle)
-        except (ValueError, OSError):
-            continue
+        # Lifecycle writes take file locks: never run them inside a signal handler,
+        # which may have interrupted the same process while it holds that lock.
+        loop.call_soon_threadsafe(notify)
 
-    def _cleanup() -> None:
-        for signum_int, prev in previous_handlers.items():
-            with suppress(Exception):
-                signal.signal(signal.Signals(signum_int), prev)
-
-    return _cleanup
+    cancellation = current_spawn_cancellation()
+    return cancellation.subscribe(_receive) if cancellation is not None else lambda: None
 
 
 def _read_cancel_intent(runtime_root: Path, spawn_id: SpawnId) -> CancelIntent | None:
@@ -239,12 +238,20 @@ def _read_cancel_intent(runtime_root: Path, spawn_id: SpawnId) -> CancelIntent |
     return read_cancel_intent(LaunchPaths.for_row(runtime_root, record), record)
 
 
-def _apply_cancel_intent_to_conclusion(
+def _apply_cancellation_to_conclusion(
     conclusion: StreamingRunConclusion,
     *,
     runtime_root: Path,
     spawn_id: SpawnId,
+    received_signal: signal.Signals | None,
 ) -> bool:
+    if received_signal is not None:
+        conclusion.exit_code = signal_to_exit_code(received_signal)
+        conclusion.failure_reason = (
+            "cancelled" if received_signal == signal.SIGINT else "terminated"
+        )
+        conclusion.cancellation_observed = True
+        return True
     intent = _read_cancel_intent(runtime_root, spawn_id)
     if intent is None:
         return False
@@ -409,7 +416,7 @@ async def run_streaming_spawn(
     loop = asyncio.get_running_loop()
     shutdown_event = asyncio.Event()
     received_signal: list[signal.Signals | None] = [None]
-    signal_cleanup = _install_signal_handlers(loop, shutdown_event, received_signal)
+    stop_receiving_signals = _receive_cancel_signals(loop, shutdown_event, received_signal)
 
     completion_task: asyncio.Task[DrainOutcome | None] | None = None
     signal_task: asyncio.Task[bool] | None = None
@@ -506,8 +513,6 @@ async def run_streaming_spawn(
             )
         return resolved_outcome
     finally:
-        if signal_cleanup is not None:
-            signal_cleanup()
         with signal_coordinator().mask_termination():
             if subscriber is not None:
                 manager.unsubscribe(spawn_id)
@@ -519,6 +524,9 @@ async def run_streaming_spawn(
             await manager.join_teardown(spawn_id)
             with suppress(Exception):
                 await manager.shutdown(status=SpawnStatus.CANCELLED, exit_code=1, error="shutdown")
+        # After the mask, so a signal it deferred lands here instead of killing the process
+        # before the caller writes the spawn's outcome.
+        stop_receiving_signals()
 
 
 async def _run_streaming_attempt(
@@ -795,8 +803,8 @@ async def execute_with_streaming(
     conclusion = StreamingRunConclusion()
     lifecycle_service: SpawnLifecycleService | None = None
     manager: SpawnManager | None = None
-    signal_cleanup: Callable[[], None] | None = None
-    loop: asyncio.AbstractEventLoop | None = None
+    stop_receiving_signals: Callable[[], None] | None = None
+    shutdown_event = asyncio.Event()
     received_signal: list[signal.Signals | None] = [None]
     runner_phase = ["setup"]
     lifecycle: LifecycleLog | None = None
@@ -823,6 +831,16 @@ async def execute_with_streaming(
         lifecycle_active[0] = True
         atexit.register(atexit_callback)
         _record_lifecycle("runner_started")
+        stop_receiving_signals = _receive_cancel_signals(
+            asyncio.get_running_loop(),
+            shutdown_event,
+            received_signal,
+            on_signal=lambda received: _record_lifecycle(
+                "signal_received",
+                signal=received.name,
+                signal_number=received.value,
+            ),
+        )
 
         timeout_minutes = request.execution_policy.timeout
         timeout_seconds = timeout_minutes * 60.0 if timeout_minutes is not None else None
@@ -947,24 +965,12 @@ async def execute_with_streaming(
         )
         lifecycle_service.record_launch_facts(run.spawn_id, runner_pid=os.getpid())
 
-        loop = asyncio.get_running_loop()
-        shutdown_event = asyncio.Event()
-        signal_cleanup = _install_signal_handlers(
-            loop,
-            shutdown_event,
-            received_signal,
-            on_signal=lambda received: _record_lifecycle(
-                "signal_received",
-                signal=received.name,
-                signal_number=received.value,
-            ),
-        )
-
         try:
-            if not _apply_cancel_intent_to_conclusion(
+            if not _apply_cancellation_to_conclusion(
                 conclusion,
                 runtime_root=runtime_root,
                 spawn_id=run.spawn_id,
+                received_signal=received_signal[0],
             ):
                 # The row's launch is the one this runner owns; a resumed launch's usage
                 # is counted from where the previous launch ended.
@@ -1045,7 +1051,7 @@ async def execute_with_streaming(
                         if attempt.received_signal == signal.SIGINT:
                             conclusion.failure_reason = "cancelled"
                             attempt_cancelled = True
-                        elif attempt.received_signal == signal.SIGTERM:
+                        elif attempt.received_signal in STOP_SIGNALS:
                             conclusion.failure_reason = "terminated"
                             attempt_cancelled = True
                     if (
@@ -1094,10 +1100,11 @@ async def execute_with_streaming(
                         _read_cancel_intent(runtime_root, run.spawn_id) is not None
                         and not extraction.durable_report_completion
                     ):
-                        _apply_cancel_intent_to_conclusion(
+                        _apply_cancellation_to_conclusion(
                             conclusion,
                             runtime_root=runtime_root,
                             spawn_id=run.spawn_id,
+                            received_signal=received_signal[0],
                         )
                     elif attempt_cancelled:
                         if attempt.received_signal is not None:
@@ -1189,8 +1196,6 @@ async def execute_with_streaming(
                 event="finalizing",
                 phase=runner_phase[0],
             )
-        if signal_cleanup is not None:
-            signal_cleanup()
         if manager is not None:
             with suppress(Exception):
                 await manager.shutdown(status=SpawnStatus.CANCELLED, exit_code=1, error="shutdown")
@@ -1210,10 +1215,10 @@ async def execute_with_streaming(
             runtime_root,
             lifecycle=lifecycle_service,
         )
-        # Defer SIGINT, SIGTERM and SIGHUP racing the finish until runner_completed, the
-        # scope-release marks and the atexit unregister are done; each is re-delivered when the
-        # mask exits. A repeat 1s or more after the first force-quits (see mask_termination).
+        # The row owner still receives signals after this mask, through session teardown.
         with signal_coordinator().mask_termination():
+            if stop_receiving_signals is not None:
+                stop_receiving_signals()
             execution_outcome = await spawn_service.complete_execution(
                 run.spawn_id,
                 terminal_facts,

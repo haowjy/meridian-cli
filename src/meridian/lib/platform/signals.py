@@ -7,13 +7,13 @@ from threading import Lock, RLock, current_thread, main_thread
 from types import FrameType
 from typing import Final, Protocol, cast, overload
 
-# Deferred for the length of a ``mask_termination`` section, then re-delivered. A closing
-# terminal sends SIGHUP, which would otherwise kill a runner halfway through its terminal write.
-MASKED_SIGNALS: Final[tuple[signal.Signals, ...]] = (
-    signal.SIGINT,
-    signal.SIGTERM,
-    signal.SIGHUP,
-)
+# A stop from outside a launch: a kill, or a closed terminal. A launch handles a SIGHUP as it
+# does a SIGTERM; left at its default, it would kill the runner before it records the cancel.
+STOP_SIGNALS: Final[tuple[signal.Signals, ...]] = (signal.SIGTERM, signal.SIGHUP)
+# Every signal that cancels a launch. A primary leaves SIGINT out: its TUI owns Ctrl-C.
+# The same signals are deferred for the length of a ``mask_termination`` section, then
+# re-delivered, so none of them can kill a runner halfway through its terminal write.
+CANCEL_SIGNALS: Final[tuple[signal.Signals, ...]] = (signal.SIGINT, *STOP_SIGNALS)
 # A repeat of a deferred signal this long after the first one is a deliberate force-quit and
 # passes through the mask; a closer repeat is a burst (a closing terminal sends SIGHUP twice).
 MASK_ESCAPE_GRACE_SECS: Final = 1.0
@@ -83,6 +83,8 @@ class SignalCoordinator:
 
     def register_receiver(self, receiver: SignalReceiver) -> None:
         with self._lock:
+            if current_thread() is not main_thread():
+                return
             self._receivers.add(receiver)
             self._reconcile_handlers_locked()
 
@@ -123,7 +125,7 @@ class SignalCoordinator:
         for receiver in self._receivers:
             desired.update(receiver.target_signals)
         if self._termination_mask_depth > 0:
-            desired.update(MASKED_SIGNALS)
+            desired.update(CANCEL_SIGNALS)
         return desired
 
     def _reconcile_handlers_locked(self) -> None:
@@ -137,7 +139,10 @@ class SignalCoordinator:
             return
 
         for signum in desired - self._installed_signals:
-            self._previous_handlers[signum] = cast("signal.Handlers", signal.getsignal(signum))
+            previous = cast("signal.Handlers", signal.getsignal(signum))
+            if previous == signal.SIG_IGN:
+                continue
+            self._previous_handlers[signum] = previous
             signal.signal(signum, self._on_signal)
             self._installed_signals.add(signum)
         for signum in self._installed_signals - desired:
@@ -169,7 +174,7 @@ class SignalCoordinator:
         signum = signal.Signals(raw_signum)
         with self._lock:
             previous_handler = self._previous_handlers.get(signum, signal.SIG_DFL)
-            if signum in MASKED_SIGNALS and self._termination_mask_depth > 0:
+            if signum in CANCEL_SIGNALS and self._termination_mask_depth > 0:
                 now = time.monotonic()
                 first_seen = self._deferred_termination.setdefault(signum, now)
                 if now - first_seen < MASK_ESCAPE_GRACE_SECS:

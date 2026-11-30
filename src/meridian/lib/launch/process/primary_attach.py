@@ -47,6 +47,7 @@ from meridian.lib.platform.process_scope.base import (
 )
 from meridian.lib.platform.process_scope.dispatch import terminate_scope_sync
 from meridian.lib.platform.signals import (
+    STOP_SIGNALS,
     SignalCallbackReceiver,
     signal_coordinator,
     signal_to_exit_code,
@@ -235,7 +236,7 @@ class PrimaryAttachLauncher:
         self._received_signal: signal.Signals | None = None
 
     def _request_signal_cancel(self, signum: signal.Signals) -> None:
-        """Handle SIGTERM/SIGHUP: stop the TUI wait so ``run`` can finalize."""
+        """Handle a stop signal: stop the TUI wait so ``run`` can finalize."""
 
         if self._received_signal is None:
             self._received_signal = signum
@@ -323,7 +324,7 @@ class PrimaryAttachLauncher:
             self._launch.dir.mkdir(parents=True, exist_ok=True)
         self._received_signal = None
         cancel_receiver = SignalCallbackReceiver(
-            target_signals=(signal.SIGTERM, signal.SIGHUP),
+            target_signals=STOP_SIGNALS,
             callback=self._request_signal_cancel,
             escalate_on_repeat=True,
         )

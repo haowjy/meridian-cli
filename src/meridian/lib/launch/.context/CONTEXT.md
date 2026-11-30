@@ -47,8 +47,10 @@ Guarantees, which a new implementation keeps:
   row that names it. Meridian does not hunt the session; startup recovery marks the spawn
   crashed as for any killed launch.
 - A cancel already recorded for the launch (`cancel.json`) stops it before the port runs.
-  A signal arriving while the port runs is the launch's ordinary cancel path: nothing
-  masks signals there, so SIGINT raises and SIGTERM ends the process.
+  For spawns, the row owner captures signals throughout preparation, including the port,
+  and the runner checks both that signal and cancel intent at its pre-attempt gate before
+  starting the harness. The cancelled row records 128+N.
+  Primaries retain their own process-level signal handling.
 - A failure propagates inside the launch's own try block and fails the launch, so the
   spawn finalizes as failed with the exception's message as its error. Nothing is
   retried, and the port cleans up its own partial writes (Codex removes an unregistered
@@ -182,6 +184,15 @@ Use structlog in this layer: the spawn preparation diagnostic capture wraps stdl
 logging, while structlog follows a different output path.
 
 ## Execution
+
+The spawn row owner holds one signal scope from before reservation through completion:
+foreground execution, background submission until worker handoff, the background worker's
+handoff adoption, or streaming serve.
+The scope retains the first signal across synchronous preparation, the async runner and
+session teardown. Runners subscribe for wakeups; lifecycle logging is queued on the event
+loop, since writing from a signal handler can deadlock on a file lock it interrupted.
+Worker-thread calls have no scope or receiver, so an MCP server's signals cannot cancel
+its spawns. Inherited ignored signals stay ignored, including through finalization masks.
 
 The startup watchdog bounds backend boot, connection and session handshake for
 both streaming spawn surfaces. A harness turn executes once; a terminal error,
