@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from meridian.lib.harness.pi_paths import resolve_pi_spawn_session_root
+from meridian.lib.harness.legacy_native_stores import pi_legacy_session_roots
 from meridian.lib.ops.session_archive import (
     NativeCaptureDeferred,
     archive_history,
@@ -67,7 +67,7 @@ def test_stop_maintenance_captures_completed_spawn_with_another_chat(
     project = tmp_path / "repo"
     project.mkdir()
     root = resolve_project_runtime_root_for_write(project)
-    native_root = resolve_pi_spawn_session_root()
+    native_root = pi_legacy_session_roots()[0]
     native_root.mkdir(parents=True)
     keys: list[str] = []
     for chat_id, native_id in (("c1", "old-native"), ("c2", "new-native")):
@@ -139,7 +139,7 @@ def _capture_fixture(tmp_path: Path, monkeypatch, *, native_id: str | None = "ex
         harness_session_id=native_id,
     ).spawn_id
     spawn_store.finalize_spawn(root, key, status="succeeded", exit_code=0, origin="runner")
-    native_root = resolve_pi_spawn_session_root()
+    native_root = pi_legacy_session_roots()[0]
     native_root.mkdir(parents=True)
     if native_id is not None:
         session_store.start_session(
@@ -262,7 +262,7 @@ def test_capture_exact_generation_supplies_identity_not_newer_chat(tmp_path: Pat
         chat_id="c1",
         kind="primary",
         spawn_id=key,
-        native_store=str(resolve_pi_spawn_session_root()),
+        native_store=str(pi_legacy_session_roots()[0]),
     )
     session_store.stop_session(root, "c1")
     session_store.start_session(root, "pi", "", "test", chat_id="c1", kind="primary")
@@ -410,7 +410,7 @@ def test_child_archive_uses_native_snapshot_not_runner_history(tmp_path: Path, m
     from meridian.lib.state.retention_archive import iter_archived_events
 
     project, root, _, _ = _capture_fixture(tmp_path, monkeypatch)
-    native_root = resolve_pi_spawn_session_root()
+    native_root = pi_legacy_session_roots()[0]
     child_native_id = "child-native"
     child = native_root / f"timestamp_{child_native_id}.jsonl"
     child.write_text(

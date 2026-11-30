@@ -98,8 +98,8 @@ Agents route to their configured model and harness automatically. Each spawn get
 `uv tool uninstall meridian-cli` removes only the command. Meridian can also leave a sync
 service, Codex rule files, a rule in Antigravity's settings, files in your projects' harness
 folders and its state in `~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
-harness's own store (`~/.claude`, `~/.codex`, …) and remain resumable without Meridian;
-Pi sessions are the exception, kept under `~/.meridian` (step 8 below).
+harness's own store (`~/.claude`, `~/.codex`, `~/.pi`, …) and remain resumable without
+Meridian, except Pi sessions older builds started, kept under `~/.meridian` (step 8 below).
 
 To remove the rest, paste this prompt into a coding agent. Start that agent in its harness
 directly (`claude`, `codex`, …), not through `meridian`, because the last steps delete the
@@ -178,8 +178,9 @@ step 7.
    and ~/.meridian/config.toml. Before deleting it, check and tell me about:
    - ~/.meridian/git/: clones of git contexts. Show any uncommitted or unpushed changes.
    - ~/.meridian/context/: work items and notes for contexts that aren't in git.
-   - ~/.meridian/meridian-pi/sessions/: Pi sessions that Meridian launched live only
-     here, not in Pi's own store.
+   - ~/.meridian/meridian-pi/sessions/, if it exists: Pi sessions that older Meridian
+     builds launched, which live only here, not in Pi's own store. Newer Pi
+     sessions are in Pi's store and stay.
    - session archives in another folder, if history.archive.destination in a Meridian
      config points there.
    Then delete /tmp/meridian-<my uid>/, which holds Meridian's control sockets.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar, cast
@@ -38,7 +39,7 @@ from meridian.lib.harness.extractors.pi import PI_EXTRACTOR
 from meridian.lib.harness.legacy_native_stores import pi_session_evidence
 from meridian.lib.harness.model_observation import iter_json_objects, nested_str
 from meridian.lib.harness.pi_boundary import read_boundary
-from meridian.lib.harness.pi_identity import mint_session_id, resolve_session_file, verify_identity
+from meridian.lib.harness.pi_identity import resolve_session_file, verify_identity
 from meridian.lib.harness.pi_idle import detect_ttl
 from meridian.lib.harness.pi_journal import project_pi_reopen_default
 from meridian.lib.harness.pi_lifecycle_events import (
@@ -48,7 +49,7 @@ from meridian.lib.harness.pi_lifecycle_events import (
 from meridian.lib.harness.pi_paths import (
     pi_meridian_state_dir_env_override,
     resolve_pi_agent_dir,
-    resolve_pi_spawn_session_root,
+    resolve_pi_session_dir,
 )
 from meridian.lib.harness.pi_relocate import (
     apply_pi_relocations,
@@ -122,14 +123,17 @@ logger = structlog.get_logger(__name__)
 PI_OWED_PARENT_IDS_ENV = "_MERIDIAN_PI_OWED_PARENT_IDS"
 PI_CONTROL_SOCKET_ENV = "_MERIDIAN_PI_CONTROL_SOCKET"
 PI_LAUNCH_PROMPT_ENV = "_MERIDIAN_PI_LAUNCH_PROMPT"
-# A nested launch derives its own scope, endpoint and prompt; the managed-bash task that ran
-# this launcher is not its child's.
+# Carries a resume's recorded store between Meridian's own calls; Pi gets it as --session-dir.
+_PI_PINNED_STORE_ENV = "_MERIDIAN_PI_SESSION_STORE"
+# A nested launch derives its own scope, endpoint, prompt and store; the managed-bash task
+# that ran this launcher is not its child's.
 _PI_FORBIDDEN_CHILD_ENV = frozenset(
     {
         LEGACY_PI_POLICY_ENV,
         PI_OWED_PARENT_IDS_ENV,
         PI_CONTROL_SOCKET_ENV,
         PI_LAUNCH_PROMPT_ENV,
+        _PI_PINNED_STORE_ENV,
         "_MERIDIAN_PI_BASH_ID",
         "_MERIDIAN_PI_BASH_HOLD_DIR",
     }
@@ -300,19 +304,16 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         operation: Operation,
         interactive: bool,
     ) -> str:
-        root = resolve_pi_spawn_session_root(env=child_env)
-        if not root.is_absolute():
-            root = child_cwd / root
-        root = root.resolve()
-        if operation != "resume" and not interactive and root.name != str(spawn_id):
-            root = root / str(spawn_id)
-        return str(root)
+        _ = spawn_id, operation, interactive
+        pinned = child_env.get(_PI_PINNED_STORE_ENV, "").strip()
+        return pinned or str(resolve_pi_session_dir(env=child_env, cwd=child_cwd))
 
     def pin_native_store(self, child_env: dict[str, str], store: str) -> None:
-        child_env["PI_CODING_AGENT_SESSION_DIR"] = store
+        child_env[_PI_PINNED_STORE_ENV] = store
 
     def assign_session_id(self, intent: LaunchIntent, *, store: Path) -> str | None:
-        return intent.source_session_id if intent.operation == "resume" else mint_session_id(store)
+        _ = store
+        return intent.source_session_id if intent.operation == "resume" else str(uuid.uuid4())
 
     def transcript_file_facts(
         self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
@@ -443,11 +444,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         resolved_harness_session_id: str,
         record_effective_config_dir: RecordConfigDirFn | None = None,
     ) -> HarnessPrelaunchState:
-        _ = (
-            identity,
-            resolved_harness_session_id,
-            record_effective_config_dir,
-        )
+        _ = identity, resolved_harness_session_id, record_effective_config_dir
         runtime_root = launch.runtime_root
         spawn_id = launch.spawn_id
         role = child_env.get("MERIDIAN_SESSION_ROLE", "").strip().lower()
@@ -459,7 +456,8 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         except Exception as exc:
             raise PiRuntimeResolutionError(str(exc)) from exc
 
-        session_dir = child_env["PI_CODING_AGENT_SESSION_DIR"]
+        # Only finalize_native_identity reads the pin; Pi has its store as --session-dir.
+        child_env.pop(_PI_PINNED_STORE_ENV, None)
         agent_dir = child_env.get("PI_CODING_AGENT_DIR", "").strip()
         state_dir_overrides = pi_meridian_state_dir_env_override(
             env=child_env,
@@ -487,7 +485,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 "runtime_kind": resolved_runtime.runtime_kind,
                 "runtime_path": resolved_runtime.binary_path,
                 "runtime_version": resolved_runtime.runtime_version,
-                "session_dir": session_dir,
                 "auth_policy": "shared-pi-agent-dir",
             },
         )
@@ -497,7 +494,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 "pi_runtime_kind": resolved_runtime.runtime_kind,
                 "pi_runtime_path": resolved_runtime.binary_path,
                 "pi_runtime_version": resolved_runtime.runtime_version,
-                "pi_runtime_session_dir": session_dir,
                 "pi_runtime_agent_dir": agent_dir,
                 "pi_runtime_auth_policy": "shared-pi-agent-dir",
             },
@@ -538,7 +534,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             runtime_kind=_text("pi_runtime_kind"),
             runtime_path=_text("pi_runtime_path"),
             runtime_version=_text("pi_runtime_version"),
-            session_dir=_text("pi_runtime_session_dir"),
             auth_policy=_text("pi_runtime_auth_policy"),
         )
 
@@ -582,7 +577,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def env_defaults(self, *, run: SpawnParams, env: Mapping[str, str]) -> dict[str, str]:
         defaults = {
             "PI_CODING_AGENT_DIR": str(resolve_pi_agent_dir(env=env)),
-            "PI_CODING_AGENT_SESSION_DIR": str(resolve_pi_spawn_session_root(env=env)),
         }
         if run.interactive:
             defaults["PI_CACHE_RETENTION"] = "long"

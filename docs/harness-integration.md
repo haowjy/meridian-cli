@@ -343,9 +343,11 @@ resolved, and owed results consumed or causally delivered. Extensions write
 durable files; RPC stdout stays reserved for the native transport.
 
 Pi agent/auth state defaults to `~/.pi/agent`, honoring `PI_CODING_AGENT_DIR`.
-Managed native sessions default to `~/.meridian/meridian-pi/sessions/`, honoring
-`PI_CODING_AGENT_SESSION_DIR`; fresh spawns get a spawn-scoped subdirectory,
-primaries use the flat root, and resumes retain their recorded store. Identity
+Sessions go where Pi keeps them: `PI_CODING_AGENT_SESSION_DIR` when set, otherwise
+`<agent dir>/sessions/--<cwd>--/`, for primaries and spawns alike, so plain `pi -r`
+lists them. Pi's `sessionDir` setting is not followed, because Meridian passes the
+store as `--session-dir`. Resumes retain their recorded store, which is how sessions
+older builds wrote under `~/.meridian/meridian-pi/sessions/` keep resuming. Identity
 projection passes `--session-dir` plus an assigned `--session-id` for create/fork,
 or the exact `--session <file>` for resume. Fork also passes `--fork <source-file>`.
 

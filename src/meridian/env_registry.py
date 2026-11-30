@@ -463,6 +463,10 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "_MERIDIAN_PI_BASH_HOLD_DIR",
         "Directory where this managed-bash task's Meridian commands record a hold.",
     ),
+    _internal_handle(
+        "_MERIDIAN_PI_SESSION_STORE",
+        "The Pi session folder a resume keeps; never inherited by a nested launch.",
+    ),
     _internal_handle("_MERIDIAN_PI_CHILD_WAVE_TIMEOUT_MS", "Resolved Pi child-wave timeout."),
     _internal_handle("_MERIDIAN_PI_TASK_PING_INTERVAL_MS", "Resolved Pi task-ping interval."),
     _internal_handle(

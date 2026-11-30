@@ -254,7 +254,6 @@ class NativePrimaryRuntimeMetadata(BaseModel):
     runtime_kind: str | None = None
     runtime_path: str | None = None
     runtime_version: str | None = None
-    session_dir: str | None = None
     auth_policy: str | None = None
 
 

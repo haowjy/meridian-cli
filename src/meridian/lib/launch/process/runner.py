@@ -152,7 +152,6 @@ def _write_native_primary_metadata(
                 runtime_kind=runtime_metadata.runtime_kind if runtime_metadata else None,
                 runtime_path=runtime_metadata.runtime_path if runtime_metadata else None,
                 runtime_version=runtime_metadata.runtime_version if runtime_metadata else None,
-                session_dir=runtime_metadata.session_dir if runtime_metadata else None,
                 auth_policy=runtime_metadata.auth_policy if runtime_metadata else None,
             ),
         )

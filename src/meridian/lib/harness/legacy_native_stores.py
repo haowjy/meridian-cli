@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,9 +16,8 @@ from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.codex_rollout import CODEX_ROLLOUT_FILENAME_RE, resolve_exact_rollout
 from meridian.lib.harness.pi_identity import read_header as read_pi_header
 from meridian.lib.harness.pi_identity import resolve_session_file as resolve_pi_session_file
-from meridian.lib.harness.pi_paths import resolve_pi_spawn_session_root
 from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.platform import get_home_path
+from meridian.lib.platform import expand_home_path, get_home_path
 from meridian.lib.state.native_identity import (
     InvalidNativeSession,
     NativeEntryMismatch,
@@ -26,6 +26,7 @@ from meridian.lib.state.native_identity import (
 )
 from meridian.lib.state.session_store import SessionRecord
 from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.user_paths import get_user_home
 
 # The harnesses older builds wrote chat rows without a native store for. A fact about
 # history, not a capability: a harness added later never joins it.
@@ -78,8 +79,8 @@ class LegacyNativeStores:
                 for cwd in cwds
             }
         if chat.harness == "pi":
-            root = resolve_pi_spawn_session_root().resolve()
-            return {root, *(root / spawn.id for spawn in spawns)}
+            roots = pi_legacy_session_roots()
+            return {*roots, *pi_legacy_spawn_dirs(spawn.id for spawn in spawns)}
         stores: set[Path] = set()
         for env in envs or [{}]:
             recorded_env = {"HOME": str(get_home_path()), **env}
@@ -190,14 +191,23 @@ def _jsonl_rows(path: Path) -> Iterator[dict[str, object]]:
                 yield cast("dict[str, object]", row)
 
 
-def pi_shared_session_root() -> Path:
-    """The shared root that primaries used; never evidence for one chat."""
-    return resolve_pi_spawn_session_root().resolve()
+def pi_legacy_session_roots() -> tuple[Path, ...]:
+    """Where older builds kept the Pi sessions Meridian started, primaries flat and spawns
+    in a folder per spawn: ``<Meridian home>/meridian-pi/sessions``, or
+    ``PI_CODING_AGENT_SESSION_DIR`` for a user who had it set then. Today's value is only a
+    guess at then, so it adds a root and never replaces the fixed one. Never evidence for
+    one chat."""
+    roots = [(get_user_home() / "meridian-pi" / "sessions").resolve()]
+    override = os.environ.get("PI_CODING_AGENT_SESSION_DIR", "").strip()
+    if override:
+        roots.append(expand_home_path(override).resolve())
+    return tuple(dict.fromkeys(roots))
 
 
-def pi_spawn_session_dir(spawn_id: str) -> Path:
-    """The per-spawn directory 0.6.7 passed to headless Pi runs."""
-    return pi_shared_session_root() / spawn_id
+def pi_legacy_spawn_dirs(spawn_ids: Iterable[str]) -> set[Path]:
+    """The per-spawn folders older builds passed to headless Pi runs."""
+    roots = pi_legacy_session_roots()
+    return {root / spawn_id for spawn_id in spawn_ids for root in roots}
 
 
 def pi_recorded_session_dir(runtime_meta: str | bytes | None) -> Path | None:
