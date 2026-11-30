@@ -47,7 +47,6 @@ from meridian.cli.output import (
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 
 registered_command_groups: set[str] = set()
-_group_commands_registered = False
 
 
 def extract_global_options(
@@ -116,204 +115,211 @@ def is_help_request(argv: Sequence[str]) -> bool:
     return any(token in {"--help", "-h"} for token in argv)
 
 
+def _register_spawn() -> None:
+    from meridian.cli.spawn import register_spawn_commands
+
+    register_spawn_commands(spawn_app)
+
+
+def _register_session() -> None:
+    from meridian.cli.session_cmd import register_session_commands
+
+    register_session_commands(session_app)
+
+
+def _register_work() -> None:
+    from meridian.cli.work_cmd import register_work_commands
+
+    register_work_commands(work_app)
+
+
+def _register_config() -> None:
+    from meridian.cli.config_cmd import register_config_commands
+
+    register_config_commands(config_app)
+
+
+def _register_hooks() -> None:
+    from meridian.cli.hooks_commands import register_hooks_commands
+
+    register_hooks_commands(hooks_app)
+
+
+def _register_task_dir() -> None:
+    from meridian.cli.task_dir_cmd import register_task_dir_commands
+
+    register_task_dir_commands(task_dir_app)
+
+
+def _register_models() -> None:
+    from meridian.cli.models_cmd import register_models_commands
+
+    register_models_commands(models_app)
+
+
+def _register_ext() -> None:
+    from meridian.cli.ext_cmd import register_ext_commands
+
+    register_ext_commands(app)
+
+
+def _register_skills() -> None:
+    from meridian.cli.skills_cmd import register_skills_commands
+
+    register_skills_commands(app)
+
+
+def _register_telemetry() -> None:
+    from meridian.cli.telemetry_cmd import register_telemetry_commands
+
+    register_telemetry_commands(telemetry_app)
+
+
+def _register_workspace() -> None:
+    from meridian.cli.workspace_cmd import register_workspace_commands
+
+    register_workspace_commands(workspace_app)
+
+
+def _register_doctor() -> None:
+    from meridian.cli.doctor_cmd import register_doctor_command
+
+    register_doctor_command(app)
+
+
+def _register_bootstrap() -> None:
+    from meridian.cli.bootstrap_cmd import register_bootstrap_command
+
+    register_bootstrap_command(app)
+
+
+def _register_misc() -> None:
+    from meridian.cli.misc_commands import register_misc_commands
+
+    register_misc_commands(
+        app=app,
+        completion_app=completion_app,
+        context_app=context_app,
+        streaming_app=streaming_app,
+        test_app=test_app,
+    )
+
+
+def _register_sync() -> None:
+    from meridian.cli.sync_cmd import register_sync_commands
+
+    register_sync_commands(app)
+
+
+def _register_kg() -> None:
+    import meridian.cli.kg_cmd as _kg_cmd
+
+    _ = _kg_cmd
+
+
+def _register_mermaid() -> None:
+    import meridian.cli.mermaid_cmd as _mermaid_cmd
+
+    _ = _mermaid_cmd
+
+
+def _register_artifact() -> None:
+    import meridian.cli.artifact_cmd as _artifact_cmd
+
+    _ = _artifact_cmd
+
+
+def _register_notify() -> None:
+    import meridian.cli.notify_cmd as _notify_cmd
+
+    _ = _notify_cmd
+
+
+def _register_message() -> None:
+    import meridian.cli.message as _message_cmd
+
+    _ = _message_cmd
+
+
+def _register_inbox() -> None:
+    import meridian.cli.inbox_cmd as _inbox_cmd
+
+    _ = _inbox_cmd
+
+
+def _register_machine() -> None:
+    import meridian.cli.machine_cmd as _machine_cmd
+
+    _ = _machine_cmd
+
+
+def _register_idle() -> None:
+    import meridian.cli.idle_cmd as _idle_cmd
+
+    _ = _idle_cmd
+
+
+def _register_qi() -> None:
+    import meridian.cli.qi_cmd as _qi_cmd
+
+    _ = _qi_cmd
+
+
+def _register_report() -> None:
+    from meridian.cli.report_cmd import register_report_commands
+
+    register_report_commands(report_app)
+
+
+REGISTRATION_HANDLERS: dict[str, Callable[[], None]] = {
+    "spawn": _register_spawn,
+    "session": _register_session,
+    "work": _register_work,
+    "config": _register_config,
+    "hooks": _register_hooks,
+    "task-dir": _register_task_dir,
+    "models": _register_models,
+    "ext": _register_ext,
+    "skills": _register_skills,
+    "telemetry": _register_telemetry,
+    "workspace": _register_workspace,
+    "doctor": _register_doctor,
+    "bootstrap": _register_bootstrap,
+    "misc": _register_misc,
+    "sync": _register_sync,
+    "kg": _register_kg,
+    "mermaid": _register_mermaid,
+    "artifact": _register_artifact,
+    "notify": _register_notify,
+    "message": _register_message,
+    "inbox": _register_inbox,
+    "machine": _register_machine,
+    "idle": _register_idle,
+    "qi": _register_qi,
+    "report": _register_report,
+}
+
+
+NESTED_REGISTRATION: dict[str, tuple[str, ...]] = {"spawn": ("report",)}
+
+
+def _register_once(name: str) -> None:
+    if name not in registered_command_groups:
+        REGISTRATION_HANDLERS[name]()
+        registered_command_groups.add(name)
+
+
 def register_commands_for_invocation(argv: Sequence[str]) -> None:
-
-    global _group_commands_registered
-
-    if not _group_commands_registered:
-        first_token = first_command_token(argv)
-
-        def _register_once(name: str, register: Callable[[], None]) -> None:
-            if name in registered_command_groups:
-                return
-            register()
-            registered_command_groups.add(name)
-
-        def _register_spawn() -> None:
-            from meridian.cli.spawn import register_spawn_commands
-
-            register_spawn_commands(spawn_app)
-
-        def _register_session() -> None:
-            from meridian.cli.session_cmd import register_session_commands
-
-            register_session_commands(session_app)
-
-        def _register_work() -> None:
-            from meridian.cli.work_cmd import register_work_commands
-
-            register_work_commands(work_app)
-
-        def _register_config() -> None:
-            from meridian.cli.config_cmd import register_config_commands
-
-            register_config_commands(config_app)
-
-        def _register_hooks() -> None:
-            from meridian.cli.hooks_commands import register_hooks_commands
-
-            register_hooks_commands(hooks_app)
-
-        def _register_task_dir() -> None:
-            from meridian.cli.task_dir_cmd import register_task_dir_commands
-
-            register_task_dir_commands(task_dir_app)
-
-        def _register_models() -> None:
-            from meridian.cli.models_cmd import register_models_commands
-
-            register_models_commands(models_app)
-
-        def _register_ext() -> None:
-            from meridian.cli.ext_cmd import register_ext_commands
-
-            register_ext_commands(app)
-
-        def _register_skills() -> None:
-            from meridian.cli.skills_cmd import register_skills_commands
-
-            register_skills_commands(app)
-
-        def _register_telemetry() -> None:
-            from meridian.cli.telemetry_cmd import register_telemetry_commands
-
-            register_telemetry_commands(telemetry_app)
-
-        def _register_workspace() -> None:
-            from meridian.cli.workspace_cmd import register_workspace_commands
-
-            register_workspace_commands(workspace_app)
-
-        def _register_doctor() -> None:
-            from meridian.cli.doctor_cmd import register_doctor_command
-
-            register_doctor_command(app)
-
-        def _register_bootstrap() -> None:
-            from meridian.cli.bootstrap_cmd import register_bootstrap_command
-
-            register_bootstrap_command(app)
-
-        def _register_misc() -> None:
-            from meridian.cli.misc_commands import register_misc_commands
-
-            register_misc_commands(
-                app=app,
-                completion_app=completion_app,
-                context_app=context_app,
-                streaming_app=streaming_app,
-                test_app=test_app,
-            )
-
-        def _register_sync() -> None:
-            from meridian.cli.sync_cmd import register_sync_commands
-
-            register_sync_commands(app)
-
-        def _register_kg() -> None:
-            import meridian.cli.kg_cmd as _kg_cmd
-
-            _ = _kg_cmd
-
-        def _register_mermaid() -> None:
-            import meridian.cli.mermaid_cmd as _mermaid_cmd
-
-            _ = _mermaid_cmd
-
-        def _register_artifact() -> None:
-            import meridian.cli.artifact_cmd as _artifact_cmd
-
-            _ = _artifact_cmd
-
-        def _register_notify() -> None:
-            import meridian.cli.notify_cmd as _notify_cmd
-
-            _ = _notify_cmd
-
-        def _register_message() -> None:
-            import meridian.cli.message as _message_cmd
-
-            _ = _message_cmd
-
-        def _register_inbox() -> None:
-            import meridian.cli.inbox_cmd as _inbox_cmd
-
-            _ = _inbox_cmd
-
-        def _register_machine() -> None:
-            import meridian.cli.machine_cmd as _machine_cmd
-
-            _ = _machine_cmd
-
-        def _register_idle() -> None:
-            import meridian.cli.idle_cmd as _idle_cmd
-
-            _ = _idle_cmd
-
-        def _register_qi() -> None:
-            import meridian.cli.qi_cmd as _qi_cmd
-
-            _ = _qi_cmd
-
-        def _register_report() -> None:
-            from meridian.cli.report_cmd import register_report_commands
-
-            register_report_commands(report_app)
-
-        bucket_handlers: dict[str, Callable[[], None]] = {
-            "spawn": _register_spawn,
-            "session": _register_session,
-            "work": _register_work,
-            "config": _register_config,
-            "hooks": _register_hooks,
-            "task-dir": _register_task_dir,
-            "models": _register_models,
-            "ext": _register_ext,
-            "skills": _register_skills,
-            "telemetry": _register_telemetry,
-            "workspace": _register_workspace,
-            "doctor": _register_doctor,
-            "bootstrap": _register_bootstrap,
-            "misc": _register_misc,
-            "sync": _register_sync,
-            "kg": _register_kg,
-            "mermaid": _register_mermaid,
-            "artifact": _register_artifact,
-            "notify": _register_notify,
-            "message": _register_message,
-            "inbox": _register_inbox,
-            "machine": _register_machine,
-            "idle": _register_idle,
-            "qi": _register_qi,
-            "report": _register_report,
-        }
-
-        registrations: dict[str, tuple[str, Callable[[], None]]] = {
-            command_name: (bucket, bucket_handlers[bucket])
-            for command_name, bucket in COMMAND_REGISTRATION.items()
-        }
-
-        registration = registrations.get(first_token or "")
-        if registration is None:
-            if is_help_request(argv):
-                for group_name, register_fn in set(registrations.values()):
-                    _register_once(group_name, register_fn)
-                # A registration bucket (e.g. "misc") can back several command
-                # groups; mark each command-group name so curated help resolves
-                # for all of them, not just the bucket.
-                registered_command_groups.update(registrations.keys())
-            # Root/default commands and decorator-registered commands (mars, serve, init)
-            # do not need group registration. Unknown commands are rejected earlier.
-        else:
-            group_name, register_fn = registration
-            _register_once(group_name, register_fn)
-            if first_token:
-                registered_command_groups.add(first_token)
-            if first_token == "spawn":
-                _register_once("report", _register_report)
-
-        if {group for group, _ in registrations.values()}.issubset(registered_command_groups):
-            _group_commands_registered = True
+    if is_help_request(argv):
+        register_all_commands()
+        return
+    first_token = first_command_token(argv)
+    if (bucket := COMMAND_REGISTRATION.get(first_token or "")) is not None:
+        _register_once(bucket)
+        if first_token:
+            registered_command_groups.add(first_token)
+        for nested in NESTED_REGISTRATION.get(bucket, ()):
+            _register_once(nested)
 
 
 def _top_level_command_names() -> set[str]:
@@ -362,5 +368,6 @@ def register_all_commands() -> None:
     from meridian.cli import root_commands
 
     _ = root_commands
-    register_commands_for_invocation(["spawn"])
-    register_commands_for_invocation(["--help"])
+    for name in REGISTRATION_HANDLERS:
+        _register_once(name)
+    registered_command_groups.update(COMMAND_REGISTRATION)
