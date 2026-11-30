@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import functools
 import json
-import shlex
+import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,6 +33,7 @@ from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
 from meridian.command_resolution import ResolvedInvocation
+from meridian.env_registry import has_session_env
 from meridian.lib.machines.ask import call_failure
 from meridian.lib.machines.caller import MachineCaller
 from meridian.lib.machines.resolve import MachineError, other_machine, resolve_machine
@@ -179,13 +180,11 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         CallInterrupted,
         MachineRequest,
         Streamed,
+        Terminal,
         call_machine,
     )
 
     descriptor = parsed.descriptor
-    if descriptor is not None and descriptor.live is not None and descriptor.live(parsed.arguments):
-        text = descriptor.live_text.format(machine=target.name, ssh=shlex.quote(target.ssh))
-        refuse(descriptor, "refused", text)
     stdin = None
     if parsed.reads_stdin:
         try:
@@ -205,7 +204,11 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         result = call_machine(
             target.ssh,
             MachineRequest(request_argv(raw_args, get_global_options().output.format), caller),
-            Streamed(
+            Terminal()
+            if not parsed.reads_stdin
+            and not has_session_env(os.environ)
+            and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+            else Streamed(
                 pass_=not parsed.reads_stdin and descriptor is not None and descriptor.converses,
                 text=stdin,
             ),

@@ -222,6 +222,55 @@ class _RunningPtyProcess:
         self.wait_cancelled.set()
 
 
+def start_pty(
+    *,
+    command: tuple[str, ...],
+    cwd: Path,
+    env: dict[str, str],
+    terminal_fds: TerminalFds,
+    stderr_fd: int | None = None,
+) -> tuple[LaunchGate, ProcessIdentity, int]:
+    """Start a gated child on a controlling PTY; its owner relays and reaps it."""
+    gate = LaunchGate(grace_seconds=TUI_TERMINATE_GRACE_SECONDS)
+    try:
+        launch = gate.spawn_kwargs(command, env, cwd=cwd)
+        command, env = launch["args"], launch["env"]
+        master_fd, slave_fd = pty.openpty()
+    except BaseException:
+        gate.close()
+        raise
+    try:
+        _sync_pty_winsize(source_fd=terminal_fds.stdout, target_fd=master_fd)
+        child_pid = os.fork()
+    except BaseException:
+        os.close(master_fd)
+        os.close(slave_fd)
+        gate.close()
+        raise
+    if child_pid == 0:
+        try:
+            os.close(master_fd)
+            os.login_tty(slave_fd)
+            if stderr_fd is not None:
+                os.dup2(stderr_fd, 2)
+            os.chdir(cwd)
+            gate.prepare_pty_exec()
+            os.execvpe(command[0], command, env)
+        except FileNotFoundError:
+            os._exit(127)
+        except Exception:
+            os._exit(1)
+
+    os.close(slave_fd)
+    try:
+        identity = gate.adopt(child_pid)
+    except BaseException:
+        os.close(master_fd)
+        gate.close()
+        raise
+    return gate, identity, master_fd
+
+
 class PtyProcessLauncher(ProcessLauncher):
     """Unix PTY launcher with optional output capture."""
 
@@ -239,41 +288,12 @@ class PtyProcessLauncher(ProcessLauncher):
 
         relay_terminal_fds = _duplicate_terminal_fds(terminal_fds)
         try:
-            gate = LaunchGate(grace_seconds=TUI_TERMINATE_GRACE_SECONDS)
-            try:
-                launch = gate.spawn_kwargs(command, env, cwd=cwd)
-                command, env = launch["args"], launch["env"]
-                master_fd, slave_fd = pty.openpty()
-            except BaseException:
-                gate.close()
-                raise
-            try:
-                _sync_pty_winsize(source_fd=terminal_fds.stdout, target_fd=master_fd)
-                child_pid = os.fork()
-            except BaseException:
-                os.close(master_fd)
-                os.close(slave_fd)
-                gate.close()
-                raise
-            if child_pid == 0:
-                try:
-                    os.close(master_fd)
-                    os.login_tty(slave_fd)
-                    os.chdir(cwd)
-                    gate.prepare_pty_exec()
-                    os.execvpe(command[0], command, env)
-                except FileNotFoundError:
-                    os._exit(127)
-                except Exception:
-                    os._exit(1)
-
-            os.close(slave_fd)
-            try:
-                identity = gate.adopt(child_pid)
-            except BaseException:
-                os.close(master_fd)
-                gate.close()
-                raise
+            gate, identity, master_fd = start_pty(
+                command=command,
+                cwd=cwd,
+                env=env,
+                terminal_fds=terminal_fds,
+            )
             return _RunningPtyProcess(
                 identity=identity,
                 gate=gate,
@@ -290,4 +310,5 @@ __all__ = [
     "PtyProcessLauncher",
     "_sync_pty_winsize",
     "can_use_pty",
+    "start_pty",
 ]

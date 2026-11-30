@@ -579,13 +579,22 @@ command words, but before `mars`: `meridian --machine NAME mars list`), or name 
 `jimyao-minibox/c2041`:
 
 ```bash
+meridian --machine jimyao-minibox -C /path/on/minibox -a coder
+meridian session browse --machine jimyao-minibox -C /path/on/minibox
 meridian spawn list --global --machine jimyao-minibox
 meridian session log jimyao-minibox/c2041 --tail 5
 meridian message jimyao-minibox/c2041 "the PR is up"
 meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 ```
 
-What the command prints there streams back as it happens, on separate stdout and stderr.
+Typed by a person with stdin, stdout and stderr all on a terminal, the command gets a
+terminal there: primary harnesses and `session browse` draw here, take keys and follow window
+size. The harness, its sign-in and any backend stay there. Ctrl-C interrupts that command
+(status 130), not the caller; the local terminal is restored on exit. No session variable
+may be present for terminal mode. Piped output or a `Stdin` parameter `-` selects stream
+mode instead, with separate stdout and stderr and no remote terminal.
+
+What the command prints there streams back as it happens.
 Its exit status comes back too: 255 becomes 254 (255 belongs to SSH failures), and a signal N
 becomes 128+N. Every option goes as
 typed and means what it means there: `-C`, `--prompt-file`, `-f` and `--config` are paths on
@@ -620,8 +629,7 @@ The command there is bounded as its caller is here: the caller's session kind, s
 there counts from the caller's depth toward the lower of the two machines' `max_depth`, and a
 sandboxed caller can't start a less sandboxed spawn there. The command gets the `PATH` that a shell there gave the last
 `meridian` a person typed in a terminal, so harnesses a login shell adds are found (`meridian
-machine status` says which); with none recorded it gets SSH's. A primary launch (not `--dry-run`) and `session browse`
-still need a terminal there and are refused before connecting. Foreground spawns,
+machine status` says which); with none recorded it gets SSH's. Foreground spawns,
 `telemetry tail`, `serve` (including its stdio input), `sync run` and `streaming serve`
 (deprecated; removed in 0.31.0) work over the stream. Closing the connection hangs up the
 command; a foreground spawn is cancelled. Use `--bg` and `spawn wait ID --machine NAME`
@@ -639,7 +647,7 @@ A call that fails says why in `--json` as `{"ok": false, "machine": ..., "error"
 there. A `machine` command that fails on this machine prints the same object without
 `machine`. When a request was written and no acceptance came back, or the
 connection was lost after acceptance, a command that changes nothing is `unreachable`;
-any other is `maybe_delivered`. After connection loss following acceptance, the error names
+any other is `maybe_delivered`. For a command that acts, the error names
 `spawn list --machine NAME`,
 `--continue NAME/<id>` and `spawn cancel NAME/<id>`: after a silent network drop the command
 may still run until that machine notices. JSON bytes already printed stay printed, followed

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import re
 import select
 import signal
 import subprocess
@@ -13,7 +15,7 @@ import threading
 import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from types import FrameType
 from typing import Final, Literal, Never, Protocol, cast
 
@@ -29,6 +31,7 @@ from meridian.lib.machines.discover import Discovery, discover, read_cached_path
 from meridian.lib.machines.home_write import best_effort
 from meridian.lib.machines.results import Answered, CallResult, NotSent, Unanswered
 from meridian.lib.machines.ssh import RawSshProcess, SshExit, SshUnavailable, not_connected
+from meridian.lib.machines.terminal import TerminalSshProcess
 from meridian.lib.state.saved_machines import (
     NameTaken,
     SavedMachine,
@@ -48,6 +51,7 @@ HANGUP_GRACE_SECONDS: Final = 15.0
 """Claude's 10 s connection shutdown, plus 5 s for recording the cancelled outcome."""
 READY_MARKER: Final = b"meridian-ready "
 ANSWER_MARKER: Final = b"meridian-answer "
+TERM_VALUE_RE: Final = re.compile(r"[A-Za-z0-9._+-]{1,64}")
 REQUEST_VERSION: Final = 3
 ACCEPTED_REQUEST_VERSIONS: Final = (2, 3)
 BUFFER_CAP: Final = 8 * 1024 * 1024
@@ -73,29 +77,10 @@ class MachineStdin:
 class MachineRequest:
     argv: list[str]
     caller: MachineCaller
-    stdin: MachineStdin = field(default_factory=MachineStdin)
     carried: dict[str, object] = field(default_factory=lambda: dict[str, object]())
-    term: dict[str, str] | None = None
-
-    def encode(self) -> bytes:
-        fields: dict[str, object] = {
-            "v": REQUEST_VERSION,
-            "argv": self.argv,
-            "caller": self.caller.to_wire(),
-            "stdin": self.stdin.to_wire(),
-            "carried": self.carried,
-        }
-        if self.term is not None:
-            fields["term"] = self.term
-        data = json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        if len(data) > MAX_REQUEST_BYTES:
-            raise ValueError(
-                f"the request is over the {MAX_REQUEST_BYTES // (1024 * 1024)} MiB limit"
-            )
-        return len(data).to_bytes(8, "big") + data
 
     @classmethod
-    def decode(cls, raw: object) -> MachineRequest:
+    def decode(cls, raw: object) -> ReceivedRequest:
         request = json_object(raw)
         if request is None:
             raise RequestRefusal("the request is not an object")
@@ -154,17 +139,49 @@ class MachineRequest:
         carried = json_object(request.get("carried"))
         if carried is None or carried:
             raise RequestRefusal("this build doesn't read carried texts yet", "version")
-        if "term" in request or source == "terminal":
-            raise RequestRefusal("this build doesn't attach a terminal yet", "version")
-        return cls(
+        term = json_object(request.get("term"))
+        if source == "terminal":
+            if term is None or "TERM" not in term or term.keys() - {"TERM", "COLORTERM"}:
+                raise RequestRefusal("terminal stdin needs TERM and optional COLORTERM")
+            if not all(
+                isinstance(value, str) and TERM_VALUE_RE.fullmatch(value) for value in term.values()
+            ):
+                raise RequestRefusal("terminal values must match [A-Za-z0-9._+-]{1,64}")
+        elif "term" in request:
+            raise RequestRefusal("only terminal stdin can carry terminal values")
+        return ReceivedRequest(
             cast("list[str]", argv),
             caller,
+            carried,
             MachineStdin(
-                cast('Literal["none", "text", "pass", "terminal"]', source),
+                source,
                 cast("str | None", stdin.get("text")),
             ),
-            carried,
+            cast("dict[str, str] | None", term),
         )
+
+
+@dataclass(frozen=True)
+class ReceivedRequest(MachineRequest):
+    stdin: MachineStdin = field(default_factory=MachineStdin)
+    term: dict[str, str] | None = None
+
+    def encode(self) -> bytes:
+        fields: dict[str, object] = {
+            "v": REQUEST_VERSION,
+            "argv": self.argv,
+            "caller": self.caller.to_wire(),
+            "stdin": self.stdin.to_wire(),
+            "carried": self.carried,
+        }
+        if self.term is not None:
+            fields["term"] = self.term
+        data = json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(data) > MAX_REQUEST_BYTES:
+            raise ValueError(
+                f"the request is over the {MAX_REQUEST_BYTES // (1024 * 1024)} MiB limit"
+            )
+        return len(data).to_bytes(8, "big") + data
 
 
 @dataclass
@@ -180,6 +197,8 @@ class CallFds:
     err_eof: bool = False
     written: int = 0
     stderr_cap: int | None = STDERR_CAP
+    terminal: bool = False
+    before_ready: bytearray = field(default_factory=bytearray)
 
     def pump(self, deadline: float, data: memoryview | None = None) -> int:
         remaining = deadline - time.monotonic()
@@ -192,7 +211,7 @@ class CallFds:
         if not readable and not writable:
             raise TimeoutError("the machine call reached its deadline")
         for fd in readable:
-            chunk = os.read(fd, 65536)
+            chunk = _read(fd, terminal=self.terminal and fd == self.read_fd)
             if fd == self.read_fd:
                 self.pending.extend(chunk)
                 self.eof = not chunk
@@ -287,6 +306,7 @@ def handshake(
                 if ready is None:
                     return NotSent("failed", f"{label} sent a bad ready line")
                 break
+            fds.before_ready.extend((line + b"\n")[: max(0, STDERR_CAP - len(fds.before_ready))])
         deadline = min(deadline or float("inf"), time.monotonic() + CONNECT_SECONDS)
         checked = _check_ready(ready)
         if isinstance(checked, str):
@@ -381,17 +401,19 @@ def _stop_signals() -> Generator[None]:
 
 
 class CallProcess(Protocol):
+    def poll(self) -> int | None: ...
+    def close_stdin(self) -> None: ...
     def wait(self, timeout: float | None = None) -> int: ...
     def reap(self) -> None: ...
 
 
-class Attachment[Process: CallProcess](Protocol):
+class Attachment(Protocol):
     @property
     def deadline(self) -> float | None: ...
-    def bind(self, request: MachineRequest) -> MachineRequest: ...
-    def start(self, target: str, path: str) -> tuple[Process, CallFds]: ...
+    def bind(self, request: MachineRequest) -> ReceivedRequest: ...
+    def start(self, target: str, path: str) -> tuple[CallProcess, CallFds]: ...
     def attach(
-        self, accepted: AcceptedConnection, process: Process, request: MachineRequest
+        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
     ) -> CallResult: ...
 
 
@@ -400,10 +422,10 @@ class CallInterrupted(KeyboardInterrupt):
         self.written = written
 
 
-def call_machine[Process: CallProcess](
+def call_machine(
     target: str,
     request: MachineRequest,
-    attachment: Attachment[Process],
+    attachment: Attachment,
     *,
     expect_id: str | None = None,
     binary: str | None = None,
@@ -415,8 +437,10 @@ def call_machine[Process: CallProcess](
     if is_machine_call():
         return NotSent("refused", "a call from another machine can't reach a third machine")
     try:
-        request = attachment.bind(request)
-        data = request.encode()
+        bound = attachment.bind(request)
+        data = bound.encode()
+    except RequestRefusal as exc:
+        return NotSent(exc.kind, str(exc))
     except UnicodeEncodeError as exc:
         return NotSent("usage", f"the text can't be sent as UTF-8: {exc.reason}")
     except ValueError as exc:
@@ -450,11 +474,24 @@ def call_machine[Process: CallProcess](
                         status = process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         return NotSent("unreachable", f"{label} closed stdout without a ready line")
-                    exited = SshExit(status, bytes(fds.stderr).decode("utf-8", "replace"))
+                    exited = SshExit(
+                        status,
+                        bytes(fds.stderr + fds.before_ready + fds.pending).decode(
+                            "utf-8", "replace"
+                        ),
+                    )
                     if status == 255:
                         return not_connected(exited, label, target)
                     if status < 0:
                         return NotSent("unreachable", f"the ssh call to {label} was interrupted")
+                    if fds.terminal and (fds.before_ready or fds.pending):
+                        text = (
+                            bytes(fds.before_ready + fds.pending).decode("utf-8", "replace").strip()
+                        )
+                        if text:
+                            return NotSent(
+                                "failed", f"`{path} machine run` fails on {target}: {text}"
+                            )
                     if discovered:
                         return NotSent(
                             "failed",
@@ -479,7 +516,7 @@ def call_machine[Process: CallProcess](
                         ),
                     )
                 try:
-                    return attachment.attach(accepted, process, request)
+                    return attachment.attach(accepted, process, bound)
                 except BrokenPipeError:
                     raise
                 except OSError as exc:
@@ -495,11 +532,12 @@ class Buffered:
     deadline: float
     text: str | None = None
 
-    def bind(self, request: MachineRequest) -> MachineRequest:
-        return replace(
-            request,
-            stdin=MachineStdin("text", self.text) if self.text is not None else MachineStdin(),
-            term=None,
+    def bind(self, request: MachineRequest) -> ReceivedRequest:
+        return ReceivedRequest(
+            request.argv,
+            request.caller,
+            request.carried,
+            MachineStdin("text", self.text) if self.text is not None else MachineStdin(),
         )
 
     @classmethod
@@ -510,7 +548,7 @@ class Buffered:
         return _start_piped(target, path, STDERR_CAP)
 
     def attach(
-        self, accepted: AcceptedConnection, process: RawSshProcess, request: MachineRequest
+        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
     ) -> CallResult:
         return attach_buffered(accepted, process, self.deadline)
 
@@ -524,13 +562,13 @@ class Streamed:
         if self.pass_ and self.text is not None:
             raise ValueError("streamed stdin can't be both text and pass-through")
 
-    def bind(self, request: MachineRequest) -> MachineRequest:
+    def bind(self, request: MachineRequest) -> ReceivedRequest:
         stdin = (
             MachineStdin("text", self.text)
             if self.text is not None
             else MachineStdin("pass" if self.pass_ else "none")
         )
-        return replace(request, stdin=stdin, term=None)
+        return ReceivedRequest(request.argv, request.caller, request.carried, stdin)
 
     deadline: None = field(default=None, init=False)
 
@@ -538,9 +576,38 @@ class Streamed:
         return _start_piped(target, path, None)
 
     def attach(
-        self, accepted: AcceptedConnection, process: RawSshProcess, request: MachineRequest
+        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
     ) -> CallResult:
         return attach_stream(accepted, process, pass_stdin=request.stdin.source == "pass")
+
+
+@dataclass(frozen=True)
+class Terminal:
+    deadline: None = field(default=None, init=False)
+
+    def bind(self, request: MachineRequest) -> ReceivedRequest:
+        term = {key: os.environ[key] for key in ("TERM", "COLORTERM") if os.environ.get(key)}
+        term.setdefault("TERM", "xterm-256color")
+        if not all(TERM_VALUE_RE.fullmatch(value) for value in term.values()):
+            raise RequestRefusal("TERM and COLORTERM must match [A-Za-z0-9._+-]{1,64}", "usage")
+        return ReceivedRequest(
+            request.argv, request.caller, request.carried, MachineStdin("terminal"), term
+        )
+
+    def start(self, target: str, path: str) -> tuple[TerminalSshProcess, CallFds]:
+        process = TerminalSshProcess(target, path)
+        return process, CallFds(
+            process.master_fd,
+            process.master_fd,
+            process.stderr.fileno(),
+            stderr_cap=None,
+            terminal=True,
+        )
+
+    def attach(
+        self, accepted: AcceptedConnection, process: CallProcess, request: ReceivedRequest
+    ) -> CallResult:
+        return attach_stream(accepted, process, pass_stdin=True)
 
 
 def _start_piped(target: str, path: str, stderr_cap: int | None) -> tuple[RawSshProcess, CallFds]:
@@ -569,7 +636,7 @@ def _outcome(
 
 
 def attach_buffered(
-    accepted: AcceptedConnection, process: RawSshProcess, deadline: float
+    accepted: AcceptedConnection, process: CallProcess, deadline: float
 ) -> CallResult:
     fds = accepted.fds
     sys.stderr.write("".join(accepted.warnings))
@@ -599,6 +666,15 @@ def attach_buffered(
     )
 
 
+def _read(fd: int, *, terminal: bool) -> bytes:
+    try:
+        return os.read(fd, 65536)
+    except OSError as exc:
+        if terminal and exc.errno == errno.EIO:
+            return b""
+        raise
+
+
 def _write_all(fd: int, data: bytes | bytearray) -> None:
     remaining = memoryview(data)
     while remaining:
@@ -606,7 +682,10 @@ def _write_all(fd: int, data: bytes | bytearray) -> None:
 
 
 def attach_stream(
-    accepted: AcceptedConnection, process: RawSshProcess, *, pass_stdin: bool = False
+    accepted: AcceptedConnection,
+    process: CallProcess,
+    *,
+    pass_stdin: bool = False,
 ) -> CallResult:
     """Raw chunks, separate output streams, no cap or command deadline."""
 
@@ -632,7 +711,7 @@ def attach_stream(
             0.2 if not readers else None,
         )
         for fd in ready:
-            chunk = os.read(fd, 65536)
+            chunk = _read(fd, terminal=fds.terminal and fd == fds.read_fd)
             if fd == keyboard:
                 pending.extend(chunk)
                 if not chunk:

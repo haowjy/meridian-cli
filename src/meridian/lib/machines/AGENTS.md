@@ -5,7 +5,9 @@ Calls to other machines over plain SSH.
 - `call.call_machine` is the only way to call: `NotSent` means no request bytes or an
   explicit refusal; `Unanswered` means a request may have run. The fd handshake owns
   ready → request → answer; attachments own bytes after acceptance. Forwarded commands
-  stream; internally issued reads and messages buffer with a cap and deadline. See
+  stream, or attach a terminal when a person types at three terminal fds without session
+  variables; `Stdin` `-` forces a stream. Internally issued reads and messages buffer
+  with a cap and deadline. The attachment alone binds stdin and terminal values. See
   [.context/state-machines.md](.context/state-machines.md).
 - An `ssh` that exits 255 before the ready line gets its kind and text from
   `ssh.not_connected`, for the call and for discovery. It is the one place that reports a
@@ -18,7 +20,15 @@ Calls to other machines over plain SSH.
   it started, through their handles. In stream mode,
   `machine run` watches stdout `POLLHUP`/`POLLERR`, never stdin EOF. On hangup it sends
   SIGHUP to the child's group, waits `HANGUP_GRACE_SECONDS`, then SIGKILL while the child
-  is unreaped. A command that has consumed stdin can still be running normally.
+  is unreaped. Terminal mode receives SIGHUP instead of watching stdout. Observe leader
+  exit without reaping before escalation (Darwin lacks `os.waitid`, so uses zombie status).
+  A command that has consumed stdin can still be running normally.
+- Terminal SSH uses the primary PTY launcher, `-tt -e none`, with stderr on its own pipe
+  for connection-failure classification. Hold keys until acceptance: set raw with `TCSANOW`,
+  never the default flush. Only the process handle's `reap()` restores the local terminal.
+  On M, restore before the answer; give the child its own foreground process group, not
+  a new session. Only checked `TERM` and `COLORTERM` cross; missing terminfo falls back to
+  `xterm-256color`. Keep the recorded `PATH`, not a login shell's.
 - Forwarded output is raw chunks on separate stdout and stderr streams, with no cap or
   command deadline. Exit 255 from the child becomes 254, a signal N becomes 128+N, and SSH
   exit 255 after acceptance means the connection was lost. Its command descriptor says
@@ -28,7 +38,8 @@ Calls to other machines over plain SSH.
   After it comes the `PATH` recorded from the last `meridian` a person typed in a terminal
   (`typed_path.py`), else SSH's. Only a person's command records: render mode `human`, both
   ends a terminal, no session variable, not a project's environment (`uv run`). Record only
-  `PATH`, never another variable.
+  `PATH`, never another variable. The SSH receiver `machine run` never records: its
+  terminal doesn't make SSH's short PATH a person's shell PATH.
 - Build and parse caller blocks only in `caller.py`, through `build_machine_caller` and
   `parse_machine_caller`. `MachineCaller.to_wire` encodes typed v3 fields (only v2 preserves raw received fields); `for_child`
   removes limits and replaces `v` with the request version supplied by `machine run`.
