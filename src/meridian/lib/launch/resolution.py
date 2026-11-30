@@ -170,7 +170,7 @@ def resolve_launch_inputs(
         if (
             entry is not None
             and entry.get("context") == "work"
-            and (not context_work_id or Path(entry["path"]).parts[0] != context_work_id)
+            and (not context_work_id or Path(entry["path"]).parts[:1] != (context_work_id,))
         ):
             entry = {key: value for key, value in entry.items() if key not in {"context", "path"}}
         resolved, copy = resolve_reference_source(
