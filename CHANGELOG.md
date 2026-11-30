@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.8] - 2026-11-30
+
+### Upgrade notes
+- New Pi sessions Meridian starts, primaries and spawns, are written to Pi's own session store (`~/.pi/agent/sessions/--<folder>--/`, or `PI_CODING_AGENT_SESSION_DIR`), not `~/.meridian/meridian-pi/sessions/`. Sessions older builds wrote stay where they are and keep resuming. Nothing to do. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#pi-sessions-meridian-starts-go-in-pis-own-store).
+
+### Fixed
+- Pi sessions Meridian starts are now native Pi sessions: plain `pi -r` and `pi --session <id>` find them, and deleting `~/.meridian` no longer loses them. Before, every one went under `~/.meridian/meridian-pi/sessions/`, with a folder per spawn, where Pi never looks.
+- A nested Meridian launch from inside a Pi session no longer inherits the parent's session folder as its own `PI_CODING_AGENT_SESSION_DIR`.
+
 ## [0.29.7] - 2026-11-29
 
 ### Fixed
