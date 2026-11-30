@@ -16,7 +16,6 @@ from meridian.lib.ops import mars
 from meridian.lib.ops.spawn.models import SpawnSubagentEntry, SpawnSubagentsOutput
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "mars_0_42"
-WARNING = "  warning: harness_order in /proj/mars.toml replaces the list in /home/u/config.toml\n"
 
 
 @pytest.fixture
@@ -35,7 +34,7 @@ def mars_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
             subject += "_excluded"
         name = subject
         stdout = (FIXTURES / f"{name}.json").read_text(encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, stdout, WARNING)
+        return subprocess.CompletedProcess(command, 0, stdout, "")
 
     monkeypatch.setattr(mars, "resolve_mars_executable", lambda: "mars")
     monkeypatch.setattr(mars, "mars_location", lambda _root=None: MarsLocation(cwd=tmp_path))

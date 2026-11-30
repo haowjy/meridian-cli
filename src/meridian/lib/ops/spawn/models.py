@@ -1472,7 +1472,7 @@ class SpawnSubagentEntry(BaseModel):
     native: bool = False
     # False only under `--all`, for an agent outside the caller's `subagents:` list.
     declared: bool = True
-    # What a spawn started now gets, from cached data; None from a Mars that reports no route.
+    # What a spawn started now gets, from cached data.
     default: MarsRoute | None = None
 
 
@@ -1542,8 +1542,6 @@ class SpawnSubagentsOutput(BaseModel):
         if path := _decided_by(selected):
             first += f"   [{path}]"
         lines = [first]
-        if selected.harness_moved:
-            lines.append(selected.harness_moved)
         if self.mode == "primary":
             lines.append(f"Start it with `meridian -a {self.name}` (or a handoff), not a spawn.")
         if self.models:
@@ -1610,9 +1608,7 @@ def _role_label(row: MarsModelRow) -> str:
 
 def _row_text(row: MarsModelRow) -> str:
     if row.reason is not None:
-        prefix = "passed over: " if row.reason.code == "passed_over" else ""
-        if not row.runs:
-            prefix = prefix or "can't run: "
+        prefix = "" if row.runs else "can't run: "
         return prefix + _in_launch_terms(row.reason.message)
     return " ".join(part for part in (row.when or row.description, row.note) if part)
 

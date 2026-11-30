@@ -529,7 +529,6 @@ def spawn_show_sync(
     sink: OutputSink | None = None,
     prepared: RuntimeReadContext | None = None,
 ) -> SpawnDetailOutput:
-    _ = sink
     resolved_context = runtime_context(ctx)
     project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,

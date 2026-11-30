@@ -3,7 +3,7 @@
 - View: where it runs
 
 Mars is the package manager for agent profiles and skills, a separate Rust binary (repository
-`mars-agents`, released 0.41.0). It resolves the packages a project names into one store,
+`mars-agents`, released 0.42.0). It resolves the packages a project names into one store,
 `.mars/`, and copies them into each harness's own directory, so a harness finds them as if
 installed by hand. Packages stay harness-agnostic and work without Meridian. Meridian uses Mars
 at every launch to learn what an agent is and how to route it. The numbered path is a
@@ -106,7 +106,7 @@ Code (mars-agents): `src/sync/`, `src/resolve/`, `src/lock/`, `src/target/`.
 
 `mars build launch-bundle --json`: for one agent, the routed model and harness, the effort,
 approval, sandbox and network policy, typed tool rules, the loaded and missing skills, and where
-each came from. Meridian requires Mars 0.41.0 and bundle schema 4.
+each came from. Meridian requires Mars 0.42.0 and bundle schema 4.
 
 - Kind: service
 - Paths: `src/meridian/lib/launch/bundle_adapter.py`
