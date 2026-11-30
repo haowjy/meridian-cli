@@ -1,4 +1,4 @@
-from typing import Annotated, ClassVar
+from typing import Annotated
 
 from pydantic import (
     ConfigDict,
@@ -398,11 +398,6 @@ class PrimaryConfig(ConfigModel):
     """Primary-specific harness settings."""
 
     model_config = ConfigDict(frozen=True, extra="ignore", strict=True)
-    config_ignored_keys: ClassVar[dict[str, str]] = {
-        "model": "Meridian no longer reads it; delete it",
-        "harness": "Meridian no longer reads it; delete it",
-    }
-
     autocompact: Annotated[
         AutocompactValue,
         config_field(

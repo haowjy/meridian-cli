@@ -184,10 +184,13 @@ def test_capture_uses_bound_generation_not_sidecar_identity(tmp_path: Path, monk
     assert target.source.session_id == "exact-native"
 
 
-def test_capture_rejects_active_same_native_owner_then_retries(tmp_path: Path, monkeypatch):
+def test_capture_rejects_active_same_native_owner_then_retries(
+    tmp_path: Path, monkeypatch, live_launches
+):
     project, root, key, _ = _capture_fixture(tmp_path, monkeypatch)
     owner = spawn_store.start_spawn(
         root,
+        launch_lock=live_launches(),
         chat_id="c2",
         harness="pi",
         harness_session_id="exact-native",
@@ -330,7 +333,7 @@ def test_capture_rejects_unreleased_live_scope_on_terminal_owner(tmp_path: Path,
     _assert_sealed_snapshot(_snapshot_path(root, key), contains="exact-native")
 
 
-def test_capture_rechecks_owner_after_native_read(tmp_path: Path, monkeypatch):
+def test_capture_rechecks_owner_after_native_read(tmp_path: Path, monkeypatch, live_launches):
     from meridian.lib.harness import transcript_capture
 
     project, root, key, _ = _capture_fixture(tmp_path, monkeypatch)
@@ -344,6 +347,7 @@ def test_capture_rechecks_owner_after_native_read(tmp_path: Path, monkeypatch):
             yield from records()
             spawn_store.start_spawn(
                 root,
+                launch_lock=live_launches(),
                 chat_id="c2",
                 harness="pi",
                 harness_session_id="exact-native",
@@ -534,11 +538,12 @@ def test_archive_refuses_legacy_runner_history_as_transcript(tmp_path: Path, mon
 
 @pytest.mark.parametrize("owner_harness", ["pi", " PI "])
 def test_capture_owner_harness_matching_uses_resolver_normalization(
-    tmp_path: Path, monkeypatch, owner_harness
+    tmp_path: Path, monkeypatch, owner_harness, live_launches
 ):
     project, root, key, _ = _capture_fixture(tmp_path, monkeypatch)
     spawn_store.start_spawn(
         root,
+        launch_lock=live_launches(),
         chat_id="c2",
         harness=owner_harness,
         kind="primary",

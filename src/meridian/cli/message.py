@@ -1,7 +1,6 @@
 """``meridian message``: send a message to a running session or a person.
 
-``send_message`` returns a result and prints nothing; ``run_message`` prints it. The
-deprecated ``spawn message`` runs the same ``run_message``.
+``send_message`` returns a result and prints nothing; ``run_message`` prints it.
 """
 
 from __future__ import annotations
@@ -37,7 +36,6 @@ from meridian.lib.machines.call import (
     MESSAGE_LIMIT_SECONDS,
     Buffered,
     MachineRequest,
-    MachineStdin,
     call_machine,
 )
 from meridian.lib.machines.caller import (
@@ -478,8 +476,8 @@ async def _send_to_machine(
     result = await asyncio.to_thread(
         call_machine,
         machine.ssh,
-        MachineRequest(argv, caller, MachineStdin("text", text)),
-        Buffered.for_seconds(MESSAGE_LIMIT_SECONDS),
+        MachineRequest(argv, caller),
+        Buffered.for_seconds(MESSAGE_LIMIT_SECONDS, text=text),
         expect_id=machine.id,
         label=machine.name,
     )
@@ -587,7 +585,7 @@ async def send_message(
 def run_message(
     ref: str, message: str, wake: bool = False, filing: FilingOptions | None = None
 ) -> None:
-    """The body of ``meridian message`` and of the deprecated ``spawn message``."""
+    """The body of ``meridian message``."""
 
     options = get_global_options()
     json_mode = options.output.format == "json"

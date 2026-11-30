@@ -54,9 +54,10 @@ reference says where the command runs; a reference the command reads while it ru
 needs (`lib/machines/ask.py`). Mark `Stdin` the parameters whose `-` reads
 stdin. A new descriptor sets `effect="none"` only when no form of it changes anything (a
 `_read_*` class says what startup prepares, not what the command does), `repeat` when
-repeating a lost call needs other advice, and `live` while a form still requires terminal attachment. Set `converses` only for a
-command that exchanges stdin bytes after the handshake (`serve`); ordinary forwarded
-commands get empty stdin unless a `Stdin` parameter is `-`.
+repeating a lost call needs other advice. Set `converses` only for a command that exchanges
+stdin bytes after the handshake (`serve`). Outside terminal mode, ordinary forwarded
+commands get empty stdin unless a `Stdin` parameter is `-`. Terminal mode depends on the
+caller's terminal and session variables, never on which command it is.
 
 Session browse returns a re-entry decision; the handler execs it only after the
 full-screen app closes. Build help profiles per invocation rather than mutating

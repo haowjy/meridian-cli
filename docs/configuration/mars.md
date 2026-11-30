@@ -58,11 +58,8 @@ root, while Meridian's state and work items stay with the outer project.
 ### `~/.meridian/mars`
 
 Before the Mars user level, Meridian kept user packages in its own Mars project at
-`~/.meridian/mars`. Meridian never deletes or writes it. For one minor release, while the folder
-exists, lookups still read it (as Mars's deprecated `--fallback-root`), each command warns once,
-and `meridian doctor` reports it as `legacy_user_mars_root`. The next minor release stops
-reading it. To move it, and any older Mars layout, into the user level, run the
-[migration script](../upgrading.md#mars-chooses-the-root-meridianmars-retires): a dry run on its
+`~/.meridian/mars`. Meridian no longer reads it, and never deletes or writes it. Move it
+into the Mars user level with the [migration script](../upgrading.md#mars-chooses-the-root-meridianmars-retires): a dry run on its
 own, `--apply` to move.
 
 ## What a package installs

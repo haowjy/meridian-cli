@@ -49,11 +49,6 @@ class CommandDescriptor:
     repeat: str | None = None
     converses: bool = False
     """The command exchanges bytes over stdin after the request (stdio MCP)."""
-    # Terminal attachment is not implemented yet; live forms are refused before connecting.
-    live: Callable[[Mapping[str, object]], bool] | None = None
-    live_text: str = (
-        "this needs a terminal on {machine}: run it in a terminal there (`ssh {ssh}` opens one)"
-    )
     # True, over the parsed arguments, when this form works in a project: the one ``-C`` names,
     # else the current directory's. Set by hand, as ``effect`` is: a ``*_rootless`` class says
     # what startup prepares, not what the command reads (``config show``, ``models list``). Sent
@@ -301,10 +296,6 @@ def _message_needs_project(arguments: Mapping[str, object]) -> bool:
     return not (isinstance(ref, str) and (ref.startswith("@") or ref.rpartition("/")[2] == "inbox"))
 
 
-def _launch_is_live(arguments: Mapping[str, object]) -> bool:
-    return not arguments.get("dry_run")
-
-
 _REPEAT_IS_SAFE: Final = "Run it again: a repeat is safe."
 _REPEAT_CONSUMES: Final = (
     "Run it again: a repeat is safe, but the result may already be marked consumed there; "
@@ -321,7 +312,6 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
             "text",
             "Launch or resume the primary harness.",
         ),
-        live=_launch_is_live,
         joins_work=True,
     ),
     replace(
@@ -464,11 +454,6 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _write_runtime(("spawn", "done"), "Confirm that a held child spawn is finished."),
     _write_runtime(("spawn", "rearm"), "Stay open: the next check comes after going idle."),
     _read_runtime(
-        ("spawn", "message"),
-        "Deprecated: use `meridian message`.",
-        startup_error=StartupErrorShape.MESSAGE,
-    ),
-    _read_runtime(
         ("spawn", "children"),
         "List child spawns.",
         default_output_mode="text",
@@ -490,12 +475,9 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         repeat=_REPEAT_CONSUMES,
     ),
     _read_runtime(("spawn", "report", "search"), "Search spawn reports.", effect="none"),
-    replace(
-        _read_runtime(
-            ("session", "browse"),
-            "Browse recent sessions; resume stopped or fork live ones.",
-        ),
-        live=_always,
+    _read_runtime(
+        ("session", "browse"),
+        "Browse recent sessions; resume stopped or fork live ones.",
     ),
     _read_runtime(("session", "log"), "Show session log.", effect="none"),
     _read_runtime(("session", "export"), "Export session log.", effect="none"),
@@ -737,11 +719,8 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("machine", "name"), "Print this machine's name.", effect="none", needs_project=_never
     ),
     _write_rootless(("machine", "rename"), "Rename this machine.", needs_project=_never),
-    replace(
-        _read_rootless(
-            ("machine", "run"), "Receive a call from another machine.", needs_project=_never
-        ),
-        live=_always,
+    _read_rootless(
+        ("machine", "run"), "Receive a call from another machine.", needs_project=_never
     ),
     _read_rootless(
         ("idle",),

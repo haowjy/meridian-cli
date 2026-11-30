@@ -8,9 +8,6 @@ from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.catalog.mars_cli import (
     MarsRoot,
-    legacy_user_root,
-    legacy_user_root_message,
-    mark_legacy_user_root_reported,
 )
 from meridian.lib.config.loader import load_user_config
 from meridian.lib.core.depth import is_root_side_effect_process
@@ -43,11 +40,9 @@ from meridian.lib.ops.runtime import (
 from meridian.lib.spawn.cleanup import reclaim_session_owned_scopes_for_chats
 from meridian.lib.state import spawn_store, work_repository, work_store
 from meridian.lib.state.lock_gc import LockGcStats, gc_orphaned_locks
-from meridian.lib.state.session_fold import UnsupportedSessionFormat
 from meridian.lib.state.session_store import cleanup_stale_sessions
-from meridian.lib.state.spawn.legacy_rows import MARKER as LEGACY_ROWS_MARKER
-from meridian.lib.state.spawn.legacy_rows import LegacyRow, repair_legacy_spawn_rows
 from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.spawn.repository import OBSOLETE_SPAWN_REMEDY
 from meridian.lib.state.spawn_status import overlay_derived
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.telemetry.retention import (
@@ -81,16 +76,6 @@ class TelemetryCleanupStats(BaseModel):
     deleted_bytes: int = 0
 
 
-class DoctorMarsRoots(BaseModel):
-    """Deprecated (``mars`` replaces it); goes in the next minor release."""
-
-    model_config = ConfigDict(frozen=True)
-
-    primary: str | None
-    scope: Literal["project", "user"] | None
-    user: str | None = None
-
-
 class DoctorOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -101,7 +86,6 @@ class DoctorOutput(BaseModel):
     project_id: str | None
     # The root Mars chooses here, as Mars reports it; None when Mars cannot answer.
     mars: MarsRoot | None
-    mars_roots: DoctorMarsRoots
     runtime_root: str | None
     runtime_root_source: str
     runs_checked: int
@@ -117,8 +101,6 @@ class DoctorOutput(BaseModel):
     telemetry_cleanup: TelemetryCleanupStats | None = None
     warnings: tuple["DoctorWarning", ...] = ()
     repaired: tuple[str, ...] = ()
-    legacy_pi_sessions: str | None = None
-    legacy_spawn_rows: str | None = None
     killed_orphan_spawns: tuple[str, ...] = ()
     # The sync daemon, when this project has git contexts.
     autosync: str | None = None
@@ -133,9 +115,8 @@ class DoctorOutput(BaseModel):
             ("project_root_source", self.project_root_source),
             ("identity_tier", self.identity_tier),
             ("project_id", self.project_id or "(unminted)"),
-            ("mars_roots.primary", self.mars_roots.primary or "(unknown: Mars did not answer)"),
-            ("mars_roots.scope", self.mars_roots.scope or "(unknown: Mars did not answer)"),
-            ("mars_roots.user", self.mars_roots.user),
+            ("mars.kind", self.mars.kind if self.mars else None),
+            ("mars.path", self.mars.path.as_posix() if self.mars else None),
             ("project_state", "available" if self.runtime_root is not None else "no state here"),
             ("runtime_root", self.runtime_root or "(unmaterialized)"),
             ("runtime_root_source", self.runtime_root_source),
@@ -167,10 +148,6 @@ class DoctorOutput(BaseModel):
                     )
                 )
         result = kv_block(pairs)
-        if self.legacy_pi_sessions:
-            result += f"\nlegacy_pi_sessions: {self.legacy_pi_sessions}"
-        if self.legacy_spawn_rows:
-            result += f"\nlegacy_spawn_rows: {self.legacy_spawn_rows}"
         for warning in self.warnings:
             result += f"\nwarning: {warning.code}: {warning.message}"
         for candidate in self.adhoc_project_dirs:
@@ -203,8 +180,6 @@ class LocalReport:
     telemetry_cleanup: TelemetryCleanupStats | None = None
     warnings: tuple[DoctorWarning, ...] = ()
     repaired: tuple[str, ...] = ()
-    legacy_pi_sessions: str | None = None
-    legacy_spawn_rows: str | None = None
     killed_orphan_spawns: tuple[str, ...] = ()
 
 
@@ -245,14 +220,6 @@ def _check_legacy_worktree_temp(runtime_root: Path) -> DoctorWarning | None:
         ),
         payload={"path": legacy_temp_dir.as_posix()},
     )
-
-
-def _legacy_rows_summary(rewritten: tuple[LegacyRow, ...]) -> str | None:
-    if not rewritten:
-        return None
-    shown = ", ".join(f"{row.spawn_id} ({', '.join(row.changed)})" for row in rewritten[:10])
-    more = f", and {len(rewritten) - 10} more" if len(rewritten) > 10 else ""
-    return f"rewrote {len(rewritten)} spawn row(s) an older Meridian wrote: {shown}{more}"
 
 
 def _repair_stale_session_locks(
@@ -358,40 +325,11 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
     # These imports run on the calling thread. Modules the repair thread imports first
     # itself can race other threads' imports through package-init cycles
     # ("partially initialized module").
-    from meridian.lib.ops.legacy_native_import import (
-        bind_late_legacy_sessions,
-        configured_archive_destination,
-        recover_legacy_pi_sessions,
-    )
     from meridian.lib.spawn.reaper import recover_crashed_launches
 
     def _run_repairs() -> None:
         from contextlib import suppress
 
-        # A newer build's session rows make these repairs refuse; that is expected
-        # in a mixed-build runtime, so it goes to the debug log, not the user.
-        with suppress(Exception):
-            try:
-                bind_late_legacy_sessions(runtime_root)
-            except UnsupportedSessionFormat as exc:
-                logger.debug("legacy_late_bind_skipped", error=str(exc))
-        with suppress(Exception):
-            try:
-                recover_legacy_pi_sessions(
-                    runtime_root, archive_destination=configured_archive_destination(project_root)
-                )
-            except UnsupportedSessionFormat as exc:
-                logger.debug("legacy_pi_recovery_skipped", error=str(exc))
-        with suppress(Exception):
-            if not (runtime_root / LEGACY_ROWS_MARKER).exists():
-                legacy = repair_legacy_spawn_rows(runtime_root)
-                if legacy.failed:
-                    logger.warning(
-                        "legacy_spawn_rows_failed",
-                        failed={row.spawn_id: row.reason for row in legacy.failed},
-                    )
-                if legacy.index_rearm_warning:
-                    logger.warning("dogfood_index_rearm_failed", warning=legacy.index_rearm_warning)
         with suppress(Exception):
             _repair_stale_session_locks(project_root, runtime_root=runtime_root)
             gc_orphaned_locks(runtime_root)
@@ -425,110 +363,8 @@ def _doctor_local(
     prune: bool,
     kill_orphans: bool,
 ) -> LocalReport:
-    from meridian.lib.ops.legacy_native_import import (
-        bind_late_legacy_sessions,
-        configured_archive_destination,
-        recover_legacy_pi_sessions,
-    )
-
     repaired: list[str] = []
     warnings: list[DoctorWarning] = []
-
-    late_bindings = bind_late_legacy_sessions(runtime_root)
-    if late_bindings.bound:
-        repaired.append("late_legacy_bindings")
-    pi_recovery = recover_legacy_pi_sessions(
-        runtime_root,
-        archive_destination=configured_archive_destination(project_root),
-    )
-    legacy_pi_summary: str | None = None
-    if pi_recovery.bound:
-        repaired.append("legacy_pi_sessions")
-        legacy_pi_summary = (
-            f"bound {pi_recovery.bound} old Pi chat(s) to their native sessions; "
-            f"{len(pi_recovery.unbound)} left unbound"
-        )
-        if pi_recovery.unbound:
-            legacy_pi_summary += (
-                f"; inspect one with `{command_for_reader('meridian session repair cN')}` "
-                f"(e.g. {pi_recovery.unbound[0]})"
-            )
-
-    # Unlike the startup pass, doctor ignores the marker: the read warning sends people here.
-    legacy = repair_legacy_spawn_rows(runtime_root)
-    changes = {change for row in legacy.rewritten for change in row.changed}
-    if "dogfood fields" in changes:
-        repaired.append("dogfood_spawn_rows")
-    if changes - {"dogfood fields"}:
-        repaired.append("legacy_spawn_rows")
-    legacy_rows_summary = _legacy_rows_summary(legacy.rewritten)
-    dogfood_failed = tuple(row for row in legacy.failed if row.dogfood)
-    if dogfood_failed:
-        warnings.append(
-            DoctorWarning(
-                code="dogfood_spawn_rows_failed",
-                message=(
-                    f"{len(dogfood_failed)} dogfood spawn row(s) could not be migrated "
-                    "and stay quarantined: "
-                    + "; ".join(f"{row.spawn_id} ({row.reason})" for row in dogfood_failed)
-                ),
-                payload={
-                    "spawn_ids": [row.spawn_id for row in dogfood_failed],
-                    "reasons": {row.spawn_id: row.reason for row in dogfood_failed},
-                },
-            )
-        )
-    legacy_failed = tuple(row for row in legacy.failed if not row.dogfood)
-    if legacy_failed:
-        warnings.append(
-            DoctorWarning(
-                code="legacy_spawn_rows_failed",
-                message=(
-                    f"{len(legacy_failed)} spawn row(s) an older Meridian wrote could not be "
-                    "rewritten in the current format and were left as they are: "
-                    + "; ".join(f"{row.spawn_id} ({row.reason})" for row in legacy_failed)
-                ),
-                payload={
-                    "spawn_ids": [row.spawn_id for row in legacy_failed],
-                    "reasons": {row.spawn_id: row.reason for row in legacy_failed},
-                },
-            )
-        )
-    if legacy.deferred:
-        warnings.append(
-            DoctorWarning(
-                code="legacy_spawn_rows_deferred",
-                message=(
-                    f"{len(legacy.deferred)} spawn row(s) without a launch lock (mostly from "
-                    "before 0.10.18) may still have a runner from an older Meridian; run "
-                    f"`{_doctor(project_root)}` again after it exits to finish them: "
-                    + ", ".join(row.spawn_id for row in legacy.deferred)
-                ),
-                payload={"spawn_ids": [row.spawn_id for row in legacy.deferred]},
-            )
-        )
-    if legacy.unsettled:
-        warnings.append(
-            DoctorWarning(
-                code="legacy_spawn_rows_unsettled",
-                message=(
-                    f"{len(legacy.unsettled)} spawn row(s) without a launch lock (mostly from "
-                    "before 0.10.18) are still active with no outcome, and their runner is "
-                    "gone; Meridian does not record an outcome for them on its own. "
-                    f"`{command_for_reader('meridian spawn cancel <id>')}` records it, and the "
-                    f"next `{_doctor(project_root)}` finishes the rewrite: "
-                    + ", ".join(row.spawn_id for row in legacy.unsettled)
-                ),
-                payload={"spawn_ids": [row.spawn_id for row in legacy.unsettled]},
-            )
-        )
-    if legacy.index_rearm_warning:
-        warnings.append(
-            DoctorWarning(
-                code="dogfood_index_rearm_failed",
-                message=legacy.index_rearm_warning,
-            )
-        )
 
     stale_locks = _repair_stale_session_locks(project_root, runtime_root=runtime_root)
     if stale_locks > 0:
@@ -562,6 +398,15 @@ def _doctor_local(
 
     spawn_scan = spawn_store.list_spawns(runtime_root)
     spawns = spawn_scan.records
+    obsolete_count = sum(report.obsolete for report in spawn_scan.quarantines)
+    if obsolete_count:
+        warnings.append(
+            DoctorWarning(
+                code="obsolete_spawn_rows",
+                message=f"{obsolete_count} obsolete spawn row(s); {OBSOLETE_SPAWN_REMEDY}.",
+                payload={"count": obsolete_count},
+            )
+        )
     # Destructive pruning stays conservative: stored-active rows remain protected.
     active_spawn_ids = {spawn.id for spawn in spawns if is_active_spawn_status(spawn.status)}
     protected_spawn_ids = active_spawn_ids | {
@@ -652,15 +497,11 @@ def _doctor_local(
     derived = overlay_derived(runtime_root, spawns)
     running = [row.id for row in derived if is_active_spawn_status(row.status)]
     # Stored-active but derived-terminal: the runner is gone and no outcome is
-    # persisted yet. Readers already show the crash; --kill-orphans writes it, except
-    # for lockless rows, which legacy_spawn_rows_unsettled names with what does.
-    unsettled = {row.spawn_id for row in legacy.unsettled}
+    # persisted yet. --kill-orphans writes the outcome.
     unpersisted = [
         row.id
         for row, stored in zip(derived, spawns, strict=True)
-        if is_active_spawn_status(stored.status)
-        and not is_active_spawn_status(row.status)
-        and row.id not in unsettled
+        if is_active_spawn_status(stored.status) and not is_active_spawn_status(row.status)
     ]
     if unpersisted:
         warnings.append(
@@ -699,8 +540,6 @@ def _doctor_local(
         telemetry_cleanup=telemetry_cleanup,
         warnings=tuple(warnings),
         repaired=tuple(repaired),
-        legacy_pi_sessions=legacy_pi_summary,
-        legacy_spawn_rows=legacy_rows_summary,
         killed_orphan_spawns=killed_orphan_spawns,
     )
 
@@ -818,8 +657,6 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
         else GlobalReport()
     )
 
-    # The legacy root's warning prints once, as doctor's finding, not again from this lookup.
-    mark_legacy_user_root_reported()
     mars = mars_root_report(project_root)
     store = mars.root.store if mars.root is not None else None
 
@@ -837,14 +674,6 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
                 code=finding.code,
                 message=finding.message,
                 payload=finding.payload,
-            )
-        )
-    if (legacy := legacy_user_root()) is not None:
-        warnings.append(
-            DoctorWarning(
-                code="legacy_user_mars_root",
-                message=legacy_user_root_message(legacy),
-                payload={"path": legacy.as_posix()},
             )
         )
     if mars.error is not None:
@@ -897,11 +726,6 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
         identity_tier=authority.identity_tier,
         project_id=authority.project_id,
         mars=mars.root,
-        mars_roots=DoctorMarsRoots(
-            primary=mars.root.path.as_posix() if mars.root is not None else None,
-            scope=mars.root.kind if mars.root is not None else None,
-            user=mars.user_root.as_posix() if mars.user_root is not None else None,
-        ),
         runtime_root=runtime_root.as_posix() if runtime_root is not None else None,
         runtime_root_source=authority.runtime_root_source or "unresolved",
         runs_checked=len(local_report.spawns),
@@ -917,8 +741,6 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
         telemetry_cleanup=local_report.telemetry_cleanup,
         warnings=tuple(warnings),
         repaired=repaired,
-        legacy_pi_sessions=local_report.legacy_pi_sessions,
-        legacy_spawn_rows=local_report.legacy_spawn_rows,
         killed_orphan_spawns=local_report.killed_orphan_spawns,
         autosync=autosync_status,
     )

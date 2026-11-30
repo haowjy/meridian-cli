@@ -23,21 +23,23 @@ from pydantic import (
 )
 
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
-from meridian.lib.machines.caller import command_for_reader, named_project
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state.history_changes import HistoryChanges, HistorySource
 from meridian.lib.state.paths import LaunchPaths, launch_archive
-from meridian.lib.state.spawn.legacy import (
-    LegacySpawnStateUpgradeError,
-    upgrade_legacy_spawn_state,
-    warn_unrepaired_spawn_row,
-)
 from meridian.lib.state.spawn.model import SpawnRecord, SpawnStateFields
 from meridian.lib.utils.json_shapes import json_object
 
 MAX_STATE_VERSION = 4
+OBSOLETE_BOUNDARY_FIELDS = frozenset(
+    {"entry_chat_id", "exit_chat_id", "exit_identity", "trampoline_successor_id"}
+)
 V4_ONLY_FIELDS = ("launch", "prior_usage", "owed_launches")
+OBSOLETE_SPAWN_REMEDY = (
+    "run `uvx --from meridian-cli==0.29.15 meridian doctor` in this project; "
+    "after upgrading run "
+    "`meridian session index rebuild --metadata-only`"
+)
 
 
 class StoredSpawnState(SpawnStateFields):
@@ -72,15 +74,6 @@ class StoredSpawnState(SpawnStateFields):
         return data
 
 
-# Flat boundary fields identify rows that need migration.
-DOGFOOD_BOUNDARY_FIELDS = (
-    "entry_chat_id",
-    "exit_chat_id",
-    "exit_identity",
-    "trampoline_successor_id",
-)
-
-
 @dataclass(frozen=True)
 class SpawnStateQuarantineReport:
     """Observable report for a persisted row that cannot be interpreted."""
@@ -88,6 +81,7 @@ class SpawnStateQuarantineReport:
     spawn_id: str
     state_path: Path
     validation_errors: tuple[object, ...]
+    obsolete: bool = False
     # Set when a later build wrote the row (``v`` above the supported version): its state
     # version and the two chat fields as written. None for every other quarantine.
     newer_version: int | None = None
@@ -99,26 +93,21 @@ class SpawnStateQuarantineReport:
         """The chats a newer row names, for observer checks that need no order."""
         return frozenset(chat for chat in (self.chat_id, self.current_chat_id) if chat)
 
-    @property
-    def dogfood_row(self) -> bool:
-        """True when the row carries dogfood boundary fields ``meridian doctor`` migrates."""
-        return any(
-            isinstance(error, dict)
-            and cast("dict[str, Any]", error).get("type") == "extra_forbidden"
-            and cast("dict[str, Any]", error).get("loc", ())[:1]
-            in {(name,) for name in DOGFOOD_BOUNDARY_FIELDS}
-            for error in self.validation_errors
-        )
-
 
 class SpawnStateQuarantined(ValueError):
     """Raised consistently by single-row and collection reads for invalid state."""
 
     def __init__(self, report: SpawnStateQuarantineReport) -> None:
         self.report = report
-        doctor = command_for_reader("meridian doctor", project=named_project())
-        hint = f"; run `{doctor}` to migrate it" if report.dogfood_row else ""
-        super().__init__(f"Spawn state quarantined: {report.state_path}{hint}")
+        super().__init__(f"Spawn state quarantined: {report.state_path}")
+
+
+class SpawnStateObsolete(SpawnStateQuarantined):
+    """An old row that needs the 0.29 repair before this build can read it."""
+
+    def __init__(self, report: SpawnStateQuarantineReport) -> None:
+        super().__init__(report)
+        self.args = (f"{self}; {OBSOLETE_SPAWN_REMEDY}",)
 
 
 class SpawnStateNewer(SpawnStateQuarantined):
@@ -261,9 +250,7 @@ def _read_stored_state(spawns_dir: Path, spawn_id: str) -> StoredSpawnState | No
         try:
             parsed: object = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(parsed, dict):
-                raise LegacySpawnStateUpgradeError(
-                    "invalid_root", "spawn state root must be an object"
-                )
+                raise ValueError("spawn state root must be an object")
             raw = cast("dict[str, Any]", parsed)
             version = raw.get("v")
             if (
@@ -283,11 +270,13 @@ def _read_stored_state(spawns_dir: Path, spawn_id: str) -> StoredSpawnState | No
                         current_chat_id=_str_or_none(raw.get("current_chat_id")),
                     )
                 )
-            legacy_v2 = raw.get("v", 2) == 2
-            candidate = upgrade_legacy_spawn_state(raw) if legacy_v2 else raw
-            stored = StoredSpawnState.model_validate(candidate)
-            if legacy_v2 and stored.record_mode != "historical":
-                warn_unrepaired_spawn_row(path)
+            if raw.get("v", 2) == 2 or OBSOLETE_BOUNDARY_FIELDS.intersection(raw):
+                raise SpawnStateObsolete(
+                    SpawnStateQuarantineReport(
+                        spawn_id=spawn_id, state_path=path, validation_errors=(), obsolete=True
+                    )
+                )
+            stored = StoredSpawnState.model_validate(raw)
             if stored.id != spawn_id:
                 raise SpawnStateQuarantined(
                     SpawnStateQuarantineReport(
@@ -303,23 +292,16 @@ def _read_stored_state(spawns_dir: Path, spawn_id: str) -> StoredSpawnState | No
                     )
                 )
             return stored
-        except (json.JSONDecodeError, LegacySpawnStateUpgradeError, ValidationError) as exc:
+        except SpawnStateQuarantined:
+            raise
+        except ValueError as exc:
             if isinstance(exc, ValidationError):
                 errors: tuple[object, ...] = tuple(exc.errors(include_url=False))
-            elif isinstance(exc, LegacySpawnStateUpgradeError):
-                errors = (
-                    {
-                        "type": "legacy_upgrade_error",
-                        "loc": exc.fields,
-                        "msg": str(exc),
-                        "rule": exc.rule,
-                    },
-                )
             else:
                 errors = (
                     {
                         "type": "json_invalid",
-                        "loc": (exc.lineno, exc.colno),
+                        "loc": (),
                         "msg": str(exc),
                     },
                 )
@@ -440,7 +422,7 @@ def scan_spawn_ids(spawns_dir: Path) -> list[str]:
 
 
 __all__ = [
-    "DOGFOOD_BOUNDARY_FIELDS",
+    "OBSOLETE_SPAWN_REMEDY",
     "Applied",
     "Decline",
     "Declined",
@@ -449,6 +431,7 @@ __all__ = [
     "QuarantinedChatIdRead",
     "QuarantinedChatIdStatus",
     "SpawnStateNewer",
+    "SpawnStateObsolete",
     "SpawnStateQuarantineReport",
     "SpawnStateQuarantined",
     "StoredSpawnState",

@@ -8,7 +8,8 @@ marker under the source lock, so a concurrent write cannot be lost.
 Index lock order is catchup → root mutation → database → source → markers.
 The index and coordination namespace changes with schema and session format:
 an older runner may still need its own index after an upgrade. Do not migrate or
-reset another version's projection in place.
+reset another version's projection in place. Version 15 also separates the reader that
+rejects obsolete spawn shapes from older projections that upgraded those rows in memory.
 
 ## Initialization and read budgets
 

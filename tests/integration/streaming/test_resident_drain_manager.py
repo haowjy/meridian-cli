@@ -15,6 +15,7 @@ from meridian.lib.harness.extractors.codex import CODEX_EXTRACTOR
 from meridian.lib.launch.report import extract_or_fallback_report
 from meridian.lib.ops.spawn.models import SpawnRearmInput
 from meridian.lib.state import spawn_store
+from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.streaming.drain_policy import (
     PersistentDrainPolicy,
 )
@@ -277,7 +278,8 @@ async def test_resident_reconciles_finalizing_child_with_durable_report_as_done(
     spawn_id = SpawnId("p1")
     child_id = SpawnId("p2")
     start_row(tmp_path, str(spawn_id), HarnessId.OPENCODE, None)
-    start_row(tmp_path, str(child_id), HarnessId.CODEX, str(spawn_id))
+    with LaunchSlot() as child_launch:
+        start_row(tmp_path, str(child_id), HarnessId.CODEX, str(spawn_id), launch_lock=child_launch)
     legacy_rows.mark_finalizing(tmp_path, str(child_id))
     launch_paths(tmp_path, str(child_id)).report.write_text(
         "# Report\n\nChild completed.\n",
@@ -326,12 +328,13 @@ async def test_resident_still_waits_on_genuinely_active_finalizing_child(
 @pytest.mark.asyncio
 async def test_rearm_at_terminal_event_rejects_done_and_first_candidate(
     tmp_path: Path,
+    live_launches,
 ) -> None:
     from meridian.lib.state.spawn_signals import write_spawn_signal
 
     spawn_id = SpawnId("p1")
-    start_row(tmp_path, str(spawn_id), HarnessId.OPENCODE, None)
-    start_row(tmp_path, "p2", HarnessId.CODEX, str(spawn_id))
+    start_row(tmp_path, str(spawn_id), HarnessId.OPENCODE, None, launch_lock=live_launches())
+    start_row(tmp_path, "p2", HarnessId.CODEX, str(spawn_id), launch_lock=live_launches())
     connection = FakeResidentConnection(HarnessId.OPENCODE)
     manager = await start_manager(tmp_path, connection, spawn_id=spawn_id)
     subscriber = manager.subscribe(spawn_id)
@@ -376,6 +379,7 @@ async def test_rearm_at_terminal_event_rejects_done_and_first_candidate(
 async def test_spawn_rearm_op_extends_resident_deadline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    live_launches,
 ) -> None:
     from meridian.lib.bootstrap import services as bootstrap_services
     from meridian.lib.state.spawn_tree import active_descendants
@@ -415,8 +419,8 @@ async def test_spawn_rearm_op_extends_resident_deadline(
         lambda _project_root, _runtime_root: _FakeService(),
     )
     spawn_id = SpawnId("p1")
-    start_row(runtime_root, str(spawn_id), HarnessId.CODEX, None)
-    start_row(runtime_root, "p2", HarnessId.CODEX, str(spawn_id))
+    start_row(runtime_root, str(spawn_id), HarnessId.CODEX, None, launch_lock=live_launches())
+    start_row(runtime_root, "p2", HarnessId.CODEX, str(spawn_id), launch_lock=live_launches())
     connection = FakeResidentConnection(HarnessId.CODEX)
     manager = await start_manager(
         runtime_root,

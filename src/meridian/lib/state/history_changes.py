@@ -29,7 +29,7 @@ from meridian.lib.state.session_fold import SUPPORTED_SESSION_EVENT_VERSIONS
 
 # A schema bump creates a separate index and marker namespace, so older builds
 # never validate rows they cannot read.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 def versioned(stem: str) -> str:

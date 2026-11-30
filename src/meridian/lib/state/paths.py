@@ -364,8 +364,7 @@ class LaunchFileNames:
     report: str = _REPORT_FILENAME
     pi_runtime_meta: str = _PI_RUNTIME_META_FILENAME
     retired_runner_stream: tuple[str, ...] = (_HISTORY_FILENAME, "last-observed-event.json")
-    # Files the archive skips. Older builds still write the legacy ones; remove with
-    # legacy_runner_alive once no lockless rows remain.
+    # Skip old runtime artifacts too when archiving rows upgraded by 0.29.
     retention_excluded: frozenset[str] = frozenset(
         {
             "heartbeat",

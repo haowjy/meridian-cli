@@ -29,6 +29,7 @@ from meridian.lib.harness.pi_drain import PiDrainCoordinator, build_pi_drain_pla
 from meridian.lib.harness.semantics import normalize_event
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.state import spawn_store
+from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.spawn.model import LaunchMode
 from meridian.lib.state.spawn_signals import write_spawn_signal
 from meridian.lib.streaming.control_socket import ControlSocketServer
@@ -420,6 +421,7 @@ def start_row(
     *,
     status: SpawnStatus = "running",
     launch_mode: LaunchMode | None = None,
+    launch_lock: LaunchSlot | None = None,
 ) -> None:
     spawn_store.start_spawn(
         runtime_root,
@@ -432,6 +434,7 @@ def start_row(
         prompt="hello",
         status=status,
         launch_mode=launch_mode,
+        launch_lock=launch_lock,
     )
 
 

@@ -6,6 +6,13 @@ Preparation resolves policy and composes content; binding supplies per-run value
 and may run for preview. Materialization writes only for real launches. Overlapping
 finalizers cover partial setup and pre-run failure, relying on idempotent completion.
 
+`env_registry.env_for_child` is the common inheritance boundary for harnesses and detached
+workers. A worker keeps its caller boundary and limits; harness binding uses
+`inherit_child_env` to apply harness-specific blocks before replacing that boundary.
+It keeps configuration inputs, but drops session and transport handles the environment
+registry marks `child=False`. Bind supplies the new session's handles; a harness started
+by a machine call is a local session, not another forwarded command.
+
 Bind replaces the inherited caller boundary with the new process's sandbox,
 spawn capability (the profile's; a primary with no profile may) and network policy in
 the child environment. Before that, a spawn's bind (not a primary's) refuses a child
