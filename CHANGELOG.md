@@ -16,6 +16,9 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 - A Meridian-launched session whose agent profile may not spawn is refused `meridian spawn`, `spawn cancel`, `spawn cancel-all`, `spawn message`, `work path`, `message` and `inbox` on every harness, sandboxed or not; before, only a sandboxed one was refused, and only `meridian spawn`. A primary started with no profile may spawn; one whose profile may not spawn is refused the same commands except `message` and `inbox`. Sessions Meridian didn't start are not checked. Older records without `primary` are refused only with a sandbox floor and `spawn: false`, and only for `spawn` and `work path`; they keep `message` and `inbox`. Older builds refused only spawn creation. A primary started with a profile that can't spawn (for example `meridian -a reviewer`) is now refused `meridian spawn` even if the person would approve it.
 - `meridian spawn --bg` prints the warnings the launch's bind produces (an unparseable harness settings file, a network config Meridian couldn't inspect), as a foreground spawn does.
 
+### Fixed
+- Closing a foreground spawn's terminal now cancels the spawn with exit `129`, including during preparation and for `--continue` and `--fork`. SIGTERM and Ctrl-C record `143` and `130`. Streaming serve, background launchers before handoff, and background workers also finish their records before exiting on a signal. Signals received before the runner's pre-attempt gate prevent the harness from starting. Launches started with `nohup` still ignore hangups.
+
 ## [0.29.10] - 2026-11-30
 
 ### Fixed
