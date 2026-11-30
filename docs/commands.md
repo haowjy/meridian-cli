@@ -275,6 +275,22 @@ When a spawn resolves which work item to attach to, precedence is:
 
 `--from` only inherits work as a last-resort fallback. If you pass `--work`, or the current session already has an active work item, `--from` does not override it. This means you can safely use `--from` for context without accidentally pulling in a different work item.
 
+Across machines, an inherited item is joined only when the project ID and work root's
+path inside its git clone match, the joining clone contains the source commit, and the
+item exists. A missing commit triggers one sync pass and one re-check, not a name match.
+A different project silently drops the item. Otherwise a failed join leaves the launch
+unattached and prints `not joined to work item ...`, with the reason and `--work SLUG`
+to attach to this machine's copy as it is. The line goes to stderr and to `warnings` in
+JSON (the existing `warning` field remains).
+
+A launch sent with `--machine` from a session in a work item first syncs that session's
+work context once. Only the root launch and `spawn` pay for that pass; a typed `--work`
+or a caller outside a work item skips it. `--from MACHINE/ID` reads the source's current
+commit without syncing there. If it has unsynced changes, the join warns that those
+changes arrive with its next sync. A non-git work root, an unavailable sync daemon or
+failed pass, a commit absent after sync, a missing slug, or an older source Meridian
+that sends no commit leaves the launch unattached.
+
 ### Spawn Output
 
 Foreground `spawn` and single-spawn `spawn wait` default to compact output:
@@ -468,8 +484,10 @@ meridian inbox take m412 --machine jimyao-raspberrypi
   `m412 on jimyao-raspberrypi` and gives it the commands
   `meridian inbox read m412 --machine jimyao-raspberrypi` and
   `meridian inbox take m412 --machine jimyao-raspberrypi`, each on a line of its own. The same
-  refusals hold, from what the session's machine reports. `offer m412 <machine>/<id> --machine <holder>` is
-  refused, because a call can't reach a third machine.
+  refusals hold, from the shared session reader (`spawn context`), which returns kind and
+  project along with status. A forwarded offer to a session on the holder is allowed;
+  one naming a third machine is refused on the holder before it reads that session,
+  because sending its notice would be a second action hop.
 - **An older Meridian there** refuses with a kind: `version` when it can't take calls
   at all, `refused` or `usage` when it takes calls and doesn't know the inbox.
 
@@ -603,6 +621,13 @@ NAME, and `inbox offer`'s session its kind and project. `--from` asks with `meri
 context ID`, which is internal to that call, hidden from help and not for people or scripts:
 its output may change in any release. A message ID is never a reference: name
 another machine's inbox with `--machine`.
+
+The reader follows the machine written in the reference, independently of `--machine`.
+For example, `spawn --from jimyao-pop-os/c20034 --machine jimyao-minibox` runs on minibox
+and reads homebox once. Only the in-process read may cross that extra hop: the read's
+receiver cannot call again, and an action is never forwarded twice. A bare ID is minibox's;
+if it equals the caller's own spawn or chat ID, Meridian refuses and asks for an explicit
+`MACHINE/ID` to avoid reading a different session with the same number.
 
 There, the command starts in that machine's home directory, which counts as no project unless
 you name one, even when the home directory holds a `meridian.toml`. A command that takes a
@@ -800,6 +825,12 @@ See [configuration.md](configuration/context.md) for the full schema.
 
 `meridian-sync`, a daemon that ships with meridian-cli, keeps each git context's clone in
 sync with its remote: it commits local edits, fetches, merges off the worktree and pushes.
+A cross-machine launch from a work item asks it for one pass before sending the item and
+its commit. The joining machine asks for a pass only when it lacks that commit; it then
+checks again. A pass failure does not block the launch: it runs unattached and names the
+failed machine and `--work SLUG` as the explicit override. `--from MACHINE/ID` is a pure
+read, so it does not ask the source to sync. See [work precedence](#work-precedence).
+
 It is the only thing that syncs; the `git-autosync` hook is gone. Turn it off for a context
 with `autosync = false` ([context configuration](configuration/context.md)), or for the
 machine with `meridian sync service uninstall`.

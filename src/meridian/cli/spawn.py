@@ -180,14 +180,8 @@ def _spawn_create_exit_code(result: SpawnActionOutput) -> int:
 
 
 def _emit_spawn_warnings(*results: SpawnActionOutput) -> None:
-    """Emit human-mode action warnings through the CLI sink.
+    """Emit action warnings on stderr; JSON also keeps them in the result."""
 
-    JSON results retain their structured ``warning`` fields without also writing
-    unstructured warning text to stderr.
-    """
-
-    if get_global_options().output.format == "json":
-        return
     sink = current_output_sink()
     for result in results:
         if result.warning:
@@ -1523,9 +1517,9 @@ def _spawn_context(
     another machine's `--from`: the source's report, session pointer and work item, never its
     transcript. Its output is that call's protocol, not an interface."""
 
-    from meridian.lib.ops.spawn.context_ref import resolve_context_ref
+    from meridian.lib.ops.spawn.context_ref import context_for_machine
 
-    emit(resolve_context_ref(resolve_cli_project_root(), ref).model_dump(mode="json"))
+    emit(context_for_machine(resolve_cli_project_root(), ref).model_dump(mode="json"))
 
 
 def _spawn_log_removed(

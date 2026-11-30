@@ -60,7 +60,7 @@ anything else as a native session ID. An `@` address for a person is not a refer
 machine. It refuses an unknown machine and two machines in one command. `main` asks it, through
 `forward_or_parse`, about each reference that says where the command runs (a `Target`
 parameter), before anything is prepared here, and sends a command that names another machine
-there whole. A reference the command only reads (`--from`) is asked about on its own: for
+there whole. A reference the command only reads (`--from`, or `inbox offer`'s session) is asked about on its own: for
 another machine's session, `resolve_context_ref` asks that machine what `--from` shows
 (`meridian spawn context`, through `ask_machine`) and launches here.
 
@@ -123,3 +123,10 @@ issued the ID, as its [claim](#claims) records (`cli/project_reentry.py`). An ol
 `--project <id>`.
 
 - Kind: service
+
+A launch joins a work item from another machine in `launch/resolution.py`, through
+`ops/work_join.py`: project ID and clone-relative work root must match, and the local
+clone must contain the source commit. If it lacks the commit, one sync pass precedes a
+second check. A failed join warns and leaves the launch unattached; a typed `--work`
+uses the local item by name without proof. The source reader only reports the proof;
+it never attaches by matching a slug.

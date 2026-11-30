@@ -182,16 +182,14 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   names `m412 on <this machine>` and gives `meridian inbox read m412 --machine <this machine>`
   and `meridian inbox take m412 --machine <this machine>`, each on a line of its own,
   unquoted (Claude's delivery drops backticks).
-  What that machine reports decides the refusals: `spawn show --json` gives the kind (it
-  leaves a child's out, so "no kind" is "not a primary"); `spawn list --global --json`
-  gives the project ID and is asked only when the message has a project, and a session
-  missing from it is not running; whether it runs and whether it is cold are that
-  machine's `message` to refuse. Those two reads go through
-  `lib/machines/ask.py:ask_machine`, the one "ask another machine a read" a command running
-  here makes; `_remote_target` only checks fields, and keeps a `kind` only when this build knows
-  it. A command another machine sent can't call a third machine (`call_machine`), so `offer
-  <id> <machine>/<id> --machine <holder>` is refused there: run `offer` on the machine that
-  holds the message.
+  `resolve_context_ref` is the same reader `--from` uses, locally through `locate` or
+  remotely through the hidden `spawn context` read. It returns kind, project and status;
+  delivery still decides whether the session is running or cold. An answer missing
+  `kind` is refused with an update instruction, not treated as a non-primary. The
+  reader checks kind and project shape independently of work inheritance, and escapes
+  controls in remote text before it can reach a terminal. On the machine holding
+  the inbox, a forwarded offer that names a third machine is refused before the read:
+  its notice would require an action hop, which calls never allow.
 - **The hook process drops `_MERIDIAN_MACHINE_CALL`** (`session_free_env`: it is an
   injected handle), so an `inbox.received` row started by a filing from another machine
   runs as this machine, and its own `offer` may cross.
