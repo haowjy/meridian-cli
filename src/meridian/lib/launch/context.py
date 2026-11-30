@@ -30,6 +30,7 @@ from meridian.lib.context.resolver import ResolvedContextPaths, resolve_context_
 from meridian.lib.core.caller_boundary import (
     CALLER_BOUNDARY_ENV,
     CallerBoundary,
+    CallerBoundaryCheck,
     sandbox_identity,
 )
 from meridian.lib.core.context_ref import ContextRef, render_context_refs
@@ -1645,6 +1646,20 @@ def bind_launch_context(
     )
 
     is_primary_launch = runtime.composition_surface == LaunchCompositionSurface.PRIMARY
+    bounds = project_effective_policy(
+        harness.id,
+        permission_policy,
+        native_config=resolved_request.execution_policy.native_config,
+    )
+    # Every spawn launch binds here (`spawn`, `streaming serve`, the background worker), so
+    # this is where a child is held to the floor its caller recorded. A primary is the
+    # person's own session and has no caller to answer to.
+    if not is_primary_launch:
+        CallerBoundaryCheck.recorded(os.environ).enforce(
+            bounds.widest,
+            requested_sandbox=permission_policy.sandbox,
+            harness=str(harness.id),
+        )
     pi_harness_profile = (
         resolve_pi_harness_profile(base_profile=launch_config.harness.pi)
         if harness.id == HarnessId.PI
@@ -1856,11 +1871,6 @@ def bind_launch_context(
         resolved_request = resolved_request.model_copy(
             update={"warning": summarize_composition_warnings(composition_warnings)}
         )
-    bounds = project_effective_policy(
-        harness.id,
-        permission_policy,
-        native_config=resolved_request.execution_policy.native_config,
-    )
     caller_boundary = CallerBoundary.from_floor(
         # A primary is the person's session: it records what its harness may apply, so a sandbox
         # the harness chooses gives it no floor. A spawn records the narrowest, so it never

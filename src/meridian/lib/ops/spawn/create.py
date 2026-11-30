@@ -13,7 +13,6 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.caller_boundary import CallerBoundaryCheck
 from meridian.lib.core.context_ref import context_ref_values
 from meridian.lib.core.sink import NullSink, OutputSink
-from meridian.lib.harness.bundle import project_effective_policy
 from meridian.lib.launch.continue_launch import (
     ContinueHold,
 )
@@ -31,11 +30,11 @@ from meridian.lib.telemetry.observer import register_spawn_telemetry_observer
 from meridian.lib.telemetry.observers import register_debug_trace_observer
 from meridian.lib.telemetry.router import emit_telemetry
 
+from .entry import check_child_launch
 from .execute import (
     execute_spawn_background,
     execute_spawn_blocking,
 )
-from .execute_init import depth_exceeded
 from .models import (
     SpawnActionOutput,
     SpawnContinueInput,
@@ -119,7 +118,6 @@ class SpawnCreatePreparation:
     planning_runtime: OperationRuntime | None
     artifacts: SpawnCreateArtifacts | None
     dry_run_work_warning: str | None
-    depth_exceeded: SpawnActionOutput | None = None
 
 
 def _failure_create_input(
@@ -148,6 +146,7 @@ def _failure_create_input(
 def run_spawn_creation_boundary(
     payload: SpawnCreateInput | SpawnContinueInput | SpawnForkInput,
     *,
+    ctx: RuntimeContext | None = None,
     existing_check: CallerBoundaryCheck | None = None,
     replayed_passthrough_args: tuple[str, ...] = (),
 ) -> CallerBoundaryCheck | SpawnActionOutput:
@@ -155,12 +154,14 @@ def run_spawn_creation_boundary(
 
     failure_payload = _failure_create_input(payload)
 
-    def _build() -> CallerBoundaryCheck:
+    def _build() -> CallerBoundaryCheck | SpawnActionOutput:
         try:
             if existing_check is not None:
                 existing_check.enforce_passthrough_args(replayed_passthrough_args)
                 return existing_check
-            return CallerBoundaryCheck.from_environment(
+            return check_child_launch(
+                payload.project_root,
+                ctx=ctx,
                 dry_run=payload.dry_run,
                 passthrough_args=payload.passthrough_args,
             )
@@ -207,19 +208,6 @@ def _prepare_spawn_create(
                 "Dry-run leaves state unchanged; it would be created on launch."
             )
 
-    if not payload.dry_run:
-        refused = depth_exceeded(config.max_depth, ctx=resolved_context)
-        if refused is not None:
-            return SpawnCreatePreparation(
-                payload=payload,
-                resolved_context=resolved_context,
-                authority=authority,
-                planning_runtime=None,
-                artifacts=None,
-                dry_run_work_warning=dry_run_work_warning,
-                depth_exceeded=refused,
-            )
-
     from meridian.lib.harness.registry import get_default_harness_registry
 
     harness_registry = get_default_harness_registry()
@@ -261,18 +249,6 @@ def _prepare_spawn_create(
                 request=artifacts.request.model_copy(
                     update={"warning": preview_context.resolved_request.warning}
                 ),
-            )
-        if floor_check.caller is not None:
-            spec = preview_context.binding.spec
-            child_harness = artifacts.prepared.harness.id
-            floor_check.enforce(
-                project_effective_policy(
-                    child_harness,
-                    spec.permission_policy,
-                    native_config=spec.native_config,
-                ).widest,
-                requested_sandbox=spec.permission_policy.sandbox,
-                harness=str(child_harness),
             )
     if payload.dry_run:
         artifacts = bind_create_payload_preview(
@@ -364,9 +340,6 @@ def execute_prepared_spawn_create(
     on_spawn_id: Callable[[str], None] | None = None,
     hold: ContinueHold | None = None,
 ) -> SpawnActionOutput:
-    if preparation.depth_exceeded is not None:
-        return preparation.depth_exceeded
-
     payload = preparation.payload
     resolved_context = preparation.resolved_context
     authority = preparation.authority
@@ -462,7 +435,7 @@ def spawn_create_sync(
     sink: OutputSink | None = None,
     on_spawn_id: Callable[[str], None] | None = None,
 ) -> SpawnActionOutput:
-    floor_check = run_spawn_creation_boundary(payload)
+    floor_check = run_spawn_creation_boundary(payload, ctx=ctx)
     if isinstance(floor_check, SpawnActionOutput):
         return floor_check
     preparation = run_spawn_create_preparation(

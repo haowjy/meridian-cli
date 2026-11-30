@@ -1,6 +1,12 @@
 # Spawn operations
 
-Create, continue and fork enforce the caller boundary before write bootstrap.
+Create, continue and fork run `check_child_launch` before write bootstrap: caller
+capability, sandbox identity, passthrough and depth. The deprecated `streaming serve`
+runs the same entry check, but its CLI startup writes project state before it can
+refuse. No refused launch leaves a spawn row. The launch bind holds each child to
+the caller's floor; a floored caller binds a preview before the row exists. Both
+the entry check and the bind read the boundary from `os.environ`, before direnv
+reversal can change it.
 Continue and fork recheck passthrough arguments found in their source snapshot:
 native flags can override the resolved sandbox or approval policy. The harness
 escape runs outside the native sandbox, so refusal precedes state writes.

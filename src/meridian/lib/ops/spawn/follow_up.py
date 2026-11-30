@@ -261,7 +261,7 @@ def spawn_fork_sync(
     *,
     sink: OutputSink | None = None,
 ) -> SpawnActionOutput:
-    floor_check = run_spawn_creation_boundary(payload)
+    floor_check = run_spawn_creation_boundary(payload, ctx=ctx)
     if isinstance(floor_check, SpawnActionOutput):
         return floor_check
     project_root, runtime_root = resolve_spawn_read_authority(
@@ -383,7 +383,7 @@ def spawn_continue_sync(
             f"spawn --continue {payload.spawn_id.strip()} needs a prompt: pass -p/--prompt "
             "or --prompt-file (use '-' for stdin) with the follow-up to send"
         )
-    floor_check = run_spawn_creation_boundary(payload)
+    floor_check = run_spawn_creation_boundary(payload, ctx=ctx)
     if isinstance(floor_check, SpawnActionOutput):
         return _with_command(floor_check, "spawn.continue")
     if payload.model is not None and not payload.model.strip():
@@ -464,8 +464,6 @@ def spawn_continue_sync(
     )
     if isinstance(preparation, SpawnActionOutput):
         return _with_command(preparation, "spawn.continue")
-    if preparation.depth_exceeded is not None:
-        return _with_command(preparation.depth_exceeded, "spawn.continue")
     hold = begin_continue(
         project_root=project_root,
         runtime_root=runtime_root,

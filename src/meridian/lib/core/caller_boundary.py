@@ -6,7 +6,7 @@ import functools
 import json
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -344,6 +344,16 @@ class CallerBoundaryCheck:
         check.enforce_passthrough_args(passthrough_args)
         return check
 
+    @classmethod
+    def recorded(cls, env: Mapping[str, str]) -> CallerBoundaryCheck:
+        """The floor the launcher recorded in *env*, with no check of its own."""
+
+        raw_boundary = env.get(CALLER_BOUNDARY_ENV)
+        if raw_boundary is None:
+            return cls(caller=None)
+        caller = CallerBoundary.from_env_value(raw_boundary)
+        return cls(caller=caller if caller.is_floored else None)
+
     def enforce_passthrough_args(self, passthrough_args: Iterable[str]) -> None:
         """Reject native argv that could override Meridian's resolved policy."""
 
@@ -373,8 +383,9 @@ class CallerBoundaryCheck:
                 )
             elif child.sandbox == "default":
                 note = (
-                    " The child sets no sandbox, so its harness chooses one; pass "
-                    f"`--sandbox {caller.sandbox}` or set `sandbox:` in its profile."
+                    " The child sets no sandbox, so its harness chooses one; set "
+                    f"`sandbox: {caller.sandbox}` in its profile. For `meridian spawn`, "
+                    f"you can also pass `--sandbox {caller.sandbox}`."
                 )
             else:
                 note = ""
