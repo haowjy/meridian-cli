@@ -404,8 +404,13 @@ def cmd_inbox_offer(
         )
 
     def find(message: Message) -> Target:
+        from meridian.lib.core.refs import RefAmbiguous, RefNotFound
         from meridian.lib.machines.caller import is_machine_call
-        from meridian.lib.ops.spawn.context_ref import resolve_context_ref
+        from meridian.lib.ops.spawn.context_ref import (
+            ContextReadError,
+            OwnSessionRef,
+            resolve_context_ref,
+        )
 
         try:
             away = other_machine([session], option_machine=None)
@@ -416,13 +421,28 @@ def cmd_inbox_offer(
                     kind="refused",
                 )
             found = resolve_context_ref(resolve_project_root_resolution().project_root, session)
+            if found.machine is not None and "kind" not in found.model_fields_set:
+                raise InboxError(
+                    f"{found.machine}: its Meridian is older: update it there. Nothing was sent.",
+                    kind="refused",
+                )
             return Target(
                 address=session, kind=found.kind, project=found.project_id, machine=found.machine
             )
         except MachineError as exc:
             raise InboxError(f"{visible(exc.text)}. Nothing was sent.", kind=exc.kind) from exc
-        except ValueError as exc:
+        except OwnSessionRef as exc:
+            raise InboxError(
+                f"{visible(exc.offer_advice)} Nothing was sent.", kind="usage"
+            ) from exc
+        except RefAmbiguous as exc:
+            raise InboxError(f"{visible(str(exc))}. Nothing was sent.", kind="ambiguous") from exc
+        except RefNotFound as exc:
             raise InboxError(f"{visible(str(exc))}. Nothing was sent.", kind="not_found") from exc
+        except ContextReadError as exc:
+            raise InboxError(f"{visible(str(exc))}. Nothing was sent.", kind=exc.kind) from exc
+        except ValueError as exc:
+            raise InboxError(f"{visible(str(exc))}. Nothing was sent.", kind="usage") from exc
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox offer`")
@@ -436,11 +456,11 @@ def cmd_inbox_offer(
             "to": to,
             "delivery": offered.delivered.delivery.value,
         }
-        text = f"{message_id} offered to {offered.to}"
+        text = visible(f"{message_id} offered to {offered.to}")
         if offered.unrecorded is not None:
             text = (
-                f"the notice went out to {offered.to}, but no offer was recorded: "
-                f"{offered.unrecorded}"
+                f"the notice went out to {visible(offered.to)}, but no offer was recorded: "
+                f"{visible(offered.unrecorded)}"
             )
             payload["note"] = text
         _print(payload, text)

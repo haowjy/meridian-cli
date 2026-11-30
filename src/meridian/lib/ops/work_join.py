@@ -6,7 +6,8 @@ import subprocess
 from pathlib import Path
 
 from meridian.lib.autosync.state import GitContext, git_contexts
-from meridian.lib.machines.caller import WorkEntry, machine_label
+from meridian.lib.inbox.fields import visible
+from meridian.lib.machines.caller import WorkEntry, command_for_reader, machine_label
 from meridian.lib.state import work_store
 from meridian.lib.state.paths import resolve_project_paths
 from meridian.lib.state.project_identity import resolve_project_identity, state_id
@@ -84,25 +85,33 @@ def join_work(
     if project_id is not None and project_id != state_id(resolve_project_identity(project_root)):
         return None, None
 
-    def skipped(why: str) -> tuple[None, str]:
-        why = " ".join(why.split())
+    def skipped(why: str, *, sync_machine: str | None = None) -> tuple[None, str]:
+        why = visible(" ".join(why.split()))
+        status = (
+            f"meridian sync status --machine {sync_machine}"
+            if sync_machine is not None
+            else command_for_reader("meridian sync status")
+        )
         return None, (
             f"not joined to work item `{slug}`: {why}. "
+            f"Run `{status}`. "
             f"`--work {slug}` attaches to {machine_label()}'s copy as it is."
         )
 
     if failure:
-        return skipped(f"{machine}: {failure}")
+        return skipped(f"{machine}: {failure}", sync_machine=machine)
     if commit is None:
         return skipped(
-            f"{machine}: its Meridian is older"
+            f"{machine}: its Meridian is older: update it there"
             if root is None
             else f"{machine}'s work root isn't a git clone"
         )
+    if project_id is None:
+        return skipped(f"{machine} did not report its project ID")
     context = _work_context(project_root)
     if context is None:
         return skipped(f"{machine_label()}'s work root isn't a git clone")
-    if project_id is None or context.path != root:
+    if context.path != root:
         return skipped("the work roots name different places in the clone")
     try:
         contains = _git(context, "merge-base", "--is-ancestor", commit, "HEAD").returncode == 0
@@ -122,7 +131,7 @@ def join_work(
         return skipped(f"{machine_label()} has no item of that slug in this project")
     warning = (
         (
-            f"{machine} has changes in `{slug}` that aren't synced yet; "
+            f"{visible(machine)} has changes in `{slug}` that aren't synced yet; "
             "they arrive with its next sync"
         )
         if not synced

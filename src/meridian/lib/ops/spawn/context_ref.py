@@ -1,6 +1,6 @@
 import re
 from pathlib import Path
-from typing import Final, TypedDict
+from typing import Final, get_args
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -9,7 +9,14 @@ from meridian.lib.core.context_ref import (
     SessionContextRef,
     SpawnContextRef,
 )
-from meridian.lib.core.refs import RefNotFound, is_chat_id, is_spawn_id, parse_ref
+from meridian.lib.core.refs import (
+    RefNotFound,
+    is_chat_id,
+    is_project_id_form,
+    is_spawn_id,
+    parse_ref,
+)
+from meridian.lib.inbox.fields import visible
 from meridian.lib.machines.ask import ask_machine
 from meridian.lib.machines.caller import WorkEntry, machine_call_caller, machine_label
 from meridian.lib.machines.resolve import MachineError, other_machine
@@ -17,9 +24,11 @@ from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.work_attachment import resolve_active_work_id
 from meridian.lib.state import session_store, spawn_store, work_store
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
+from meridian.lib.state.project_identity import resolve_project_identity, state_id
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.work_state import is_work_slug
+from meridian.plugin_api.types import SpawnKind
 
 from .query import read_report, read_spawn_row
 
@@ -27,6 +36,25 @@ _WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _CONTEXT_REF: Final = TypeAdapter[ContextRef](ContextRef)
 _CONTEXT_READ: Final = ("spawn", "context")
 """The read that resolves a ``--from`` source on its own machine, for one on another."""
+
+
+class ContextReadError(ValueError):
+    def __init__(self, text: str, kind: str) -> None:
+        super().__init__(text)
+        self.kind = kind
+
+
+class OwnSessionRef(ValueError):
+    def __init__(self, ref: str, machine: str) -> None:
+        self.offer_advice = (
+            f"`{ref}` is your own session on {machine}. For the session here, write "
+            f"`{machine_label()}/{ref}`. To offer to your own session, run the offer on "
+            "the machine holding the message, without forwarding the command."
+        )
+        super().__init__(
+            f"`{ref}` is your own session on {machine}; write "
+            f"`{machine}/{ref}`, or `{machine_label()}/{ref}` for the one here."
+        )
 
 
 def _is_machine_ref(value: str) -> bool:
@@ -85,15 +113,11 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
         and parsed.kind != "machine"
         and normalized in (caller.spawn_id, caller.reply_id)
     ):
-        raise ValueError(
-            f"`{normalized}` is your own session on {caller.machine}; write "
-            f"`{caller.machine}/{normalized}`, or `{machine_label()}/{normalized}` "
-            "for the one here."
-        )
+        raise OwnSessionRef(normalized, caller.machine)
     try:
         machine = other_machine([normalized], option_machine=None)
     except MachineError as exc:
-        raise ValueError(exc.text) from exc
+        raise ContextReadError(visible(exc.text), exc.kind) from exc
     if machine is not None:
         return _remote_context_ref(machine, parse_ref(normalized).value, project_root)
 
@@ -149,7 +173,7 @@ def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) 
             )
         else:
             why = exc.text
-        raise ValueError(f"--from {shown}: {why}") from exc
+        raise ContextReadError(visible(f"--from {shown}: {why}"), exc.kind) from exc
     unreadable = f"--from {shown}: {machine.name} sent an answer this build can't read"
     try:
         found = _CONTEXT_REF.validate_python(answer)
@@ -162,6 +186,10 @@ def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) 
     else:
         ids = (found.spawn_id, found.chat_id)
     if not all(value is None or is_chat_id(value) or is_spawn_id(value) for value in ids):
+        raise ValueError(unreadable)
+    if found.kind is not None and found.kind not in get_args(SpawnKind):
+        raise ValueError(unreadable)
+    if found.project_id is not None and not is_project_id_form(found.project_id):
         raise ValueError(unreadable)
     # Its work item is looked up here by name, and named in a command.
     if found.work_id is not None and not is_work_slug(found.work_id):
@@ -179,31 +207,40 @@ def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) 
             )
         except ValueError as exc:
             raise ValueError(unreadable) from exc
-    return found.model_copy(update={"machine": machine.name})
+    return found.model_copy(
+        update={
+            **{
+                key: visible(value)
+                for key, value in found.model_dump().items()
+                if isinstance(value, str)
+            },
+            "machine": machine.name,
+            "work_here": False,
+        }
+    )
 
 
-class _WorkFields(TypedDict, total=False):
-    project_id: str | None
-    work_root: str | None
-    work_commit: str | None
-    work_synced: bool
-    work_failure: str | None
-
-
-def _work_fields(project_root: Path, work_id: str | None) -> _WorkFields:
+def context_for_machine(project_root: Path, ref: str) -> ContextRef:
+    """Add the work proof only to the answer another machine reads."""
     from meridian.lib.ops.work_join import work_entry
-    from meridian.lib.state.project_identity import resolve_project_identity, state_id
 
-    fields: _WorkFields = {"project_id": state_id(resolve_project_identity(project_root))}
-    if work_id is not None:
-        entry, synced = work_entry(project_root, work_id)
-        fields.update(
-            work_root=entry.root,
-            work_commit=entry.commit,
-            work_synced=synced,
-            work_failure=entry.failure,
-        )
-    return fields
+    found = resolve_context_ref(project_root, ref)
+    if found.work_id is None:
+        return found
+    # A claimed ID can belong to a different project than the handler's cwd.
+    located = locate(project_root, ref)
+    if isinstance(located, Untracked):
+        raise RefNotFound(located.native_id, "native")
+    source_root = located.project_root or project_root
+    entry, synced = work_entry(source_root, found.work_id)
+    return found.model_copy(
+        update={
+            "work_root": entry.root,
+            "work_commit": entry.commit,
+            "work_synced": synced,
+            "work_failure": entry.failure,
+        }
+    )
 
 
 def _work_goal(project_root: Path, work_id: str | None) -> str | None:
@@ -220,7 +257,7 @@ def _spawn_context_ref(row: SpawnRecord, project_root: Path, runtime_root: Path)
     if work_id is None and row.continue_chat_id:
         work_id = resolve_active_work_id(project_root, runtime_root, chat_id=row.continue_chat_id)
     return SpawnContextRef(
-        **_work_fields(project_root, work_id),
+        project_id=state_id(resolve_project_identity(project_root)),
         kind=row.kind,
         spawn_id=row.id,
         status=row.status,
@@ -248,7 +285,7 @@ def _session_context_ref(
 
     work_id = resolve_active_work_id(project_root, runtime_root, chat_id=record.chat_id)
     return SessionContextRef(
-        **_work_fields(project_root, work_id),
+        project_id=state_id(resolve_project_identity(project_root)),
         kind=primary_row.kind,
         chat_id=record.chat_id,
         primary_spawn_id=primary_row.id,
@@ -271,7 +308,7 @@ def _session_context_ref_from_record(
 ) -> SessionContextRef:
     work_id = (session.active_work_id or "").strip() or None
     return SessionContextRef(
-        **_work_fields(project_root, work_id),
+        project_id=state_id(resolve_project_identity(project_root)),
         chat_id=session.chat_id,
         history_id=session.history_id,
         status="stopped" if session.stopped_at is not None else "running",
@@ -285,4 +322,4 @@ def _session_context_ref_from_record(
     )
 
 
-__all__ = ["resolve_context_ref"]
+__all__ = ["ContextReadError", "OwnSessionRef", "context_for_machine", "resolve_context_ref"]

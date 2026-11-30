@@ -182,7 +182,7 @@ def build_create_payload(
                     ),
                 }
             ),
-            context_refs=context_refs,
+            context_refs=launch_resolution.context_refs,
             reference_files=tuple(path.as_posix() for path in launch_resolution.reference_files),
             template_vars=parsed_template_vars,
             goal=payload.goal,

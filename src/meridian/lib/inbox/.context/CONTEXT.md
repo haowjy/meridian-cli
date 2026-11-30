@@ -186,7 +186,10 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   unquoted (Claude's delivery drops backticks).
   `resolve_context_ref` is the same reader `--from` uses, locally through `locate` or
   remotely through the hidden `spawn context` read. It returns kind, project and status;
-  delivery still decides whether the session is running or cold. On the machine holding
+  delivery still decides whether the session is running or cold. An answer missing
+  `kind` is refused with an update instruction, not treated as a non-primary. The
+  reader checks kind and project shape independently of work inheritance, and escapes
+  controls in remote text before it can reach a terminal. On the machine holding
   the inbox, a forwarded offer that names a third machine is refused before the read:
   its notice would require an action hop, which calls never allow.
 - **The hook process drops `_MERIDIAN_MACHINE_CALL`** (`session_free_env`: it is an

@@ -24,11 +24,13 @@ class LaunchInputResolution:
     task_cwd_resolution: TaskCwdResolution
     directory_context: LaunchDirectoryContext
     reference_files: tuple[Path, ...]
+    context_refs: tuple[ContextRef, ...]
     warnings: tuple[str, ...] = ()
 
     @property
-    def request_updates(self) -> dict[str, str | None | tuple[str, ...]]:
+    def request_updates(self) -> dict[str, str | None | tuple[str, ...] | tuple[ContextRef, ...]]:
         return {
+            "context_refs": self.context_refs,
             "work_id_hint": self.effective_work_id,
             "reference_files": tuple(path.as_posix() for path in self.reference_files),
             "authority_root": self.directory_context.authority_root.as_posix(),
@@ -65,6 +67,7 @@ def resolve_launch_inputs(
     normalized_ambient_work_id = (ambient_work_id or "").strip() or None
     context_work_id = None
     warnings: list[str] = []
+    joined_ref: ContextRef | None = None
     from meridian.lib.machines.caller import machine_call_caller
     from meridian.lib.ops.work_join import join_work
 
@@ -116,6 +119,7 @@ def resolve_launch_inputs(
                 if warning:
                     warnings.append(warning)
                 if joined:
+                    joined_ref = ref
                     context_work_id = joined
                     break
                 continue
@@ -162,6 +166,10 @@ def resolve_launch_inputs(
         task_cwd_resolution=task_cwd_resolution,
         directory_context=directory_context,
         reference_files=validated_reference_files,
+        context_refs=tuple(
+            ref.model_copy(update={"work_here": ref is joined_ref}) if ref.machine else ref
+            for ref in context_refs
+        ),
         warnings=tuple(warnings),
     )
 

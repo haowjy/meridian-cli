@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from meridian.lib.core.refs import RefAmbiguous, RefNotFound, parse_ref
-from meridian.lib.inbox.fields import shown
+from meridian.lib.inbox.fields import shown, visible
 from meridian.lib.inbox.models import Claim, Message
 from meridian.lib.inbox.store import InboxError, record_offer, waiting_message
 from meridian.lib.message.address import local_machine_name
@@ -136,7 +136,7 @@ def offer(message_id: str, session: str, *, find: Find, send: Send, now: datetim
     holder = local_machine_name() if target.machine is not None else None
     result = send(target.address, notice(message_id, message, holder))
     if not isinstance(result, Delivered):
-        reason = result.text if isinstance(result, Failed) else "it was not delivered"
+        reason = visible(result.text) if isinstance(result, Failed) else "it was not delivered"
         if isinstance(result, Failed) and result.kind == "cold":
             happened = reason.partition(COLD_ADVICE)[0].rstrip()
             reason = f"an offer never wakes a cold session. {happened}"

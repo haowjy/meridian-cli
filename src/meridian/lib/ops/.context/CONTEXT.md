@@ -20,7 +20,9 @@ disk; remote inheritance goes through `join_work`, proving project, clone-relati
 and ancestor commit before choosing the work directory or validating reference files.
 A failed proof returns a launch warning and no attachment, rather than creating an item
 or matching by name. The caller's inherited item precedes `--from`; typed `--work` bypasses
-proof and retains local name semantics.
+proof and retains local name semantics. Rendering uses the join result: only a joined
+remote source names a local `work show` step. The hidden `spawn context` handler adds
+the git proof to its answer; local session reads do not compute it.
 
 Work attachment publishes item links before session updates. Holding the work
 and session locks together deadlocks against restore; done and reopen move the

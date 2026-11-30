@@ -1518,9 +1518,9 @@ def _spawn_context(
     another machine's `--from`: the source's report, session pointer and work item, never its
     transcript. Its output is that call's protocol, not an interface."""
 
-    from meridian.lib.ops.spawn.context_ref import resolve_context_ref
+    from meridian.lib.ops.spawn.context_ref import context_for_machine
 
-    emit(resolve_context_ref(resolve_cli_project_root(), ref).model_dump(mode="json"))
+    emit(context_for_machine(resolve_cli_project_root(), ref).model_dump(mode="json"))
 
 
 def _spawn_log_removed(

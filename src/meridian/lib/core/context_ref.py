@@ -40,6 +40,7 @@ class SpawnContextRef(BaseModel):
     project_id: str | None = None
     work_root: str | None = None
     work_commit: str | None = None
+    work_here: bool = False
     work_synced: bool = True
     work_failure: str | None = None
 
@@ -67,6 +68,7 @@ class SessionContextRef(BaseModel):
     project_id: str | None = None
     work_root: str | None = None
     work_commit: str | None = None
+    work_here: bool = False
     work_synced: bool = True
     work_failure: str | None = None
 
@@ -110,7 +112,7 @@ def _one_line(text: str) -> str:
 def _work_lines(ref: ContextRef) -> list[str]:
     if not ref.work_id:
         return []
-    where = "" if not ref.machine else f", an item on {ref.machine}"
+    where = "" if not ref.machine or ref.work_here else f", an item on {ref.machine}"
     lines = [f"**Work item:** {_one_line(ref.work_id)}{where}"]
     if ref.work_goal:
         lines.append(f"**Work goal:** {_one_line(ref.work_goal)}")
@@ -181,7 +183,9 @@ def _render_context_ref(ref: ContextRef) -> str:
         if status not in ACTIVE_SPAWN_STATUSES:
             lines.extend(["", "## Report", "No report available."])
         # `work show` runs here, where an item only the source machine has is not found.
-        commands = _catch_up_steps(chat_id, ref.work_id if not ref.machine else None)
+        commands = _catch_up_steps(
+            chat_id, ref.work_id if not ref.machine or ref.work_here else None
+        )
     if spawn_id:
         commands.append(f"- Details: `meridian spawn show {spawn_id}`")
     if has_report and chat_id:
