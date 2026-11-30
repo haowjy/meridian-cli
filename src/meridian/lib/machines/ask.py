@@ -29,22 +29,26 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
     the read. A read added in a release must be one an older build refuses without acting."""
 
     from meridian.cli.startup.catalog import COMMAND_CATALOG
-    from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
+    from meridian.lib.machines.call import (
+        READ_LIMIT_SECONDS,
+        Buffered,
+        MachineRequest,
+        call_machine,
+    )
 
     descriptor = COMMAND_CATALOG.classify(argv)
     if descriptor is None or descriptor.effect != "none":
         raise ValueError("ask_machine accepts only commands that change nothing")
     result = call_machine(
         target.ssh,
-        [*argv, "--format", "json"],
-        None,
-        READ_LIMIT_SECONDS,
-        target.id,
-        caller=build_machine_caller(bare=True),
+        MachineRequest(
+            [*argv, "--format", "json"], build_machine_caller(bare=True), in_process_read=True
+        ),
+        Buffered.for_seconds(READ_LIMIT_SECONDS),
+        expect_id=target.id,
         label=target.name,
-        in_process_read=True,
     )
-    failure = call_failure(result, target.name, READ_LIMIT_SECONDS, effect="none", repeat=None)
+    failure = call_failure(result, target.name, effect="none", repeat=None)
     if failure is not None:
         raise MachineError(*failure)
     assert isinstance(result, Answered)
@@ -79,7 +83,6 @@ def _release(version: str) -> tuple[int, ...]:
 def call_failure(
     result: NotSent | Unanswered | Answered,
     name: str,
-    limit: int,
     *,
     effect: Literal["none", "acts"],
     repeat: str | None,
@@ -93,24 +96,18 @@ def call_failure(
             return "unreachable", why
         return (
             "maybe_delivered",
-            f"{why}. It may have run on {name}. {repeat or 'Check there before running it again.'}",
+            f"{why.rstrip('.')}. It may have run on {name}. "
+            f"{repeat or 'Check there before running it again.'}",
         )
 
     match result:
         case NotSent(kind, text):
             return kind, text
         case Unanswered(text):
-            return unanswered(f"{name} did not answer: {text}")
+            if result.too_large and effect == "none":
+                return "too_large", text
+            return unanswered(text)
         case Answered():
-            if result.truncated and effect == "none":
-                return (
-                    "too_large",
-                    "the answer is over the size limit: narrow the read (`--tail`, `--limit`)",
-                )
-            if result.truncated:
-                return unanswered(f"the answer from {name} is over the size limit")
-            if result.timed_out:
-                return unanswered(f"timed out after {limit} s on {name}")
             return None
 
 

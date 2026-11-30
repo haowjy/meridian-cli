@@ -52,9 +52,6 @@ class InboxCaller:
     """The address that answers a session on another machine from here, when there is one."""
     runtime_root: Path | None = None
     """Where a session of this machine has its record."""
-    role_checked_there: bool = False
-    """A version-1 request from another machine, which carried no role: the calling machine
-    refused a child before it called. Removed with version 1 in 0.30.0."""
 
     @property
     def is_terminal(self) -> bool:
@@ -65,7 +62,7 @@ class InboxCaller:
         """``take``, ``release``, ``offer`` and ``--all``: a primary or a terminal, here or on
         the machine that sent the command. A session with no record has no kind: no primary."""
 
-        return self.is_terminal or self.kind == "primary" or self.role_checked_there
+        return self.is_terminal or self.kind == "primary"
 
     def may_see(self, project: str | None, *, all_projects: bool = False) -> bool:
         """Whether a message filed under ``project`` is this caller's to list, read or take."""
@@ -144,7 +141,6 @@ def _from_machine(caller: MachineCaller | None) -> InboxCaller:
         machine=machine,
         machine_id=caller.machine_id,
         reply_to=tokens[0] if len(tokens) == 1 else None,
-        role_checked_there=caller.request_version == 1,
     )
 
 

@@ -22,7 +22,7 @@ from meridian.lib.core.domain import (
     is_terminal_spawn_status,
 )
 from meridian.lib.core.sink import NullSink, OutputSink
-from meridian.lib.machines.caller import command_for_reader, is_machine_call
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_targets,
 )
@@ -83,9 +83,6 @@ class _WaitTargetDiscovery:
     # Every finished owed launch seen, including rows the delivery cap held back.
     owed_candidate_refs: frozenset[LaunchKey] = frozenset()
     discovery_pending: bool = False
-
-
-_CALL_MARGIN_SECONDS = 60.0
 
 
 def _build_wait_timeout_message(pending_spawn_ids: set[str], elapsed_secs: float) -> str:
@@ -471,12 +468,6 @@ def spawn_wait_sync(
     started = time.monotonic()
     use_checkpoint = not payload.timeout_explicit
     wait_seconds = checkpoint_seconds if use_checkpoint else timeout_seconds
-    if is_machine_call():
-        from meridian.lib.machines.call import CALL_LIMIT_SECONDS
-
-        # Stop below the call's own limit, so the caller reads this wait's timeout, not a
-        # call that went unanswered.
-        wait_seconds = min(wait_seconds, CALL_LIMIT_SECONDS - _CALL_MARGIN_SECONDS)
     wait_deadline = started + max(wait_seconds, 0.0)
     targets = _resolve_wait_targets(
         payload,

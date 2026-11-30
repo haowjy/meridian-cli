@@ -64,7 +64,6 @@ from meridian.lib.launch.permissions import needs_spawn_capability
 from meridian.lib.machines.caller import (
     is_machine_call,
     machine_label,
-    on_this_machine,
     project_needed_text,
 )
 from meridian.lib.state.caller import caller_spawn_id
@@ -177,7 +176,7 @@ def _run_in_named_project(
             unnamed=needs_project,
         )
     except RefNotFound as exc:
-        refuse(descriptor, "not_found", exc.text_on(on_this_machine()))
+        refuse(descriptor, "not_found", str(exc))
     except ValueError as exc:
         refuse(descriptor, "usage", str(exc))
     if needs_project:
@@ -556,7 +555,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             refuse(
                 descriptor,
                 "not_found",
-                f"-C {options.project_root}: no such directory{on_this_machine()}",
+                f"-C {options.project_root}: no such directory",
             )
         # Here, not before the parse: a command sent to another machine resolves its
         # `--project` there. Help resolves nothing.
@@ -692,6 +691,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 except TimeoutError as exc:
                     _emit_error(_operation_error_message(exc), exit_code=124)
                 except RefNotFound as exc:
-                    _emit_error(exc.text_on(on_this_machine()), kind="not_found")
+                    _emit_error(str(exc), kind="not_found")
                 except (KeyError, ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
                     _emit_error(_operation_error_message(exc))

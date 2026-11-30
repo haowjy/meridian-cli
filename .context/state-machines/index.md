@@ -15,6 +15,7 @@ reasons, and what a rewrite could drop.
 | A work item | active or done, by where its directory is | [state](../../src/meridian/lib/state/.context/state-machines.md#a-work-item) |
 | The completion hold | when a resident child is finished | [streaming](../../src/meridian/lib/streaming/.context/state-machines.md) |
 | An idle stretch | the push and warning for a quiet session | [idle](../../src/meridian/lib/idle/.context/state-machines.md) |
+| A machine call | ready, request, answer, attached, exited/lost | [machines](../../src/meridian/lib/machines/.context/state-machines.md) |
 | An inbox message | waiting, taken, pruned | [inbox](../../src/meridian/lib/inbox/.context/state-machines.md) |
 
 A launch's startup phases (`launching_subprocess` to `harness.ready`) are telemetry, not stored

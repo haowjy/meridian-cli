@@ -1,5 +1,19 @@
 # Upgrade notes
 
+## Machine calls in 0.30
+
+Update saved machines to Meridian 0.30 before calling them from a 0.30 caller. The caller
+checks request-version support before sending any request bytes and refuses 0.29 machines
+with `kind: version`. A 0.29 caller can still call a 0.30 machine through request v2 until
+0.31. Request v1 is no longer accepted. No saved machines, session records or harness
+transcripts change; rolling back restores the older call protocol without a state migration.
+
+Foreground commands now stream output, without an hour limit or an output cap. A dropped
+connection cancels a foreground spawn once the machine notices; use `--bg` and `spawn wait`
+for work that must survive a drop. After a silent network loss, use `spawn list --machine M`
+and `spawn cancel M/<id>` if it is still running; `--continue M/<id>` resumes a stopped
+session. A command whose own exit status is 255 now returns 254 to keep SSH failures distinct.
+
 ## Meridian's commands are allowed in Claude's and OpenCode's user settings
 
 New in this release. A Claude or OpenCode session you start yourself, not through Meridian,

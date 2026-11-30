@@ -57,7 +57,8 @@ def test_address_that_is_refused_has_a_kind(raw: str, kind: str) -> None:
 def test_unknown_machine_and_third_machine_are_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from meridian.lib.machines.call import call_machine
+    from meridian.lib.machines.call import Buffered, MachineRequest, call_machine
+    from meridian.lib.machines.caller import MachineCaller
     from meridian.lib.machines.resolve import MachineError, other_machine
     from meridian.lib.machines.results import NotSent
 
@@ -68,7 +69,12 @@ def test_unknown_machine_and_third_machine_are_refused(
 
     # Every call goes through `call_machine`, which refuses it before connecting.
     monkeypatch.setenv("_MERIDIAN_MACHINE_CALL", '{"machine":"far","machine_id":"0123456789ab"}')
-    third = call_machine("host", ["machine", "name"], None, 30, "1" * 12)
+    third = call_machine(
+        "host",
+        MachineRequest(["machine", "name"], MachineCaller("near", "a" * 12)),
+        Buffered.for_seconds(30),
+        expect_id="1" * 12,
+    )
     assert isinstance(third, NotSent) and third.kind == "refused"
 
 

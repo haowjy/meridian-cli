@@ -15,11 +15,12 @@ from meridian.cli.machine_forward import fail
 from meridian.cli.machine_run import run_machine_call
 from meridian.lib.core.refs import is_machine_name
 from meridian.lib.core.types import HarnessId
-from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
+from meridian.lib.machines.ask import call_failure
+from meridian.lib.machines.call import READ_LIMIT_SECONDS, Buffered, MachineRequest, call_machine
 from meridian.lib.machines.caller import MachineCaller, build_machine_caller
 from meridian.lib.machines.discover import forget_cache
 from meridian.lib.machines.resolve import MachineError, this_machine
-from meridian.lib.machines.results import Answered, NotSent
+from meridian.lib.machines.results import Answered
 from meridian.lib.state.machine_identity import (
     MachineIdentity,
     MachineIdentityError,
@@ -150,14 +151,14 @@ def machine_status(
     for machine in chosen:
         result = call_machine(
             machine.ssh,
-            ["machine", "name", "--format", "json"],
-            None,
-            READ_LIMIT_SECONDS,
-            machine.id,
-            caller=_caller(),
+            MachineRequest(["machine", "name", "--format", "json"], _caller()),
+            Buffered.for_seconds(READ_LIMIT_SECONDS),
+            expect_id=machine.id,
             label=machine.name,
         )
-        if isinstance(result, Answered):
+        failure = call_failure(result, machine.name, effect="none", repeat=None)
+        if failure is None:
+            assert isinstance(result, Answered)
             row: dict[str, object] = {"name": machine.name, "ok": True, "version": result.version}
             line = f"{machine.name}  ok  meridian {result.version}"
             harnesses = _harnesses(result)
@@ -170,11 +171,9 @@ def machine_status(
                     line += f" (not on PATH: {', '.join(missing)})"
             rows.append(row)
         else:
-            kind = result.kind if isinstance(result, NotSent) else "unreachable"
-            rows.append(
-                {"name": machine.name, "ok": False, "error": {"kind": kind, "text": result.text}}
-            )
-            line = f"{machine.name}  {kind}  {result.text}"
+            kind, text = failure
+            rows.append({"name": machine.name, "ok": False, "error": {"kind": kind, "text": text}})
+            line = f"{machine.name}  {kind}  {text}"
         if not json_mode:
             print(line)
     if json_mode:

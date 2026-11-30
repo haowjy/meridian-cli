@@ -5,7 +5,8 @@
 One command sent to a saved machine, for example `meridian message jimyao-minibox/c2041 "..."`
 from a session on `homebox`. No link stays open between machines: each call is one `ssh`
 connection. The command line it runs is always the same three words, and the command, its text
-and who is calling travel as one JSON line on stdin, after the other side says it is ready.
+and who is calling travel as length-prefixed JSON on stdin, after the other side says it is ready.
+Acceptance ends the handshake; SSH then carries the command's streams and exit status.
 
 ```mermaid
 flowchart LR
@@ -23,10 +24,10 @@ flowchart LR
   cli -->|"4. <path> machine run"| ssh
   ssh -->|"5. starts it as the user"| run
   run -.->|"6. ready line: ID, name, version"| cli
-  cli -->|"7. the request, one JSON line"| run
+  cli -->|"7. length-prefixed v3 request"| run
   run -->|"8. runs it"| child
   child -->|"9. delivers through the control socket"| target
-  run -.->|"10. one result line: exit code, output"| cli
+  run -.->|"10. answer, then streams and exit status"| cli
   %% at caller 0 0
   %% at cli 330 0
   %% at ssh 660 0
@@ -48,18 +49,21 @@ spawn depth, its `max_depth` and its caller boundary).
 
 ## cli
 
-`call.call_machine` returns one of three answers. `NotSent` means no ready line came, so nothing
-was sent and a repeat is safe (`unreachable`, `auth`, `host_key`). `Unanswered` means the
-request went out and no whole result came back: a command whose catalog descriptor has
-`effect="none"` reports `unreachable`, any other `maybe_delivered` with what to check before
-repeating it. `Answered` carries the exit code, stdout and stderr, which reach the caller
-unchanged, stderr first. It never sends twice by itself.
+`call.call_machine` returns one of three outcomes. `NotSent` means no request bytes were
+written, or an explicit refusal said nothing ran. `Unanswered` means request bytes were
+written without a usable answer, or SSH exited 255 after acceptance. `effect="none"` reads
+this as `unreachable`, other commands as `maybe_delivered`. Forwarded commands stream raw
+stdout and stderr without a cap; internally issued reads and messages buffer with a cap and deadline.
+`Answered` carries the command's status (255 → 254, signal N → 128+N). It never sends twice
+by itself. The [state machine](../../src/meridian/lib/machines/.context/state-machines.md)
+records the failure split.
 
 - Kind: module
+- Machines: [a v3 call](../../src/meridian/lib/machines/.context/state-machines.md)
 - Paths: `src/meridian/lib/machines/call.py`, `src/meridian/lib/machines/ssh.py`, `src/meridian/lib/machines/results.py`, `src/meridian/lib/machines/ask.py`, `src/meridian/cli/machine_forward.py`
 
-Time limits are kept together in `call.py`: 15 s for the ready line, an hour for a command sent
-there, 30 s for a read a command here needs to go on, 70 s for a message such a command sends on.
+Time limits are kept together in `call.py`: 15 s for the handshake, 30 s for an
+internal read, 70 s for a message. Forwarded commands have no hour limit.
 
 ## saved
 
@@ -81,8 +85,7 @@ once. Only a path of plain characters (`SAFE_PATH_RE`) goes on the command line.
 
 ## ssh
 
-The OpenSSH client. `BatchMode=yes`, so it never asks for a password, and `-T`, so a long request
-line passes whole. An exit of 255 before the ready line is reported by `ssh.not_connected`, which
+The OpenSSH client. `BatchMode=yes`, so it never asks for a password, and `-T`, so stdout and stderr stay separate. An exit of 255 before the ready line is reported by `ssh.not_connected`, which
 also tells a caller in its harness's sandbox that it is `sandboxed`. Meridian keeps no
 connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 
@@ -92,14 +95,14 @@ connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 ## run
 
 `meridian machine run`, the receiving end. Nothing the user typed is on its command line. It
-checks the request's version (1 or 2; the caller sends 2), the caller's block and its limits,
+checks the request's version (2 or 3; the caller sends only 3), the caller's block and its limits,
 and that the caller's machine ID isn't its own (a copied home). It runs any command; the
 child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse forwarding again. Only an
 in-process `ask_machine` read may call once from there; its caller block says `inside_call`,
 so its receiver cannot call again. `machine run` itself refuses to run under the marker,
 or in any Meridian session (`has_session_env`), where the
 request would be a local process's word: over SSH the environment has none. An older build
-that reads only version 1, or has no `machine run`, fails before the request is sent, and the
+that lacks v3 support fails before the request is sent, and the
 caller says to update Meridian there.
 
 - Kind: module
@@ -113,8 +116,9 @@ only `meridian`, then the `PATH` recorded from the last `meridian` a person type
 here (`~/.meridian/machine/path`), else SSH's. With no `-C` or `--project`, a command that needs
 a project (`spawn`, `work list`, `config show` and the others whose catalog descriptor's
 `needs_project` says so) runs in the project that issued its spawn or chat ID, which the ID's
-claim records, or is refused with kind `usage`. `machine run` ends the child's process group at
-the request's limit, or when stdin closes, and still answers.
+claim records, or is refused with kind `usage`. `machine run` watches stdout for hangup,
+not stdin EOF. Hangup sends SIGHUP to the child's group, then SIGKILL after the shutdown
+grace, while its child is unreaped. A foreground spawn records cancellation.
 
 - Kind: module
 

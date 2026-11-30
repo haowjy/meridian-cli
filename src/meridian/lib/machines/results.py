@@ -1,4 +1,4 @@
-"""What a call to another machine returns. ``call_machine`` prints nothing."""
+"""What the handshake and attachments return; streaming output is already printed."""
 
 from __future__ import annotations
 
@@ -16,9 +16,10 @@ class NotSent:
 
 @dataclass(frozen=True)
 class Unanswered:
-    """The request was written, in whole or in part, and no whole result line came back."""
+    """The request may have run, but no complete command outcome came back."""
 
     text: str
+    too_large: bool = False
 
 
 @dataclass(frozen=True)
@@ -26,11 +27,10 @@ class Answered:
     exit: int
     stdout: str
     stderr: str
-    timed_out: bool
-    truncated: bool
     machine: str
     id: str
     version: str
+    home: str | None = None
 
 
 type CallResult = NotSent | Unanswered | Answered

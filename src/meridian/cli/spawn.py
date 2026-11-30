@@ -44,7 +44,6 @@ from meridian.lib.launch.request import NetworkOverrides
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import (
     command_for_reader,
-    on_this_machine,
     require_own_session,
 )
 from meridian.lib.ops.spawn.control import (
@@ -207,7 +206,7 @@ def _read_text_from_file(path: str, *, label: str) -> str:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        raise ValueError(f"{label} file not found{on_this_machine()}: {path}") from exc
+        raise ValueError(f"{label} file not found: {path}") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"{label} file is not valid UTF-8: {path}") from exc
     if not text:
