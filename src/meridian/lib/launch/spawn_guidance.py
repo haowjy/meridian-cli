@@ -39,7 +39,7 @@ def _spawn_capabilities(*, via_tool: bool) -> str:
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
         "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
-        f"before delegating."
+        "before delegating."
     )
 
 
