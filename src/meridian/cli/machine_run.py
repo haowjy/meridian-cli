@@ -12,7 +12,7 @@ import threading
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import IO, Final, Literal, cast
+from typing import IO, Final
 
 from meridian import __version__
 from meridian.env_registry import ENV_VAR_BY_NAME, has_session_env
@@ -22,14 +22,12 @@ from meridian.lib.machines.call import (
     HANGUP_GRACE_SECONDS,
     READY_MARKER,
     MachineRequest,
-    MachineStdin,
+    RequestRefusal,
 )
 from meridian.lib.machines.caller import (
-    CALLER_FIELDS,
     MACHINE_CALL_ENV,
     MachineCaller,
     is_machine_call,
-    parse_machine_caller,
 )
 from meridian.lib.machines.discover import CHECK_WORD
 from meridian.lib.machines.typed_path import recorded_path
@@ -38,7 +36,7 @@ from meridian.lib.platform.python_module import installed_executable, module_arg
 from meridian.lib.state.machine_identity import read_or_create_machine_identity
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.streaming.control_socket import MAX_REQUEST_BYTES
-from meridian.lib.utils.json_shapes import json_list, json_object
+from meridian.lib.utils.json_shapes import json_object
 
 _KEPT_ENV: Final = ("HOME", "PATH", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR", "MERIDIAN_HOME")
 
@@ -95,7 +93,9 @@ def _limits(raw: object) -> dict[str, str] | str:
     return limits
 
 
-def _child_env(caller: MachineCaller, limits: dict[str, str]) -> tuple[dict[str, str], str]:
+def _child_env(
+    caller: MachineCaller, limits: dict[str, str], version: int = 3
+) -> tuple[dict[str, str], str]:
     """The child's environment, and a warning for the caller when ``PATH`` had to fall back."""
 
     env = {
@@ -117,14 +117,8 @@ def _child_env(caller: MachineCaller, limits: dict[str, str]) -> tuple[dict[str,
             f"command starts with {first}, so its `python3` comes first too\n"
         )
     env["PATH"] = os.pathsep.join(filter(None, [str(first), recorded_path() or env.get("PATH")]))
-    env[MACHINE_CALL_ENV] = caller.for_child(3)
+    env[MACHINE_CALL_ENV] = caller.for_child(version)
     return env, warning
-
-
-class _Refusal(ValueError):
-    def __init__(self, text: str, kind: str = "refused") -> None:
-        super().__init__(text)
-        self.kind = kind
 
 
 def _read_exact(fd: int, size: int) -> bytes:
@@ -132,81 +126,9 @@ def _read_exact(fd: int, size: int) -> bytes:
     while len(data) < size:
         chunk = os.read(fd, min(65536, size - len(data)))
         if not chunk:
-            raise _Refusal("the request ended before its declared length")
+            raise RequestRefusal("the request ended before its declared length")
         data.extend(chunk)
     return bytes(data)
-
-
-def _parse_request(raw: object) -> MachineRequest:
-    request = json_object(raw)
-    if request is None:
-        raise _Refusal("the request is not an object")
-    if (
-        type(request.get("v")) is not int
-        or request.get("v") != 3
-        or request.keys()
-        - {
-            "v",
-            "argv",
-            "caller",
-            "stdin",
-            "carried",
-            "term",
-        }
-    ):
-        raise _Refusal("the request is not one this build reads: update Meridian there", "version")
-    argv = json_list(request.get("argv"))
-    if not argv or not all(isinstance(arg, str) and "\0" not in arg for arg in argv):
-        raise _Refusal("the request's `argv` is not a nonempty list of arguments")
-    try:
-        for arg in argv:
-            assert isinstance(arg, str)
-            arg.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise _Refusal("the request's argv is not UTF-8 text") from exc
-    raw_caller = json_object(request.get("caller"))
-    if raw_caller is not None and raw_caller.keys() - CALLER_FIELDS:
-        raise _Refusal(
-            "the caller has fields this build doesn't read: update Meridian there", "version"
-        )
-    if raw_caller is not None and "v" in raw_caller:
-        raise _Refusal("the caller can't set the request version", "version")
-    caller = parse_machine_caller({**raw_caller, "v": 3}) if raw_caller is not None else None
-    if caller is None:
-        raise _Refusal("the request names no usable caller")
-    stdin = json_object(request.get("stdin"))
-    if stdin is None:
-        raise _Refusal("the request's `stdin` is not an object")
-    source = stdin.get("source")
-    if source not in ("none", "text", "pass", "terminal"):
-        raise _Refusal("the request names no usable stdin source")
-    if stdin.keys() != ({"source", "text"} if source == "text" else {"source"}):
-        raise _Refusal("the stdin source has fields this build doesn't read", "version")
-    if source == "text" and not isinstance(stdin.get("text"), str):
-        raise _Refusal("the request's stdin text is not text")
-    if source == "text":
-        text = stdin["text"]
-        assert isinstance(text, str)
-        try:
-            text.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise _Refusal("the request's stdin is not UTF-8 text") from exc
-    carried = json_object(request.get("carried"))
-    if carried is None or carried:
-        raise _Refusal("this build doesn't read carried texts yet", "version")
-    term = json_object(request.get("term"))
-    if "term" in request or source == "terminal":
-        raise _Refusal("this build doesn't attach a terminal yet", "version")
-    return MachineRequest(
-        cast("list[str]", argv),
-        caller,
-        MachineStdin(
-            cast('Literal["none", "text", "pass", "terminal"]', source),
-            cast("str | None", stdin.get("text")),
-        ),
-        carried,
-        cast("dict[str, str] | None", term),
-    )
 
 
 def start_child(
@@ -236,7 +158,13 @@ def _hangup_group(child: subprocess.Popen[bytes]) -> None:
     # its PID cannot be reused while we still signal its descendants.
     with suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGHUP)
-    time.sleep(HANGUP_GRACE_SECONDS)
+    deadline = time.monotonic() + HANGUP_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(child.pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
     with suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGKILL)
 
@@ -297,27 +225,29 @@ def run_machine_call(*, check: bool) -> None:
         return
     try:
         if first != b"\0":
-            raise _Refusal("the request is not one this build reads (versions 2, 3)", "version")
+            raise RequestRefusal(
+                "the request is not one this build reads (versions 2, 3)", "version"
+            )
         size = int.from_bytes(first + _read_exact(0, 7), "big")
         if size > MAX_REQUEST_BYTES:
-            raise _Refusal("the request is over the size limit", "too_large")
+            raise RequestRefusal("the request is over the size limit", "too_large")
         try:
-            request = _parse_request(json.loads(_read_exact(0, size).decode("utf-8")))
+            request = MachineRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
         except (ValueError, UnicodeError) as exc:
-            if isinstance(exc, _Refusal):
+            if isinstance(exc, RequestRefusal):
                 raise
-            raise _Refusal("the request is not UTF-8 JSON") from exc
+            raise RequestRefusal("the request is not UTF-8 JSON") from exc
         limits = _limits(request.caller.limits)
         if isinstance(limits, str):
-            raise _Refusal(f"the request's caller can't be bounded here: {limits}")
+            raise RequestRefusal(f"the request's caller can't be bounded here: {limits}")
         if request.caller.machine_id == identity.id:
-            raise _Refusal(
+            raise RequestRefusal(
                 f"the calling machine has the ID of {identity.name}, the machine it called: one "
                 "of the two is a copy. Remove `machine.json` from the copy's Meridian home "
                 "so it gets its own ID"
             )
         env, warning = _child_env(request.caller, limits)
-    except _Refusal as exc:
+    except RequestRefusal as exc:
         _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
         return
     hung = threading.Event()

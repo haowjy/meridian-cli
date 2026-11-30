@@ -15,10 +15,16 @@ from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import FrameType
-from typing import Final, Literal, Never
+from typing import Final, Literal, Never, Protocol, cast
 
 from meridian.lib.core.refs import is_machine_id, is_machine_name
-from meridian.lib.machines.caller import MachineCaller, caller_path, is_machine_call
+from meridian.lib.machines.caller import (
+    CALLER_FIELDS,
+    MachineCaller,
+    caller_path,
+    is_machine_call,
+    parse_machine_caller,
+)
 from meridian.lib.machines.discover import Discovery, discover, read_cached_path, write_cache
 from meridian.lib.machines.home_write import best_effort
 from meridian.lib.machines.results import Answered, CallResult, NotSent, Unanswered
@@ -46,6 +52,12 @@ REQUEST_VERSION: Final = 3
 ACCEPTED_REQUEST_VERSIONS: Final = (2, 3)
 BUFFER_CAP: Final = 8 * 1024 * 1024
 STDERR_CAP: Final = 16 * 1024
+
+
+class RequestRefusal(ValueError):
+    def __init__(self, text: str, kind: str = "refused") -> None:
+        super().__init__(text)
+        self.kind = kind
 
 
 @dataclass(frozen=True)
@@ -81,6 +93,78 @@ class MachineRequest:
                 f"the request is over the {MAX_REQUEST_BYTES // (1024 * 1024)} MiB limit"
             )
         return len(data).to_bytes(8, "big") + data
+
+    @classmethod
+    def decode(cls, raw: object) -> MachineRequest:
+        request = json_object(raw)
+        if request is None:
+            raise RequestRefusal("the request is not an object")
+        if (
+            type(request.get("v")) is not int
+            or request.get("v") != 3
+            or request.keys()
+            - {
+                "v",
+                "argv",
+                "caller",
+                "stdin",
+                "carried",
+                "term",
+            }
+        ):
+            raise RequestRefusal(
+                "the request is not one this build reads: update Meridian there", "version"
+            )
+        argv = json_list(request.get("argv"))
+        if not argv or not all(isinstance(arg, str) and "\0" not in arg for arg in argv):
+            raise RequestRefusal("the request's `argv` is not a nonempty list of arguments")
+        try:
+            for arg in argv:
+                assert isinstance(arg, str)
+                arg.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RequestRefusal("the request's argv is not UTF-8 text") from exc
+        raw_caller = json_object(request.get("caller"))
+        if raw_caller is not None and raw_caller.keys() - CALLER_FIELDS:
+            raise RequestRefusal(
+                "the caller has fields this build doesn't read: update Meridian there", "version"
+            )
+        if raw_caller is not None and "v" in raw_caller:
+            raise RequestRefusal("the caller can't set the request version", "version")
+        caller = parse_machine_caller({**raw_caller, "v": 3}) if raw_caller is not None else None
+        if caller is None:
+            raise RequestRefusal("the request names no usable caller")
+        stdin = json_object(request.get("stdin"))
+        if stdin is None:
+            raise RequestRefusal("the request's `stdin` is not an object")
+        source = stdin.get("source")
+        if source not in ("none", "text", "pass", "terminal"):
+            raise RequestRefusal("the request names no usable stdin source")
+        if stdin.keys() != ({"source", "text"} if source == "text" else {"source"}):
+            raise RequestRefusal("the stdin source has fields this build doesn't read", "version")
+        if source == "text" and not isinstance(stdin.get("text"), str):
+            raise RequestRefusal("the request's stdin text is not text")
+        if source == "text":
+            text = stdin["text"]
+            assert isinstance(text, str)
+            try:
+                text.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise RequestRefusal("the request's stdin is not UTF-8 text") from exc
+        carried = json_object(request.get("carried"))
+        if carried is None or carried:
+            raise RequestRefusal("this build doesn't read carried texts yet", "version")
+        if "term" in request or source == "terminal":
+            raise RequestRefusal("this build doesn't attach a terminal yet", "version")
+        return cls(
+            cast("list[str]", argv),
+            caller,
+            MachineStdin(
+                cast('Literal["none", "text", "pass", "terminal"]', source),
+                cast("str | None", stdin.get("text")),
+            ),
+            carried,
+        )
 
 
 @dataclass
@@ -185,7 +269,7 @@ class _NoReady(Exception):
 def handshake(
     fds: CallFds,
     request: bytes,
-    deadline: float,
+    deadline: float | None,
     *,
     label: str,
     expect_id: str | None = None,
@@ -193,8 +277,9 @@ def handshake(
     """Only the ready/request/answer exchange. No subprocess or attachment policy here."""
 
     try:
+        connect_deadline = min(deadline or float("inf"), time.monotonic() + CONNECT_SECONDS)
         while True:
-            line = fds.line(deadline)
+            line = fds.line(connect_deadline)
             if line is None:
                 raise _NoReady
             if line.startswith(READY_MARKER):
@@ -202,6 +287,7 @@ def handshake(
                 if ready is None:
                     return NotSent("failed", f"{label} sent a bad ready line")
                 break
+        deadline = min(deadline or float("inf"), time.monotonic() + CONNECT_SECONDS)
         checked = _check_ready(ready)
         if isinstance(checked, str):
             return NotSent("failed", f"{label} sent a ready line that can't be used: {checked}")
@@ -235,8 +321,10 @@ def handshake(
             raise ValueError("the machine sent no usable answer object")
         if answer.get("ok") is False:
             kind, text = answer.get("kind"), answer.get("text")
-            if kind in ("refused", "version", "too_large") and isinstance(text, str):
-                return NotSent(str(kind), text)
+            if isinstance(text, str):
+                return NotSent(
+                    str(kind) if kind in ("refused", "version", "too_large") else "refused", text
+                )
         warnings = json_list(answer.get("warnings"))
         if (
             answer.get("ok") is not True
@@ -292,38 +380,45 @@ def _stop_signals() -> Generator[None]:
             signal.signal(number, handler)
 
 
-def call_machine(
+class CallProcess(Protocol):
+    def wait(self, timeout: float | None = None) -> int: ...
+    def reap(self) -> None: ...
+
+
+class Attachment[Process: CallProcess](Protocol):
+    @property
+    def deadline(self) -> float | None: ...
+    def start(self, target: str, path: str) -> tuple[Process, CallFds]: ...
+    def attach(
+        self, accepted: AcceptedConnection, process: Process, request: MachineRequest
+    ) -> CallResult: ...
+
+
+class CallInterrupted(KeyboardInterrupt):
+    def __init__(self, written: bool) -> None:
+        self.written = written
+
+
+def call_machine[Process: CallProcess](
     target: str,
-    argv: list[str],
-    stdin: str | None,
-    limit: int | None,
-    expect_id: str | None = None,
+    request: MachineRequest,
+    attachment: Attachment[Process],
     *,
-    caller: MachineCaller | None = None,
+    expect_id: str | None = None,
     binary: str | None = None,
     label: str | None = None,
-    stream: bool = False,
-    pass_stdin: bool = False,
 ) -> CallResult:
-    """Connect once per call; stream forwarded commands, buffer internal reads with a deadline."""
+    """Discover and handshake; the caller owns the request and attachment policy."""
 
     label = label or target
     if is_machine_call():
         return NotSent("refused", "a call from another machine can't reach a third machine")
-    if caller is None:
-        return NotSent("refused", "the request names no caller")
-    source = (
-        MachineStdin("text", stdin)
-        if stdin is not None
-        else MachineStdin("pass" if pass_stdin else "none")
-    )
     try:
-        data = MachineRequest(argv, caller, source).encode()
+        data = request.encode()
     except UnicodeEncodeError as exc:
         return NotSent("usage", f"the text can't be sent as UTF-8: {exc.reason}")
     except ValueError as exc:
         return NotSent("too_large", str(exc))
-    deadline = time.monotonic() + limit if limit is not None else None
     path = binary or (read_cached_path(expect_id) if expect_id else None)
     discovered = False
     with _stop_signals():
@@ -336,21 +431,15 @@ def call_machine(
                     return NotSent("version", missing_text(label, found))
                 path, discovered = found.path, True
             try:
-                process = RawSshProcess(target, (path, "machine", "run"))
+                process, fds = attachment.start(target, path)
             except SshUnavailable as exc:
                 return NotSent("failed", str(exc))
-            fds = CallFds(
-                process.stdout.fileno(),
-                process.stdin.fileno(),
-                process.stderr.fileno(),
-                stderr_cap=None if stream else STDERR_CAP,
-            )
             try:
                 try:
                     accepted = handshake(
                         fds,
                         data,
-                        min(deadline or float("inf"), time.monotonic() + CONNECT_SECONDS),
+                        attachment.deadline,
                         label=label,
                         expect_id=expect_id,
                     )
@@ -387,24 +476,70 @@ def call_machine(
                             accepted.id, path=path, version=accepted.version
                         ),
                     )
-                if stream:
-                    try:
-                        return attach_stream(accepted, process, pass_stdin=source.source == "pass")
-                    except BrokenPipeError:
-                        raise
-                    except OSError as exc:
-                        return Unanswered(str(exc))
-                assert deadline is not None
-                return attach_buffered(accepted, process, deadline)
+                try:
+                    return attachment.attach(accepted, process, request)
+                except BrokenPipeError:
+                    raise
+                except OSError as exc:
+                    return Unanswered(str(exc))
+            except KeyboardInterrupt as exc:
+                raise CallInterrupted(bool(fds.written)) from exc
             finally:
                 process.reap()
 
 
+@dataclass(frozen=True)
+class Buffered:
+    deadline: float
+
+    @classmethod
+    def for_seconds(cls, seconds: float) -> Buffered:
+        return cls(time.monotonic() + seconds)
+
+    def start(self, target: str, path: str) -> tuple[RawSshProcess, CallFds]:
+        return _start_piped(target, path, STDERR_CAP)
+
+    def attach(
+        self, accepted: AcceptedConnection, process: RawSshProcess, request: MachineRequest
+    ) -> CallResult:
+        return attach_buffered(accepted, process, self.deadline)
+
+
+@dataclass(frozen=True)
+class Streamed:
+    deadline: None = field(default=None, init=False)
+
+    def start(self, target: str, path: str) -> tuple[RawSshProcess, CallFds]:
+        return _start_piped(target, path, None)
+
+    def attach(
+        self, accepted: AcceptedConnection, process: RawSshProcess, request: MachineRequest
+    ) -> CallResult:
+        return attach_stream(accepted, process, pass_stdin=request.stdin.source == "pass")
+
+
+def _start_piped(target: str, path: str, stderr_cap: int | None) -> tuple[RawSshProcess, CallFds]:
+    process = RawSshProcess(target, (path, "machine", "run"))
+    return process, CallFds(
+        process.stdout.fileno(),
+        process.stdin.fileno(),
+        process.stderr.fileno(),
+        stderr_cap=stderr_cap,
+    )
+
+
 def _outcome(
-    accepted: AcceptedConnection, status: int, stdout: str = "", stderr: str = ""
+    accepted: AcceptedConnection,
+    status: int,
+    stdout: str = "",
+    stderr: str = "",
+    *,
+    read: bool = False,
 ) -> CallResult:
     if status == 255 or status < 0:
         name = accepted.machine
+        if read:
+            return Unanswered(f"the connection to {name} was lost before its answer finished")
         return Unanswered(
             f"the connection to {name} was lost; what ran there may still be running "
             f"until {name} notices. "
@@ -445,6 +580,7 @@ def attach_buffered(
         status,
         bytes(fds.pending).decode("utf-8", "replace"),
         bytes(fds.stderr).decode("utf-8", "replace"),
+        read=True,
     )
 
 

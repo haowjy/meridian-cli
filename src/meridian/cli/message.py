@@ -33,7 +33,13 @@ from meridian.lib.core.refs import RefAmbiguous, RefNotFound, is_chat_id, is_spa
 from meridian.lib.harness.injected_marker import MARKER
 from meridian.lib.inbox.filing import FilingOptions, file_from_command
 from meridian.lib.inbox.store import MESSAGE_ID, InboxError
-from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, call_machine
+from meridian.lib.machines.call import (
+    MESSAGE_LIMIT_SECONDS,
+    Buffered,
+    MachineRequest,
+    MachineStdin,
+    call_machine,
+)
 from meridian.lib.machines.caller import (
     MachineCaller,
     build_machine_caller,
@@ -472,11 +478,9 @@ async def _send_to_machine(
     result = await asyncio.to_thread(
         call_machine,
         machine.ssh,
-        argv,
-        text,
-        MESSAGE_LIMIT_SECONDS,
-        machine.id,
-        caller=caller,
+        MachineRequest(argv, caller, MachineStdin("text", text)),
+        Buffered.for_seconds(MESSAGE_LIMIT_SECONDS),
+        expect_id=machine.id,
         label=machine.name,
     )
     match result:

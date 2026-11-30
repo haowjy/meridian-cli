@@ -1,7 +1,9 @@
 # A v3 machine call
 
-A call has no stored state. `call.py` owns the near side's fd handshake and attachments;
-`cli/machine_run.py` owns acceptance and the child's lifetime. SSH is a new process per call.
+A call has no stored state. `call.py` owns the near side's fd handshake and attachments.
+Callers build `MachineRequest`; its encoder and decoder live together. Attachments
+start SSH and supply its fds, then own the accepted bytes. `cli/machine_run.py` owns
+acceptance and the child's lifetime. SSH is a new process per call.
 
 | State | Event | Next state / outcome |
 |---|---|---|
@@ -15,14 +17,19 @@ A call has no stored state. `call.py` owns the near side's fd handshake and atta
 | Attached | SSH exits 255 | Lost; `Unanswered`, output already streamed stays printed |
 | Attached, buffered | Deadline or output cap | End our SSH; `Unanswered` (cap on a read is `too_large`) |
 
+The ready line starts a fresh handshake deadline, bounded by a buffered call's total deadline.
+Ctrl-C records whether a request byte was written; forwarded acting commands then warn
+that they may have acted.
+
 Buffered attachments have a stdout cap, capped stderr and a deadline. Streamed attachments
 have neither a command deadline nor an output cap. Only `stdin.source=pass` forwards the
 near side's remaining stdin. `text` is already in the request; `none` supplies `/dev/null`.
 
 On the far side, stream stdout `POLLHUP`/`POLLERR` is hangup; stdin EOF is not. Hangup sends
-SIGHUP to the child's own process group, waits the shutdown grace, then sends SIGKILL, all
-before reaping the child. A silent network loss can remain unnoticed on M until its TCP
-connection fails; the near-side error names how to list, resume or cancel the session.
+SIGHUP to the child's own process group, waits up to the shutdown grace while the group
+exists, then sends SIGKILL, all before reaping the child. A silent network loss can remain unnoticed on M until its TCP
+connection fails; the streamed-call error names how to list, resume or cancel the session.
+A buffered call instead reports the incomplete answer.
 
 `effect=none` turns an unanswered call into `unreachable`; other commands report
 `maybe_delivered`. A refusal never becomes an uncertain delivery. Request v2 has its own

@@ -175,7 +175,13 @@ def refuse(descriptor: CommandDescriptor | None, kind: str, text: str) -> Never:
 
 def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedCommand) -> Never:
     # Imported here: every command passes through `forward_or_parse`, few make a call.
-    from meridian.lib.machines.call import call_machine
+    from meridian.lib.machines.call import (
+        CallInterrupted,
+        MachineRequest,
+        MachineStdin,
+        Streamed,
+        call_machine,
+    )
 
     descriptor = parsed.descriptor
     if descriptor is not None and descriptor.live is not None and descriptor.live(parsed.arguments):
@@ -196,18 +202,29 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except ValueError as exc:  # this side's config, read for the caller's `max_depth`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
+    if parsed.reads_stdin:
+        source = MachineStdin("text", stdin)
+    elif descriptor is not None and descriptor.converses:
+        source = MachineStdin("pass")
+    else:
+        source = MachineStdin()
     try:
         result = call_machine(
             target.ssh,
-            request_argv(raw_args, get_global_options().output.format),
-            stdin,
-            None,
-            target.id,
-            caller=caller,
+            MachineRequest(
+                request_argv(raw_args, get_global_options().output.format), caller, source
+            ),
+            Streamed(),
+            expect_id=target.id,
             label=target.name,
-            stream=True,
-            pass_stdin=bool(descriptor and descriptor.converses and not parsed.reads_stdin),
         )
+    except CallInterrupted as exc:
+        if exc.written and effect == "acts":
+            sys.stderr.write(
+                f"Interrupted: `meridian {' '.join(raw_args)}` "
+                f"may have acted on {target.name} already.\n"
+            )
+        raise SystemExit(130) from None
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except BrokenPipeError:
@@ -239,7 +256,9 @@ def _failure_footer(machine: str, argv: Sequence[str], home: str | None) -> None
     )
     here_home = str(get_home_path())
     if home is not None and any(
-        arg.startswith(here_home + "/") or arg == here_home for arg in argv
+        value.startswith(here_home + "/") or value == here_home
+        for arg in argv
+        for value in [arg.split("=", 1)[-1] if arg.startswith("--") else arg]
     ):
         sys.stderr.write(
             f"`{here_home}` is the home directory on {this_machine().name}; on {machine} it is "
