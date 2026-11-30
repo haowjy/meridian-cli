@@ -5,7 +5,12 @@ from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_serializer
 
-from meridian.lib.core.domain import SpawnStatus, is_active_spawn_status, is_terminal_spawn_status
+from meridian.lib.core.domain import (
+    FAILURE_SPAWN_STATUSES,
+    SpawnStatus,
+    is_active_spawn_status,
+    is_terminal_spawn_status,
+)
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
@@ -79,8 +84,7 @@ def render_delivery(rows: Sequence["SpawnDetailOutput"]) -> str:
             f"{row.spawn_id} {row.status} ({', '.join(outcome)})",
             f"Worker: {row.model} ({row.harness})",
         ]
-        if row.failure_reason is not None:
-            lines.append(f"Failure: {row.failure_reason}")
+        lines.extend(row.failure_lines())
         if (
             row.authority_root is not None
             and row.task_cwd is not None
@@ -1079,12 +1083,30 @@ class SpawnDetailOutput(BaseModel):
             status_str += f" (exit {self.exit_code})"
         return status_str
 
-    def _failure_line_for_compact_or_moderate(self) -> tuple[str, str] | None:
-        failure_value = self.failure_reason
-        if failure_value is None:
+    def failure_pointer(self) -> str | None:
+        """The line sent after a failed spawn that ran an agent.
+
+        Meridian records no "finished its first turn" fact, so it shows on every such
+        failure and its wording says when it applies.
+        """
+        agent = (self.agent or "").strip()
+        if not agent or self.status not in FAILURE_SPAWN_STATUSES:
             return None
-        label = "Warning" if self.status == "succeeded" else "Failure"
-        return label, failure_value
+        return (
+            "If the model or its harness is the problem "
+            "(quota, outage, sign-in, won't start): "
+            + command_for_reader(f"meridian spawn subagents {agent}")
+        )
+
+    def failure_lines(self) -> list[str]:
+        lines: list[str] = []
+        if self.failure_reason is not None:
+            label = "Warning" if self.status == "succeeded" else "Failure"
+            lines.append(f"{label}: {self.failure_reason}")
+        pointer = self.failure_pointer()
+        if pointer is not None:
+            lines.append(pointer)
+        return lines
 
     def _denied_requests_lines(self) -> list[str]:
         if not self.denied_requests:
@@ -1187,6 +1209,9 @@ class SpawnDetailOutput(BaseModel):
             wire["exit_code"] = self.exit_code
         if self.failure_reason is not None:
             wire["failure_reason"] = self.failure_reason
+        pointer = self.failure_pointer()
+        if pointer is not None:
+            wire["failure_pointer"] = pointer
         if self.cost_usd is not None:
             wire["cost_usd"] = round(self.cost_usd, 4)
             if self.cost_is_estimate:
@@ -1253,10 +1278,7 @@ class SpawnDetailOutput(BaseModel):
         meta_suffix = f" ({', '.join(meta_parts)})" if meta_parts else ""
 
         lines = [f"{self.spawn_id} {status_str}{meta_suffix}"]
-        failure_line = self._failure_line_for_compact_or_moderate()
-        if failure_line is not None:
-            label, value = failure_line
-            lines.append(f"{label}: {value}")
+        lines.extend(self.failure_lines())
         if self._has_distinct_task_cwd():
             lines.append(self._task_dir_line())
 
@@ -1291,10 +1313,7 @@ class SpawnDetailOutput(BaseModel):
             lines.append(self._task_dir_line())
         if self._has_report():
             lines.append(f"Report: {self._report_command()}")
-        failure_line = self._failure_line_for_compact_or_moderate()
-        if failure_line is not None:
-            label, value = failure_line
-            lines.append(f"{label}: {value}")
+        lines.extend(self.failure_lines())
         lines.extend(self._denied_requests_lines())
         lines.extend(self._rearm_lines())
 
@@ -1414,7 +1433,9 @@ class SpawnDetailOutput(BaseModel):
         ]
         denied_lines = self._denied_requests_lines()
         denied_block = "\n" + "\n".join(denied_lines) if denied_lines else ""
-        return kv_block(pairs) + denied_block + self._report_suffix()
+        pointer = self.failure_pointer()
+        pointer_block = f"\n{pointer}" if pointer is not None else ""
+        return kv_block(pairs) + pointer_block + denied_block + self._report_suffix()
 
 
 _LAUNCH_RULE_FOOTER = (
@@ -1645,9 +1666,8 @@ class SpawnWaitMultiOutput(BaseModel):
             section = run.report_section()
             if section is not None:
                 report_sections.append(section)
-        if not report_sections:
-            return table
-        return f"{table}\n\n" + "\n\n".join(report_sections)
+        pointers = dict.fromkeys(p for run in spawns if (p := run.failure_pointer()) is not None)
+        return "\n\n".join([table, *pointers, *report_sections])
 
     def _format_checkpoint_text(self) -> str:
         if self.checkpoint_elapsed_secs is None:

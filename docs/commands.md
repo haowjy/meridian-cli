@@ -293,6 +293,11 @@ timestamps, paths, model) is hidden by default.
 `spawn show` and `spawn status` default to a moderate tier: status/model/duration plus actionable failure context.
 Both also print `Agent:` (the spawn's agent profile) and `Work:` (the work item the chat is attached to now,
 which `work start`/`switch` may have changed since launch), each omitted when empty; JSON carries `agent` and `work_id`.
+A `failed` or `timed_out` spawn that ran an agent also gets one line wherever its failure shows (`spawn show`,
+`spawn wait`, the wake and `spawn collect` text): `If the model or its harness is the problem (quota, outage,
+sign-in, won't start): meridian spawn subagents <agent>`. Meridian records no "finished its first turn" fact, so
+the line shows on every such failure and its wording says when it applies. JSON carries it as `failure_pointer`,
+apart from `failure_reason`. Success, cancel and a spawn with no agent get none.
 Inside a spawn, printing a non-empty terminal report through `spawn show`,
 `spawn status --full`, or `spawn report show` consumes its pending completion
 notice. `spawn cancel` likewise consumes an outcome it reports as `cancelled`.

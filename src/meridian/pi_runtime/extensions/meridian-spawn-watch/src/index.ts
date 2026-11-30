@@ -50,7 +50,9 @@ type NotificationFields = {
   error?: string;
 };
 // A spawn's report path comes from its parsed state, so the launch it names is the one read.
-type SpawnNotificationItem = NotificationFields & { kind: "spawn"; reportPath: string; n: number };
+type SpawnNotificationItem = NotificationFields & {
+  kind: "spawn"; reportPath: string; n: number; failurePointer?: string;
+};
 type NotificationItem = SpawnNotificationItem | (NotificationFields & { kind: "bash" });
 type NotificationFrame = {
   prefix: string;
@@ -278,6 +280,7 @@ export class SpawnWatchRuntime {
         duration: formatDurationSecs(totalDurationSecs(row)),
         exitCode: row.terminal.exit_code,
         error: row.terminal.error ?? undefined,
+        failurePointer: failurePointer(row),
       });
     };
     for (const row of owedStates) {
@@ -653,6 +656,14 @@ async function readBoundedReport(reportPath: string): Promise<{ text: string | n
   }
 }
 
+// Same line as SpawnDetailOutput.failure_pointer in ops/spawn/models.py; this extension renders
+// from the spawn row, not the CLI, so the wording lives in both.
+function failurePointer(row: SpawnStateFile): string | undefined {
+  const agent = row.agent?.trim();
+  if (!agent || (row.status !== "failed" && row.status !== "timed_out")) return undefined;
+  return `If the model or its harness is the problem (quota, outage, sign-in, won't start): meridian spawn subagents ${agent}`;
+}
+
 function notificationKey(item: NotificationItem): string {
   return `${item.kind}:${item.workId}`;
 }
@@ -672,6 +683,7 @@ function notificationOutcome(item: NotificationItem): string {
 function spawnNotificationFrame(item: SpawnNotificationItem, report: string | null): NotificationFrame {
   const details = [`Worker: ${item.label}`];
   if (item.error) details.push(`Failure: ${item.error}`);
+  if (item.failurePointer) details.push(item.failurePointer);
   details.push("", report || "No durable report content was published.");
   return {
     prefix: `${item.id} ${item.status} (${notificationOutcome(item)})`,
