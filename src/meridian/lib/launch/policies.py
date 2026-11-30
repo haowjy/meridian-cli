@@ -24,7 +24,7 @@ from meridian.lib.core.permission_policy import (
     resolve_network_policy,
 )
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
-from meridian.lib.core.types import HarnessId, spawn_excluded_harnesses
+from meridian.lib.core.types import PLUGIN_HOSTED, HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.ops.mars import MarsAgentInventory
@@ -767,7 +767,10 @@ def _model_selection_from_replayed_snapshot(
 def _excluded_harnesses_for_surface(surface: SurfacePolicyInput) -> tuple[HarnessId, ...]:
     if surface.surface != LaunchCompositionSurface.SPAWN_PREPARE:
         return ()
-    return spawn_excluded_harnesses(surface.config.deny_headless_harnesses)
+    # Mars is told the same list, so `spawn subagents` agrees with the launch; a plugin-hosted
+    # harness has no runner.
+    denied = (*surface.config.deny_headless_harnesses, *sorted(PLUGIN_HOSTED))
+    return tuple(HarnessId(name) for name in dict.fromkeys(denied))
 
 
 def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:

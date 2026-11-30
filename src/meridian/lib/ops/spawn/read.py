@@ -18,7 +18,6 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
-from meridian.lib.core.types import spawn_excluded_harnesses
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_target,
@@ -636,22 +635,20 @@ def spawn_subagents_sync(
         prepared=prepared,
     )
     # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
-    config = load_config(project_root)
-    excluded = [
-        harness.value for harness in spawn_excluded_harnesses(config.deny_headless_harnesses)
-    ]
+    excluded = load_config(project_root).deny_headless_harnesses
     if payload.name is not None and payload.all:
         raise ValueError("Pass `--all` or an agent NAME, not both.")
     if payload.name is not None:
-        view = mars_agent_view(project_root, payload.name, excluded)
-        _warn_all(sink, view.warnings)
-        return SpawnSubagentsOutput(
-            name=view.name,
-            mode=view.mode,
-            selected=view.selected,
-            models=view.models,
-            denied=tuple(config.deny_headless_harnesses),
-            project_root=project_root,
+        row, warnings = mars_agent_view(project_root, payload.name, excluded)
+        _warn_all(sink, warnings)
+        return SpawnSubagentsOutput.model_validate(
+            {
+                "name": row.get("name", payload.name),
+                "mode": row.get("mode", "subagent"),
+                "selected": row["selected"],
+                "models": row["models"],
+                "project_root": project_root,
+            }
         )
     spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
     row = (
@@ -676,7 +673,7 @@ def spawn_subagents_sync(
             description=entry.description,
             mode=entry.mode,
             model_invocable=entry.model_invocable,
-            native=entry.native_copy_on(harness),
+            native=harness in entry.native_harnesses,
             declared=agent is None or entry.name in declared,
             default=entry.default,
         )
@@ -689,6 +686,5 @@ def spawn_subagents_sync(
     return SpawnSubagentsOutput(
         agents=agents,
         empty=empty,
-        denied=tuple(config.deny_headless_harnesses),
         project_root=project_root,
     )

@@ -59,6 +59,9 @@ class MarsRoute(BaseModel):
     fell_back_from: str | None = None
     # Only when no route exists (`harness` is then None): Mars's words for why.
     error: str | None = None
+    # Only when `harness_order` leaves out the harness that would have run the model: the line
+    # a launch prints about the move.
+    harness_moved: str | None = None
 
 
 class MarsReason(BaseModel):
@@ -80,20 +83,6 @@ class MarsModelRow(MarsRoute):
     reason: MarsReason | None = None
 
 
-class MarsAgentView(BaseModel):
-    """``mars agents show NAME``: the route a spawn started now gets, and every list entry."""
-
-    model_config = ConfigDict(frozen=True)
-
-    name: str
-    # A primary's route is the one `meridian -a` launches, not a spawn's.
-    mode: Literal["primary", "subagent"] = "subagent"
-    selected: MarsRoute
-    models: tuple[MarsModelRow, ...]
-    # Mars's stderr: notices such as a project list replacing the user's.
-    warnings: tuple[str, ...] = ()
-
-
 class MarsAgentEntry(BaseModel):
     """One Mars agent inventory entry with content-layer provenance."""
 
@@ -111,11 +100,6 @@ class MarsAgentEntry(BaseModel):
     native_harnesses: tuple[str, ...] = ()
     # None from a Mars older than 0.42, which reports no route.
     default: MarsRoute | None = None
-
-    def native_copy_on(self, harness: str) -> bool:
-        """A caller on ``harness`` may use its own agent tool for this agent."""
-
-        return harness in self.native_harnesses
 
 
 def _is_head_constraint(value: object) -> bool:
@@ -317,8 +301,9 @@ def mars_agent_view(
     project_root: Path,
     name: str,
     exclude_harnesses: Sequence[str] = (),
-) -> MarsAgentView:
-    """What agent *name* runs on and what else it could, evaluated as a launch would.
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """``mars agents show NAME``'s row, what agent *name* runs on and what else it could,
+    evaluated as a launch would, with Mars's warnings.
 
     Raises ``ValueError`` when Mars is too old to report routes, besides the errors of
     ``mars_resolve_agent``.
@@ -334,15 +319,7 @@ def mars_agent_view(
             "Upgrade Meridian (for uv tools: uv tool upgrade meridian-cli); it prefers its "
             "bundled Mars over PATH."
         )
-    return MarsAgentView.model_validate(
-        {
-            "name": row.get("name", name),
-            "mode": "primary" if row.get("mode") == "primary" else "subagent",
-            "selected": row["selected"],
-            "models": row["models"],
-            "warnings": warnings,
-        }
-    )
+    return row, warnings
 
 
 class MarsAgentInventory(BaseModel):
@@ -557,7 +534,6 @@ def format_upgrade_availability(
 __all__ = [
     "MarsAgentEntry",
     "MarsAgentInventory",
-    "MarsAgentView",
     "MarsModelRow",
     "MarsReason",
     "MarsRootReport",

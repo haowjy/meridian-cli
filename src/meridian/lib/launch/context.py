@@ -78,7 +78,7 @@ from meridian.lib.launch.session_links import (
 from meridian.lib.launch.workspace_projection import (
     project_workspace_roots,
 )
-from meridian.lib.ops.mars import MarsAgentInventory, try_mars_agent_inventory
+from meridian.lib.ops.mars import MarsAgentInventory
 from meridian.lib.platform import IS_POSIX
 from meridian.lib.state import work_repository
 from meridian.lib.state.native_identity import PrecreatedSession
@@ -593,25 +593,19 @@ def _resolve_deny_headless_harnesses(
     return tuple(load_config(project_paths.project_root).deny_headless_harnesses)
 
 
-def _has_native_copy(agent: str | None, harness: str, project_root: Path) -> bool:
-    """Whether ``meridian spawn subagents`` would call ``agent`` a native copy on ``harness``."""
-
-    if not agent:
-        return False
-    inventory = try_mars_agent_inventory(project_root)
-    return inventory is not None and any(
-        entry.name == agent and entry.native_copy_on(harness) for entry in inventory.agents
-    )
-
-
 def _enforce_headless_harness_policy(
     *,
     request: SpawnRequest,
     harness: SubprocessHarness,
     runtime: LaunchRuntime,
     project_paths: ProjectConfigPaths,
+    mars_agents: MarsAgentInventory | None,
 ) -> None:
-    """Reject denied headless harnesses before a spawn can be persisted."""
+    """Reject denied headless harnesses before a spawn can be persisted.
+
+    ``mars_agents``: the launch's inventory, for the native-copy hint; None where the launch
+    holds none (a persisted worker request), which gets the ``-m`` hint.
+    """
 
     if (
         runtime.composition_surface != LaunchCompositionSurface.SPAWN_PREPARE
@@ -620,8 +614,13 @@ def _enforce_headless_harness_policy(
         return
 
     parent_harness = os.getenv("_MERIDIAN_HARNESS", "")
-    if parent_harness == harness.id.value and _has_native_copy(
-        request.agent, harness.id.value, project_paths.project_root
+    if (
+        parent_harness == harness.id.value
+        and mars_agents is not None
+        and any(
+            entry.name == request.agent and harness.id.value in entry.native_harnesses
+            for entry in mars_agents.agents
+        )
     ):
         agent_hint = (
             f' Use your native Agent(subagent_type="{request.agent}") tool to delegate instead.'
@@ -1436,6 +1435,7 @@ def prepare_launch_surface(
         harness=harness,
         runtime=runtime,
         project_paths=project_paths,
+        mars_agents=mars_agents,
     )
     return PreparedLaunchSurface(
         request=resolved_request,
@@ -1655,6 +1655,7 @@ def bind_launch_context(
         harness=harness,
         runtime=runtime,
         project_paths=project_paths,
+        mars_agents=None,
     )
 
     is_primary_launch = runtime.composition_surface == LaunchCompositionSurface.PRIMARY
