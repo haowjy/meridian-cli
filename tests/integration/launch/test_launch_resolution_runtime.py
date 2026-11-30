@@ -86,14 +86,14 @@ def test_launch_direnv_policy_uses_snapshot_and_propagates(
     expected = override is not False
     assert env["MERIDIAN_IGNORE_DIRENV"] == str(expected).lower()
     boundary = CallerBoundary.from_env_value(env[CALLER_BOUNDARY_ENV])
-    assert boundary == CallerBoundary.from_policy(
-        preview.binding.spec.permission_policy,
-        floor=project_effective_policy(
+    assert boundary == CallerBoundary.from_floor(
+        project_effective_policy(
             preview.harness.id,
             preview.binding.spec.permission_policy,
             native_config=preview.binding.spec.native_config,
         ).floor,
         pid_namespace=sandbox_identity(),
+        may_spawn=True,
         primary=True,
     )
     assert ("ANTHROPIC_API_KEY" not in env) == expected

@@ -164,13 +164,15 @@ _OWN_CHILDREN_COMMANDS: tuple[PlatformCommand, ...] = (
 )
 
 
-def needs_spawn_capability(invoked: str) -> bool:
-    """Whether the launch rules grant *invoked* (``meridian spawn cancel``) only to a session
-    that may spawn, so the command refuses it to one that may not."""
+def needs_spawn_capability(invoked: str, *, primary: bool) -> bool:
+    """Whether the launch rules grant *invoked* (``meridian spawn cancel``) to this session only
+    if it may spawn, so the command refuses it to one that may not."""
 
-    every = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS, *_OWN_CHILDREN_COMMANDS)
+    granted = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS, *_OWN_CHILDREN_COMMANDS)
+    if primary:
+        granted = (*granted, MESSAGE_PLATFORM_COMMAND, INBOX_PLATFORM_COMMAND)
     return any(_grants(command, invoked) for command in _SPAWN_CAPABILITY_COMMANDS) and not any(
-        _grants(command, invoked) for command in every
+        _grants(command, invoked) for command in granted
     )
 
 

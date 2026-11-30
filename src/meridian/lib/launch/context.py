@@ -288,6 +288,7 @@ class PreparedLaunchSurface:
     runtime_seeds: PreparedLaunchRuntimeSeeds
     profile_tool_rules: tuple[ToolRule, ...]
     primary_mode: bool
+    profiled: bool
     has_spawn_capability: bool
     model_selection: ModelSelectionContext | None
     # The last sync installed agents natively into this harness: its own agent tool stays usable.
@@ -1434,6 +1435,7 @@ def prepare_launch_surface(
         ),
         profile_tool_rules=profile_tool_rules,
         primary_mode=profile is not None and profile.mode == "primary",
+        profiled=profile is not None,
         has_spawn_capability=has_spawn_capability(profile),
         model_selection=model_selection,
         native_agent_copy=(
@@ -1859,13 +1861,14 @@ def bind_launch_context(
         permission_policy,
         native_config=resolved_request.execution_policy.native_config,
     )
-    caller_boundary = CallerBoundary.from_policy(
-        permission_policy,
+    caller_boundary = CallerBoundary.from_floor(
         # A primary is the person's session: it records what its harness may apply, so a sandbox
         # the harness chooses gives it no floor. A spawn records the narrowest, so it never
         # hands its children more than it may have.
         floor=bounds.widest if is_primary_launch else bounds.floor,
         pid_namespace=sandbox_identity(),
+        # The profile decides; a primary started with none is the person's own session.
+        may_spawn=prepared.has_spawn_capability or (is_primary_launch and not prepared.profiled),
         primary=is_primary_launch,
     ).to_env_value()
     child_context_env[CALLER_BOUNDARY_ENV] = caller_boundary

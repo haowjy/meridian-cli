@@ -7,7 +7,7 @@ and may run for preview. Materialization writes only for real launches. Overlapp
 finalizers cover partial setup and pre-run failure, relying on idempotent completion.
 
 Bind replaces the inherited caller boundary with the new process's sandbox,
-spawn capability (always for a primary) and network policy in the child environment; the
+spawn capability (the profile's; a primary with no profile may) and network policy in the child environment; the
 child-spawn guardrail uses it to reject weaker child policy, and the CLI refuses a session that
 may not spawn the commands the launch rules grant only to one that may. User-config detection contributes warnings,
 not the child guardrail or permission report. Projected roots are not part of that

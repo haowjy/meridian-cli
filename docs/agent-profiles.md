@@ -762,11 +762,15 @@ them:
 - **Spawn capability in the command.** Meridian's grants in a harness's user settings reach
   every session of it, so the command decides: a Meridian-launched session whose record says
   it may not spawn is refused `meridian spawn` (create, `--continue`, `--fork`, `--dry-run`),
-  `spawn cancel`, `spawn cancel-all`, `spawn message`, `work path`, `message` and `inbox`,
-  every command the launch rules grant only to a session that may spawn, on every harness and
-  with or without a sandbox. A primary always may. `spawn done`, `rearm`, `collect`, `ack` and
-  the read commands are not checked. A session with no record (not launched by Meridian) or a
-  record without `spawn` (an older build's) is not refused.
+  `spawn cancel`, `spawn cancel-all`, `spawn message`, `work path`, and, unless it is a
+  primary, `message` and `inbox`: every command the launch rules grant it only if it may
+  spawn, on every harness and with or without a sandbox. The profile decides, for a primary
+  too; a primary started with no profile is the person's own session and may. `spawn done`,
+  `rearm` and the read commands are not checked, nor are `spawn collect` and `spawn ack`,
+  which act only on the caller's own children (Claude's spawn-watch hook runs them in every
+  interactive session). A session with no record (not launched by Meridian) is not refused;
+  a record an older build wrote is refused only where it has a floor, as before, and one
+  without `spawn` not at all.
 - **Child-spawn CLI guardrail.** Every Meridian-launched harness receives its resolved
   sandbox, spawn capability, and Meridian-projected network in a launcher-owned boundary
   record. Only `read-only` and

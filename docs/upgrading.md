@@ -28,8 +28,9 @@ What to know:
   is refused `meridian spawn`, `meridian spawn cancel`, `meridian work path`, and, unless it
   is a primary, `meridian message` and `meridian inbox`, on every harness and with or
   without a sandbox. A sandboxed Claude session's standalone `meridian spawn`, `message` and
-  `inbox` run outside the sandbox whatever its profile. Sessions Meridian didn't start, and
-  sessions an older build started, are not checked.
+  `inbox` run outside the sandbox whatever its profile. The profile decides for a primary
+  too; one started with no profile may spawn. Sessions Meridian didn't start are not
+  checked, and sessions an older build started only where sandboxed, as before.
 - **Your own OpenCode rule for a command wins.** An entry is added only where your
   `permissions` list has no rule for that exact resource, so a `deny` you wrote for, say,
   `meridian spawn *` stays in force. Meridian's entries go after the rest, so they win over

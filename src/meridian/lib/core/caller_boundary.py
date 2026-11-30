@@ -9,7 +9,6 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from meridian.lib.core.permission_policy import (
     CONSTRAINED_SANDBOX_MODES,
@@ -24,9 +23,6 @@ from meridian.lib.core.permission_policy import (
     parse_network_policy,
 )
 from meridian.lib.utils.json_shapes import loads_json_object
-
-if TYPE_CHECKING:
-    from meridian.lib.core.permission_policy import PermissionPolicy
 
 CALLER_BOUNDARY_ENV = "_MERIDIAN_CALLER_BOUNDARY"
 
@@ -99,27 +95,34 @@ class CallerBoundary:
     # Whether the launch may start children; ``None`` in a record an older build wrote without
     # it, which is not refused.
     has_spawn_capability: bool | None
+    # ``None`` in a record an older build wrote: its ``spawn`` said only whether the profile
+    # could spawn, so only the floored check it already had applies to it.
+    primary: bool | None
 
     @classmethod
-    def from_policy(
+    def from_floor(
         cls,
-        policy: PermissionPolicy,
-        *,
         floor: EffectivePolicy,
+        *,
         pid_namespace: str | None,
+        may_spawn: bool,
         primary: bool,
     ) -> CallerBoundary:
-        """Take the boundary from the floor the caller's harness holds its children to.
-
-        A primary is the person's session, so it may spawn whatever its profile.
-        """
+        """Take the boundary from the floor the caller's harness holds its children to."""
 
         return cls(
             pid_namespace=pid_namespace,
             sandbox=floor.sandbox,
             network=(floor.network if floor.sandbox in CONSTRAINED_SANDBOX_MODES else None),
-            has_spawn_capability=primary or policy.has_spawn_capability,
+            has_spawn_capability=may_spawn,
+            primary=primary,
         )
+
+    @property
+    def refuses_spawning(self) -> bool:
+        """Whether the commands granted only with spawn capability are refused here."""
+
+        return self.has_spawn_capability is False and (self.primary is not None or self.is_floored)
 
     @property
     def is_floored(self) -> bool:
@@ -132,6 +135,7 @@ class CallerBoundary:
 
         payload: dict[str, object] = {
             "pid_namespace": self.pid_namespace,
+            "primary": self.primary,
             "sandbox": self.sandbox,
             "spawn": self.has_spawn_capability,
         }
@@ -156,10 +160,12 @@ class CallerBoundary:
         sandbox = payload.get("sandbox")
         network = payload.get("network")
         spawn = payload.get("spawn")
+        primary = payload.get("primary")
         if (
             (pid_namespace is not None and not isinstance(pid_namespace, str))
             or not isinstance(sandbox, str)
             or (spawn is not None and not isinstance(spawn, bool))
+            or (primary is not None and not isinstance(primary, bool))
             or sandbox not in SANDBOX_MODE_WEAKNESS
         ):
             raise ValueError("Child spawn refused: caller boundary is invalid.")
@@ -172,6 +178,7 @@ class CallerBoundary:
             sandbox=sandbox,
             network=parsed_network,
             has_spawn_capability=spawn,
+            primary=primary,
         )
 
 
@@ -196,7 +203,7 @@ _SPAWN_REMEDY = (
 def _state_write_remedy(boundary: CallerBoundary) -> str:
     """What a Meridian command whose state write the session's sandbox refused can do."""
 
-    if boundary.has_spawn_capability is False:
+    if boundary.refuses_spawning and not boundary.primary:
         escaping = (
             "Only `meridian spawn done` and `meridian spawn rearm` leave the sandbox for a "
             f"session whose profile may not spawn, run {_STANDALONE}, {_ESCAPE_GRANTS}."
@@ -213,27 +220,22 @@ def _state_write_remedy(boundary: CallerBoundary) -> str:
     )
 
 
-def spawn_capability_refusal(command: str) -> str | None:
-    """Why this session may not run *command*, one its launch rules grant only to a session
-    that may spawn; ``None`` when it may.
-
-    Only a session Meridian launched is checked: one with no record, an unreadable one, or one
-    an older build wrote without the field is not refused here.
-    """
+def launcher_boundary() -> CallerBoundary | None:
+    """The record of the Meridian launch this process runs in; ``None`` with none or an
+    unreadable one."""
 
     raw = os.environ.get(CALLER_BOUNDARY_ENV)
     if raw is None:
         return None
     try:
-        boundary = CallerBoundary.from_env_value(raw)
+        return CallerBoundary.from_env_value(raw)
     except ValueError:
         return None
-    return _spawn_refusal(boundary, command)
 
 
-def _spawn_refusal(boundary: CallerBoundary, command: str) -> str | None:
-    if boundary.has_spawn_capability is not False:
-        return None
+def spawn_refusal_text(command: str) -> str:
+    """What a session that may not spawn is told when it runs *command*."""
+
     return (
         f"`{command}` refused: this session's agent profile may not spawn, and only a session "
         "that may spawn can run it. Ask the session that started this one to run it."
@@ -327,8 +329,8 @@ class CallerBoundaryCheck:
             return cls(caller=None)
         caller = CallerBoundary.from_env_value(raw_boundary)
         # Before the sandbox check: leaving the sandbox wouldn't help this caller.
-        if (refusal := _spawn_refusal(caller, "meridian spawn")) is not None:
-            raise ValueError(refusal)
+        if caller.refuses_spawning:
+            raise ValueError(spawn_refusal_text("meridian spawn"))
         if not dry_run and caller.pid_namespace:
             namespace = sandbox_identity()
             if namespace is not None and namespace != caller.pid_namespace:
@@ -398,7 +400,8 @@ __all__ = [
     "CallerBoundaryCheck",
     "boundary_from_caller",
     "inside_launcher_sandbox",
+    "launcher_boundary",
     "sandbox_identity",
     "sandboxed_state_write_text",
-    "spawn_capability_refusal",
+    "spawn_refusal_text",
 ]
