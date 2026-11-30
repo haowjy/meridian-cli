@@ -242,6 +242,11 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
+    terminal = (
+        not parsed.reads_stdin
+        and not has_session_env(os.environ)
+        and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+    )
     try:
         result = call_machine(
             target.ssh,
@@ -249,9 +254,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
                 request_argv(raw_args, get_global_options().output.format), caller, carried
             ),
             Terminal()
-            if not parsed.reads_stdin
-            and not has_session_env(os.environ)
-            and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+            if terminal
             else Streamed(
                 pass_=not parsed.reads_stdin and descriptor is not None and descriptor.converses,
                 text=stdin,
@@ -271,13 +274,26 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except BrokenPipeError:
         # A pipeline's reader has enough. Ending our SSH hangs the remote command up.
         raise SystemExit(0) from None
+    from meridian.lib.core.refs import parse_ref
+
+    session_ref = next(
+        (
+            ref.value
+            for value in parsed.targets
+            if (ref := parse_ref(value)).kind in {"spawn", "chat", "machine"}
+        ),
+        None,
+    )
     failure = call_failure(
         result,
         target.name,
         effect=effect,
         repeat=descriptor.repeat if descriptor is not None else None,
+        session_ref=session_ref,
     )
     if failure is not None:
+        if terminal and isinstance(result, Unanswered):
+            sys.stderr.write("\n")
         if isinstance(result, Unanswered) and get_global_options().output.format == "json":
             # A stream can end mid-object: keep the near-side error on its own line.
             sys.stdout.write("\n")

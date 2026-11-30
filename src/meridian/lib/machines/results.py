@@ -20,6 +20,7 @@ class Unanswered:
 
     text: str
     too_large: bool = False
+    session_ref: str | None = None
 
 
 @dataclass(frozen=True)
