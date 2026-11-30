@@ -65,21 +65,23 @@ def print_launch(
     where = shlex.quote(cwd.as_posix())
     one_liner = f"(cd {where} && {words})"
     script: Path | None = None
-    command = one_liner
-    if caller is not None or len(one_liner) > _ONE_LINER_MAX_CHARS or "\n" in one_liner:
-        path = (
-            f"export PATH={shlex.quote(os.environ.get('PATH', ''))}\n" if caller is not None else ""
-        )
+    if caller is not None:
+        if caller.ssh is None:
+            raise ValueError(
+                "Cannot print a launch for the machine call: the caller supplied no SSH "
+                "target. Update Meridian on the calling machine and run the command again."
+            )
+        path = f"export PATH={shlex.quote(os.environ.get('PATH', ''))}\n"
         script = _write_script(
             script_dir, f"{path}cd {where} && exec {'env ' if env else ''}{words}\n"
         )
-        command = f"sh {shlex.quote(script.as_posix())}"
-    if caller is not None:
-        if caller.ssh is None:
-            raise ValueError("The machine call has no SSH target for the printed launch")
-        assert script is not None
         remote = shlex.join(["sh", script.as_posix()])
         command = f"ssh -t -- {shlex.quote(caller.ssh)} {shlex.quote(remote)}"
+    elif len(one_liner) > _ONE_LINER_MAX_CHARS or "\n" in one_liner:
+        script = _write_script(script_dir, f"cd {where} && exec {'env ' if env else ''}{words}\n")
+        command = f"sh {shlex.quote(script.as_posix())}"
+    else:
+        command = one_liner
     return PrintedLaunch(
         command=command,
         machine=machine_label() if caller is not None else None,

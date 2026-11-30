@@ -279,7 +279,7 @@ def _caller_block(parsed: ParsedCommand) -> MachineCaller:
 
     return build_machine_caller(
         joins_work=parsed.descriptor is not None and parsed.descriptor.joins_work,
-        explicit_work=bool(parsed.arguments.get("work")),
+        explicit_work=cast("str | None", parsed.arguments.get("work")),
     )
 
 

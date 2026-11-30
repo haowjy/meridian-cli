@@ -1002,10 +1002,57 @@ def hook_fast_path_import_violations(sources: Sources) -> list[Violation]:
 def machine_label_violations(sources: Sources) -> list[Violation]:
     """Reader-facing machine names come from the caller-aware label."""
 
+    description_args = {
+        "meridian/cli/startup/catalog.py": {
+            "_descriptor": (5, "summary"),
+            "CommandDescriptor": (None, "summary"),
+            **dict.fromkeys(
+                (
+                    "_read_rootless",
+                    "_write_rootless",
+                    "_read_project",
+                    "_write_project",
+                    "_author_project",
+                    "_read_runtime",
+                    "_write_runtime",
+                ),
+                (1, "summary"),
+            ),
+        },
+        "meridian/env_registry.py": {
+            "EnvVar": (3, "purpose"),
+            **dict.fromkeys(
+                (
+                    "_public_config",
+                    "_public_handle",
+                    "_internal_handle",
+                    "_hook_payload",
+                ),
+                (1, "purpose"),
+            ),
+        },
+    }
+
     violations: list[Violation] = []
     for source in sources.python_modules:
         allowed: set[ast.AST] = set()
         for node in ast.walk(source.tree):
+            if (
+                source.path == "meridian/lib/machines/caller.py"
+                and isinstance(node, ast.FunctionDef)
+                and node.name == "machine_label"
+            ):
+                allowed.update(ast.walk(node))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                # These arguments are help text, not reader-facing output labels.
+                description = description_args.get(source.path, {}).get(node.func.id)
+                if description is not None:
+                    index, keyword = description
+                    if index is not None and len(node.args) > index:
+                        allowed.update(ast.walk(node.args[index]))
+                    for argument in node.keywords:
+                        if argument.arg == keyword:
+                            allowed.update(ast.walk(argument.value))
             if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 for index, statement in enumerate(node.body):
                     if (
@@ -1027,7 +1074,7 @@ def machine_label_violations(sources: Sources) -> list[Violation]:
                 ):
                     allowed.update(ast.walk(node))
         for node, value in source.string_constants:
-            if re.search(r"this\s+machine", value) and node not in allowed:
+            if re.search(r"this\s+machine", value, re.IGNORECASE) and node not in allowed:
                 violations.append(
                     Violation(
                         source.path,

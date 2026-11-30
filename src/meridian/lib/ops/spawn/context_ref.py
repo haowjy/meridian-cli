@@ -92,7 +92,7 @@ def _load_report_text(runtime_root: Path, row: SpawnRecord) -> str | None:
     return read_report(LaunchPaths.for_row(runtime_root, row))
 
 
-def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from ") -> ContextRef:
+def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") -> ContextRef:
     """Resolve one --from value to concrete prior context payload.
 
     A spawn ref (or selector) names that spawn's report; a chat ref, a primary's
@@ -175,8 +175,8 @@ def _remote_context_ref(
             )
         else:
             why = exc.text
-        raise ContextReadError(visible(f"{label}{shown}: {why}"), exc.kind) from exc
-    unreadable = f"{label}{shown}: {machine.name} sent an answer this build can't read"
+        raise ContextReadError(visible(f"{label} {shown}: {why}"), exc.kind) from exc
+    unreadable = f"{label} {shown}: {machine.name} sent an answer this build can't read"
     try:
         found = _CONTEXT_REF.validate_python(answer)
     except ValidationError as exc:

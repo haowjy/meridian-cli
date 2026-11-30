@@ -94,8 +94,9 @@ Calls to other machines over plain SSH.
   `project_id`. When a command needs a project but has no typed project or owning Target, startup
   re-enters its one main
   checkout here through the same lookup as `--project`. `task_outside_main` is the caller's
-  local `resolve_task_cwd` result compared with its project's main checkout: a `joins_work`
-  launch needs a typed `--task-dir` when true, so it cannot silently edit this checkout.
+  local `resolve_task_cwd` result, including a typed `--work`: true for a linked worktree
+  or a folder that is not its own project's root, never compared with the typed project.
+  A `joins_work` launch needs a typed `--task-dir` when true, so it cannot silently edit this checkout.
 - The caller's `ssh` is the saved target that reaches this machine from the reader. A
   printed launch writes a script here with the command's PATH and prints `ssh -t -- …`;
   the person runs it, never Meridian. Keep this in `harness/printed.py`, not an adapter name

@@ -421,7 +421,7 @@ def cmd_inbox_offer(
                     kind="refused",
                 )
             found = resolve_context_ref(
-                resolve_project_root_resolution().project_root, session, label="session "
+                resolve_project_root_resolution().project_root, session, label="session"
             )
             if found.machine is not None and "kind" not in found.model_fields_set:
                 raise InboxError(

@@ -28,7 +28,6 @@ from meridian.lib.utils.json_shapes import json_object
 from meridian.plugin_api.types import SpawnKind
 
 MACHINE_CALL_ENV: Final = "_MERIDIAN_MACHINE_CALL"
-_LOCAL_MACHINE_HELP: Final = "this machine"
 CALLER_FIELDS: Final = frozenset(
     {
         "machine",
@@ -162,7 +161,7 @@ class MachineCaller:
 
 
 def build_machine_caller(
-    *, bare: bool = False, joins_work: bool = False, explicit_work: bool = False
+    *, bare: bool = False, joins_work: bool = False, explicit_work: str | None = None
 ) -> MachineCaller:
     """What the receiving machine needs about who is calling: the one caller block of every
     command sent to another machine. The other machine believes it.
@@ -189,7 +188,7 @@ def build_machine_caller(
     from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
     from meridian.lib.message.reply import can_receive_reply
     from meridian.lib.ops.runtime import resolve_project_authority
-    from meridian.lib.ops.work_attachment import resolve_active_work_id
+    from meridian.lib.ops.work_attachment import resolve_active_work_id, resolve_current_work_alias
     from meridian.lib.state.caller import caller_project_root, caller_runtime_root, caller_spawn_id
     from meridian.lib.state.machine_ids import claim_root
     from meridian.lib.state.project_identity import (
@@ -209,12 +208,14 @@ def build_machine_caller(
         task = resolve_task_cwd(
             authority.project_root,
             project_state_dir=authority.project_state_dir,
+            explicit_work_id=resolve_current_work_alias(
+                explicit_work, usage="meridian spawn --work <work_id>"
+            ),
             inherited_task_dir=inheritable_task_dir(authority.project_root, caller_spawn_id()),
             ambient_work_id=resolve_active_work_id(authority.project_root),
             caller_cwd=authority.execution_cwd,
         ).task_cwd
-        project = typed_root or authority.project_root
-        task_outside_main = task != (main_checkout(project) or project)
+        task_outside_main = main_checkout(task) is not None or not has_project_marker(task)
     # A terminal can be a shell a session started, with the same limits.
     limits = caller_limits()
     spawn_id = caller_spawn_id()
@@ -389,7 +390,7 @@ def machine_label() -> str:
     machine asked for, whose caller would read "this machine" as its own."""
 
     if not is_machine_call():
-        return _LOCAL_MACHINE_HELP
+        return "this machine"
     from meridian.lib.state.machine_identity import machine_identity_or_none
 
     here = machine_identity_or_none()
@@ -411,7 +412,7 @@ def command_for_reader(command: str, *, project: Path | None = None) -> str:
     from meridian.lib.state.machine_identity import machine_identity_or_none
 
     here = machine_identity_or_none()
-    options = f"--machine {here.name if here is not None else machine_label()}"
+    options = f"--machine {here.name if here is not None else '<machine>'}"
     if project is not None:
         options += f" -C {shlex.quote(project.as_posix())}"
     words = command.removeprefix("meridian ")
