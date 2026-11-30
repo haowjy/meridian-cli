@@ -9,19 +9,18 @@ Stdout is the MCP transport: nothing here prints, and each command runs with std
 from __future__ import annotations
 
 import asyncio
-import io
 import os
 import signal
 import threading
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager, redirect_stderr
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
-from meridian.command_resolution import resolve_invocation
+from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
 from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
 from meridian.lib.harness.agy.holds import ConversationHolds, HoldError, call_env
@@ -43,16 +42,11 @@ TOOL_DESCRIPTION = (
 
 
 def _check_command(args: list[str]) -> None:
-    from cyclopts.exceptions import CycloptsError
-
-    errors = io.StringIO()
     try:
-        with redirect_stderr(errors):
-            resolution = resolve_invocation(args)
+        resolution = resolve_invocation(args)
         descriptor = resolution.descriptor
-    except (ValueError, SystemExit, CycloptsError) as exc:
-        reason = errors.getvalue().strip() or str(exc).strip() or "command did not resolve"
-        raise ToolError(f"Nothing ran: {reason}") from None
+    except InvocationResolutionError as exc:
+        raise ToolError(f"Nothing ran: {exc}") from None
     if descriptor is None:
         raise ToolError(
             "Nothing ran: command has no catalog descriptor; ask the person running this session."

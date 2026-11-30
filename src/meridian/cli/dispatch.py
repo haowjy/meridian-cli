@@ -354,5 +354,4 @@ def validate_workspace_subcommand(argv: Sequence[str]) -> None:
         return
     if subcommand in _known_child_commands("workspace"):
         return
-    print(f"error: Unknown command: workspace {subcommand}", file=sys.stderr)
-    raise SystemExit(1)
+    raise ValueError(f"error: Unknown command: workspace {subcommand}")

@@ -315,8 +315,7 @@ def validate_top_level_command(
         return
     if global_harness is not None:
         return
-    print(f"error: Unknown command: {candidate}", file=sys.stderr)
-    raise SystemExit(1)
+    raise ValueError(f"error: Unknown command: {candidate}")
 
 
 def is_root_help_request(argv: Sequence[str]) -> bool:

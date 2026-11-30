@@ -50,7 +50,7 @@ from meridian.cli.startup.policy import (
     StateRequirement,
 )
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
-from meridian.command_resolution import resolve_invocation
+from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.env_registry import has_session_env, project_scoped_env_names
 from meridian.lib.core.caller_boundary import (
     launcher_boundary,
@@ -486,17 +486,23 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     verbose_count = args.count("--verbose")
     configure_logging(json_mode=json_mode, verbosity=verbose_count)
 
-    early_descriptor = classify_invocation(args, COMMAND_CATALOG)
     try:
-        resolution = resolve_invocation(args, print_error=True)
-    except SystemExit as exc:
-        if (
-            early_descriptor is not None
-            and isinstance(exc.code, str)
-            and emit_startup_error(early_descriptor.startup_error, exc.code, json_mode=json_mode)
+        resolution = resolve_invocation(args)
+    except InvocationResolutionError as exc:
+        from cyclopts.exceptions import CycloptsError
+        from cyclopts.panel import CycloptsPanel
+
+        if exc.descriptor is not None and emit_startup_error(
+            exc.descriptor.startup_error, str(exc), json_mode=exc.json_mode
         ):
-            raise SystemExit(1) from None
-        raise
+            pass
+        elif isinstance(exc.__cause__, CycloptsError):
+            error = exc.__cause__
+            assert error.console is not None
+            error.console.print(CycloptsPanel(error))
+        else:
+            print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
     cleaned_args = resolution.args
     options = resolution.options
     project_id = resolution.project_id
@@ -535,7 +541,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     if effective_agent_mode and not cleaned_args:
         _print_agent_root_help()
         return
-    if resolution.kind == "help" and not resolution.command_path:
+    if resolution.kind == "help" and resolution.command is None:
         print(render_root_help(agent_mode=effective_agent_mode), end="")
         return
 
@@ -679,7 +685,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 temporary_config_env(options.config_file),
             ):
                 try:
-                    # The shared resolver parsed it already; forwarding used that parse.
+                    # Cyclopts parses again to render help/version, not to select a handler.
                     app(cleaned_args)
                 except SystemExit:
                     raise

@@ -348,6 +348,15 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Forward arguments to the bundled mars CLI.",
     ),
     _descriptor(
+        ("models",),
+        StartupClass.TRIVIAL,
+        StateRequirement.NONE,
+        TelemetryMode.NONE,
+        "text",
+        "Inspect the curated harness-model view.",
+        effect="none",
+    ),
+    _descriptor(
         ("models", "list"),
         StartupClass.TRIVIAL,
         StateRequirement.NONE,
@@ -605,7 +614,6 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Remove the sync daemon's user service.",
         needs_project=_never,
     ),
-    _read_project(("workspace", "list"), "List workspaces.", effect="none"),
     _author_project(
         ("workspace", "init"),
         "Initialize workspace config.",
@@ -804,7 +812,6 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _read_rootless(("qi", "graph"), "Show the project guidance graph.", effect="none"),
     _read_rootless(("qi", "list"), "List all inline knowledge locations.", effect="none"),
     _read_rootless(("qi", "check"), "Check inline knowledge health.", effect="none"),
-    _write_runtime(("streaming", "test"), "Run streaming test."),
     replace(
         _descriptor(
             ("streaming", "serve"),
@@ -816,7 +823,15 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ),
         live=_always,
     ),
-    _write_runtime(("test", "harness"), "Run harness test."),
+    _descriptor(
+        ("test",),
+        StartupClass.TRIVIAL,
+        StateRequirement.NONE,
+        TelemetryMode.NONE,
+        "text",
+        "Show help for test and demo commands.",
+        effect="none",
+    ),
     _descriptor(
         ("bootstrap",),
         StartupClass.WRITE_RUNTIME,
