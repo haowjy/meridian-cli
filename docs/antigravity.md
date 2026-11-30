@@ -41,6 +41,13 @@ eval "$(meridian agy -m gemini-3.8-flash)"    # run it in your shell
 meridian agy --continue c12                   # resume a chat; keeps its model, agent and approval
 ```
 
+For a saved machine, `meridian agy -a <profile> --machine NAME` prints an SSH command for
+**you** to run: `ssh -t -- <target> 'sh <script>'`. The script stays on that machine and
+sets the PATH `machine run` gave the command, so `agy` and its Meridian hooks can be found.
+`meridian --continue NAME/<agy chat>` prints the same way; Meridian starts `agy` nowhere.
+With `--json`, `machine` names the saved machine and `command` is the SSH line, while
+`argv`, `cwd`, `env` and `script` remain that machine's launch values.
+
 - **`--from` rides in the prompt.** `meridian agy --from c12` puts the standard prior-session
   block into `--prompt-interactive`. With `-p` as well, the prompt is that block, a blank line,
   then `## User message` and your text. The block carries the source's report and pointers, not

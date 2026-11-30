@@ -14,7 +14,7 @@ import json
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import UnionType
 from typing import (
     Annotated,
@@ -184,7 +184,13 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     )
 
     descriptor = parsed.descriptor
-    if descriptor is not None and descriptor.live is not None and descriptor.live(parsed.arguments):
+    # Only the receiving machine can decide whether a primary launch prints or executes.
+    if (
+        descriptor is not None
+        and descriptor.command_path != ()
+        and descriptor.live is not None
+        and descriptor.live(parsed.arguments)
+    ):
         text = descriptor.live_text.format(machine=target.name, ssh=shlex.quote(target.ssh))
         refuse(descriptor, "refused", text)
     stdin = None
@@ -196,7 +202,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         except KeyboardInterrupt:
             raise SystemExit(130) from None
     try:
-        caller = _caller_block(parsed)
+        caller = replace(_caller_block(parsed), ssh=target.ssh)
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
     except ValueError as exc:  # this side's config, read for the caller's `max_depth`

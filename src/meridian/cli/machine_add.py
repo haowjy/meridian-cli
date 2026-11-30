@@ -173,10 +173,14 @@ def _save(ready: _Ready, target: str, here: MachineIdentity) -> str:
     """Step 7: one edit, decided against the list as it is under the lock. Returns what to say;
     raises ``AddError`` for the rows that stop."""
 
+    from meridian.lib.machines.caller import machine_label
+
     if ready.id == here.id:
-        raise AddError("that target is this machine")
+        raise AddError(f"that target is {machine_label()}")
 
     def edit(entries: list[SavedMachine], raw: list[object]) -> str:
+        from meridian.lib.machines.caller import machine_label
+
         same_id = next((e for e in entries if e.id == ready.id), None)
         if same_id is not None:
             if same_id.ssh != target:
@@ -201,15 +205,15 @@ def _save(ready: _Ready, target: str, here: MachineIdentity) -> str:
             )
         named = next((e for e in entries if e.name == ready.name), None)
         if named is not None or ready.name == here.name:
-            holder = named.ssh if named is not None else "this machine"
+            holder = named.ssh if named is not None else f"{machine_label()}"
             raise _name_taken(ready.name, holder, target)
         former = [e.name for e in entries if ready.name in e.was]
         add_machine(raw, SavedMachine(ready.name, target, ready.id))
         text = f"Saved `{ready.name}` ({target})."
         if former:
             text += (
-                f" `{ready.name}` was a former name of `{former[0]}`: an old reference written "
-                "with it now means this machine."
+                f" `{ready.name}` was a former name of `{former[0]}`: an old "
+                f"reference written with it now means {machine_label()}."
             )
         return text
 

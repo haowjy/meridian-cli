@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.core.util import FormatContext
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
@@ -26,7 +26,10 @@ _SCRIPT_MAX_AGE_SECONDS = 7 * 24 * 3600
 
 
 def eval_hint(harness: str) -> str:
-    return f'eval "$(meridian {harness} ...)" runs it in your shell'
+    from meridian.lib.machines.caller import command_for_reader
+
+    command = command_for_reader(f"meridian {harness} ...")
+    return f'eval "$({command})" runs it in your shell'
 
 
 class PrintedLaunch(BaseModel):
@@ -40,6 +43,7 @@ class PrintedLaunch(BaseModel):
     env: dict[str, str]
     script: str | None = None
     warnings: tuple[str, ...] = ()
+    machine: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
@@ -54,16 +58,31 @@ def print_launch(
     warnings: Sequence[str],
     script_dir: Path,
 ) -> PrintedLaunch:
+    from meridian.lib.machines.caller import machine_call_caller, machine_label
+
+    caller = machine_call_caller()
     words = shlex.join([*(f"{key}={value}" for key, value in env.items()), *argv])
     where = shlex.quote(cwd.as_posix())
     one_liner = f"(cd {where} && {words})"
     script: Path | None = None
     command = one_liner
-    if len(one_liner) > _ONE_LINER_MAX_CHARS or "\n" in one_liner:
-        script = _write_script(script_dir, f"cd {where} && exec {'env ' if env else ''}{words}\n")
+    if caller is not None or len(one_liner) > _ONE_LINER_MAX_CHARS or "\n" in one_liner:
+        path = (
+            f"export PATH={shlex.quote(os.environ.get('PATH', ''))}\n" if caller is not None else ""
+        )
+        script = _write_script(
+            script_dir, f"{path}cd {where} && exec {'env ' if env else ''}{words}\n"
+        )
         command = f"sh {shlex.quote(script.as_posix())}"
+    if caller is not None:
+        if caller.ssh is None:
+            raise ValueError("The machine call has no SSH target for the printed launch")
+        assert script is not None
+        remote = shlex.join(["sh", script.as_posix()])
+        command = f"ssh -t -- {shlex.quote(caller.ssh)} {shlex.quote(remote)}"
     return PrintedLaunch(
         command=command,
+        machine=machine_label() if caller is not None else None,
         argv=tuple(argv),
         cwd=cwd.as_posix(),
         env=dict(env),

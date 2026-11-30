@@ -144,10 +144,10 @@ def _background_wait_note(spawn_id: str) -> str:
         f"\n"
         f"After spawning all subagents, you MUST run:\n"
         f"\n"
-        f"  meridian spawn wait\n"
+        f"  {command_for_reader('meridian spawn wait')}\n"
         f"\n"
         f"This waits for running spawns and returns owed finished results for this chat.\n"
-        f"Or wait for this spawn only: meridian spawn wait {spawn_id}"
+        f"Or wait for this spawn only: {command_for_reader(f'meridian spawn wait {spawn_id}')}"
     )
 
 

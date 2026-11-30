@@ -734,9 +734,9 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         needs_project=_never,
     ),
     _read_rootless(
-        ("machine", "name"), "Print this machine's name.", effect="none", needs_project=_never
+        ("machine", "name"), "Print the local machine's name.", effect="none", needs_project=_never
     ),
-    _write_rootless(("machine", "rename"), "Rename this machine.", needs_project=_never),
+    _write_rootless(("machine", "rename"), "Rename the local machine.", needs_project=_never),
     replace(
         _read_rootless(
             ("machine", "run"), "Receive a call from another machine.", needs_project=_never

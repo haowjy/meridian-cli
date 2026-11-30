@@ -629,16 +629,28 @@ receiver cannot call again, and an action is never forwarded twice. A bare ID is
 if it equals the caller's own spawn or chat ID, Meridian refuses and asks for an explicit
 `MACHINE/ID` to avoid reading a different session with the same number.
 
-There, the command starts in that machine's home directory, which counts as no project unless
-you name one, even when the home directory holds a `meridian.toml`. A command that takes a
-spawn or chat ID runs in the project the ID's claim names, with no `-C`: reading it (`spawn
-show`, `session log`, `message`), waiting on it, cancelling it, or continuing it. An ID from
-before 0.28 has no claim and needs `--machine NAME -C <path on that machine>` or `--project
-<id>`. Any other command that works in a project (`spawn`, `work list`, `spawn stats`, `config
-show`, `doctor`, `hooks run`, `init`, `mars`) needs `-C` or `--project` and is refused without
-them; `spawn list` and `session search` take `--global` instead. Commands about the machine itself need neither:
-`machine`, `inbox`, a message to `NAME/inbox`, `skills`, `ext list`, `artifact list`. A `-C` to a
-directory that isn't there fails, here as there.
+Without `-C` or `--project`, a command first uses the project its Target spawn or chat ID
+belongs to. Otherwise it uses the project the command is typed in here, by the ID committed
+in `meridian.toml`, when the saved machine holds exactly one main checkout of it. Two
+checkouts are refused with both folders listed; a missing copy says which project is
+missing. A linked git worktree is not another main checkout. Subfolders here still select
+the root there. A command typed outside any project has none there: commands that need a
+project require `-C` or `--project`; `spawn list` and `session search` also take `--global`.
+Machine-wide forms such as `machine name` and `spawn list --global` need no copy of the
+caller's project. An ID from before 0.28 has no claim and needs a named project. A `-C` to a missing directory
+fails, here as there.
+
+A launch whose task folder here is not its project's main checkout is refused without
+`--task-dir`: that folder may come from the session or its work item, not just the current
+directory. `--task-dir .` deliberately chooses the saved machine's main checkout, or name
+another folder there. Reads from a worktree still run in the saved machine's main checkout.
+A work item whose task folder is the main checkout is not refused.
+
+`meridian agy -a <agent> --machine NAME` prints `ssh -t -- <target> 'sh <script>'` for you to
+run. The script is on the saved machine and restores the PATH `machine run` gave the command.
+Meridian never starts `agy`. `--continue NAME/<agy chat>` prints the same way. With `--json`,
+`command` is that SSH line, `machine` names the saved machine, and `argv`, `cwd`, `env` and
+`script` still describe the launch there.
 
 The command there is bounded as its caller is here: the caller's session kind, spawn depth,
 `max_depth` and sandbox floor go with it. A child session can't `inbox take` there, a spawn

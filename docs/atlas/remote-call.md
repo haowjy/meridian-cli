@@ -43,7 +43,10 @@ flowchart LR
 The sending session. Who it is (machine ID, chat ID, project, and its `kind` from its record)
 goes in the request, so the receiver can say who wrote, how to answer, and whether it may
 change the inbox. Its limits go too: every variable `env_registry` marks a caller limit (its
-spawn depth, its `max_depth` and its caller boundary).
+spawn depth, its `max_depth` and its caller boundary). The command's current project ID
+travels separately from the session's project; its resolved task folder contributes only
+the bit that says whether it is outside the main checkout, never its path. The saved SSH
+target travels for a printed launch the reader runs.
 
 - Kind: client
 
@@ -116,7 +119,12 @@ only `meridian`, then the `PATH` recorded from the last `meridian` a person type
 here (`~/.meridian/machine/path`), else SSH's. With no `-C` or `--project`, a command that needs
 a project (`spawn`, `work list`, `config show` and the others whose catalog descriptor's
 `needs_project` says so) runs in the project that issued its spawn or chat ID, which the ID's
-claim records, or is refused with kind `usage`. `machine run` watches stdout for hangup,
+claim records. Otherwise startup picks the one main checkout of the caller's `here_project`
+by committed ID, as `--project` does; missing or ambiguous copies are refused. A launch whose
+caller's resolved task folder is not its main checkout needs an explicit `--task-dir` here;
+reads still use this main checkout. Printed launches write a script here, including this
+command's PATH, and return an SSH line using the caller's saved target. Meridian does not
+start that harness. `machine run` watches stdout for hangup,
 not stdin EOF. Hangup sends SIGHUP to the child's group, then SIGKILL after the shutdown
 grace, while its child is unreaped. A foreground spawn records cancellation.
 

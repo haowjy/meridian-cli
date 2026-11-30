@@ -17,8 +17,10 @@ goes through `lib/state/caller.py`, never `os.environ`, and a launch into anothe
 (`--continue`) re-runs under `-C` in `project_reentry.py`. So does a command another machine
 sent with no `-C` or `--project` whose descriptor `needs_project` (the default; set `_never` by hand, or an
 `Unless` over the arguments such as `--global`, which the refusal names): its current directory is that machine's home, so
-it runs in the project its `Target` IDs' claims name, or is refused before bootstrap, whose
-errors are swallowed. A `-C` that names no directory fails.
+it runs in the project its `Target` IDs' claims name, else the one checkout of the caller's
+`here_project` held here. Without either it is refused before bootstrap, whose errors are
+swallowed. A `joins_work` launch whose caller resolved a task folder outside its main
+checkout needs a typed `--task-dir` on the receiving machine; reads do not. A `-C` that names no directory fails.
 
 `--project <id>` is `-C` with the folder `project_identity.find_project_root` finds, resolved
 in `main` only after `forward_or_parse` returns a parse (so on the machine that runs the

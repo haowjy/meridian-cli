@@ -89,3 +89,14 @@ Calls to other machines over plain SSH.
   in the reader. `build_machine_caller` adds the work entry after a near-side sync pass
   only for a descriptor with `joins_work` and no typed `--work`. Keep that preparation out
   of transport: commands outside a work item and non-launches pay no pass.
+
+- `here_project` identifies where the command is typed, separately from the session's
+  `project_id`. When a command needs a project but has no typed project or owning Target, startup
+  re-enters its one main
+  checkout here through the same lookup as `--project`. `task_outside_main` is the caller's
+  local `resolve_task_cwd` result compared with its project's main checkout: a `joins_work`
+  launch needs a typed `--task-dir` when true, so it cannot silently edit this checkout.
+- The caller's `ssh` is the saved target that reaches this machine from the reader. A
+  printed launch writes a script here with the command's PATH and prints `ssh -t -- …`;
+  the person runs it, never Meridian. Keep this in `harness/printed.py`, not an adapter name
+  check. Reader-facing labels use `machine_label`; a source-tree lint guards literals.

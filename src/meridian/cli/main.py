@@ -146,13 +146,30 @@ def _run_in_named_project(
     In a command another machine sent with no ``-C`` or ``--project``, the current directory
     is that machine's home, which is no project the caller named. A form whose descriptor needs a
     project (``needs_project``) runs in the project its ``Target`` references name by their
-    claims, or is refused: run there, a read would answer for the home directory as if it were
-    the caller's project, and a write would make a project of it.
+    claims, else in the one checkout of the caller's project held here. Without either it
+    is refused: a read would otherwise answer for home as if it were the caller's project,
+    and a write would make a project of it.
     """
 
     from meridian.cli.project_reentry import continue_ref, reenter_owner_project
     from meridian.cli.utils import resolve_cli_project_root
+    from meridian.lib.machines.caller import machine_call_caller
 
+    caller = machine_call_caller()
+    if (
+        caller is not None
+        and caller.task_outside_main
+        and parsed.descriptor is not None
+        and parsed.descriptor.joins_work
+        and not parsed.arguments.get("task_dir")
+    ):
+        refuse(
+            parsed.descriptor,
+            "usage",
+            "The caller's task folder is not its project's main checkout. "
+            "Pass --task-dir with a folder on the machine you called; "
+            "--task-dir . picks its main checkout on purpose.",
+        )
     descriptor = parsed.descriptor
     command_path = descriptor.command_path if descriptor is not None else None
     needs_project = (
@@ -179,6 +196,20 @@ def _run_in_named_project(
         refuse(descriptor, "not_found", str(exc))
     except ValueError as exc:
         refuse(descriptor, "usage", str(exc))
+    if needs_project and caller is not None and caller.here_project is not None:
+        from meridian.lib.platform.python_module import module_argv
+        from meridian.lib.state.project_identity import ProjectLookupError, find_project_root
+
+        try:
+            root = find_project_root(
+                caller.here_project,
+                current_root=resolve_cli_project_root(),
+                machine=machine_label(),
+            )
+        except ProjectLookupError as exc:
+            refuse(descriptor, exc.kind, str(exc))
+        relaunch = module_argv("meridian", "-C", str(root or resolve_cli_project_root()), *args)
+        os.execv(relaunch[0], relaunch)
     if needs_project:
         what = " ".join(["meridian", *(cleaned_args[:1] if command_path is None else command_path)])
         need = descriptor.needs_project if descriptor is not None else None

@@ -151,6 +151,8 @@ def resolve_caller(spawn_id: str | None, project_root: Path | None) -> InboxCall
     another machine sent, the caller is the one its request names.
     """
 
+    from meridian.lib.machines.caller import machine_label
+
     if is_machine_call():
         return _from_machine(machine_call_caller())
     if spawn_id is None:
@@ -173,8 +175,11 @@ def resolve_caller(spawn_id: str | None, project_root: Path | None) -> InboxCall
                 runtime_root=root,
             )
     raise InboxError(
-        f"this command runs as session {spawn_id} (MERIDIAN_SPAWN_ID), which has no record "
-        "on this machine, so its role can't be checked. Nothing was changed.",
+        (
+            f"this command runs as session {spawn_id} (MERIDIAN_SPAWN_ID), "
+            f"which has no record on {machine_label()}, so its role can't be "
+            f"checked. Nothing was changed."
+        ),
         kind="refused",
     )
 

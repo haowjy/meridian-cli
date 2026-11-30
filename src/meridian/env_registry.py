@@ -306,8 +306,10 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _public_handle(
         "MERIDIAN_MACHINE_ID",
-        "ID of this machine (`id` in `$MERIDIAN_HOME/machine.json`), a launch snapshot; "
-        "unset when that file can't be read or created.",
+        (
+            "ID of the local machine (`id` in `$MERIDIAN_HOME/machine.json`), "
+            "a launch snapshot; unset when that file can't be read or created."
+        ),
     ),
     _internal_handle(
         "_MERIDIAN_AGY_AGENT",
@@ -403,8 +405,10 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _internal_handle(
         "_MERIDIAN_CALLER_MAX_DEPTH",
-        "The `max_depth` of the session's caller on another machine, when it is lower than "
-        "this machine's; set by `machine run`.",
+        (
+            "The `max_depth` of the session's caller on another machine, when "
+            "it is lower than the local machine's; set by `machine run`."
+        ),
         caller_limit=CallerLimit(_max_depth_from_caller, send=_max_depth_to_send),
     ),
     _internal_handle("_MERIDIAN_PARENT_SPAWN_ID", "Parent spawn identifier.", project_scoped=True),

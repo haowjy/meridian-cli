@@ -35,6 +35,7 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
         MachineRequest,
         call_machine,
     )
+    from meridian.lib.machines.caller import machine_label
 
     descriptor = COMMAND_CATALOG.classify(argv)
     if descriptor is None or descriptor.effect != "none":
@@ -58,9 +59,11 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
         if kind != "not_found" and _release(result.version) < _release(__version__):
             raise MachineError(
                 kind,
-                f"{target.name} runs Meridian {result.version}, this machine {__version__}: "
-                f"update it there (`uv tool install --upgrade meridian-cli`). {command} said: "
-                f"{text[:300]}",
+                (
+                    f"{target.name} runs Meridian {result.version}, {machine_label()} {__version__}"
+                    f": update it there (`uv tool install --upgrade meridian-cli`). {command}"
+                    f" said: {text[:300]}"
+                ),
             )
         raise MachineError(kind, f"{command} failed: {text[:300]}")
     try:

@@ -999,7 +999,47 @@ def hook_fast_path_import_violations(sources: Sources) -> list[Violation]:
     return list(violations.values())
 
 
+def machine_label_violations(sources: Sources) -> list[Violation]:
+    """Reader-facing machine names come from the caller-aware label."""
+
+    violations: list[Violation] = []
+    for source in sources.python_modules:
+        allowed: set[ast.AST] = set()
+        for node in ast.walk(source.tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for index, statement in enumerate(node.body):
+                    if (
+                        isinstance(statement, ast.Expr)
+                        and isinstance(statement.value, ast.Constant)
+                        and (
+                            index == 0
+                            or isinstance(node.body[index - 1], (ast.Assign, ast.AnnAssign))
+                        )
+                    ):
+                        allowed.add(statement.value)
+            if isinstance(node, ast.keyword) and node.arg == "help":
+                allowed.update(ast.walk(node.value))
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(
+                    isinstance(target, ast.Name) and target.id.endswith("_HELP")
+                    for target in targets
+                ):
+                    allowed.update(ast.walk(node))
+        for node, value in source.string_constants:
+            if re.search(r"this\s+machine", value) and node not in allowed:
+                violations.append(
+                    Violation(
+                        source.path,
+                        node.lineno,
+                        "Use machine_label() instead of a literal local-machine label.",
+                    )
+                )
+    return violations
+
+
 CHECKS: tuple[Check, ...] = (
+    machine_label_violations,
     raw_write_violations,
     stale_raw_write_allowlist,
     unregistered_env_violations,

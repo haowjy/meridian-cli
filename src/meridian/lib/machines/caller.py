@@ -28,6 +28,7 @@ from meridian.lib.utils.json_shapes import json_object
 from meridian.plugin_api.types import SpawnKind
 
 MACHINE_CALL_ENV: Final = "_MERIDIAN_MACHINE_CALL"
+_LOCAL_MACHINE_HELP: Final = "this machine"
 CALLER_FIELDS: Final = frozenset(
     {
         "machine",
@@ -42,6 +43,9 @@ CALLER_FIELDS: Final = frozenset(
         "limits",
         "inside_call",
         "work",
+        "here_project",
+        "task_outside_main",
+        "ssh",
         "v",
     }
 )
@@ -104,6 +108,9 @@ class MachineCaller:
     can_reply: bool = False
     project_root: str | None = None
     project_id: str | None = None
+    here_project: str | None = None
+    task_outside_main: bool = False
+    ssh: str | None = None
     kind: SpawnKind | None = None
     """The session's kind (``primary``, ``child``, ``streaming``) from its record there;
     ``None`` for a session with no record, which is not a primary."""
@@ -120,6 +127,12 @@ class MachineCaller:
         if self._received is not None:
             return dict(self._received)
         fields: dict[str, object] = {"machine": self.machine, "machine_id": self.machine_id}
+        if self.here_project is not None:
+            fields["here_project"] = self.here_project
+        if self.task_outside_main:
+            fields["task_outside_main"] = True
+        if self.ssh is not None:
+            fields["ssh"] = self.ssh
         if self.inside_call:
             fields["inside_call"] = True
         if self.work is not None:
@@ -172,17 +185,47 @@ def build_machine_caller(
         return MachineCaller(here.name, here.id, inside_call=is_machine_call())
 
     from meridian.env_registry import caller_limits
+    from meridian.lib.config.project_root import has_project_marker, main_checkout
+    from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
     from meridian.lib.message.reply import can_receive_reply
+    from meridian.lib.ops.runtime import resolve_project_authority
+    from meridian.lib.ops.work_attachment import resolve_active_work_id
     from meridian.lib.state.caller import caller_project_root, caller_runtime_root, caller_spawn_id
     from meridian.lib.state.machine_ids import claim_root
+    from meridian.lib.state.project_identity import (
+        get_committed_project_id,
+        nearest_ancestor_project_marker,
+    )
     from meridian.lib.state.runtime_root import runtime_root_project_id
     from meridian.lib.state.spawn_status import read_derived
 
-    # A terminal has limits too: a person may run `meridian` in a shell a session started.
+    authority = resolve_project_authority()
+    typed_root = Path.cwd().resolve()
+    if not has_project_marker(typed_root):
+        typed_root = nearest_ancestor_project_marker(typed_root)
+    here_project = get_committed_project_id(typed_root) if typed_root is not None else None
+    task_outside_main = False
+    if joins_work:
+        task = resolve_task_cwd(
+            authority.project_root,
+            project_state_dir=authority.project_state_dir,
+            inherited_task_dir=inheritable_task_dir(authority.project_root, caller_spawn_id()),
+            ambient_work_id=resolve_active_work_id(authority.project_root),
+            caller_cwd=authority.execution_cwd,
+        ).task_cwd
+        project = typed_root or authority.project_root
+        task_outside_main = task != (main_checkout(project) or project)
+    # A terminal can be a shell a session started, with the same limits.
     limits = caller_limits()
     spawn_id = caller_spawn_id()
     if spawn_id is None:
-        return MachineCaller(here.name, here.id, limits=limits)
+        return MachineCaller(
+            here.name,
+            here.id,
+            limits=limits,
+            here_project=here_project,
+            task_outside_main=task_outside_main,
+        )
     own = caller_runtime_root()
     root, record = own, None
     for candidate in (own, claim_root(spawn_id)):
@@ -195,7 +238,6 @@ def build_machine_caller(
     project_root = caller_project_root()
     work = None
     if joins_work and not explicit_work and project_root is not None and root is not None:
-        from meridian.lib.ops.work_attachment import resolve_active_work_id
         from meridian.lib.ops.work_join import work_entry
 
         slug = resolve_active_work_id(
@@ -207,6 +249,8 @@ def build_machine_caller(
         machine=here.name,
         machine_id=here.id,
         limits=limits,
+        here_project=here_project,
+        task_outside_main=task_outside_main,
         work=work,
         kind=record.kind if record is not None else None,
         spawn_id=str(spawn_id),
@@ -271,6 +315,7 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         spawn_id = _session_id(fields.get("spawn_id"))
         reply_id = _session_id(fields.get("reply_id"), chat=True)
         project_id = _project_id(fields.get("project_id"))
+        here_project = _project_id(fields.get("here_project"))
         work = WorkEntry.parse(fields.get("work"))
     except ValueError:
         return None
@@ -293,10 +338,17 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         if raw_limits is None or len(limits) != len(raw_limits):
             return None
         if any(
-            key in fields and not isinstance(fields[key], bool) for key in ("claimed", "can_reply")
+            key in fields and not isinstance(fields[key], bool)
+            for key in ("claimed", "can_reply", "task_outside_main")
         ):
             return None
         if "project_root" in fields and caller_path(_text(fields, "project_root")) is None:
+            return None
+    ssh = fields.get("ssh")
+    if ssh is not None:
+        from meridian.lib.state.saved_machines import ssh_target_problem
+
+        if not isinstance(ssh, str) or ssh_target_problem(ssh) is not None:
             return None
     return MachineCaller(
         machine=machine,
@@ -309,6 +361,9 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         can_reply=fields.get("can_reply") is True,
         project_root=caller_path(_text(fields, "project_root")),
         project_id=project_id,
+        here_project=here_project,
+        task_outside_main=fields.get("task_outside_main") is True,
+        ssh=ssh,
         kind=cast("SpawnKind | None", kind),
         limits=limits,
         _received=dict(fields) if version == 2 else None,
@@ -334,7 +389,7 @@ def machine_label() -> str:
     machine asked for, whose caller would read "this machine" as its own."""
 
     if not is_machine_call():
-        return "this machine"
+        return _LOCAL_MACHINE_HELP
     from meridian.lib.state.machine_identity import machine_identity_or_none
 
     here = machine_identity_or_none()
@@ -345,7 +400,7 @@ def command_for_reader(command: str, *, project: Path | None = None) -> str:
     """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
     run it. In a command another machine asked for, that reader is on the other machine: the
     command gets ``--machine <this machine>``, and ``-C`` with *project*, the project it is
-    about, when there is one: a command sent here has no current project.
+    about, when there is one: the reader may be in another project.
 
     The options go as late as Meridian reads them. That is the end, so the command still
     begins with its command words, which a harness lets out of its sandbox. For ``mars``,
@@ -356,7 +411,7 @@ def command_for_reader(command: str, *, project: Path | None = None) -> str:
     from meridian.lib.state.machine_identity import machine_identity_or_none
 
     here = machine_identity_or_none()
-    options = f"--machine {here.name if here is not None else '<this machine>'}"
+    options = f"--machine {here.name if here is not None else machine_label()}"
     if project is not None:
         options += f" -C {shlex.quote(project.as_posix())}"
     words = command.removeprefix("meridian ")
@@ -367,8 +422,8 @@ def command_for_reader(command: str, *, project: Path | None = None) -> str:
 
 def named_project() -> Path | None:
     """The project this command runs in, when the user or a claim's re-run named it (``-C``,
-    ``--project``), for a hint whose code knows no project of its own. Otherwise ``None``: a
-    command sent here with no project runs in this machine's home, which is no project."""
+    ``--project``), for a hint whose code knows no project of its own. Otherwise ``None``.
+    Startup can also name the project by a Target claim or the caller's project ID."""
 
     if not project_is_named():
         return None

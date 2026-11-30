@@ -235,6 +235,8 @@ def not_connected(exited: SshExit, label: str, target: str) -> NotSent:
     inside its session's sandbox, which is then what blocked ``ssh``. *label* is the machine's
     name (or the target, before it has one)."""
 
+    from meridian.lib.machines.caller import machine_label
+
     last_line = exited.last_line or "ssh exited 255"
     sandbox = inside_launcher_sandbox()
     if sandbox is True:
@@ -244,9 +246,10 @@ def not_connected(exited: SshExit, label: str, target: str) -> NotSent:
     if changed or "host key verification failed" in stderr:
         kind = "host_key"
         text = (
-            f"background calls accept only known host keys. If {label} is new to this machine, "
-            f"run `meridian machine add {target}` in a terminal. If its key changed, fix "
-            f"~/.ssh/known_hosts yourself; Meridian never does. ({last_line})"
+            f"background calls accept only known host keys. If {label} is new "
+            f"to {machine_label()}, run `meridian machine add {target}` in a "
+            f"terminal. If its key changed, fix ~/.ssh/known_hosts yourself; "
+            f"Meridian never does. ({last_line})"
         )
     elif "permission denied" in stderr:
         kind = "auth"

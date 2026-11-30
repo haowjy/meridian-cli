@@ -220,12 +220,14 @@ def set_machine_name(
     one of them by file order.
     """
 
+    from meridian.lib.machines.caller import machine_label
+
     current = next((entry for entry in saved if entry.id == machine_id), None)
     fields = _raw_fields(machines, machine_id)
     if current is None or fields is None or current.name == new_name:
         return None
     if new_name == own_name:
-        return NameTaken("this machine")
+        return NameTaken(machine_label())
     for other in saved:
         if other.id != machine_id and other.name == new_name:
             return NameTaken(other.name)

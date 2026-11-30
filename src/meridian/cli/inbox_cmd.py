@@ -420,7 +420,9 @@ def cmd_inbox_offer(
                     "Nothing was read or sent.",
                     kind="refused",
                 )
-            found = resolve_context_ref(resolve_project_root_resolution().project_root, session)
+            found = resolve_context_ref(
+                resolve_project_root_resolution().project_root, session, label="session "
+            )
             if found.machine is not None and "kind" not in found.model_fields_set:
                 raise InboxError(
                     f"{found.machine}: its Meridian is older: update it there. Nothing was sent.",
