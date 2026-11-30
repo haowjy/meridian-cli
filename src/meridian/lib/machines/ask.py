@@ -97,7 +97,11 @@ def call_failure(
         return (
             "maybe_delivered",
             f"{why.rstrip('.')}. It may have run on {name}. "
-            f"{repeat or 'Check there before running it again.'}",
+            f"{repeat or 'Check there before running it again.'} "
+            f"What ran there may still be running until {name} notices. "
+            f"`meridian spawn list --machine {name}` shows it; "
+            f"`meridian --continue {name}/<id>` resumes a session, "
+            f"`meridian spawn cancel {name}/<id>` stops one.",
         )
 
     match result:

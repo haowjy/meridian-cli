@@ -37,7 +37,6 @@ from meridian.lib.machines.call import (
     MESSAGE_LIMIT_SECONDS,
     Buffered,
     MachineRequest,
-    MachineStdin,
     call_machine,
 )
 from meridian.lib.machines.caller import (
@@ -478,8 +477,8 @@ async def _send_to_machine(
     result = await asyncio.to_thread(
         call_machine,
         machine.ssh,
-        MachineRequest(argv, caller, MachineStdin("text", text)),
-        Buffered.for_seconds(MESSAGE_LIMIT_SECONDS),
+        MachineRequest(argv, caller),
+        Buffered.for_seconds(MESSAGE_LIMIT_SECONDS, text=text),
         expect_id=machine.id,
         label=machine.name,
     )
