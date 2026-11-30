@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.15] - 2026-11-30
+
+### Upgrade notes
+- Start a new Meridian launch to install the added sandbox grants; older builds do not remove them on rollback. See [sandbox grant upgrade notes](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#work-lifecycle-and-notifications-outside-sandboxes).
+
+### Changed
+- Sandboxed agents can manage work items and send notifications through Meridian on Codex, Claude and agy, using one shared command list.
+
 ## [0.29.14] - 2026-11-30
 
 ### Upgrade notes
