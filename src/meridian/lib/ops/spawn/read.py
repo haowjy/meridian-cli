@@ -61,6 +61,7 @@ from .models import (
     SpawnStatsOutput,
     SpawnStatusInput,
     SpawnSubagentEntry,
+    SpawnSubagentOutput,
     SpawnSubagentsInput,
     SpawnSubagentsOutput,
 )
@@ -627,7 +628,7 @@ def spawn_subagents_sync(
     *,
     sink: OutputSink | None = None,
     prepared: RuntimeReadContext | None = None,
-) -> SpawnSubagentsOutput:
+) -> SpawnSubagentsOutput | SpawnSubagentOutput:
     _ = sink
     project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,
@@ -640,13 +641,13 @@ def spawn_subagents_sync(
     if payload.name is not None:
         row, warnings = mars_agent_view(project_root, payload.name, excluded)
         _warn_all(sink, warnings)
-        return SpawnSubagentsOutput.model_validate(
+        return SpawnSubagentOutput.model_validate(
             {
                 "name": row.get("name", payload.name),
                 "mode": row.get("mode", "subagent"),
                 "selected": row["selected"],
                 "models": row["models"],
-                "project_root": project_root,
+                "skipped_harnesses": excluded,
             }
         )
     spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None

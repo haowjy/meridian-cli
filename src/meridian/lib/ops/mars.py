@@ -232,7 +232,9 @@ def _mars_agent_row(
         message = str(error_row.get("message") or f"agent `{name}` not found")
         code = str(error_row.get("code"))
         if code in MARS_AGENT_NOT_FOUND_CODES:
-            raise MarsAgentNotFoundError(code, message, project=project_root)
+            raise MarsAgentNotFoundError(
+                code, message, project=project_root, warnings=_json_warnings(row)
+            )
         raise ValueError(f"mars agents show failed: {message}")
     source_path = row.get("source_path")
     if result.returncode != 0 or not isinstance(source_path, str) or not source_path.strip():

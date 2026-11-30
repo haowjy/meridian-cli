@@ -10,6 +10,7 @@ prints says which root it used (``MarsRoot``).
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -114,8 +115,13 @@ MARS_AGENT_NOT_FOUND_CODES = frozenset({"agent_not_found", "agent_renamed"})
 class MarsAgentNotFoundError(FileNotFoundError):
     """No content layer Mars reads has the agent, or only its renamed copies."""
 
-    def __init__(self, code: str, message: str, *, project: Path) -> None:
-        if code == "agent_not_found":
+    def __init__(
+        self, code: str, message: str, *, project: Path, warnings: Sequence[str] = ()
+    ) -> None:
+        if code == "agent_not_found" and warnings:
+            # Mars skipped a file it could not read: installing another agent is not the fix.
+            message = "\n".join((message, *warnings))
+        elif code == "agent_not_found":
             message = (
                 f"{message}\nList the agents Mars finds: "
                 f"{command_for_reader('meridian spawn subagents --all', project=project)}\n"

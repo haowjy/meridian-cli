@@ -767,8 +767,8 @@ def _model_selection_from_replayed_snapshot(
 def _excluded_harnesses_for_surface(surface: SurfacePolicyInput) -> tuple[HarnessId, ...]:
     if surface.surface != LaunchCompositionSurface.SPAWN_PREPARE:
         return ()
-    # Mars is told the same list, so `spawn subagents` agrees with the launch; a plugin-hosted
-    # harness has no runner.
+    # `spawn subagents` tells Mars only `deny_headless_harnesses`; Mars excludes a plugin-hosted
+    # harness (agy) itself. This list is for the launch, which has no runner for it.
     denied = (*surface.config.deny_headless_harnesses, *sorted(PLUGIN_HOSTED))
     return tuple(HarnessId(name) for name in dict.fromkeys(denied))
 

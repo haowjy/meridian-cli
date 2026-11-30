@@ -13,7 +13,11 @@ import pytest
 
 from meridian.lib.catalog.mars_cli import MarsLocation
 from meridian.lib.ops import mars
-from meridian.lib.ops.spawn.models import SpawnSubagentEntry, SpawnSubagentsOutput
+from meridian.lib.ops.spawn.models import (
+    SpawnSubagentEntry,
+    SpawnSubagentOutput,
+    SpawnSubagentsOutput,
+)
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "mars_0_42"
 
@@ -61,7 +65,7 @@ def test_views_read_real_mars_output_and_print_nothing(
     )
 
     row, warnings = mars.mars_agent_view(tmp_path, "reviewer")
-    text = SpawnSubagentsOutput.model_validate(
+    text = SpawnSubagentOutput.model_validate(
         {"name": "reviewer", "selected": row["selected"], "models": row["models"]}
     ).format_text()
     assert text.splitlines()[0].startswith(
@@ -73,13 +77,16 @@ def test_views_read_real_mars_output_and_print_nothing(
     assert capsys.readouterr().err == ""
 
     lead_row, _ = mars.mars_agent_view(tmp_path, "lead", ["claude"])
-    lead_text = SpawnSubagentsOutput.model_validate(
+    lead_text = SpawnSubagentOutput.model_validate(
         {
             "name": "lead",
             "mode": lead_row["mode"],
             "selected": lead_row["selected"],
             "models": lead_row["models"],
+            "skipped_harnesses": ["claude"],
         }
     ).format_text()
     assert lead_text.splitlines()[0].startswith("lead runs on (harness default) · claude")
     assert "`meridian -a lead`" in lead_text and "for one spawn" not in lead_text
+    assert "not a spawn" not in lead_text
+    assert "A spawn of it skips claude" in lead_text
