@@ -30,8 +30,9 @@ from meridian.lib.state.user_paths import get_user_home
 # 0.41.1 is the first whose ``validate`` takes ``--provided-root``. 0.41.3 is the first that
 # honours ``MERIDIAN_DELIVERS_AGENTS``; an older one ignores it, so a sync with agy's custom
 # agent off still writes ``.agy/agents/`` and no error says why. 0.42.0 is the first whose
-# ``agents list/show --json`` report routes and carry their warnings in ``warnings``.
-MARS_MIN_VERSION = "0.42.0"
+# ``agents list/show --json`` report routes and carry their warnings in ``warnings``; 0.42.1
+# is the first whose ``agents show`` keeps them on a not-found error.
+MARS_MIN_VERSION = "0.42.1"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
