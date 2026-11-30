@@ -11,7 +11,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import IO, Final
 
@@ -224,37 +224,41 @@ def run_machine_call(*, check: bool) -> None:
 
         run_v2(first)
         return
-    try:
-        if first != b"\0":
-            raise RequestRefusal(
-                "the request is not one this build reads (versions 2, 3)", "version"
-            )
-        size = int.from_bytes(first + _read_exact(0, 7), "big")
-        if size > MAX_REQUEST_BYTES:
-            raise RequestRefusal("the request is over the size limit", "too_large")
+    with ExitStack() as stack:
         try:
-            request = MachineRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
-        except (ValueError, UnicodeError) as exc:
-            if isinstance(exc, RequestRefusal):
-                raise
-            raise RequestRefusal("the request is not UTF-8 JSON") from exc
-        limits = _limits(request.caller.limits)
-        if isinstance(limits, str):
-            raise RequestRefusal(f"the request's caller can't be bounded here: {limits}")
-        if request.caller.machine_id == identity.id:
-            raise RequestRefusal(
-                f"the calling machine has the ID of {identity.name}, the machine it called: one "
-                "of the two is a copy. Remove `machine.json` from the copy's Meridian home "
-                "so it gets its own ID"
-            )
-        env, warning = _child_env(request.caller, limits)
-    except RequestRefusal as exc:
-        _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
-        return
-    hung = threading.Event()
-    with tempfile.TemporaryFile() as carried:
-        carried.write(json.dumps(request.carried, ensure_ascii=False).encode("utf-8"))
-        carried.flush()
+            if first != b"\0":
+                raise RequestRefusal(
+                    "the request is not one this build reads (versions 2, 3)", "version"
+                )
+            size = int.from_bytes(first + _read_exact(0, 7), "big")
+            if size > MAX_REQUEST_BYTES:
+                raise RequestRefusal("the request is over the size limit", "too_large")
+            try:
+                request = MachineRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
+            except (ValueError, UnicodeError) as exc:
+                if isinstance(exc, RequestRefusal):
+                    raise
+                raise RequestRefusal("the request is not UTF-8 JSON") from exc
+            limits = _limits(request.caller.limits)
+            if isinstance(limits, str):
+                raise RequestRefusal(f"the request's caller can't be bounded here: {limits}")
+            if request.caller.machine_id == identity.id:
+                raise RequestRefusal(
+                    f"the calling machine has the ID of {identity.name}, the machine it called: "
+                    "one of the two is a copy. Remove `machine.json` from the copy's "
+                    "Meridian home so it gets its own ID"
+                )
+            env, warning = _child_env(request.caller, limits)
+            try:
+                carried = stack.enter_context(tempfile.TemporaryFile())
+                carried.write(json.dumps(request.carried, ensure_ascii=False).encode("utf-8"))
+                carried.flush()
+            except OSError as exc:
+                raise RequestRefusal(f"cannot prepare carried text: {exc}") from exc
+        except RequestRefusal as exc:
+            _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
+            return
+        hung = threading.Event()
         previous = signal.signal(signal.SIGHUP, lambda _n, _f: hung.set())
         env[MACHINE_CALL_ENV] = request.caller.for_child(3, carried_fd=carried.fileno())
         read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
@@ -280,7 +284,7 @@ def run_machine_call(*, check: bool) -> None:
             status = _wait_child(child, hung)
         finally:
             signal.signal(signal.SIGHUP, previous)
-    raise SystemExit(status)
+        raise SystemExit(status)
 
 
 __all__ = ["run_machine_call"]

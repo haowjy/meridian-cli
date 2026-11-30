@@ -43,7 +43,6 @@ CALLER_FIELDS: Final = frozenset(
         "inside_call",
         "work",
         "v",
-        "carried_fd",
     }
 )
 
@@ -142,8 +141,6 @@ class MachineCaller:
             fields["project_root"] = self.project_root
         if self.project_id is not None:
             fields["project_id"] = self.project_id
-        if self.carried_fd is not None:
-            fields["carried_fd"] = self.carried_fd
         return fields
 
     def for_child(self, version: int, *, carried_fd: int | None = None) -> str:
@@ -299,7 +296,7 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
     if raw_limits is not None:
         limits = {key: value for key, value in raw_limits.items() if isinstance(value, str)}
     if version == 3:
-        if fields.keys() - CALLER_FIELDS:
+        if fields.keys() - (CALLER_FIELDS | {"carried_fd"}):
             return None
         if raw_limits is None or len(limits) != len(raw_limits):
             return None
@@ -492,6 +489,9 @@ def carried_texts() -> dict[str, dict[str, dict[str, str]]]:
     while chunk := os.read(fd, 65536):
         chunks.append(chunk)
     return parse_carried(json.loads(b"".join(chunks)))
+
+
+CARRIED_PARAMETERS = {"prompt_file": False, "reason_file": False, "references": True}
 
 
 def read_parameter_text(parameter: str, value: str, *, label: str) -> str:

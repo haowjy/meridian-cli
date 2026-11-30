@@ -15,7 +15,7 @@ import shlex
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import UnionType
 from typing import (
@@ -27,6 +27,8 @@ from typing import (
     get_origin,
     get_type_hints,
 )
+
+from cyclopts import Parameter
 
 from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.invocation import get_global_options
@@ -52,9 +54,12 @@ class ParsedCommand:
     targets: tuple[str, ...]
     """The values of its ``Target`` parameters, as typed."""
     reads_stdin: bool
-    carried: tuple[str, ...] = ()
-    project_named: bool = False
     """A ``Stdin`` parameter is ``-``."""
+    carried: Mapping[str, Carried] = field(default_factory=lambda: dict[str, Carried]())
+    project_named: bool = False
+    parameter_options: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: dict[str, tuple[str, ...]]()
+    )
 
 
 def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
@@ -137,12 +142,17 @@ def _parse(
     arguments = resolution.arguments
     targets: list[str] = []
     reads_stdin = False
-    carried: list[str] = []
+    carried: dict[str, Carried] = {}
+    options: dict[str, tuple[str, ...]] = {}
     hints = get_type_hints(unwrapped_command(command), include_extras=True)
     for name, value in arguments.items():
         markers = parameter_markers(hints.get(name))
-        if Carried in markers:
-            carried.append(name)
+        for marker in markers:
+            if isinstance(marker, Carried):
+                carried[name] = marker
+                metadata = get_args(hints[name])[1:]
+                parameter = next(item for item in metadata if isinstance(item, Parameter))
+                options[name] = tuple(parameter.name or ("--" + name.replace("_", "-"),))
         if Target in markers:
             values = cast("tuple[object, ...]", value) if isinstance(value, tuple) else (value,)
             targets += [item for item in values if isinstance(item, str)]
@@ -153,8 +163,9 @@ def _parse(
         arguments,
         tuple(targets),
         reads_stdin,
-        tuple(carried),
+        carried,
         resolution.options.project_named or resolution.project_id is not None,
+        options,
     )
 
 
@@ -172,7 +183,11 @@ def parameter_markers(hint: object) -> list[object]:
     if origin is Annotated:
         inner, *metadata = get_args(hint)
         return [
-            *(item for item in metadata if item is Target or item is Stdin or item is Carried),
+            *(
+                item
+                for item in metadata
+                if item is Target or item is Stdin or isinstance(item, Carried)
+            ),
             *parameter_markers(inner),
         ]
     if origin is Union or origin is UnionType:
@@ -211,7 +226,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
                 "usage",
                 "--prompt-var KEY=@file cannot cross machines: put the text in the prompt file",
             )
-    carried = _gather_carried(parsed)
+    carried = _gather_carried(parsed, raw_args)
     stdin = None
     if parsed.reads_stdin:
         try:
@@ -302,16 +317,9 @@ def _caller_block(parsed: ParsedCommand) -> MachineCaller:
     )
 
 
-__all__ = [
-    "ParsedCommand",
-    "fail",
-    "forward_or_parse",
-    "refuse",
-    "request_argv",
-]
-
-
-def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]]]:
+def _gather_carried(
+    parsed: ParsedCommand, raw_args: Sequence[str]
+) -> dict[str, dict[str, dict[str, str]]]:
     from meridian.lib.config.project_root import resolve_project_root_resolution
     from meridian.lib.launch.reference import MAX_FILE_SIZE_BYTES, reference_context_roots
     from meridian.lib.machines.resolve import this_machine
@@ -320,10 +328,10 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
     result: dict[str, dict[str, dict[str, str]]] = {}
     machine = this_machine().name
     roots: dict[str, Path] = {}
-    if "references" in parsed.carried:
+    if any(marker.reference for marker in parsed.carried.values()):
         project = resolve_project_root_resolution().project_root
         roots = reference_context_roots(project, include_work=True)
-    for parameter in parsed.carried:
+    for parameter, marker in parsed.carried.items():
         raw = parsed.arguments[parameter]
         values = cast("tuple[object, ...]", raw) if isinstance(raw, tuple) else (raw,)
         entries: dict[str, dict[str, str]] = {}
@@ -331,7 +339,21 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
             if not isinstance(value, str) or value == "-":
                 continue
             path = Path(value)
-            reference = parameter == "references"
+            reference = marker.reference
+            aliases = parsed.parameter_options[parameter]
+            label = next(
+                (
+                    arg.split("=", 1)[0]
+                    for index, arg in enumerate(raw_args)
+                    if (
+                        arg in aliases
+                        and index + 1 < len(raw_args)
+                        and raw_args[index + 1] == value
+                    )
+                    or (arg.partition("=")[0] in aliases and arg.partition("=")[2] == value)
+                ),
+                aliases[0],
+            )
             if reference and not path.is_absolute():
                 continue
             why = None
@@ -359,10 +381,7 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
             entry = (
                 {"text": text}
                 if text is not None
-                else {
-                    "none": f"{parameter.removesuffix('_file')} file not read on "
-                    f"{machine}: {value} ({why})"
-                }
+                else {"none": f"{label} file not read on {machine}: {value} ({why})"}
             )
             if reference:
                 resolved = path.resolve()
@@ -375,3 +394,12 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
             entries[value] = entry
         result[parameter] = entries
     return result
+
+
+__all__ = [
+    "ParsedCommand",
+    "fail",
+    "forward_or_parse",
+    "refuse",
+    "request_argv",
+]

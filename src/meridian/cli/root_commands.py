@@ -169,7 +169,7 @@ def root(
     ] = None,
     references: Annotated[
         tuple[str, ...],
-        Carried,
+        Carried(reference=True),
         Parameter(
             name=["--file", "-f"],
             help="Reference files to include in primary prompt context (repeatable).",
@@ -178,7 +178,7 @@ def root(
     ] = (),
     prompt_file: Annotated[
         str | None,
-        Carried,
+        Carried(),
         Stdin,
         Parameter(
             name="--prompt-file",

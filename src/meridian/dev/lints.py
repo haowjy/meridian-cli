@@ -1013,7 +1013,9 @@ def command_marker_violations(sources: Sources) -> list[Violation]:
     from meridian.cli.app_tree import app
     from meridian.cli.dispatch import register_all_commands
     from meridian.cli.machine_forward import parameter_markers, unwrapped_command
+    from meridian.cli.params import Carried
     from meridian.cli.startup.catalog import COMMAND_CATALOG
+    from meridian.lib.machines.caller import CARRIED_PARAMETERS
 
     register_all_commands()
     found: set[tuple[str, ...]] = set()
@@ -1041,6 +1043,19 @@ def command_marker_violations(sources: Sources) -> list[Violation]:
                             f"{' '.join(path) or '(root)'}: marker on non-text parameter {name}",
                         )
                     )
+                for marker in parameter_markers(hint):
+                    if isinstance(marker, Carried) and (
+                        name not in CARRIED_PARAMETERS
+                        or CARRIED_PARAMETERS[name] != marker.reference
+                    ):
+                        violations.append(
+                            Violation(
+                                "meridian/cli/params.py",
+                                0,
+                                f"{' '.join(path) or '(root)'}: Carried parameter {name} "
+                                "does not match a carried-text reader",
+                            )
+                        )
         for name in node:
             if not name.startswith("-"):
                 walk(node[name], (*path, name))

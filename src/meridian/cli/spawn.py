@@ -361,7 +361,7 @@ def _spawn_create(
     ] = None,
     prompt_file: Annotated[
         str | None,
-        Carried,
+        Carried(),
         Stdin,
         Parameter(
             name="--prompt-file",
@@ -391,7 +391,7 @@ def _spawn_create(
     ] = None,
     references: Annotated[
         tuple[str, ...],
-        Carried,
+        Carried(reference=True),
         Parameter(
             name=["--file", "-f"],
             help=("Attach reference files to the spawn (repeatable). Does not supply prompt text."),
@@ -1453,7 +1453,7 @@ def _spawn_rearm(
     ] = None,
     reason_file: Annotated[
         str | None,
-        Carried,
+        Carried(),
         Stdin,
         Parameter(
             name="--reason-file",

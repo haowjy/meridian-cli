@@ -136,13 +136,7 @@ class MachineRequest:
             )
         if raw_caller is not None and "v" in raw_caller:
             raise RequestRefusal("the caller can't set the request version", "version")
-        caller = (
-            parse_machine_caller(
-                {**{k: v for k, v in raw_caller.items() if k != "carried_fd"}, "v": 3}
-            )
-            if raw_caller is not None
-            else None
-        )
+        caller = parse_machine_caller({**raw_caller, "v": 3}) if raw_caller is not None else None
         if caller is None:
             raise RequestRefusal("the request names no usable caller")
         stdin = json_object(request.get("stdin"))

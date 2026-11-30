@@ -50,7 +50,9 @@ there, and no handler checks for another machine. Mark a parameter `Target` only
 reference says where the command runs; a reference the command reads while it runs here
 (`spawn --from`, `inbox offer`'s session) stays plain, and asks the other machine for what it
 needs (`lib/machines/ask.py`). Mark `Stdin` the parameters whose `-` reads
-stdin. Mark `Carried` a file of caller-authored text read once at launch. Only
+stdin. Mark `Carried()` a file of caller-authored text read once at launch; references declare
+`Carried(reference=True)`. The command-tree lint checks their parameter names and reference
+rules against the readers in `caller.CARRIED_PARAMETERS`. Only
 `machine_forward` reads markers; a handler reads a prompt/reason through
 `caller.read_parameter_text`, never by opening its path in a v3 machine call. References
 prefer the receiver's own path, then its matching context, then an absolute-path copy.
