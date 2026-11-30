@@ -19,13 +19,9 @@ class ProjectRootResolution(BaseModel):
 
 
 def has_project_marker(root: Path) -> bool:
-    """Return whether a root is committed by a marker other than the user Mars root."""
-
-    from meridian.lib.state.user_paths import get_user_home
+    """Return whether a root is committed by a Meridian or Mars marker."""
 
     resolved_root = root.expanduser().resolve()
-    if resolved_root == (get_user_home() / "mars").expanduser().resolve():
-        return False
     return (resolved_root / "meridian.toml").is_file() or (resolved_root / "mars.toml").is_file()
 
 

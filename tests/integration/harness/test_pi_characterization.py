@@ -20,15 +20,23 @@ _start_coordinator = PiDrainScenario.start
 
 
 def _start_row(
-    runtime_root: Path, spawn_id: str, *, parent_id: str | None, status: SpawnStatus = "running"
+    runtime_root: Path,
+    spawn_id: str,
+    *,
+    parent_id: str | None,
+    status: SpawnStatus = "running",
+    launch_lock=None,
 ) -> None:
-    start_row(runtime_root, spawn_id, HarnessId.CODEX, parent_id, status=status)
+    start_row(
+        runtime_root, spawn_id, HarnessId.CODEX, parent_id, status=status, launch_lock=launch_lock
+    )
 
 
 @pytest.mark.asyncio
 async def test_pi_eof_during_stabilization_cannot_bypass_child_validation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    live_launches,
 ) -> None:
     started = await _start_coordinator(tmp_path, monkeypatch)
     coordinator = started.coordinator
@@ -41,7 +49,9 @@ async def test_pi_eof_during_stabilization_cannot_bypass_child_validation(
             _SUCCESS,
             _TERMINATE,
         )
-        _start_row(tmp_path, "p-after-candidate", parent_id=str(_SPAWN_ID))
+        _start_row(
+            tmp_path, "p-after-candidate", parent_id=str(_SPAWN_ID), launch_lock=live_launches()
+        )
 
         assert terminal.recorded_outcome is None
         assert coordinator.handle_close(intentional_stop=False) == _SUCCESS

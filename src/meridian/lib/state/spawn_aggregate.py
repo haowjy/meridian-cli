@@ -136,10 +136,9 @@ def _remove_published_spawn[T](
     """One ownership/lock seam for ordinary deletion and verified ZIP retirement.
 
     The spawn's launch lock is held exclusively, without waiting, across the removal: a
-    runner or a continue in progress has it (Busy), and the spawn is skipped. A row from
-    before launch locks has no lock to take, so a caller that deletes such rows checks its
-    recorded runner in ``can_delete``. ``held`` is the caller's own handle when it removes a
-    spawn it is itself launching.
+    runner or a continue in progress has it (Busy), and the spawn is skipped. The
+    caller checks retention eligibility through ``can_delete``. ``held`` is the caller's own
+    handle when it removes a spawn it is itself launching.
     """
     paths = RuntimePaths.from_root_dir(runtime_root)
     resolved_spawn_id = str(spawn_id)

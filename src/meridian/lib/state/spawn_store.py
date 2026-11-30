@@ -59,6 +59,7 @@ from meridian.lib.state.spawn.model import (
     TerminalSpawnStatus as TerminalSpawnStatus,
 )
 from meridian.lib.state.spawn.repository import (
+    OBSOLETE_SPAWN_REMEDY,
     Applied,
     Decline,
     LockedMutationResult,
@@ -752,8 +753,11 @@ def quarantine_hint(reports: Sequence[SpawnStateQuarantineReport]) -> str:
     """Quarantined IDs with the remedy for their cause, for commands that skip or refuse them."""
     newer: dict[int, list[str]] = {}
     broken: list[str] = []
+    obsolete: list[str] = []
     for report in reports:
-        if report.newer_version is None:
+        if report.obsolete:
+            obsolete.append(report.spawn_id)
+        elif report.newer_version is None:
             broken.append(report.spawn_id)
         else:
             newer.setdefault(report.newer_version, []).append(report.spawn_id)
@@ -762,9 +766,11 @@ def quarantine_hint(reports: Sequence[SpawnStateQuarantineReport]) -> str:
         f"use that build to inspect or continue them: {', '.join(ids)}"
         for version, ids in sorted(newer.items())
     ]
+    doctor = command_for_reader("meridian doctor", project=named_project())
     if broken:
-        doctor = command_for_reader("meridian doctor", project=named_project())
         parts.append(f"{len(broken)} spawns; run `{doctor}`: {', '.join(broken)}")
+    if obsolete:
+        parts.append(f"{len(obsolete)} old spawns; {OBSOLETE_SPAWN_REMEDY}: " + ", ".join(obsolete))
     return "; ".join(parts)
 
 

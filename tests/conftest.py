@@ -222,3 +222,14 @@ def _reset_process_telemetry_state(monkeypatch: pytest.MonkeyPatch) -> None:
     if router is not None:
         router.close()
         telemetry_router._global_router = None
+
+
+@pytest.fixture
+def live_launches():
+    """Hold seeded launches until test teardown, as a real runner would."""
+    from contextlib import ExitStack
+
+    from meridian.lib.state.launch_lock import LaunchSlot
+
+    with ExitStack() as stack:
+        yield lambda: stack.enter_context(LaunchSlot())

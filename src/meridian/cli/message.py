@@ -1,7 +1,6 @@
 """``meridian message``: send a message to a running session or a person.
 
-``send_message`` returns a result and prints nothing; ``run_message`` prints it. The
-deprecated ``spawn message`` runs the same ``run_message``.
+``send_message`` returns a result and prints nothing; ``run_message`` prints it.
 """
 
 from __future__ import annotations
@@ -586,7 +585,7 @@ async def send_message(
 def run_message(
     ref: str, message: str, wake: bool = False, filing: FilingOptions | None = None
 ) -> None:
-    """The body of ``meridian message`` and of the deprecated ``spawn message``."""
+    """The body of ``meridian message``."""
 
     options = get_global_options()
     json_mode = options.output.format == "json"

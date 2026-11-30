@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.ops import diag
 from meridian.lib.ops import mars as mars_ops
 from meridian.lib.ops.diag import DoctorInput, doctor_sync
@@ -158,45 +157,6 @@ def test_doctor_does_not_report_dead_launch_live_without_kill_flag(
     assert _warning_by_code(result, "dead_spawns_unfinalized").payload == {"spawn_ids": [spawn_id]}
     runtime_root = resolve_project_runtime_root_for_write(project_root)
     assert spawn_store.get_spawn(runtime_root, spawn_id).status == "running"
-
-
-def test_lockless_v3_queued_row_not_finalized(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
-    started_at = datetime.fromtimestamp(datetime.now(UTC).timestamp() - 2, UTC).isoformat()
-    spawn_id = _seed_active_spawn(
-        project_root,
-        started_at=started_at,
-        status="queued",
-        with_launch_lock=False,
-    )
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    row = spawn_store.get_spawn(runtime_root, spawn_id)
-    assert row is not None and row.runner_pid is None
-
-    from meridian.lib.ops.spawn.models import SpawnShowInput
-    from meridian.lib.ops.spawn.read import spawn_show_sync
-
-    shown = spawn_show_sync(SpawnShowInput(spawn_id=spawn_id, project_root=project_root.as_posix()))
-    assert is_active_spawn_status(shown.status)
-
-    from meridian.lib.spawn.reaper import reconcile_active_spawn
-
-    reconciled = reconcile_active_spawn(project_root, runtime_root, row)
-    assert reconciled == row
-    monkeypatch.setattr(
-        diag,
-        "check_upgrade_availability",
-        lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(),
-    )
-    result = doctor_sync(DoctorInput(project_root=project_root.as_posix(), kill_orphans=True))
-
-    assert "orphan_runs" not in result.repaired
-    persisted = spawn_store.get_spawn(runtime_root, spawn_id)
-    assert persisted == row
 
 
 def test_doctor_live_active_warning_uses_post_repair_spawns(
@@ -349,24 +309,3 @@ def test_doctor_warns_when_legacy_worktree_temp_dir_exists(
 
     warning = _warning_by_code(result, "legacy_worktree_temp_dir")
     assert warning.payload == {"path": (runtime_root / "worktree-temp").as_posix()}
-
-
-def test_doctor_reports_malformed_dogfood_rows_without_crashing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    _write_text(
-        runtime_root / "spawns" / "p0" / "state.json",
-        '{"v":3,"id":"p0","entry_chat_id": "c',
-    )
-
-    result = _run_doctor_without_upgrade_noise(project_root, monkeypatch)
-
-    warning = _warning_by_code(result, "dogfood_spawn_rows_failed")
-    assert warning.payload is not None
-    assert warning.payload["spawn_ids"] == ["p0"]
-    assert "p0" in warning.message
-    assert "dogfood_spawn_rows" not in result.repaired

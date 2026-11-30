@@ -408,13 +408,13 @@ _HARNESS_PACKAGE = "meridian.lib.harness"
 _HARNESS_NAMED_SEGMENT = re.compile(r"(?:^|_)(?:claude|codex|opencode|pi|cursor|agy)(?:_|$)")
 _HARNESS_INTERNAL_SEGMENTS = frozenset({"adapter_base", "legacy_native_stores"})
 HARNESS_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
-    ("meridian/lib/ops/legacy_native_import.py", "meridian.lib.harness.legacy_native_stores"): (
-        "The one-time import of chats older builds wrote; it goes when the readers of "
-        "old-format rows are deleted."
+    ("meridian/lib/ops/session_repair_facts.py", "meridian.lib.harness.legacy_native_stores"): (
+        "Explicit session repair owns this evidence; retire when candidate discovery moves "
+        "behind the harness adapter."
     ),
     ("meridian/lib/ops/session_repair.py", "meridian.lib.harness.legacy_native_stores"): (
-        "Candidate listing without --native reads the legacy store layouts; it moves "
-        "behind the adapter when legacy_native_stores is deleted with the old-row readers."
+        "Explicit session repair owns candidate listing without --native; retire when "
+        "candidate discovery moves behind the harness adapter."
     ),
 }
 

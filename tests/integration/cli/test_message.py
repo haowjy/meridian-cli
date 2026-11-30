@@ -41,9 +41,11 @@ from tests.support.launch_paths import launch_paths
 async def test_claude_primary_message_reaches_published_inbox(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    live_launches,
 ) -> None:
     spawn_store.start_spawn(
         tmp_path,
+        launch_lock=live_launches(),
         spawn_id="p1",
         chat_id="c1",
         model="test-model",
@@ -95,6 +97,7 @@ async def test_claude_primary_message_reaches_published_inbox(
 
     spawn_store.start_spawn(
         tmp_path,
+        launch_lock=live_launches(),
         spawn_id="p2",
         chat_id="c1",
         owner_chat_id="c9",
@@ -140,11 +143,12 @@ async def test_claude_primary_message_reaches_published_inbox(
 
 
 @pytest.fixture
-def running_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def running_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_launches) -> Path:
     """A running spawn ``p1`` in ``tmp_path`` whose control socket the test serves."""
 
     spawn_store.start_spawn(
         tmp_path,
+        launch_lock=live_launches(),
         spawn_id="p1",
         chat_id="c1",
         model="test-model",
