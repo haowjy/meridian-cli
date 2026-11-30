@@ -13,10 +13,13 @@ import pytest
 
 from meridian.lib.catalog.mars_cli import MarsLocation
 from meridian.lib.ops import mars
-from meridian.lib.ops.spawn.models import SpawnSubagentEntry, SpawnSubagentsOutput
+from meridian.lib.ops.spawn.models import (
+    SpawnSubagentEntry,
+    SpawnSubagentOutput,
+    SpawnSubagentsOutput,
+)
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "mars_0_42"
-WARNING = "  warning: harness_order in /proj/mars.toml replaces the list in /home/u/config.toml\n"
 
 
 @pytest.fixture
@@ -31,11 +34,15 @@ def mars_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
             else f"agents_show_{command[command.index('show') + 1]}"
         )
         # With claude excluded Mars cannot route the primary; the other agents are unchanged.
-        if "--exclude-harness" in command and subject in ("agents_list", "agents_show_lead"):
+        if "--exclude-harness" in command and subject in (
+            "agents_list",
+            "agents_show_lead",
+            "agents_show_sub",
+        ):
             subject += "_excluded"
         name = subject
         stdout = (FIXTURES / f"{name}.json").read_text(encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, stdout, WARNING)
+        return subprocess.CompletedProcess(command, 0, stdout, "")
 
     monkeypatch.setattr(mars, "resolve_mars_executable", lambda: "mars")
     monkeypatch.setattr(mars, "mars_location", lambda _root=None: MarsLocation(cwd=tmp_path))
@@ -62,7 +69,7 @@ def test_views_read_real_mars_output_and_print_nothing(
     )
 
     row, warnings = mars.mars_agent_view(tmp_path, "reviewer")
-    text = SpawnSubagentsOutput.model_validate(
+    text = SpawnSubagentOutput.model_validate(
         {"name": "reviewer", "selected": row["selected"], "models": row["models"]}
     ).format_text()
     assert text.splitlines()[0].startswith(
@@ -74,13 +81,52 @@ def test_views_read_real_mars_output_and_print_nothing(
     assert capsys.readouterr().err == ""
 
     lead_row, _ = mars.mars_agent_view(tmp_path, "lead", ["claude"])
-    lead_text = SpawnSubagentsOutput.model_validate(
+    lead_text = SpawnSubagentOutput.model_validate(
         {
             "name": "lead",
             "mode": lead_row["mode"],
             "selected": lead_row["selected"],
             "models": lead_row["models"],
+            "skipped_harnesses": ["claude"],
         }
     ).format_text()
     assert lead_text.splitlines()[0].startswith("lead runs on (harness default) · claude")
     assert "`meridian -a lead`" in lead_text and "for one spawn" not in lead_text
+    assert "not a spawn" not in lead_text
+    assert "A spawn of it skips claude" in lead_text
+
+
+def test_excluded_harness_is_named_and_mixed_reasons_survive(
+    mars_calls: list[list[str]], tmp_path: Path
+) -> None:
+    sub_row, _ = mars.mars_agent_view(tmp_path, "sub", ["claude"])
+    payload = {"name": "sub", "selected": sub_row["selected"], "models": sub_row["models"]}
+    text = SpawnSubagentOutput.model_validate(
+        {**payload, "skipped_harnesses": ["claude"]}
+    ).format_text()
+    assert text.splitlines()[0].startswith(
+        "sub can't run: excluded by [spawn] deny_headless_harnesses (claude)"
+    )
+    assert "--exclude-harness" not in text
+
+    # A fallback that failed for another reason keeps Mars's own text.
+    mixed = {
+        **payload,
+        "models": [
+            *payload["models"],
+            {
+                "model": "other",
+                "role": "fallback",
+                "runs": False,
+                "reason": {
+                    "code": "no_route",
+                    "message": "no installed, permitted harness offers `other`",
+                },
+            },
+        ],
+        "skipped_harnesses": ["claude"],
+    }
+    assert (
+        "no installed, permitted harness offers `other`"
+        in SpawnSubagentOutput.model_validate(mixed).format_text()
+    )

@@ -59,13 +59,10 @@ class MarsRoute(BaseModel):
     fell_back_from: str | None = None
     # Only when no route exists (`harness` is then None): Mars's words for why.
     error: str | None = None
-    # Only when `harness_order` leaves out the harness that would have run the model: the line
-    # a launch prints about the move.
-    harness_moved: str | None = None
 
 
 class MarsReason(BaseModel):
-    """Why an entry is not what it looks like. ``passed_over`` and its details pass through."""
+    """Why an entry is not what it looks like: routing's reason code and Mars's words for it."""
 
     model_config = ConfigDict(frozen=True, extra="allow")
 
@@ -98,7 +95,6 @@ class MarsAgentEntry(BaseModel):
     model_invocable: bool = True
     # Harnesses the last sync installed the agent into natively.
     native_harnesses: tuple[str, ...] = ()
-    # None from a Mars older than 0.42, which reports no route.
     default: MarsRoute | None = None
 
 
@@ -236,13 +232,15 @@ def _mars_agent_row(
         message = str(error_row.get("message") or f"agent `{name}` not found")
         code = str(error_row.get("code"))
         if code in MARS_AGENT_NOT_FOUND_CODES:
-            raise MarsAgentNotFoundError(code, message, project=project_root)
+            raise MarsAgentNotFoundError(
+                code, message, project=project_root, warnings=_json_warnings(row)
+            )
         raise ValueError(f"mars agents show failed: {message}")
     source_path = row.get("source_path")
     if result.returncode != 0 or not isinstance(source_path, str) or not source_path.strip():
         detail = (result.stderr or "").strip() or f"exit code {result.returncode}"
         raise ValueError(f"mars agents show failed: {detail}")
-    return row, _stderr_warnings(result)
+    return row, _json_warnings(row)
 
 
 def _run_agents_command(
@@ -251,44 +249,29 @@ def _run_agents_command(
     subcommand: tuple[str, ...],
     exclude_harnesses: Sequence[str],
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``mars agents <subcommand> --json`` with *exclude_harnesses* ruled out of its routes.
-
-    A Mars older than 0.42 rejects ``--exclude-harness`` here; it is run again without, and
-    reports no routes. Drop the retry when the pinned Mars is 0.42.
-    """
-
-    def run(flags: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            location.command(
-                executable, "agents", *subcommand, "--json", *flags, *mars_content_args()
-            ),
-            cwd=location.cwd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            env=mars_env(),
-        )
+    """Run ``mars agents <subcommand> --json`` with *exclude_harnesses* ruled out of its routes."""
 
     exclude = [arg for harness in exclude_harnesses for arg in ("--exclude-harness", harness)]
-    result = run(exclude)
-    if exclude and result.returncode != 0 and "--exclude-harness" in (result.stderr or ""):
-        result = run([])
-    return result
+    return subprocess.run(
+        location.command(
+            executable, "agents", *subcommand, "--json", *exclude, *mars_content_args()
+        ),
+        cwd=location.cwd,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=mars_env(),
+    )
 
 
-def _stderr_warnings(result: subprocess.CompletedProcess[str]) -> tuple[str, ...]:
-    """Mars's warnings (a project list replacing the user's) from a call that succeeded.
+def _json_warnings(payload: dict[str, object]) -> tuple[str, ...]:
+    """Mars's ``warnings`` array (a broken agent file, a project list replacing the user's).
 
     The caller decides who sees them: a launch reads the inventory on every run and shows none.
     """
 
-    if result.returncode != 0:
-        return ()
-    lines = (
-        line.strip().removeprefix("warning:").strip() for line in (result.stderr or "").splitlines()
-    )
-    return tuple(line for line in lines if line)
+    return tuple(line.strip() for line in _string_tuple(payload.get("warnings")) if line.strip())
 
 
 def mars_resolve_agent(project_root: Path, name: str) -> Path:
@@ -305,20 +288,13 @@ def mars_agent_view(
     """``mars agents show NAME``'s row, what agent *name* runs on and what else it could,
     evaluated as a launch would, with Mars's warnings.
 
-    Raises ``ValueError`` when Mars is too old to report routes, besides the errors of
-    ``mars_resolve_agent``.
+    Raises what ``mars_resolve_agent`` raises.
     """
 
     row, warnings = _mars_agent_row(project_root, name, exclude_harnesses)
     if exclude_harnesses and row.get("mode") == "primary":
         # `meridian -a` runs a primary without a spawn's exclusions.
         row, warnings = _mars_agent_row(project_root, name)
-    if not isinstance(row.get("selected"), dict) or not isinstance(row.get("models"), list):
-        raise ValueError(
-            "this Mars is too old to show what an agent runs on: it needs 0.42 or later. "
-            "Upgrade Meridian (for uv tools: uv tool upgrade meridian-cli); it prefers its "
-            "bundled Mars over PATH."
-        )
     return row, warnings
 
 
@@ -329,7 +305,7 @@ class MarsAgentInventory(BaseModel):
 
     root: MarsRoot
     agents: tuple[MarsAgentEntry, ...]
-    # Mars's stderr; only `spawn subagents` shows it.
+    # Mars's `warnings`; only `spawn subagents` shows them.
     warnings: tuple[str, ...] = ()
 
     def installs_natively(self, harness: str) -> bool:
@@ -373,7 +349,7 @@ def _list_payload(
         cast("dict[str, object]", payload).get("agents"), list
     ):
         raise ValueError("mars agents list returned no `agents` array")
-    return cast("dict[str, object]", payload), _stderr_warnings(result)
+    return cast("dict[str, object]", payload), _json_warnings(cast("dict[str, object]", payload))
 
 
 def mars_agent_inventory(

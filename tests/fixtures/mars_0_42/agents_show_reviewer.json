@@ -75,5 +75,8 @@
   "note": "Avoid low effort.",
   "prompting": null
  },
- "source_path": "/proj/.mars/agents/reviewer.md"
+ "source_path": "/proj/.mars/agents/reviewer.md",
+ "warnings": [
+  "harness_order in /proj/mars.toml replaces the list in /home/u/config.toml"
+ ]
 }

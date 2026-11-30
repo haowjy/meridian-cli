@@ -1,6 +1,6 @@
 # Meridian system atlas
 
-A clickable map of Meridian as released (0.28.3), the tools it works with, Mars (0.41.0) and
+A clickable map of Meridian as released (0.28.3), the tools it works with, Mars (0.42.1) and
 meridian-comms (`47bcfd3`), and how they meet. Each page has one diagram. Click a box for its
 detail, or a stacked box for the page beneath it. The state machines sit beside the code that
 owns them, listed in [the index](../../.context/state-machines/index.md).
