@@ -148,9 +148,7 @@ the other machine's own `meridian` runs the same command on its own files. Nothi
   `kind`, which the calling side reads from the session's record, not from its environment
   (a child can't claim `primary` there any more than here). `InboxCaller.may_change` reads it
   as it reads a local record's: a terminal or a primary may change, and a session with no
-  record has no kind, so it may not. A version-1 request carries no kind and keeps the old
-  trust, that the calling side refused a child before it called (`role_checked_there`), until
-  version 1 is removed in 0.30.0.
+  record has no kind, so it may not. Version-1 requests are refused.
 - **Who is calling, on the receiving side,** is `machines/caller.MachineCaller`
   (`caller._from_machine`): the session's chat ID (`reply_id`) and project
   (`project_id`), or with no session a terminal of that machine. Its `machine_id` is the
