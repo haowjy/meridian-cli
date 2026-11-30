@@ -1,0 +1,64 @@
+{
+ "mode": "subagent",
+ "models": [
+  {
+   "description": "Agy model",
+   "effort": null,
+   "harness": null,
+   "model": "neon",
+   "model_id": "gemini-3-pro",
+   "note": null,
+   "prompting": null,
+   "reason": {
+    "code": "not_a_target",
+    "message": "`agy` is not a target of this project"
+   },
+   "role": "default",
+   "runs": false,
+   "when": "UI work"
+  },
+  {
+   "description": "Fast sonnet route",
+   "effort": "medium",
+   "harness": "claude",
+   "model": "terra",
+   "model_id": "claude-sonnet-5-5",
+   "note": "Avoid low effort.",
+   "prompting": null,
+   "reason": null,
+   "role": "backup",
+   "runs": true
+  },
+  {
+   "description": null,
+   "effort": null,
+   "harness": null,
+   "model": "opus",
+   "model_id": "opus",
+   "note": null,
+   "prompting": null,
+   "reason": {
+    "code": "no_route",
+    "message": "no installed, permitted harness offers `opus`"
+   },
+   "role": "backup",
+   "runs": false,
+   "when": "Hard bugs"
+  }
+ ],
+ "name": "coder",
+ "selected": {
+  "decided_by": {
+   "layer": "profile",
+   "path": "/proj/.mars/agents/coder.md"
+  },
+  "effort": "medium",
+  "fell_back_from": "neon",
+  "harness": "claude",
+  "model": "terra",
+  "model_id": "claude-sonnet-5-5",
+  "note": "Avoid low effort.",
+  "prompting": null
+ },
+ "source_path": "/proj/.mars/agents/coder.md"
+}

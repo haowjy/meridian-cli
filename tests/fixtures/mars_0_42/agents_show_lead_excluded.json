@@ -1,0 +1,32 @@
+{
+ "mode": "primary",
+ "models": [
+  {
+   "description": null,
+   "effort": null,
+   "harness": null,
+   "model": null,
+   "model_id": null,
+   "note": null,
+   "prompting": null,
+   "reason": {
+    "code": "harness_excluded",
+    "message": "`claude` is excluded (--exclude-harness)"
+   },
+   "role": "default",
+   "runs": false
+  }
+ ],
+ "name": "lead",
+ "selected": {
+  "decided_by": null,
+  "effort": null,
+  "error": "`claude` is excluded (--exclude-harness)",
+  "harness": null,
+  "model": null,
+  "model_id": null,
+  "note": null,
+  "prompting": null
+ },
+ "source_path": "/proj/.mars/agents/lead.md"
+}

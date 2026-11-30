@@ -408,12 +408,22 @@ live, so a long session sees agents added after it started. By default it lists 
 agents in the caller's `subagents:` list, one line each with its description:
 
 ```
-- coder: Implementation tasks
-- design-lead (primary): Heavy design with research
-- reviewer: Adversarial review
-- mockup-dev (native copy available): Throwaway HTML mockups
+- coder [sonnet · claude · medium]: Implementation tasks
+- design-lead [fable · claude · medium] (primary): Heavy design with research
+- reviewer [opus · claude · medium]: Adversarial review
+- mockup-dev [opus · claude · high] (native copy available): Throwaway HTML mockups
+Models an agent can run on, and when to change: meridian spawn subagents NAME
 A primary gets its own session (meridian skills handoff__meridian); spawn one only when nobody will steer it. Use a native copy only for a short task you can lose.
 ```
+
+The bracket is what a spawn started now would run on: model alias, harness and effort, with
+`[spawn] deny_headless_harnesses` and harnesses Meridian never launches ruled out (a primary
+is shown without them: `meridian -a` applies none). `neon → terra` means the default `neon`
+couldn't run and `terra` replaces it; `can't run` means nothing can. A Mars older than 0.42
+reports none, and the bracket is left out.
+`meridian spawn subagents NAME` shows one agent in full: what it runs on and which file decided
+it, then each other model on its list (backup or on request, with when to use it, or why it
+can't run or was passed over) and how to brief the selected model.
 
 `meridian spawn` is the default route for every agent. Markers: `primary` for a lead, which
 gets its own session or a spawn and never the harness's agent tool; `native copy available`
