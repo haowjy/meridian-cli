@@ -1,54 +1,24 @@
 """Cyclopts CLI entry point for meridian."""
 
 import os
-import subprocess
 import sys
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, cast
-
-from cyclopts import App, Parameter
+from typing import Literal, cast
 
 from meridian.cli.app_tree import (
     app,
-    completion_app,
-    config_app,
-    context_app,
-    hooks_app,
-    models_app,
-    report_app,
-    session_app,
-    spawn_app,
-    streaming_app,
-    task_dir_app,
-    telemetry_app,
-    test_app,
-    work_app,
-    workspace_app,
 )
 from meridian.cli.argv_normalization import canonicalize_argv
-from meridian.cli.bootstrap import (
-    extract_global_options as _bootstrap_extract_global_options,
-)
-from meridian.cli.bootstrap import (
-    first_positional_token as _bootstrap_first_positional_token,
-)
-from meridian.cli.bootstrap import (
-    is_root_help_request as _bootstrap_is_root_help_request,
-)
 from meridian.cli.bootstrap import (
     maybe_bootstrap_runtime_state,
     meridian_managed_env_default,
     temporary_config_env,
 )
-from meridian.cli.bootstrap import (
-    split_passthrough_args as _bootstrap_split_passthrough_args,
+from meridian.cli.dispatch import (
+    registered_command_groups as _registered_command_groups,
 )
-from meridian.cli.bootstrap import (
-    validate_top_level_command as _bootstrap_validate_top_level_command,
-)
-from meridian.cli.command_groups import COMMAND_REGISTRATION, supports_advanced_help
 from meridian.cli.hooks_authority import (
     manual_hook_authority_scope,
     should_suppress_manual_hook_authority,
@@ -56,24 +26,20 @@ from meridian.cli.hooks_authority import (
 from meridian.cli.invocation import (
     Caller,
     GlobalOptions,
-    current_output_sink,
-    emit,
-    get_global_options,
     invocation_scope,
 )
 from meridian.cli.invocation import (
     emit_error as _emit_error,
 )
 from meridian.cli.machine_forward import ParsedCommand, forward_or_parse, refuse
-from meridian.cli.mode import RenderMode, is_agent_render_mode, resolve_render_mode
+from meridian.cli.mode import RenderMode, is_agent_render_mode
 from meridian.cli.output import (
     OutputConfig,
     OutputFormat,
     create_sink,
     flush_sink,
-    normalize_output_format,
 )
-from meridian.cli.params import Stdin, Target
+from meridian.cli.root_commands import run_mars_passthrough
 from meridian.cli.startup.catalog import COMMAND_CATALOG, CommandDescriptor, Unless
 from meridian.cli.startup.classify import classify_invocation
 from meridian.cli.startup.errors import emit_startup_error
@@ -84,7 +50,7 @@ from meridian.cli.startup.policy import (
     StateRequirement,
 )
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
-from meridian.cli.utils import parse_csv_list
+from meridian.command_resolution import resolve_invocation
 from meridian.env_registry import has_session_env, project_scoped_env_names
 from meridian.lib.core.caller_boundary import (
     launcher_boundary,
@@ -94,8 +60,6 @@ from meridian.lib.core.caller_boundary import (
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
-from meridian.lib.core.types import harness_choices_text
-from meridian.lib.harness.printed import PrintedLaunch, eval_hint
 from meridian.lib.launch.permissions import needs_spawn_capability
 from meridian.lib.machines.caller import (
     is_machine_call,
@@ -107,68 +71,6 @@ from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.telemetry import emit_telemetry
-
-if TYPE_CHECKING:
-    from meridian.cli.mars_passthrough import MarsPassthroughRequest, MarsPassthroughResult
-
-
-_registered_command_groups: set[str] = set()
-_group_commands_registered = False
-
-
-def _extract_global_options(
-    argv: Sequence[str],
-) -> tuple[list[str], GlobalOptions, str | None, str | None]:
-    """The argv without global options, the options, the machine ``--machine`` named and the
-    ID ``--project`` named, which ``main`` resolves once the command runs here."""
-
-    cleaned, parsed = _bootstrap_extract_global_options(
-        argv,
-        normalize_output_format=lambda requested, json_mode: normalize_output_format(
-            requested=requested,
-            json_mode=json_mode,
-        ),
-    )
-    explicit_format: OutputFormat | None = None
-    if parsed.output_explicit:
-        explicit_format = cast("OutputFormat", parsed.output_format)
-
-    project_root: Path | None = None
-    if parsed.directory is not None:
-        project_root = Path(parsed.directory).expanduser().resolve()
-
-    render_mode = resolve_render_mode(
-        forced=parsed.forced_render_mode,
-        stdin_isatty=sys.stdin.isatty(),
-        stdout_isatty=sys.stdout.isatty(),
-    )
-
-    options = GlobalOptions(
-        output=OutputConfig(format=cast("OutputFormat", parsed.output_format)),
-        config_file=parsed.config_file,
-        harness=parsed.harness,
-        yes=parsed.yes,
-        no_input=parsed.no_input,
-        render_mode=render_mode,
-        explicit_format=explicit_format,
-        project_root=project_root,
-        project_named=project_root is not None,
-    )
-    return cleaned, options, parsed.machine, parsed.project_id
-
-
-def _split_passthrough_args(argv: Sequence[str]) -> tuple[list[str], tuple[str, ...]]:
-    """Split args at ``--`` so cyclopts never sees passthrough tokens.
-
-    Workaround for a cyclopts bug: tokens after ``--`` are supposed to be
-    positional-only, but cyclopts still assigns them to unfilled named
-    parameters (e.g. ``--prompt`` absorbs ``--add-dir``).  We strip ``--``
-    and everything after it before cyclopts parses, stash the passthrough
-    tokens on ``GlobalOptions.passthrough_args``, and have handlers read
-    them from there instead of from a ``*passthrough`` function parameter.
-    """
-
-    return _bootstrap_split_passthrough_args(argv)
 
 
 def _resolve_output_format_for_command(
@@ -193,724 +95,6 @@ def _resolve_output_format_for_command(
     )
 
 
-def _read_primary_prompt_from_stdin(*, explicit_prompt_file_stdin: bool) -> str:
-    if sys.stdin.isatty():
-        if explicit_prompt_file_stdin:
-            raise ValueError("--prompt-file - requires stdin to be piped or redirected")
-        raise ValueError("prompt stdin requires stdin to be piped or redirected")
-    try:
-        prompt_text = sys.stdin.read()
-    except UnicodeDecodeError as exc:
-        raise ValueError("prompt stdin is not valid UTF-8") from exc
-    if not prompt_text:
-        raise ValueError("prompt stdin is empty")
-    return prompt_text
-
-
-def _read_primary_prompt_from_file(prompt_file: str) -> str:
-    if not prompt_file.strip():
-        raise ValueError("prompt file path is empty")
-    prompt_path = Path(prompt_file)
-    try:
-        prompt_text = prompt_path.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise ValueError(f"prompt file not found{on_this_machine()}: {prompt_file}") from exc
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"prompt file is not valid UTF-8: {prompt_file}") from exc
-    if not prompt_text:
-        raise ValueError(f"prompt file is empty: {prompt_file}")
-    return prompt_text
-
-
-def _resolve_primary_prompt(prompt: str | None, prompt_file: str | None) -> str | None:
-    if prompt is not None and prompt_file is not None:
-        raise ValueError("cannot specify both -p and --prompt-file")
-    if prompt is not None:
-        return prompt
-    if prompt_file is not None:
-        if prompt_file == "-":
-            return _read_primary_prompt_from_stdin(explicit_prompt_file_stdin=True)
-        return _read_primary_prompt_from_file(prompt_file)
-    return None
-
-
-@app.default
-def root(
-    json_mode: Annotated[
-        bool,
-        Parameter(name="--json", help="Emit command output as JSON.", show=False),
-    ] = False,
-    output_format: Annotated[
-        str | None,
-        Parameter(name="--format", help="Set output format: text or json."),
-    ] = None,
-    config_file: Annotated[
-        str | None,
-        Parameter(name="--config", help="Path to a user config TOML overlay."),
-    ] = None,
-    directory: Annotated[
-        str | None,
-        Parameter(
-            name=["-C", "--directory"],
-            help=(
-                "Run in the project at this path instead of the working directory, as "
-                "`git -C` does. To name a project by its ID, use --project."
-            ),
-        ),
-    ] = None,
-    project: Annotated[
-        str | None,
-        Parameter(
-            name="--project",
-            help=(
-                "Run in the project with this ID, as -C <the folder this machine holds it "
-                "in> would. The folder is one a command has run in; git worktrees are never "
-                "picked, and two clones are refused (use -C). Not `message inbox "
-                "--project-id`, which labels a message with the project it is for."
-            ),
-        ),
-    ] = None,
-    machine: Annotated[
-        str | None,
-        Parameter(
-            name="--machine",
-            help=(
-                "Run the command on a saved machine (`meridian machine list`) as if typed "
-                "there. Put it after the command words, but before `mars` (`meridian --machine "
-                "M mars ...`): after `mars` it is mars's own argument. Paths (-C, "
-                "--prompt-file, -f, --config) are paths on that machine."
-            ),
-        ),
-    ] = None,
-    yes: Annotated[
-        bool,
-        Parameter(name="--yes", help="Auto-approve prompts when supported.", show=False),
-    ] = False,
-    no_input: Annotated[
-        bool,
-        Parameter(
-            name="--no-input",
-            help="Disable interactive prompts and fail if input is needed.",
-            show=False,
-        ),
-    ] = False,
-    mode: Annotated[
-        str | None,
-        Parameter(name="--mode", help="Force render mode: agent or human.", show=False),
-    ] = None,
-    continue_ref: Annotated[
-        str | None,
-        Target,
-        Parameter(
-            name="--continue",
-            help=(
-                "Continue from a session ref: chat id (c123), spawn id (p123), "
-                "or raw harness session id. A spawn keeps its ID."
-            ),
-        ),
-    ] = None,
-    fork_ref: Annotated[
-        str | None,
-        Target,
-        Parameter(
-            name="--fork",
-            help=(
-                "Fork from a session ref while preserving launch identity "
-                "(agent/model/skills): chat id (c123), spawn id (p123), "
-                "or raw harness session id."
-            ),
-        ),
-    ] = None,
-    fork_fresh_ref: Annotated[
-        str | None,
-        Target,
-        Parameter(
-            name="--fork-fresh",
-            help=(
-                "Fork from a session ref and allow launch identity changes "
-                "(agent/model/skills). This may reduce prompt-cache locality."
-            ),
-        ),
-    ] = None,
-    from_ref: Annotated[
-        str | None,
-        Parameter(
-            name="--from",
-            help=(
-                "Start a fresh primary session with context from a prior spawn or "
-                "session ref. Does not fork transcript lineage."
-            ),
-        ),
-    ] = None,
-    references: Annotated[
-        tuple[str, ...],
-        Parameter(
-            name=["--file", "-f"],
-            help="Reference files to include in primary prompt context (repeatable).",
-            negative_iterable=(),
-        ),
-    ] = (),
-    prompt_file: Annotated[
-        str | None,
-        Stdin,
-        Parameter(
-            name="--prompt-file",
-            help="Read primary prompt text from a file. Use '-' to read stdin.",
-            allow_leading_hyphen=True,
-        ),
-    ] = None,
-    prompt: Annotated[
-        str | None,
-        Parameter(
-            name=["-p", "--prompt"],
-            help="Inline literal primary prompt text.",
-        ),
-    ] = None,
-    skills: Annotated[
-        tuple[str, ...],
-        Parameter(
-            name="--skills",
-            help="Comma-separated skill overrides for the primary agent. Repeatable.",
-            negative_iterable=(),
-        ),
-    ] = (),
-    goal: Annotated[
-        str | None,
-        Parameter(
-            name="--goal",
-            help="Completion goal injected as a bounded completion contract.",
-        ),
-    ] = None,
-    model: Annotated[
-        str | None,
-        Parameter(name=["--model", "-m"], help="Model id or alias for primary harness."),
-    ] = None,
-    harness: Annotated[
-        str | None,
-        Parameter(
-            name="--harness",
-            help=f"Force harness id ({harness_choices_text()}).",
-        ),
-    ] = None,
-    agent: Annotated[
-        str | None,
-        Parameter(
-            name=["--agent", "-a"],
-            help='Agent profile name for the primary agent. Use -a "" for no profile.',
-        ),
-    ] = None,
-    work: Annotated[
-        str,
-        Parameter(name="--work", help="Attach the primary session to a work item id."),
-    ] = "",
-    task_dir: Annotated[
-        str | None,
-        Parameter(
-            name="--task-dir",
-            help=(
-                "Override the source-code edit directory for this primary launch only. "
-                "Does not modify the work item's task_dir setting. "
-                "Relative -f paths resolve against this directory."
-            ),
-        ),
-    ] = None,
-    yolo: Annotated[
-        bool,
-        Parameter(
-            name="--yolo",
-            help=(
-                "Shorthand for --approval never: no tool-call approval prompts. "
-                "The sandbox is unchanged."
-            ),
-        ),
-    ] = False,
-    autocompact: Annotated[
-        int | None,
-        Parameter(
-            name="--autocompact",
-            help="Autocompact token threshold (minimum 1000). Overrides agent profile.",
-        ),
-    ] = None,
-    autocompact_pct: Annotated[
-        int | None,
-        Parameter(
-            name="--autocompact-pct",
-            help="Percentage of context window for autocompact (1-100). Overrides agent profile.",
-        ),
-    ] = None,
-    effort: Annotated[
-        str | None,
-        Parameter(
-            name="--effort",
-            help=(
-                "Effort level: auto, none, minimal, low, medium, high, xhigh, max. Mars moves "
-                "it to a level the model and harness take."
-            ),
-        ),
-    ] = None,
-    sandbox: Annotated[
-        str | None,
-        Parameter(
-            name="--sandbox",
-            help=("Sandbox mode: default, read-only, workspace-write, danger-full-access."),
-        ),
-    ] = None,
-    network: Annotated[
-        Literal["allow", "deny", "allowlist"] | None,
-        Parameter(
-            name="--network",
-            help="Shell network mode: allow, deny, or allowlist.",
-        ),
-    ] = None,
-    network_allow: Annotated[
-        tuple[str, ...],
-        Parameter(
-            name="--network-allow",
-            help=(
-                "Add a host to the shell network allow set (repeatable); dropped unless "
-                "the network mode is allowlist."
-            ),
-            negative_iterable=(),
-        ),
-    ] = (),
-    network_deny: Annotated[
-        tuple[str, ...],
-        Parameter(
-            name="--network-deny",
-            help="Add a host to the shell network deny set (repeatable).",
-            negative_iterable=(),
-        ),
-    ] = (),
-    approval: Annotated[
-        str | None,
-        Parameter(
-            name="--approval",
-            help=(
-                "Approval mode: default, confirm, auto (approves without prompting; scope "
-                "varies by harness), never (no prompts). Overrides agent profile."
-            ),
-        ),
-    ] = None,
-    timeout: Annotated[
-        float | None,
-        Parameter(name="--timeout", help="Maximum runtime in minutes."),
-    ] = None,
-    dry_run: Annotated[
-        bool,
-        Parameter(name="--dry-run", help="Preview launch command without starting harness."),
-    ] = False,
-    ignore_direnv: Annotated[
-        bool | None,
-        Parameter(help="Undo inherited direnv changes before launching the harness."),
-    ] = None,
-) -> None:
-    """Launch or resume the primary harness."""
-
-    if yolo and approval is not None:
-        raise ValueError("Cannot combine --yolo with --approval.")
-
-    resolved_prompt = _resolve_primary_prompt(prompt, prompt_file)
-    parsed_skills: list[str] = []
-    for token in skills:
-        parsed_skills.extend(parse_csv_list(token, field_name="skills"))
-
-    try:
-        options = get_global_options()
-    except RuntimeError:
-        from meridian.cli.mode import parse_render_mode
-
-        resolved = normalize_output_format(requested=output_format, json_mode=json_mode)
-        forced_mode = parse_render_mode(mode) if mode is not None else None
-        options = GlobalOptions(
-            output=OutputConfig(format=resolved),
-            config_file=config_file,
-            harness=harness,
-            yes=yes,
-            no_input=no_input,
-            render_mode=resolve_render_mode(
-                forced=forced_mode,
-                stdin_isatty=sys.stdin.isatty(),
-                stdout_isatty=sys.stdout.isatty(),
-            ),
-        )
-
-    with invocation_scope(options):
-        global_harness = options.harness
-        explicit_harness = harness.strip() if harness is not None and harness.strip() else None
-        if global_harness and explicit_harness and global_harness != explicit_harness:
-            raise ValueError(
-                f"Conflicting harness selections: '{global_harness}' and '{explicit_harness}'."
-            )
-
-        normalized_task_dir = (task_dir or "").strip() or None
-
-        from meridian.cli import primary_launch
-        from meridian.cli.relocate_prompt import launch_or_offer_relocate
-
-        def launch(launch_anyway: bool) -> primary_launch.PrimaryLaunchOutput:
-            return primary_launch.run_primary_launch(
-                project_root=options.project_root,
-                continue_ref=continue_ref,
-                fork_ref=fork_ref,
-                fork_fresh_ref=fork_fresh_ref,
-                from_ref=from_ref,
-                model=model,
-                harness=global_harness or explicit_harness,
-                agent=agent,
-                work=work,
-                task_dir=normalized_task_dir,
-                yolo=yolo,
-                approval=approval,
-                autocompact=autocompact,
-                autocompact_pct=autocompact_pct,
-                effort=effort,
-                sandbox=sandbox,
-                network=network,
-                network_allow=network_allow,
-                network_deny=network_deny,
-                timeout=timeout,
-                dry_run=dry_run,
-                ignore_direnv=ignore_direnv,
-                passthrough=options.passthrough_args,
-                reference_files=tuple(references),
-                prompt=resolved_prompt,
-                skills=tuple(parsed_skills),
-                goal=goal,
-                launch_anyway=launch_anyway,
-                print_only=options.prints_launch,
-            )
-
-        output = launch_or_offer_relocate(
-            launch,
-            interactive=(
-                not dry_run
-                and not options.prints_launch
-                and not options.no_input
-                and sys.stdin.isatty()
-                and sys.stderr.isatty()
-            ),
-        )
-        if output.printed is not None:
-            _emit_printed(output.printed)
-        else:
-            emit(output)
-        if output.shell_status != 0:
-            # The invocation's ExitStack still flushes the sink on the way out.
-            raise SystemExit(output.shell_status)
-
-
-def _emit_printed(printed: PrintedLaunch) -> None:
-    """The command on stdout; the hint and warnings on stderr, whatever stdout is."""
-
-    sink = current_output_sink()
-    emit(printed)
-    sink.status(f"hint: {eval_hint(printed.argv[0])}")
-    for warning in printed.warnings:
-        sink.warning(warning)
-
-
-@app.command(name="serve")
-def serve() -> None:
-    """Start FastMCP server on stdio."""
-    from meridian.server.main import run_server
-
-    run_server()
-
-
-def _execute_mars_passthrough(
-    request: "MarsPassthroughRequest",
-) -> "MarsPassthroughResult":
-    from meridian.cli import mars_passthrough
-
-    return mars_passthrough.execute_mars_passthrough(request, run=subprocess.run, stderr=sys.stderr)
-
-
-def _run_mars_passthrough(
-    args: Sequence[str],
-    *,
-    output_format: str | None = None,
-) -> None:
-    from meridian.cli import mars_passthrough
-
-    return mars_passthrough.run_mars_passthrough(
-        args,
-        output_format=output_format,
-        parse_request=mars_passthrough.parse_mars_passthrough,
-        execute_request=_execute_mars_passthrough,
-        stdout=sys.stdout,
-        stderr=sys.stderr,
-    )
-
-
-@app.command(name="mars")
-def mars(
-    *args: Annotated[
-        str,
-        Parameter(
-            help="Arguments forwarded to mars.",
-            show=False,
-        ),
-    ],
-) -> None:
-    """Forward all arguments to the bundled mars CLI."""
-
-    _run_mars_passthrough(args, output_format=get_global_options().output.format)
-
-
-@app.command(name="init")
-def init_alias(
-    path: Annotated[
-        str | None,
-        Parameter(name="path", help="Optional project path to initialize."),
-    ] = None,
-    link: Annotated[
-        list[str] | None,
-        Parameter(
-            name="--link",
-            help="Link .mars/ into tool directory after config bootstrap (for example .claude).",
-        ),
-    ] = None,
-    add: Annotated[
-        list[str] | None,
-        Parameter(
-            name="--add",
-            help="Package specifier(s) to install (e.g. owner/repo). Repeatable.",
-        ),
-    ] = None,
-) -> None:
-    """Initialize meridian in the current project or provided path."""
-
-    from meridian.cli import mars_passthrough
-    from meridian.lib.ops.config import ConfigInitInput, config_init_sync
-
-    project_root = mars_passthrough.resolve_init_project_root(path)
-
-    if add or link:
-        from meridian.lib.ops.init_ops import run_init_flow
-
-        result = run_init_flow(
-            project_root=project_root,
-            add_sources=add or [],
-            link_targets=link,
-            output_format=get_global_options().output.format,
-        )
-        emit(result)
-        return
-
-    emit(config_init_sync(ConfigInitInput(project_root=project_root.as_posix())))
-
-
-def _first_command_token(argv: Sequence[str]) -> str | None:
-    for arg in argv:
-        if not arg.startswith("-"):
-            return arg
-    return None
-
-
-def _is_help_request(argv: Sequence[str]) -> bool:
-    return any(token in {"--help", "-h"} for token in argv)
-
-
-def _register_commands_for_invocation(argv: Sequence[str]) -> None:
-
-    global _group_commands_registered
-
-    if not _group_commands_registered:
-        first_token = _first_command_token(argv)
-
-        def _register_once(name: str, register: Callable[[], None]) -> None:
-            if name in _registered_command_groups:
-                return
-            register()
-            _registered_command_groups.add(name)
-
-        def _register_spawn() -> None:
-            from meridian.cli.spawn import register_spawn_commands
-
-            register_spawn_commands(spawn_app)
-
-        def _register_session() -> None:
-            from meridian.cli.session_cmd import register_session_commands
-
-            register_session_commands(session_app)
-
-        def _register_work() -> None:
-            from meridian.cli.work_cmd import register_work_commands
-
-            register_work_commands(work_app)
-
-        def _register_config() -> None:
-            from meridian.cli.config_cmd import register_config_commands
-
-            register_config_commands(config_app)
-
-        def _register_hooks() -> None:
-            from meridian.cli.hooks_commands import register_hooks_commands
-
-            register_hooks_commands(hooks_app)
-
-        def _register_task_dir() -> None:
-            from meridian.cli.task_dir_cmd import register_task_dir_commands
-
-            register_task_dir_commands(task_dir_app)
-
-        def _register_models() -> None:
-            from meridian.cli.models_cmd import register_models_commands
-
-            register_models_commands(models_app)
-
-        def _register_ext() -> None:
-            from meridian.cli.ext_cmd import register_ext_commands
-
-            register_ext_commands(app)
-
-        def _register_skills() -> None:
-            from meridian.cli.skills_cmd import register_skills_commands
-
-            register_skills_commands(app)
-
-        def _register_telemetry() -> None:
-            from meridian.cli.telemetry_cmd import register_telemetry_commands
-
-            register_telemetry_commands(telemetry_app)
-
-        def _register_workspace() -> None:
-            from meridian.cli.workspace_cmd import register_workspace_commands
-
-            register_workspace_commands(workspace_app)
-
-        def _register_doctor() -> None:
-            from meridian.cli.doctor_cmd import register_doctor_command
-
-            register_doctor_command(app)
-
-        def _register_bootstrap() -> None:
-            from meridian.cli.bootstrap_cmd import register_bootstrap_command
-
-            register_bootstrap_command(app)
-
-        def _register_misc() -> None:
-            from meridian.cli.misc_commands import register_misc_commands
-
-            register_misc_commands(
-                app=app,
-                completion_app=completion_app,
-                context_app=context_app,
-                streaming_app=streaming_app,
-                test_app=test_app,
-            )
-
-        def _register_sync() -> None:
-            from meridian.cli.sync_cmd import register_sync_commands
-
-            register_sync_commands(app)
-
-        def _register_kg() -> None:
-            import meridian.cli.kg_cmd as _kg_cmd
-
-            _ = _kg_cmd
-
-        def _register_mermaid() -> None:
-            import meridian.cli.mermaid_cmd as _mermaid_cmd
-
-            _ = _mermaid_cmd
-
-        def _register_artifact() -> None:
-            import meridian.cli.artifact_cmd as _artifact_cmd
-
-            _ = _artifact_cmd
-
-        def _register_notify() -> None:
-            import meridian.cli.notify_cmd as _notify_cmd
-
-            _ = _notify_cmd
-
-        def _register_message() -> None:
-            import meridian.cli.message as _message_cmd
-
-            _ = _message_cmd
-
-        def _register_inbox() -> None:
-            import meridian.cli.inbox_cmd as _inbox_cmd
-
-            _ = _inbox_cmd
-
-        def _register_machine() -> None:
-            import meridian.cli.machine_cmd as _machine_cmd
-
-            _ = _machine_cmd
-
-        def _register_idle() -> None:
-            import meridian.cli.idle_cmd as _idle_cmd
-
-            _ = _idle_cmd
-
-        def _register_qi() -> None:
-            import meridian.cli.qi_cmd as _qi_cmd
-
-            _ = _qi_cmd
-
-        def _register_report() -> None:
-            from meridian.cli.report_cmd import register_report_commands
-
-            register_report_commands(report_app)
-
-        bucket_handlers: dict[str, Callable[[], None]] = {
-            "spawn": _register_spawn,
-            "session": _register_session,
-            "work": _register_work,
-            "config": _register_config,
-            "hooks": _register_hooks,
-            "task-dir": _register_task_dir,
-            "models": _register_models,
-            "ext": _register_ext,
-            "skills": _register_skills,
-            "telemetry": _register_telemetry,
-            "workspace": _register_workspace,
-            "doctor": _register_doctor,
-            "bootstrap": _register_bootstrap,
-            "misc": _register_misc,
-            "sync": _register_sync,
-            "kg": _register_kg,
-            "mermaid": _register_mermaid,
-            "artifact": _register_artifact,
-            "notify": _register_notify,
-            "message": _register_message,
-            "inbox": _register_inbox,
-            "machine": _register_machine,
-            "idle": _register_idle,
-            "qi": _register_qi,
-            "report": _register_report,
-        }
-
-        registrations: dict[str, tuple[str, Callable[[], None]]] = {
-            command_name: (bucket, bucket_handlers[bucket])
-            for command_name, bucket in COMMAND_REGISTRATION.items()
-        }
-
-        registration = registrations.get(first_token or "")
-        if registration is None:
-            if _is_help_request(argv):
-                for group_name, register_fn in set(registrations.values()):
-                    _register_once(group_name, register_fn)
-                # A registration bucket (e.g. "misc") can back several command
-                # groups; mark each command-group name so curated help resolves
-                # for all of them, not just the bucket.
-                _registered_command_groups.update(registrations.keys())
-            # Root/default commands and decorator-registered commands (mars, serve, init)
-            # do not need group registration. Unknown commands are rejected earlier.
-        else:
-            group_name, register_fn = registration
-            _register_once(group_name, register_fn)
-            if first_token:
-                _registered_command_groups.add(first_token)
-            if first_token == "spawn":
-                _register_once("report", _register_report)
-
-        if {group for group, _ in registrations.values()}.issubset(_registered_command_groups):
-            _group_commands_registered = True
-
-
 def _operation_error_message(exc: Exception) -> str:
     # Every command's write to Meridian's state ends here when the session's sandbox refuses it.
     if isinstance(exc, OSError) and (
@@ -923,30 +107,6 @@ def _operation_error_message(exc: Exception) -> str:
     if message:
         return message
     return exc.__class__.__name__
-
-
-def _top_level_command_names() -> set[str]:
-    return COMMAND_CATALOG.top_level_names()
-
-
-def _validate_top_level_command(argv: Sequence[str], *, global_harness: str | None = None) -> None:
-    if _bootstrap_first_positional_token(argv) is None:
-        return
-    _bootstrap_validate_top_level_command(
-        argv,
-        known_commands=_top_level_command_names(),
-        global_harness=global_harness,
-    )
-
-
-def _workspace_subcommand(argv: Sequence[str]) -> str | None:
-    if not argv or argv[0] != "workspace":
-        return None
-    for token in argv[1:]:
-        if token.startswith("-"):
-            continue
-        return token
-    return None
 
 
 def _bootstrap_setup_requested(argv: Sequence[str]) -> bool:
@@ -1112,28 +272,6 @@ def _is_launch_dry_run(argv: Sequence[str], *, command_path: tuple[str, ...] | N
         elif token == "--no-dry-run":
             enabled = False
     return enabled
-
-
-def _known_child_commands(parent: str) -> set[str]:
-    return {
-        descriptor.command_path[1]
-        for descriptor in COMMAND_CATALOG.all_descriptors()
-        if len(descriptor.command_path) >= 2 and descriptor.command_path[0] == parent
-    }
-
-
-def _validate_workspace_subcommand(argv: Sequence[str]) -> None:
-    subcommand = _workspace_subcommand(argv)
-    if subcommand is None:
-        return
-    if subcommand in _known_child_commands("workspace"):
-        return
-    print(f"error: Unknown command: workspace {subcommand}", file=sys.stderr)
-    raise SystemExit(1)
-
-
-def _is_root_help_request(argv: Sequence[str]) -> bool:
-    return _bootstrap_is_root_help_request(argv)
 
 
 def _normalized_usage_command(argv: Sequence[str]) -> str:
@@ -1322,46 +460,6 @@ def _directory_env_scope(
                 os.environ[key] = prior
 
 
-def resolve_tool_command(argv: Sequence[str]) -> CommandDescriptor:
-    """Resolve a tool call with the dispatch grammar, without running its handler.
-
-    Help is read-only, but validate its command too: Cyclopts otherwise accepts unknown
-    commands when a help flag is present. Required arguments may be omitted for help.
-    """
-    from cyclopts.exceptions import CycloptsError, MissingArgumentError
-
-    from meridian.cli.cyclopts_internals import parse_command
-    from meridian.cli.startup.catalog import VERSION_DESCRIPTOR
-
-    try:
-        args = canonicalize_argv(argv)
-        cleaned, _ = _bootstrap_extract_global_options(
-            args,
-            normalize_output_format=lambda requested, json: normalize_output_format(
-                requested=requested, json_mode=json
-            ),
-        )
-        cleaned, _ = _split_passthrough_args(cleaned)
-        _register_commands_for_invocation(cleaned)
-        command, _ = parse_command(app, cleaned, print_error=False, exit_on_error=False)
-        informational = isinstance(getattr(command, "__self__", None), App)
-        if informational:
-            first_token = _first_command_token(cleaned)
-            if first_token is None or supports_advanced_help(first_token):
-                cleaned = [arg for arg in cleaned if arg != "--advanced"]
-            cleaned = [arg for arg in cleaned if arg not in {*app.help_flags, *app.version_flags}]
-            with suppress(MissingArgumentError):
-                parse_command(app, cleaned, print_error=False, exit_on_error=False)
-            return VERSION_DESCRIPTOR
-        path, _, _ = app.parse_commands(cleaned)
-        descriptor = COMMAND_CATALOG.get(tuple(path))
-        if descriptor is None:
-            raise ValueError("command has no startup-catalog descriptor")
-        return descriptor
-    except (CycloptsError, SystemExit) as exc:
-        raise ValueError(str(exc).strip() or "command did not resolve") from None
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     """CLI entry point used by `meridian` and `python -m meridian`."""
 
@@ -1390,7 +488,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
 
     early_descriptor = classify_invocation(args, COMMAND_CATALOG)
     try:
-        cleaned_args, options, machine_name, project_id = _extract_global_options(args)
+        resolution = resolve_invocation(args, print_error=True)
     except SystemExit as exc:
         if (
             early_descriptor is not None
@@ -1399,18 +497,10 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         ):
             raise SystemExit(1) from None
         raise
-    if not (cleaned_args and cleaned_args[0] == "mars"):
-        cleaned_args, passthrough_args = _split_passthrough_args(cleaned_args)
-        options = options.model_copy(update={"passthrough_args": passthrough_args})
-    help_advanced = False
-    if _is_help_request(cleaned_args) and "--advanced" in cleaned_args:
-        first_token = _first_command_token(cleaned_args)
-        help_advanced = supports_advanced_help(first_token or "")
-        if help_advanced:
-            cleaned_args = [arg for arg in cleaned_args if arg != "--advanced"]
-        elif first_token is not None:
-            print('error: Unknown option: "--advanced".', file=sys.stderr)
-            raise SystemExit(1)
+    cleaned_args = resolution.args
+    options = resolution.options
+    project_id = resolution.project_id
+    help_advanced = resolution.help_advanced
     effective_agent_mode = is_agent_render_mode(options.render_mode)
 
     resolved_format = _resolve_output_format_for_command(
@@ -1428,9 +518,11 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         }
     )
 
-    descriptor = classify_invocation(cleaned_args, COMMAND_CATALOG)
+    descriptor = COMMAND_CATALOG.get(resolution.command_path) or classify_invocation(
+        cleaned_args, COMMAND_CATALOG
+    )
     with invocation_scope(options):
-        if descriptor is not None and not _is_help_request(cleaned_args):
+        if descriptor is not None and resolution.kind != "help":
             invoked = " ".join(("meridian", *descriptor.command_path))
             boundary = launcher_boundary()
             if (
@@ -1443,19 +535,15 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     if effective_agent_mode and not cleaned_args:
         _print_agent_root_help()
         return
-    if _is_root_help_request(cleaned_args):
+    if resolution.kind == "help" and not resolution.command_path:
         print(render_root_help(agent_mode=effective_agent_mode), end="")
         return
-
-    _validate_top_level_command(cleaned_args, global_harness=options.harness)
-    _validate_workspace_subcommand(cleaned_args)
 
     _record_typed_path(options.render_mode)
     # Decide the machine before anything is prepared here: a command that runs on another
     # machine changes no directory, state or environment of this one.
-    _register_commands_for_invocation(cleaned_args)
     with invocation_scope(options), project_named_scope(options.project_named):
-        parsed = forward_or_parse(raw_args, cleaned_args, descriptor, machine_name)
+        parsed = forward_or_parse(raw_args, resolution, descriptor)
         # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
         # directory the command started in, which on a call from another machine is its home.
         if options.project_root is not None and not options.project_root.is_dir():
@@ -1479,15 +567,15 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     if options.project_root is not None:
         os.chdir(options.project_root)
 
-    if cleaned_args and cleaned_args[0] == "mars":
+    if resolution.kind == "mars":
         _emit_usage_command_invoked(cleaned_args)
         with _directory_env_scope(options.project_root, options.project_named):
-            _run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
+            run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
 
     startup_class = (
         descriptor.startup_class if descriptor is not None else StartupClass.PRIMARY_LAUNCH
     )
-    help_request = _is_help_request(cleaned_args)
+    help_request = resolution.kind == "help"
     bootstrap_skipped = help_request
     bootstrap_plan = descriptor.bootstrap_plan if descriptor is not None else None
     launch_dry_run = _is_launch_dry_run(
@@ -1591,7 +679,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 temporary_config_env(options.config_file),
             ):
                 try:
-                    # `forward_or_parse` has parsed it already: a parse error exited there.
+                    # The shared resolver parsed it already; forwarding used that parse.
                     app(cleaned_args)
                 except SystemExit:
                     raise

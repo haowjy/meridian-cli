@@ -40,7 +40,8 @@ class CommandDescriptor:
     # for a command that changes nothing in any form, set by hand: a ``_read_*`` startup class
     # says what startup prepares, not what the command does (``message``, ``spawn wait`` and
     # ``hooks run`` act). Its lost answer is ``unreachable``; any other's is
-    # ``maybe_delivered``.
+    # ``maybe_delivered``. ``none`` also permits a command through agy's tool outside
+    # its sandbox, so it grants access beyond remote-call error handling.
     effect: Literal["none", "acts"] = "acts"
     # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
     # "Check there before running it again."

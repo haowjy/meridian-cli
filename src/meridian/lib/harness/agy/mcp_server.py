@@ -9,18 +9,19 @@ Stdout is the MCP transport: nothing here prints, and each command runs with std
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import signal
 import threading
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, redirect_stderr
 from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
-from meridian.cli.main import resolve_tool_command
+from meridian.command_resolution import resolve_invocation
 from meridian.lib.core.logging import configure_logging
 from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
 from meridian.lib.harness.agy.holds import ConversationHolds, HoldError, call_env
@@ -34,18 +35,28 @@ from meridian.lib.harness.agy.state import (
 from meridian.lib.platform.python_module import module_argv
 
 TOOL_DESCRIPTION = (
-    "Run Meridian outside agy's sandbox: spawn, message, inbox and read-only commands "
-    "(startup-catalog effect=none), plus help. Other commands are refused, even in "
+    "Run Meridian outside agy's sandbox: spawn, message, inbox and commands that only "
+    "read (list, show, status, check), plus help. Other commands are refused, even in "
     "person-started sessions. args is the argument list after `meridian`; start with "
     '["-h"]. Spawning and messaging are real actions. Returns stdout, stderr and exit code.'
 )
 
 
 def _check_command(args: list[str]) -> None:
+    from cyclopts.exceptions import CycloptsError
+
+    errors = io.StringIO()
     try:
-        descriptor = resolve_tool_command(args)
-    except ValueError as exc:
-        raise ToolError(f"Nothing ran: command did not resolve: {exc}") from None
+        with redirect_stderr(errors):
+            resolution = resolve_invocation(args)
+        descriptor = resolution.descriptor
+    except (ValueError, SystemExit, CycloptsError) as exc:
+        reason = errors.getvalue().strip() or str(exc).strip() or "command did not resolve"
+        raise ToolError(f"Nothing ran: {reason}") from None
+    if descriptor is None:
+        raise ToolError(
+            "Nothing ran: command has no catalog descriptor; ask the person running this session."
+        )
     path = ("meridian", *descriptor.command_path)
     for grant in OUTSIDE_SANDBOX_COMMANDS:
         granted = tuple(grant.command.split())
@@ -53,8 +64,8 @@ def _check_command(args: list[str]) -> None:
             return
     if descriptor.effect != "none":
         raise ToolError(
-            "Nothing ran: this tool only allows spawn, message, inbox and read-only "
-            "commands (startup-catalog effect=none), plus help, outside agy's sandbox. "
+            "Nothing ran: this tool only allows spawn, message, inbox and commands that only "
+            "read (list, show, status, check), plus help, outside agy's sandbox. "
             "Ask the person running this session to run other commands; do not bypass "
             "the sandbox."
         )

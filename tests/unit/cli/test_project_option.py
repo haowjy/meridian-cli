@@ -7,6 +7,7 @@ import pytest
 
 import meridian.cli.main as cli_main
 from meridian.cli.bootstrap import first_positional_token
+from meridian.cli.dispatch import extract_global_options
 from meridian.lib.state.project_identity import record_project_root
 
 
@@ -15,7 +16,7 @@ def test_an_id_that_is_a_command_word_is_no_command() -> None:
 
 
 def _options(argv: list[str]):
-    _, options, _, _ = cli_main._extract_global_options(argv)
+    _, options, _, _ = extract_global_options(argv)
     return options
 
 

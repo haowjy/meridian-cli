@@ -27,7 +27,13 @@ _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
 
 def _spawn_capabilities(*, via_tool: bool) -> str:
-    work_path_hint = "" if via_tool else " with `meridian work path`"
+    brief = (
+        "pass the brief inline with `-p` or write it inside the workspace and pass its "
+        "absolute path to `--prompt-file`"
+        if via_tool
+        else "write the brief under the work directory's `prompts/` with `meridian work path`, "
+        "pass its absolute path to `--prompt-file`"
+    )
     model_catalog = (
         ""
         if via_tool
@@ -35,8 +41,7 @@ def _spawn_capabilities(*, via_tool: bool) -> str:
         "`meridian mars models prompting`."
     )
     return (
-        "- Delegate to an agent: `meridian spawn`; write the brief under the work directory's "
-        f"`prompts/`{work_path_hint}, pass its absolute path to `--prompt-file`, attach "
+        f"- Delegate to an agent: `meridian spawn`; {brief}, attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
         "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
@@ -88,10 +93,11 @@ def _build_meridian_skills_prompt(
     *,
     lead: bool,
     loaded: frozenset[str],
+    excluded: frozenset[str],
 ) -> str:
     lines = ["# Meridian skills", ""]
     for skill in list_bundled_skills():
-        if skill.name in loaded:
+        if skill.name in loaded or skill.name in excluded:
             continue
         if skill.mode == "primary" and not lead:
             continue
@@ -392,6 +398,7 @@ def build_guidance_blocks(
     harness_guidance: str | None = None,
     waiting_line: str | None = None,
     inbox_line: str | None = None,
+    excluded_skills: frozenset[str] = frozenset(),
 ) -> tuple[CompositionBlock, ...]:
     """``waiting_line`` is a harness's sentence telling a child how to wait; ``inbox_line``
     says messages wait in the machine's inbox, for a primary at a fresh launch."""
@@ -405,6 +412,7 @@ def build_guidance_blocks(
             _build_meridian_skills_prompt(
                 lead=lead,
                 loaded=loaded_skills,
+                excluded=excluded_skills,
             ),
         )
     )

@@ -43,7 +43,7 @@ a command out of its sandbox by its first words.
 
 Any command may run on another machine. `main` calls `machine_forward.forward_or_parse` once,
 right after global options and the `--` split and before `mars`, `-C`'s `chdir`, re-entry,
-bootstrap, autosync and repairs: it parses without running the handler, reads `--machine`
+bootstrap, autosync and repairs: it uses the shared command resolution without running the handler, reads `--machine`
 and the values of `Target`-marked parameters (`params.py`), and either sends the raw argv
 there and exits, or returns the parse. Nothing is prepared here for a command that runs
 there, and no handler checks for another machine. Mark a parameter `Target` only when its
