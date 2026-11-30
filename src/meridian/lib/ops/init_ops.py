@@ -257,7 +257,6 @@ def maybe_scaffold_claude_agent_copy(project_root: Path, targets: list[str]) -> 
         "dict[str, Any]", tomlkit.inline_table() if parent_inline else tomlkit.table()
     )
     agent_copy["harnesses"] = ["claude"]
-    agent_copy["include_fanout"] = False
     meridian["agent_copy"] = agent_copy
 
     from meridian.lib.platform.atomic import atomic_write_text

@@ -1417,6 +1417,12 @@ class SpawnDetailOutput(BaseModel):
         return kv_block(pairs) + denied_block + self._report_suffix()
 
 
+_LAUNCH_RULE_FOOTER = (
+    "A primary gets its own session (meridian skills handoff__meridian); spawn one only "
+    "when nobody will steer it. Use a native copy only for a short task you can lose."
+)
+
+
 class SpawnSubagentsInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1434,7 +1440,7 @@ class SpawnSubagentEntry(BaseModel):
     mode: Literal["primary", "subagent"] = "subagent"
     model_invocable: bool = True
     # Installed natively into the current session's harness and not a fanout agent:
-    # spawn it with the harness's own agent tool rather than `meridian spawn`.
+    # the harness's own agent tool may run it for a short task.
     native: bool = False
     # False only under `--all`, for an agent outside the caller's `subagents:` list.
     declared: bool = True
@@ -1470,13 +1476,15 @@ class SpawnSubagentsOutput(BaseModel):
             if agent.mode == "primary":
                 markers.append("primary")
             if agent.native:
-                markers.append("native: use your harness's agent tool")
+                markers.append("native copy available")
             if not agent.model_invocable:
                 markers.append("model-invocable: false; spawn only when asked")
             if not agent.declared:
                 markers.append("outside your subagents list")
             label = f"{agent.name} ({'; '.join(markers)})" if markers else agent.name
             lines.append(f"- {label}: {agent.description}" if agent.description else f"- {label}")
+        if any(a.mode == "primary" or a.native for a in self.agents):
+            lines.append(_LAUNCH_RULE_FOOTER)
         return "\n".join(lines)
 
 
