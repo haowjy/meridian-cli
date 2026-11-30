@@ -19,8 +19,9 @@ Calls to other machines over plain SSH.
   ends its own SSH. Normal reaping disarms the guardian. Meridian stops only processes
   it started, through their handles. In stream mode,
   `machine run` watches stdout `POLLHUP`/`POLLERR`, never stdin EOF. On hangup it sends
-  SIGHUP to the child's group, waits `HANGUP_GRACE_SECONDS`, then SIGKILL while the child
-  is unreaped. Terminal mode receives SIGHUP instead of watching stdout. Observe leader
+  SIGHUP then SIGCONT to the child's group, waits `HANGUP_GRACE_SECONDS`, then SIGKILL while the child
+  is unreaped. Both modes watch stdout for hangup; terminal mode also receives SIGHUP.
+  Darwin terminal EOF uses kqueue. Resume a stopped terminal child group with SIGCONT. Observe leader
   exit without reaping before escalation (Darwin lacks `os.waitid`, so uses zombie status).
   A command that has consumed stdin can still be running normally.
 - Terminal SSH uses the primary PTY launcher, `-tt -e none`, with stderr on its own pipe
@@ -74,8 +75,8 @@ Calls to other machines over plain SSH.
   a command received from another machine. Only `ask_machine`'s in-process reads, checked
   against a descriptor with `effect="none"`, may make one call from there; their bare caller
   block carries `inside_call`, so the receiving read cannot call again. `inbox offer`
-  refuses a third-machine session before reading it, since its notice would act there. A `--bg` spawn's worker starts without
-  `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere. `machine run` also refuses to run
+  refuses a third-machine session before reading it, since its notice would act there. Launch environment inheritance drops registry handles with `child=False` for harnesses
+  and background workers, including `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere. `machine run` also refuses to run
   under `_MERIDIAN_MACHINE_CALL`, with its own message.
 - A command that needs a fact from another machine to go on here asks it through
   `ask.ask_machine`: one read, its JSON object back, `effect="none"`. `--from <machine>/<id>`

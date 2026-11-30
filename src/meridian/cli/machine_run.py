@@ -25,8 +25,8 @@ from meridian.lib.machines.call import (
     ANSWER_MARKER,
     HANGUP_GRACE_SECONDS,
     READY_MARKER,
-    WireRequest,
     RequestRefusal,
+    WireRequest,
 )
 from meridian.lib.machines.caller import (
     MACHINE_CALL_ENV,
@@ -52,8 +52,9 @@ def _emit(marker: bytes, document: dict[str, object]) -> None:
         )
         sys.stdout.buffer.flush()
     except OSError as exc:
-        if exc.errno != errno.EIO:
-            raise
+        if exc.errno == errno.EIO:
+            raise SystemExit(129) from exc
+        raise
 
 
 def _meridian_only_dir() -> Path:
@@ -141,6 +142,11 @@ def _read_exact(fd: int, size: int) -> bytes:
     return bytes(data)
 
 
+def _child_signals() -> None:
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(number, signal.SIG_DFL)
+
+
 def start_child(
     argv: list[str],
     env: dict[str, str],
@@ -160,15 +166,26 @@ def start_child(
         stderr=stderr,
         pass_fds=extra_fds,
         process_group=0,
+        preexec_fn=_child_signals,
     )
 
 
-def _child_exited(pid: int) -> bool:
-    # Darwin's Python exposes waitid's constants but not waitid itself. A zombie
-    # status observes this owned child without releasing its PID, just like WNOWAIT.
+def _child_exited(pid: int, *, resume_stopped: bool = False) -> bool:
+    # Keep the PID reserved until every group signal is sent. Darwin lacks waitid.
     if sys.platform == "darwin":
-        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
-    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        status = psutil.Process(pid).status()
+        exited, stopped = status == psutil.STATUS_ZOMBIE, status == psutil.STATUS_STOPPED
+    else:
+        events = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        if resume_stopped:
+            events |= os.WSTOPPED
+        event = os.waitid(os.P_PID, pid, events)
+        stopped = event is not None and event.si_code == os.CLD_STOPPED
+        exited = event is not None and not stopped
+    if resume_stopped and stopped:
+        with suppress(ProcessLookupError):
+            os.killpg(pid, signal.SIGCONT)
+    return exited
 
 
 def _hangup_group(child: subprocess.Popen[bytes]) -> None:
@@ -176,6 +193,7 @@ def _hangup_group(child: subprocess.Popen[bytes]) -> None:
     # its PID cannot be reused while we still signal its descendants.
     with suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGHUP)
+        os.killpg(child.pid, signal.SIGCONT)
     deadline = time.monotonic() + HANGUP_GRACE_SECONDS
     while time.monotonic() < deadline:
         if _child_exited(child.pid):
@@ -185,17 +203,33 @@ def _hangup_group(child: subprocess.Popen[bytes]) -> None:
         os.killpg(child.pid, signal.SIGKILL)
 
 
-def _wait_child(child: subprocess.Popen[bytes], hung: Callable[[], bool], *, terminal: bool) -> int:
-    poller = select.poll()
-    if not terminal:
+@contextmanager
+def _hangup_watch(*, terminal: bool) -> Generator[Callable[[], bool]]:
+    # kqueue observes EOF without reading the child's input; Darwin poll ignores ttys.
+    if terminal and sys.platform == "darwin":
+        queue = select.kqueue()
+        try:
+            queue.control(
+                [select.kevent(1, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD)], 0, 0
+            )
+            yield lambda: any(event.flags & select.KQ_EV_EOF for event in queue.control(None, 1, 0))
+        finally:
+            queue.close()
+    else:
+        poller = select.poll()
         poller.register(1, select.POLLHUP | select.POLLERR)
-    while True:
-        if hung() or (not terminal and poller.poll(0)):
-            _hangup_group(child)
-            break
-        if _child_exited(child.pid):
-            break
-        time.sleep(0.05)
+        yield lambda: bool(poller.poll(0))
+
+
+def _wait_child(child: subprocess.Popen[bytes], hung: Callable[[], bool], *, terminal: bool) -> int:
+    with _hangup_watch(terminal=terminal) as disconnected:
+        while True:
+            if hung() or disconnected():
+                _hangup_group(child)
+                break
+            if _child_exited(child.pid, resume_stopped=terminal):
+                break
+            time.sleep(0.05)
     status = child.wait()
     return 128 - status if status < 0 else 254 if status == 255 else status
 
@@ -343,6 +377,8 @@ def _receive() -> tuple[WireRequest, dict[str, str], str]:
         raise SystemExit(0)
     if first != b"\0":
         raise RequestRefusal("the request is not one this build reads (versions 2, 3)", "version")
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(number, signal.SIG_IGN)
     size = int.from_bytes(first + _read_exact(0, 7), "big")
     if size > MAX_REQUEST_BYTES:
         raise RequestRefusal("the request is over the size limit", "too_large")
