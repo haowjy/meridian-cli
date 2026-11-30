@@ -40,7 +40,8 @@ class CommandDescriptor:
     # for a command that changes nothing in any form, set by hand: a ``_read_*`` startup class
     # says what startup prepares, not what the command does (``message``, ``spawn wait`` and
     # ``hooks run`` act). Its lost answer is ``unreachable``; any other's is
-    # ``maybe_delivered``.
+    # ``maybe_delivered``. ``none`` also permits a command through agy's tool outside
+    # its sandbox, so it grants access beyond remote-call error handling.
     effect: Literal["none", "acts"] = "acts"
     # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
     # "Check there before running it again."
@@ -347,6 +348,15 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Forward arguments to the bundled mars CLI.",
     ),
     _descriptor(
+        ("models",),
+        StartupClass.TRIVIAL,
+        StateRequirement.NONE,
+        TelemetryMode.NONE,
+        "text",
+        "Inspect the curated harness-model view.",
+        effect="none",
+    ),
+    _descriptor(
         ("models", "list"),
         StartupClass.TRIVIAL,
         StateRequirement.NONE,
@@ -571,6 +581,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("ext", "commands"), "List extension commands.", effect="none", needs_project=_never
     ),
     _read_runtime(("ext", "run"), "Run extension command."),
+    _read_project(("hooks",), "List hooks.", effect="none"),
     _read_project(("hooks", "list"), "List hooks.", effect="none"),
     _read_project(("hooks", "check"), "Check hook configuration.", effect="none"),
     _read_project(("hooks", "run"), "Run hooks."),
@@ -603,10 +614,12 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Remove the sync daemon's user service.",
         needs_project=_never,
     ),
-    _read_project(("workspace", "list"), "List workspaces.", effect="none"),
     _author_project(
         ("workspace", "init"),
         "Initialize workspace config.",
+    ),
+    _read_rootless(
+        ("kg",), "Summarize the document graph.", effect="none", needs_project=_unless_named("path")
     ),
     _read_rootless(
         ("kg", "graph"),
@@ -621,10 +634,19 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         needs_project=_unless_named("path"),
     ),
     _read_rootless(
+        ("mermaid",),
+        "Show Mermaid validation help and parser.",
+        effect="none",
+        needs_project=_never,
+    ),
+    _read_rootless(
         ("mermaid", "check"),
         "Check Mermaid diagrams.",
         effect="none",
         needs_project=_unless_named("path"),
+    ),
+    _read_rootless(
+        ("artifact",), "Show artifact serving help.", effect="none", needs_project=_never
     ),
     _write_rootless(
         ("artifact", "serve"),
@@ -787,9 +809,9 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         effect="none",
     ),
     _read_rootless(("qi",), "Show inline knowledge for current path.", effect="none"),
+    _read_rootless(("qi", "graph"), "Show the project guidance graph.", effect="none"),
     _read_rootless(("qi", "list"), "List all inline knowledge locations.", effect="none"),
     _read_rootless(("qi", "check"), "Check inline knowledge health.", effect="none"),
-    _write_runtime(("streaming", "test"), "Run streaming test."),
     replace(
         _descriptor(
             ("streaming", "serve"),
@@ -801,7 +823,15 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ),
         live=_always,
     ),
-    _write_runtime(("test", "harness"), "Run harness test."),
+    _descriptor(
+        ("test",),
+        StartupClass.TRIVIAL,
+        StateRequirement.NONE,
+        TelemetryMode.NONE,
+        "text",
+        "Show help for test and demo commands.",
+        effect="none",
+    ),
     _descriptor(
         ("bootstrap",),
         StartupClass.WRITE_RUNTIME,

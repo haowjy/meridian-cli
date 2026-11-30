@@ -161,7 +161,8 @@ MESSAGE_PLATFORM_COMMAND = PlatformCommand(
 INBOX_PLATFORM_COMMAND = PlatformCommand(
     command="meridian inbox", match="prefix", runs_outside_sandbox=True
 )
-# The only Meridian commands any harness lets out of its sandbox; every other one runs inside.
+# The action grants that escape confinement. agy also exposes catalog read-only commands
+# through its MCP tool because its sandbox cannot read Meridian state.
 OUTSIDE_SANDBOX_COMMANDS: tuple[PlatformCommand, ...] = (
     SPAWN_PLATFORM_COMMAND,
     MESSAGE_PLATFORM_COMMAND,

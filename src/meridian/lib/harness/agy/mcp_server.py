@@ -20,7 +20,9 @@ from typing import Any
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
+from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
 from meridian.lib.harness.agy.holds import ConversationHolds, HoldError, call_env
 from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
@@ -32,11 +34,37 @@ from meridian.lib.harness.agy.state import (
 from meridian.lib.platform.python_module import module_argv
 
 TOOL_DESCRIPTION = (
-    "Run a Meridian CLI command: args is the argument list after `meridian`. Start with "
-    '["-h"] to see the commands. Commands run outside agy\'s sandbox and can start '
-    "agents on other harnesses, so each call is a real action. Returns stdout, stderr "
-    "and the exit code."
+    "Run Meridian outside agy's sandbox: spawn, message, inbox and commands that only "
+    "read (list, show, status, check), plus help. Other commands are refused, even in "
+    "person-started sessions. args is the argument list after `meridian`; start with "
+    '["-h"]. Spawning and messaging are real actions. Returns stdout, stderr and exit code.'
 )
+
+
+def _check_command(args: list[str]) -> None:
+    try:
+        resolution = resolve_invocation(args)
+        descriptor = resolution.descriptor
+    except InvocationResolutionError as exc:
+        raise ToolError(f"Nothing ran: {exc}") from None
+    if descriptor is None:
+        raise ToolError(
+            "Nothing ran: command has no catalog descriptor; ask the person running this session."
+        )
+    path = ("meridian", *descriptor.command_path)
+    for grant in OUTSIDE_SANDBOX_COMMANDS:
+        granted = tuple(grant.command.split())
+        if path == granted or (grant.match == "prefix" and path[: len(granted)] == granted):
+            return
+    if descriptor.effect != "none":
+        raise ToolError(
+            "Nothing ran: this tool only allows spawn, message, inbox and commands that only "
+            "read (list, show, status, check), plus help, outside agy's sandbox. "
+            "Ask the person running this session to run other commands; do not bypass "
+            "the sandbox."
+        )
+
+
 _OUTPUT_LIMIT = 256 * 1024
 _ADOPT_POLL_SECONDS = 1.0
 
@@ -105,6 +133,7 @@ def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
     server = FastMCP("meridian", lifespan=lifespan)
 
     async def meridian(args: list[str], ctx: Context[Any, Any, Any]) -> str:
+        _check_command(args)
         # No row, no run: a command without the session's identity would start children
         # with no parent and a session nobody can message, and say nothing.
         root = root_conversation(_request_meta(ctx))

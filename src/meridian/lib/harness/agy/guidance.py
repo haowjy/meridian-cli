@@ -117,9 +117,13 @@ def static_guidance(cwd: Path) -> str:
             spawn_capable=True,
             lead=True,
             loaded_skills=frozenset(),
+            excluded_skills=frozenset({"prompt-authoring__meridian", "handoff__meridian"}),
             spawn_usage_contract=contract,
         ),
-        new_content=capabilities,
+        new_content=capabilities + "\n- The tool runs only spawn, message, inbox, help and "
+        "commands that only read (list, show, status, check) outside the sandbox. "
+        "For Mars commands, config writes and root launches, "
+        "ask the person running this session. Do not bypass the sandbox.",
     )
     return render_guidance_blocks(blocks)
 

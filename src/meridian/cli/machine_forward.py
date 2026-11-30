@@ -1,7 +1,7 @@
 """Which machine a command runs on, and the call that runs it on another one.
 
-``main`` calls ``forward_or_parse`` once, before anything is prepared here. It parses the
-command without running it and reads ``--machine`` and the command's ``Target`` references
+``main`` calls ``forward_or_parse`` once, before anything is prepared here. It reads the resolved
+command without running it, including ``--machine`` and the command's ``Target`` references
 (``cli/params.py``). When they name another machine it sends the command there as typed,
 prints what that machine printed and exits with its status; otherwise it returns the parse
 and the command runs here.
@@ -30,8 +30,9 @@ from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.invocation import get_global_options
 from meridian.cli.params import Stdin, Target
 from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
-from meridian.cli.startup.errors import emit_startup_error, prints_startup_error
+from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
+from meridian.command_resolution import ResolvedInvocation
 from meridian.lib.machines.ask import call_failure
 from meridian.lib.machines.resolve import MachineError, other_machine, resolve_machine
 from meridian.lib.machines.results import Answered
@@ -86,27 +87,29 @@ def fail(machine: str | None, kind: str, text: str) -> Never:
 
 def forward_or_parse(
     raw_args: Sequence[str],
-    cleaned_args: Sequence[str],
+    resolution: ResolvedInvocation,
     descriptor: CommandDescriptor | None,
-    machine_name: str | None,
 ) -> ParsedCommand | None:
     """Run the command on the machine it names and exit, or return its parse to run it here.
 
-    *raw_args* is the argv as typed, *cleaned_args* without global options and ``--``'s
-    passthrough, *machine_name* what ``--machine`` said. ``None`` is help, which stays
-    here. Called inside the invocation scope, with the commands registered and
-    nothing prepared yet. A parse error exits here, in the command's own error shape.
+    *raw_args* is the argv as typed; *resolution* is the shared resolver's parse,
+    including global options and passthrough. ``None`` is help, which stays here.
+    Called inside the invocation scope, with nothing prepared yet.
     """
 
-    if cleaned_args and cleaned_args[0] == "mars":
+    if resolution.kind == "mars":
         parsed = ParsedCommand(descriptor, {}, (), reads_stdin=False)
     else:
-        found = _parse(cleaned_args, descriptor)
+        found = _parse(resolution, descriptor)
         if found is None:
             return None
         parsed = found
     try:
-        named = resolve_machine(machine_name) if machine_name is not None else None
+        named = (
+            resolve_machine(resolution.machine_name)
+            if resolution.machine_name is not None
+            else None
+        )
         target = other_machine(
             parsed.targets, option_machine=named if isinstance(named, SavedMachine) else None
         )
@@ -118,32 +121,15 @@ def forward_or_parse(
 
 
 def _parse(
-    cleaned_args: Sequence[str], descriptor: CommandDescriptor | None
+    resolution: ResolvedInvocation, descriptor: CommandDescriptor | None
 ) -> ParsedCommand | None:
-    from cyclopts import App
-    from cyclopts.exceptions import CycloptsError
-
-    from meridian.cli.app_tree import app
-    from meridian.cli.cyclopts_internals import parse_command
-
-    shape = descriptor.startup_error if descriptor is not None else StartupErrorShape.LEGACY
-    json_mode = get_global_options().output.format == "json"
-    if prints_startup_error(shape, json_mode=json_mode):
-        try:
-            command, arguments = parse_command(
-                app, cleaned_args, print_error=False, exit_on_error=False
-            )
-        except CycloptsError as exc:
-            emit_startup_error(shape, str(exc).strip() or type(exc).__name__, json_mode=json_mode)
-            raise SystemExit(1) from None
-    else:
-        # Cyclopts prints its own error and exits.
-        command, arguments = parse_command(app, cleaned_args, print_error=True, exit_on_error=True)
-    if isinstance(getattr(command, "__self__", None), App):
-        # `App.version_print` runs where `--machine` says; `App.help_print` stays here.
-        if command.__name__ != "version_print":
-            return None
+    if resolution.kind == "help":
+        return None
+    if resolution.kind == "version":
         return ParsedCommand(VERSION_DESCRIPTOR, {}, (), reads_stdin=False)
+    command = resolution.command
+    assert command is not None
+    arguments = resolution.arguments
     targets: list[str] = []
     reads_stdin = False
     hints = get_type_hints(_unwrapped(command), include_extras=True)

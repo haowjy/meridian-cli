@@ -2,6 +2,17 @@
 
 ## Startup and parsing
 
+`meridian.command_resolution.resolve_invocation` owns argv-to-dispatch resolution for
+both `main` and agy's outside-sandbox tool: global options, passthrough, advanced help,
+validation, selective registration and the parsed handler and arguments. Machine forwarding
+uses that parse rather than resolving argv again. Mars stays a passthrough even when its argv
+contains help or version flags; only Mars decides what those flags mean. Keep root
+handlers in `root_commands.py` and registration in `dispatch.py`, so resolving a tool
+call does not import the entry point or prepare state. Resolution never prints: failures
+raise `InvocationResolutionError` with the startup descriptor and output format. Main
+renders the error once; the tool turns the same failure into a refusal. Advanced-help
+and command-name validation errors retain text stderr output, even for idle commands.
+
 Read-only invocations avoid preparing runtime state. In-process callers must
 provide an invocation scope; the root dispatcher does not fabricate options.
 

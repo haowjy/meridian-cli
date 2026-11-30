@@ -154,8 +154,13 @@ from its own transcript.
   "claude-haiku-5-5", "-p", "..."]`, `["spawn", "wait", "p1"]`, `["spawn", "list"]`. The
   agent finds commands with `["-h"]`. It runs outside `agy`'s shell sandbox, so children
   start as they would from your own terminal. `agy` asks you before the first call in a
-  conversation (once, for the conversation, or always); allowing it allows every Meridian
-  command for that conversation.
+  conversation (once, for the conversation, or always). The tool allows `spawn`, `message`
+  and `inbox` (including subcommands), help, and commands declared read-only by Meridian's
+  startup catalog (`effect="none"`), such as `work show`. It refuses unknown commands and
+  other actions before starting a subprocess, including in sessions you start by hand.
+  Work changes, config writes, machine and streaming services, and Mars passthrough commands
+  must be run by you, not by the sandboxed model. Allowing the tool does not grant those
+  commands. Reads need the tool because agy's terminal sandbox hides `~/.meridian`.
 - **Meridian's guidance, as other harnesses get at launch.** the first hook call of a
   conversation (`SessionStart` unless it was missed) injects the
   skills index, the capabilities, the spawn rules and prompting guidance, worded for the

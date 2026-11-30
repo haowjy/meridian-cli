@@ -25,16 +25,29 @@ from meridian.plugin_api.types import SpawnKind
 # notify) leave subagents without those pointers on purpose.
 _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
-_SPAWN_CAPABILITIES = (
-    "- Delegate to an agent: `meridian spawn`; write the brief under the work directory's "
-    "`prompts/` with `meridian work path`, pass its absolute path to `--prompt-file`, attach "
-    "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
-    "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
-    "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
-    "before delegating.\n"
-    "- Live model catalog / model-specific prompting: `meridian mars models list` / "
-    "`meridian mars models prompting`."
-)
+
+def _spawn_capabilities(*, via_tool: bool) -> str:
+    brief = (
+        "pass the brief inline with `-p` or write it inside the workspace and pass its "
+        "absolute path to `--prompt-file`"
+        if via_tool
+        else "write the brief under the work directory's `prompts/` with `meridian work path`, "
+        "pass its absolute path to `--prompt-file`"
+    )
+    model_catalog = (
+        ""
+        if via_tool
+        else "\n- Live model catalog / model-specific prompting: `meridian mars models list` / "
+        "`meridian mars models prompting`."
+    )
+    return (
+        f"- Delegate to an agent: `meridian spawn`; {brief}, attach "
+        "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
+        "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
+        "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
+        f"before delegating.{model_catalog}"
+    )
+
 
 _SPAWN_PROMPTING = """\
 # Prompting subagents
@@ -80,10 +93,11 @@ def _build_meridian_skills_prompt(
     *,
     lead: bool,
     loaded: frozenset[str],
+    excluded: frozenset[str],
 ) -> str:
     lines = ["# Meridian skills", ""]
     for skill in list_bundled_skills():
-        if skill.name in loaded:
+        if skill.name in loaded or skill.name in excluded:
             continue
         if skill.mode == "primary" and not lead:
             continue
@@ -191,7 +205,7 @@ def build_capabilities_prompt(
         ]
     )
     if spawn_capable:
-        lines.append(_SPAWN_CAPABILITIES)
+        lines.append(_spawn_capabilities(via_tool=via_tool))
     lines.extend(_GENERAL_CAPABILITIES)
 
     if work_link is not None:
@@ -211,8 +225,12 @@ def build_capabilities_prompt(
     task_path = task_dir.as_posix()
     control_path = control_root.as_posix()
     spawn_suffix = (
-        "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
-        "checkout with `meridian spawn --task-dir`"
+        (
+            "; set one spawn's checkout with `meridian spawn --task-dir`"
+            if via_tool
+            else "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
+            "checkout with `meridian spawn --task-dir`"
+        )
         if spawn_capable
         else ""
     )
@@ -380,6 +398,7 @@ def build_guidance_blocks(
     harness_guidance: str | None = None,
     waiting_line: str | None = None,
     inbox_line: str | None = None,
+    excluded_skills: frozenset[str] = frozenset(),
 ) -> tuple[CompositionBlock, ...]:
     """``waiting_line`` is a harness's sentence telling a child how to wait; ``inbox_line``
     says messages wait in the machine's inbox, for a primary at a fresh launch."""
@@ -393,6 +412,7 @@ def build_guidance_blocks(
             _build_meridian_skills_prompt(
                 lead=lead,
                 loaded=loaded_skills,
+                excluded=excluded_skills,
             ),
         )
     )

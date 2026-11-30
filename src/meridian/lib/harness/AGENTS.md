@@ -238,7 +238,12 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   directory and its part of `watch/`, so the notice sweep's removal of both is their only
   cleanup. The message itself
   still arrives through `PreInvocation`.
-- `harness-mcp agy` (`mcp_server.py`, `holds.py`): the only writer of Meridian state for
+- `harness-mcp agy` (`mcp_server.py`, `holds.py`): its tool allows only the shared
+  `OUTSIDE_SANDBOX_COMMANDS` grants, startup-catalog `effect="none"` commands and help.
+  Resolve calls with the CLI dispatch grammar before row lookup or subprocess creation;
+  unknown commands and other actions are refused, including in person-started sessions.
+  agy's sandbox hides `~/.meridian`, so catalog reads need this route too.
+  The server is the only writer of Meridian state for
   `agy`. It holds one row per primary conversation through `launch/primary_hold.py`, with
   no runner PID, so the launch lock is the row's liveness. Its stdout is the MCP transport:
   logging goes to stderr, and each command runs with piped stdio and the identity of
