@@ -119,16 +119,17 @@ class MarsAgentNotFoundError(FileNotFoundError):
     def __init__(
         self, code: str, message: str, *, project: Path, warnings: Sequence[str] = ()
     ) -> None:
-        if code == "agent_not_found" and warnings:
-            # Mars skipped a file it could not read: installing another agent is not the fix.
-            message = "\n".join((message, *warnings))
-        elif code == "agent_not_found":
+        if code == "agent_not_found":
+            # Mars's warnings cover the whole project (a skipped file may be unrelated), so
+            # they follow the standard hints instead of replacing them.
             message = (
                 f"{message}\nList the agents Mars finds: "
                 f"{command_for_reader('meridian spawn subagents --all', project=project)}\n"
                 "Install one for every project: "
                 f"{command_for_reader('meridian mars --user add <source>', project=project)}"
             )
+            if warnings:
+                message = "\n".join((message, *warnings))
         super().__init__(message)
 
 

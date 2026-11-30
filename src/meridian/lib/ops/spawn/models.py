@@ -354,6 +354,8 @@ class SpawnActionOutput(BaseModel):
             wire["report"] = self.report
         if self.error is not None:
             wire["error"] = self.error
+        if (pointer := failure_pointer(self.agent, self.status)) is not None:
+            wire["failure_pointer"] = pointer
         if self.status == "failed" and self.spawn_id is None:
             if self.message is not None:
                 wire["message"] = self.message
@@ -593,6 +595,8 @@ class SpawnActionOutput(BaseModel):
                 lines.append(goal_contract_preview)
         if self.error:
             lines.append(f"Error: {self.error}")
+        if (pointer := failure_pointer(self.agent, self.status)) is not None:
+            lines.append(pointer)
         if self.cli_command:
             lines.append(shlex.join(self.cli_command))
         if self.permission_report:
@@ -1545,7 +1549,7 @@ class SpawnSubagentsOutput(BaseModel):
         if any(agent.default is not None for agent in self.agents):
             one = command_for_reader("meridian spawn subagents NAME", project=self.project_root)
             lines.append(
-                "Configured defaults, not checked for sign-in. "
+                "Configured defaults, not checked. "
                 f"What runs now, and the other models to pick: {one}"
             )
         if any(a.mode == "primary" or a.native for a in self.agents):
@@ -1572,18 +1576,22 @@ class SpawnSubagentOutput(BaseModel):
         if reason is None:
             return " ".join(part for part in (row.when or row.description, row.note) if part)
         # Mars blames `--exclude-harness`, a flag the agent never passed.
-        text = (
-            "excluded by [spawn] deny_headless_harnesses"
-            if reason.code == "excluded_by_caller"
-            else reason.message
-        )
+        text = self._excluded_text() if reason.code == "excluded_by_caller" else reason.message
         return text if row.runs else f"can't run: {text}"
 
+    def _excluded_text(self) -> str:
+        names = f" ({', '.join(self.skipped_harnesses)})" if self.skipped_harnesses else ""
+        return f"excluded by [spawn] deny_headless_harnesses{names}"
+
     def _cant_run(self) -> str:
-        # `selected.error` is Mars's prose with no code; the default row carries the code.
-        default = next((row for row in self.models if row.role == "default"), None)
-        if default is not None and default.reason and default.reason.code == "excluded_by_caller":
-            return "excluded by [spawn] deny_headless_harnesses"
+        # `selected.error` is Mars's prose with no code, and it blames `--exclude-harness`.
+        # Rewrite it only when every row is excluded; a mixed set keeps Mars's text, and the
+        # rows below say what each one hit.
+        if self.models and all(
+            row.reason is not None and row.reason.code == "excluded_by_caller"
+            for row in self.models
+        ):
+            return self._excluded_text()
         return self.selected.error or "no harness can run it"
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
