@@ -27,9 +27,6 @@ from meridian.cli.params import Stdin, Target
 from meridian.cli.utils import parse_csv_list
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
-from meridian.lib.machines.caller import (
-    on_this_machine,
-)
 
 if TYPE_CHECKING:
     from meridian.cli.mars_passthrough import MarsPassthroughRequest, MarsPassthroughResult
@@ -56,7 +53,7 @@ def _read_primary_prompt_from_file(prompt_file: str) -> str:
     try:
         prompt_text = prompt_path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        raise ValueError(f"prompt file not found{on_this_machine()}: {prompt_file}") from exc
+        raise ValueError(f"prompt file not found: {prompt_file}") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"prompt file is not valid UTF-8: {prompt_file}") from exc
     if not prompt_text:

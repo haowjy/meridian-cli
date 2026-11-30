@@ -36,7 +36,7 @@ from meridian.command_resolution import ResolvedInvocation
 from meridian.lib.machines.ask import call_failure
 from meridian.lib.machines.caller import MachineCaller
 from meridian.lib.machines.resolve import MachineError, other_machine, resolve_machine
-from meridian.lib.machines.results import Answered
+from meridian.lib.machines.results import Answered, Unanswered
 from meridian.lib.state.saved_machines import SavedMachine
 
 
@@ -175,7 +175,7 @@ def refuse(descriptor: CommandDescriptor | None, kind: str, text: str) -> Never:
 
 def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedCommand) -> Never:
     # Imported here: every command passes through `forward_or_parse`, few make a call.
-    from meridian.lib.machines.call import CALL_LIMIT_SECONDS, call_machine
+    from meridian.lib.machines.call import call_machine
 
     descriptor = parsed.descriptor
     if descriptor is not None and descriptor.live is not None and descriptor.live(parsed.arguments):
@@ -201,39 +201,50 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
             target.ssh,
             request_argv(raw_args, get_global_options().output.format),
             stdin,
-            CALL_LIMIT_SECONDS,
+            None,
             target.id,
             caller=caller,
             label=target.name,
+            stream=True,
+            pass_stdin=bool(descriptor and descriptor.converses and not parsed.reads_stdin),
         )
     except KeyboardInterrupt:
-        # As a local command ends on Ctrl-C (Cyclopts exits 130). `call_machine` has stopped
-        # its `ssh`, and `machine run` there ends the command when its stdin closes; what that
-        # command started on its own, such as a background spawn, can outlive it.
-        if effect == "acts":
-            what = " ".join(["meridian", *(descriptor.command_path if descriptor else ())])
-            repeat = descriptor.repeat if descriptor is not None else None
-            sys.stderr.write(
-                f"Interrupted: `{what}` may have acted on {target.name} already. "
-                f"{repeat or 'Check there before running it again.'}\n"
-            )
         raise SystemExit(130) from None
+    except BrokenPipeError:
+        # A pipeline's reader has enough. Ending our SSH hangs the remote command up.
+        raise SystemExit(0) from None
     failure = call_failure(
         result,
         target.name,
-        CALL_LIMIT_SECONDS,
         effect=effect,
         repeat=descriptor.repeat if descriptor is not None else None,
     )
     if failure is not None:
+        if isinstance(result, Unanswered) and get_global_options().output.format == "json":
+            # A stream can end mid-object: keep the near-side error on its own line.
+            sys.stdout.write("\n")
         fail(target.name, *failure)
     assert isinstance(result, Answered)
-    # The two streams arrive apart, so their interleaving is lost. A command's stderr is
-    # mostly what it says before its result (warnings, "waiting for"), so it goes first.
-    sys.stderr.write(result.stderr)
-    sys.stderr.flush()
-    sys.stdout.write(result.stdout)
+    if result.exit not in (0, 130) and get_global_options().output.format != "json":
+        _failure_footer(target.name, raw_args, result.home)
     raise SystemExit(result.exit)
+
+
+def _failure_footer(machine: str, argv: Sequence[str], home: str | None) -> None:
+    from meridian.lib.machines.resolve import this_machine
+    from meridian.lib.platform import get_home_path
+
+    sys.stderr.write(
+        f"This ran on {machine}: names and paths in the command were looked up there.\n"
+    )
+    here_home = str(get_home_path())
+    if home is not None and any(
+        arg.startswith(here_home + "/") or arg == here_home for arg in argv
+    ):
+        sys.stderr.write(
+            f"`{here_home}` is the home directory on {this_machine().name}; on {machine} it is "
+            f"`{home}`. `--project <id>` names a project on any machine.\n"
+        )
 
 
 def _caller_block() -> MachineCaller:

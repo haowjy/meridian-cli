@@ -2,25 +2,27 @@
 
 Calls to other machines over plain SSH.
 
-- `call.call_machine` is the only way to call: it prints nothing and returns `NotSent`,
-  `Unanswered` or `Answered`. The split is the `meridian-ready` line: before it nothing was
-  sent (safe to run again); after the first request byte, any outcome without a whole
-  `meridian-result` line is `Unanswered`, one `try` with no exception let out.
+- `call.call_machine` is the only way to call: `NotSent` means no request bytes or an
+  explicit refusal; `Unanswered` means a request may have run. The fd handshake owns
+  ready → request → answer; attachments own bytes after acceptance. Forwarded commands
+  stream; internally issued reads and messages buffer with a cap and deadline. See
+  [.context/state-machines.md](.context/state-machines.md).
 - An `ssh` that exits 255 before the ready line gets its kind and text from
   `ssh.not_connected`, for the call and for discovery. It is the one place that reports a
   caller inside its session's sandbox as `sandboxed`; don't name the kind elsewhere.
 - Nothing the user typed goes on the remote command line: it is always the cached absolute
   path, `machine`, `run`, matching `SAFE_PATH_RE`. The request and the discovery script go on
   stdin. A user-typed target goes to `ssh` only after `ssh_target_problem`, behind `--`.
-- Meridian stops only an `ssh` or child it started, through its handle. `machine run` ends its
-  child's process group at `limit` and when its stdin reaches EOF: without a terminal, killing
-  the caller's `ssh` leaves the remote command running.
-- A call `main` sends for a command (`cli/machine_forward.forward_or_parse`) passes back what
-  the other side printed and its exit status untouched, stderr first: the two arrive apart, and
-  a command's stderr mostly comes before its result. Meridian writes its own error only
-  when there is no whole answer. Then the command's catalog descriptor says what it means:
-  `effect="none"` is `unreachable`, anything else `maybe_delivered` with the descriptor's
-  `repeat` sentence, or "check there before running it again".
+- SSH uses the existing `LaunchGate` guardian, so even SIGKILL of the near-side caller
+  ends its own SSH. Normal reaping disarms the guardian. Meridian stops only processes
+  it started, through their handles. In stream mode,
+  `machine run` watches stdout `POLLHUP`/`POLLERR`, never stdin EOF. On hangup it sends
+  SIGHUP to the child's group, waits `HANGUP_GRACE_SECONDS`, then SIGKILL while the child
+  is unreaped. A command that has consumed stdin can still be running normally.
+- Forwarded output is raw chunks on separate stdout and stderr streams, with no cap or
+  command deadline. Exit 255 from the child becomes 254, a signal N becomes 128+N, and SSH
+  exit 255 after acceptance means the connection was lost. Its command descriptor says
+  what that means: `effect="none"` is `unreachable`, otherwise `maybe_delivered`.
 - `machine run` puts a directory holding only `meridian` first on its child's `PATH`, never
   the install's script directory, whose `python3` would shadow the system's in hook rows.
   After it comes the `PATH` recorded from the last `meridian` a person typed in a terminal
@@ -28,7 +30,7 @@ Calls to other machines over plain SSH.
   ends a terminal, no session variable, not a project's environment (`uv run`). Record only
   `PATH`, never another variable.
 - Build and parse caller blocks only in `caller.py`, through `build_machine_caller` and
-  `parse_machine_caller`. `MachineCaller.to_wire` preserves the request shape; `for_child`
+  `parse_machine_caller`. `MachineCaller.to_wire` encodes typed v3 fields (only v2 preserves raw received fields); `for_child`
   removes limits and replaces `v` with the request version supplied by `machine run`.
 - The caller's limits are the variables with a `caller_limit` in `env_registry`; the caller
   block carries what its `send` gives (the variable's value, or for `max_depth`, which lives
@@ -45,10 +47,10 @@ Calls to other machines over plain SSH.
   (a same-user process can drop the variables, and an unsandboxed session can already write
   `~/.meridian`); a sandboxed session reaches `machine run` outside its sandbox only if a
   grant lets it out, and the grants cover only `spawn`, `message` and `inbox`.
-- Request version 2 carries `kind` and `limits`: an older machine must refuse it, not drop
-  them. `machine run` still reads version 1, under its old trust, until 0.30.0
-  (`.context/TODO`); it adds the request's `v` to `_MERIDIAN_MACHINE_CALL`, where the
-  caller block can't set it.
+- Send only request v3. A receiver lacking 3 is refused before any request byte. Unknown
+  top-level or caller fields require a version refusal, not silent dropping. V2 is read
+  only by `cli/machine_run_v2.py`, imported only by the receiver's first-byte dispatch;
+  remove it in 0.31.0. V1 is not read. Only `machine run` supplies `v` in the child's caller.
 - A `meridian …` command printed for the reader to run goes through
   `caller.command_for_reader`: on a call from another machine it gets `--machine <this machine>`,
   and `-C` with the project the caller passes, since the reader is over there. The options go
@@ -75,9 +77,7 @@ Calls to other machines over plain SSH.
 - A write under the home that the call doesn't need (the path cache, a rename correction) goes
   through `home_write.best_effort`: a failure is a warning.
 - The ready line is data from the other machine: check name, ID and `v` before using them.
-- Keep the time limits together in `call.py`. A forwarded command gets one limit,
-  `CALL_LIMIT_SECONDS`; a command that must answer sooner bounds itself (`spawn wait` stops
-  below it). The short limits are for calls a command makes to go on (`ask_machine`,
-  `machine status`). Measured, none is tight: a new connection takes about 0.2 s and a read
-  about 0.6 s.
+- Keep connection, buffered-call and hangup limits together in `call.py`. A forwarded
+  command has no hour limit; internal reads (`ask_machine`, `machine status`) and messages
+  still have deadlines. A deadline or cap ends our SSH, which hangs the command up there.
 - No connection is reused (no `ControlMaster`): a user may set it in `~/.ssh/config`.

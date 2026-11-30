@@ -39,7 +39,7 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
         caller=build_machine_caller(bare=True),
         label=target.name,
     )
-    failure = call_failure(result, target.name, READ_LIMIT_SECONDS, effect="none", repeat=None)
+    failure = call_failure(result, target.name, effect="none", repeat=None)
     if failure is not None:
         raise MachineError(*failure)
     assert isinstance(result, Answered)
@@ -74,7 +74,6 @@ def _release(version: str) -> tuple[int, ...]:
 def call_failure(
     result: NotSent | Unanswered | Answered,
     name: str,
-    limit: int,
     *,
     effect: Literal["none", "acts"],
     repeat: str | None,
@@ -88,24 +87,18 @@ def call_failure(
             return "unreachable", why
         return (
             "maybe_delivered",
-            f"{why}. It may have run on {name}. {repeat or 'Check there before running it again.'}",
+            f"{why.rstrip('.')}. It may have run on {name}. "
+            f"{repeat or 'Check there before running it again.'}",
         )
 
     match result:
         case NotSent(kind, text):
             return kind, text
         case Unanswered(text):
-            return unanswered(f"{name} did not answer: {text}")
+            if result.too_large and effect == "none":
+                return "too_large", text
+            return unanswered(text)
         case Answered():
-            if result.truncated and effect == "none":
-                return (
-                    "too_large",
-                    "the answer is over the size limit: narrow the read (`--tail`, `--limit`)",
-                )
-            if result.truncated:
-                return unanswered(f"the answer from {name} is over the size limit")
-            if result.timed_out:
-                return unanswered(f"timed out after {limit} s on {name}")
             return None
 
 

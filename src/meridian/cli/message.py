@@ -38,7 +38,6 @@ from meridian.lib.machines.caller import (
     MachineCaller,
     build_machine_caller,
     machine_call_caller,
-    on_this_machine,
 )
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
@@ -247,7 +246,7 @@ async def _send_to_session(
     except RefAmbiguous as exc:
         return Failed("ambiguous", str(exc), receiver)
     except RefNotFound as exc:
-        return Failed("not_found", exc.text_on(on_this_machine()), receiver)
+        return Failed("not_found", str(exc), receiver)
     except ValueError as exc:
         return Failed("usage", str(exc), receiver)
     runtime_root = target.runtime_root
@@ -415,8 +414,6 @@ def _delivered_or_failed(
             receiver,
         )
 
-    if answer.timed_out or answer.truncated:
-        return uncertain(f"{machine} timed out answering")
     parsed = None
     for line in reversed(answer.stdout.strip().splitlines()):
         try:

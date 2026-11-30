@@ -46,9 +46,9 @@ class CommandDescriptor:
     # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
     # "Check there before running it again."
     repeat: str | None = None
-    # True, over the parsed arguments, when this form needs a terminal or a stream that lives
-    # as long as the command: it can't run on another machine, and ``live_text`` says why
-    # (``{machine}`` is its name, ``{ssh}`` its SSH target).
+    converses: bool = False
+    """The command exchanges bytes over stdin after the request (stdio MCP)."""
+    # Terminal attachment is not implemented yet; live forms are refused before connecting.
     live: Callable[[Mapping[str, object]], bool] | None = None
     live_text: str = (
         "this needs a terminal on {machine}: run it in a terminal there (`ssh {ssh}` opens one)"
@@ -278,7 +278,7 @@ class Unless:
         return not any(arguments.get(parameter) for parameter in self.parameters)
 
 
-_unless_global = Unless(("all_projects",), "`--global` (every project)")
+_unless_global = Unless(("all_projects", "global_flag"), "`--global` (every project)")
 # A search of all runtime roots or of one file needs none; one by ID finds its own.
 _search_needs_project = Unless(
     ("global_scope", "file_path"), "`--global` (every project) or a file"
@@ -302,12 +302,6 @@ def _message_needs_project(arguments: Mapping[str, object]) -> bool:
 
 def _launch_is_live(arguments: Mapping[str, object]) -> bool:
     return not arguments.get("dry_run")
-
-
-def _spawn_is_live(arguments: Mapping[str, object]) -> bool:
-    """A foreground spawn's supervisor would die with the connection."""
-
-    return not (arguments.get("background") or arguments.get("dry_run"))
 
 
 _REPEAT_IS_SAFE: Final = "Run it again: a repeat is safe."
@@ -337,7 +331,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
             "text",
             "Start FastMCP server on stdio.",
         ),
-        live=_always,
+        converses=True,
     ),
     _descriptor(
         ("mars",),
@@ -410,20 +404,13 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Install shell completion.",
         needs_project=_never,
     ),
-    replace(
-        _descriptor(
-            ("spawn",),
-            StartupClass.WRITE_RUNTIME,
-            StateRequirement.PROJECT_READ,
-            TelemetryMode.NONE,
-            "text",
-            "Create a spawn via spawn default route.",
-        ),
-        live=_spawn_is_live,
-        live_text=(
-            "a foreground spawn ends when the connection to {machine} does: add --bg, then "
-            "`meridian spawn wait <id> --machine {machine}`"
-        ),
+    _descriptor(
+        ("spawn",),
+        StartupClass.WRITE_RUNTIME,
+        StateRequirement.PROJECT_READ,
+        TelemetryMode.NONE,
+        "text",
+        "Create a spawn via spawn default route.",
     ),
     _read_runtime(
         ("spawn", "list"),
@@ -570,9 +557,19 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _author_project(("config", "reset"), "Reset config value."),
     _read_project(("context",), "Show context paths.", effect="none"),
     _read_rootless(("doctor",), "Run doctor checks."),
-    _read_runtime(("telemetry", "status"), "Show telemetry status.", effect="none"),
-    replace(_read_runtime(("telemetry", "tail"), "Tail telemetry events."), live=_always),
-    _read_runtime(("telemetry", "query"), "Query telemetry events.", effect="none"),
+    _read_runtime(
+        ("telemetry", "status"),
+        "Show telemetry status.",
+        effect="none",
+        needs_project=_unless_global,
+    ),
+    _read_runtime(("telemetry", "tail"), "Tail telemetry events.", needs_project=_unless_global),
+    _read_runtime(
+        ("telemetry", "query"),
+        "Query telemetry events.",
+        effect="none",
+        needs_project=_unless_global,
+    ),
     _write_project(("init",), "Initialize meridian in a project.", root_source=RootSource.ARGV),
     _read_runtime(("ext",), "List extension commands.", effect="none", needs_project=_never),
     _read_rootless(("ext", "list"), "List extensions.", effect="none", needs_project=_never),
@@ -594,12 +591,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("task-dir", "clear"),
         "Clear spawn-scope source-edit directory override.",
     ),
-    replace(
-        _read_rootless(
-            ("sync", "run"), "Run the sync daemon in the foreground.", needs_project=_never
-        ),
-        live=_always,
-    ),
+    _read_rootless(("sync", "run"), "Run the sync daemon in the foreground.", needs_project=_never),
     _read_project(("sync", "now"), "Sync this project's git contexts now."),
     _read_project(
         ("sync", "status"), "Show the sync daemon and git context states.", effect="none"
@@ -812,16 +804,13 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _read_rootless(("qi", "graph"), "Show the project guidance graph.", effect="none"),
     _read_rootless(("qi", "list"), "List all inline knowledge locations.", effect="none"),
     _read_rootless(("qi", "check"), "Check inline knowledge health.", effect="none"),
-    replace(
-        _descriptor(
-            ("streaming", "serve"),
-            StartupClass.SERVICE_RUNTIME,
-            StateRequirement.RUNTIME_WRITE,
-            TelemetryMode.SEGMENT,
-            "text",
-            "Deprecated: streaming serve is removed in 0.31.0; use meridian spawn.",
-        ),
-        live=_always,
+    _descriptor(
+        ("streaming", "serve"),
+        StartupClass.SERVICE_RUNTIME,
+        StateRequirement.RUNTIME_WRITE,
+        TelemetryMode.SEGMENT,
+        "text",
+        "Deprecated: streaming serve is removed in 0.31.0; use meridian spawn.",
     ),
     _descriptor(
         ("test",),
