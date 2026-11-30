@@ -425,6 +425,8 @@ def root(
         if output.printed is not None:
             _emit_printed(output.printed)
         else:
+            if output.warning:
+                current_output_sink().warning(output.warning)
             emit(output)
         if output.shell_status != 0:
             # The invocation's ExitStack still flushes the sink on the way out.

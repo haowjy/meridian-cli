@@ -187,6 +187,7 @@ def launch_primary(
             for warning in (
                 spawn_request.warning,
                 launch_resolution.task_cwd_resolution.warning,
+                *launch_resolution.warnings,
             )
             if warning
         )

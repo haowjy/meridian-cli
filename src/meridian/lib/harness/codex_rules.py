@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from meridian.lib.core.permission_policy import (
-    INBOX_PLATFORM_COMMAND,
-    MESSAGE_PLATFORM_COMMAND,
+    OUTSIDE_SANDBOX_COMMANDS,
     SPAWN_PLATFORM_COMMAND,
 )
 from meridian.lib.harness.codex_rollout import resolve_codex_home
@@ -47,10 +46,14 @@ MERIDIAN_RULES_FILE_CONTENT = _rules_content(SPAWN_PLATFORM_COMMAND.command)
 # whose bytes differ from its own, so two builds disagreeing about one file swap it back
 # and forth, and the older build never writes a file it doesn't know. A new grant is a
 # new file.
-RULES_FILES: tuple[RulesFile, ...] = (
-    RulesFile("meridian.rules", SPAWN_PLATFORM_COMMAND.command),
-    RulesFile("meridian-message.rules", MESSAGE_PLATFORM_COMMAND.command),
-    RulesFile("meridian-inbox.rules", INBOX_PLATFORM_COMMAND.command),
+RULES_FILES: tuple[RulesFile, ...] = tuple(
+    RulesFile(
+        "meridian.rules"
+        if grant == SPAWN_PLATFORM_COMMAND
+        else f"meridian-{'-'.join(shlex.split(grant.command)[1:])}.rules",
+        grant.command,
+    )
+    for grant in OUTSIDE_SANDBOX_COMMANDS
 )
 
 

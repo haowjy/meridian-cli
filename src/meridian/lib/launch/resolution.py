@@ -25,10 +25,13 @@ class LaunchInputResolution:
     directory_context: LaunchDirectoryContext
     reference_files: tuple[Path, ...]
     reference_copies: dict[str, dict[str, str]]
+    context_refs: tuple[ContextRef, ...]
+    warnings: tuple[str, ...] = ()
 
     @property
     def request_updates(self) -> dict[str, object]:
         return {
+            "context_refs": self.context_refs,
             "work_id_hint": self.effective_work_id,
             "reference_files": tuple(path.as_posix() for path in self.reference_files),
             "reference_copies": self.reference_copies,
@@ -66,10 +69,37 @@ def resolve_launch_inputs(
     normalized_explicit_work_id = (explicit_work_id or "").strip() or None
     normalized_ambient_work_id = (ambient_work_id or "").strip() or None
     context_work_id = None
+    warnings: list[str] = []
+    joined_ref: ContextRef | None = None
+    from meridian.lib.machines.caller import machine_call_caller
+    from meridian.lib.ops.work_join import join_work
+
+    caller = machine_call_caller()
     if (
         inherit_context_work
         and normalized_explicit_work_id is None
         and normalized_ambient_work_id is None
+        and caller is not None
+        and caller.work is not None
+    ):
+        entry = caller.work
+        context_work_id, warning = join_work(
+            entry.work,
+            entry.project,
+            entry.root,
+            entry.commit,
+            project_root=resolved_authority_root,
+            machine=caller.machine,
+            failure=entry.failure,
+        )
+        if warning:
+            warnings.append(warning)
+    if (
+        inherit_context_work
+        and normalized_explicit_work_id is None
+        and normalized_ambient_work_id is None
+        and context_work_id is None
+        and not (caller is not None and caller.work is not None)
     ):
         # The one place a `--from` source's item is taken or skipped. The new session can
         # attach only to an item in this project: one a rename or delete since removed, one
@@ -77,6 +107,24 @@ def resolve_launch_inputs(
         for ref in context_refs:
             candidate = (ref.work_id or "").strip()
             if not candidate:
+                continue
+            if ref.machine:
+                joined, warning = join_work(
+                    candidate,
+                    ref.project_id,
+                    ref.work_root,
+                    ref.work_commit,
+                    project_root=resolved_authority_root,
+                    machine=ref.machine,
+                    failure=ref.work_failure,
+                    synced=ref.work_synced,
+                )
+                if warning:
+                    warnings.append(warning)
+                if joined:
+                    joined_ref = ref
+                    context_work_id = joined
+                    break
                 continue
             if work_store.work_item_exists(project_state_dir, candidate):
                 context_work_id = candidate
@@ -126,6 +174,11 @@ def resolve_launch_inputs(
         reference_copies={
             str(Path(path)): entry for path, entry in (reference_copies or {}).items()
         },
+        context_refs=tuple(
+            ref.model_copy(update={"work_here": ref is joined_ref}) if ref.machine else ref
+            for ref in context_refs
+        ),
+        warnings=tuple(warnings),
     )
 
 
