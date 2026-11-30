@@ -656,7 +656,7 @@ Machine-wide forms such as `machine name` and `spawn list --global` need no copy
 caller's project. An ID from before 0.28 has no claim and needs a named project. A `-C` to a missing directory
 fails, here as there.
 
-A launch whose task folder here is not its project's main checkout is refused without
+A launch whose task folder here is in a linked git worktree is refused without
 `--task-dir`: that folder may come from the session or its work item, not just the current
 directory. `--task-dir .` deliberately chooses the saved machine's main checkout, or name
 another folder there. Reads from a worktree still run in the saved machine's main checkout.
