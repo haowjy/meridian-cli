@@ -54,7 +54,7 @@ from meridian.lib.state.spawn.repository import write_state_locked
 from meridian.lib.state.spawn_scope import read_spawn_scope, write_spawn_scope_task_dir
 from meridian.lib.state.spawn_status import quarantine_may_observe
 from meridian.lib.state.work_state import WorkItem
-from meridian.lib.state.work_store import list_archived_work_items, list_work_items
+from meridian.lib.state.work_store import list_archived_work_items, list_work_items, path_here
 
 _PATH_FIELDS = ("control_root", "task_cwd", "execution_cwd")
 
@@ -365,7 +365,14 @@ def _build_plan(
             if _moves_any(move, work_repository.work_item_paths(item)):
                 moving_items.append(item)
     worktrees = any(
-        _moves_any(move, [p for p in (item.worktree.path, item.worktree.repo_path) if p])
+        _moves_any(
+            move,
+            (
+                path
+                for field in ("worktree.path", "worktree.repo_path")
+                if (path := path_here(item, field).path)
+            ),
+        )
         for item in moving_items
     )
     return _Plan(
