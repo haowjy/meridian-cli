@@ -27,6 +27,21 @@ from meridian.lib.utils.json_shapes import json_object
 from meridian.plugin_api.types import SpawnKind
 
 MACHINE_CALL_ENV: Final = "_MERIDIAN_MACHINE_CALL"
+CALLER_FIELDS: Final = frozenset(
+    {
+        "machine",
+        "machine_id",
+        "spawn_id",
+        "reply_id",
+        "claimed",
+        "can_reply",
+        "project_root",
+        "project_id",
+        "kind",
+        "limits",
+        "v",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -44,11 +59,7 @@ class MachineCaller:
     kind: SpawnKind | None = None
     """The session's kind (``primary``, ``child``, ``streaming``) from its record there;
     ``None`` for a session with no record, which is not a primary."""
-    request_version: int = 2
-    """The request's ``v``, which ``machine run`` adds: a version-1 request carries no kind
-    and no limits, and keeps the trust it had (``InboxCaller.may_change``)."""
-
-    limits: object = None
+    limits: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     # Keep received keys, their order and unrecognized values intact when handing the
     # block to the child. Parsing historically normalized only the reader's view.
     _received: dict[str, object] | None = field(default=None, repr=False, compare=False)
@@ -59,7 +70,7 @@ class MachineCaller:
         if self._received is not None:
             return dict(self._received)
         fields: dict[str, object] = {"machine": self.machine, "machine_id": self.machine_id}
-        if self.limits is not None:
+        if self.limits:
             fields["limits"] = self.limits
         if self.kind is not None:
             fields["kind"] = self.kind
@@ -156,7 +167,7 @@ def _session_id(value: object, *, chat: bool = False) -> str | None:
     raise ValueError("not a session ID")
 
 
-def _path(value: str | None) -> str | None:
+def caller_path(value: str | None) -> str | None:
     return value if value is not None and value.isprintable() and value.startswith("/") else None
 
 
@@ -200,8 +211,23 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
     kind, version = fields.get("kind"), fields.get("v", 2)
     if kind is not None and kind not in get_args(SpawnKind):
         return None
-    if isinstance(version, bool) or version not in (1, 2):
+    if isinstance(version, bool) or version not in (2, 3):
         return None
+    raw_limits = json_object(fields.get("limits", {}))
+    limits: dict[str, str] = {}
+    if raw_limits is not None:
+        limits = {key: value for key, value in raw_limits.items() if isinstance(value, str)}
+    if version == 3:
+        if fields.keys() - CALLER_FIELDS:
+            return None
+        if raw_limits is None or len(limits) != len(raw_limits):
+            return None
+        if any(
+            key in fields and not isinstance(fields[key], bool) for key in ("claimed", "can_reply")
+        ):
+            return None
+        if "project_root" in fields and caller_path(_text(fields, "project_root")) is None:
+            return None
     return MachineCaller(
         machine=machine,
         machine_id=machine_id,
@@ -209,12 +235,11 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         reply_id=reply_id,
         claimed=fields.get("claimed") is True,
         can_reply=fields.get("can_reply") is True,
-        project_root=_path(_text(fields, "project_root")),
+        project_root=caller_path(_text(fields, "project_root")),
         project_id=project_id,
         kind=cast("SpawnKind | None", kind),
-        request_version=1 if version == 1 else 2,
-        limits=fields.get("limits"),
-        _received=dict(fields),
+        limits=limits,
+        _received=dict(fields) if version == 2 else None,
     )
 
 
@@ -230,13 +255,6 @@ def machine_call_caller(environ: Mapping[str, str] | None = None) -> MachineCall
         return parse_machine_caller(json.loads(raw))
     except ValueError:
         return None
-
-
-def on_this_machine() -> str:
-    """`` on <this machine>`` for a command another machine asked for, else empty: a path in
-    it was typed there and names a path here, and a "not found" must say where it looked."""
-
-    return f" on {machine_label()}" if is_machine_call() else ""
 
 
 def machine_label() -> str:
@@ -329,7 +347,6 @@ __all__ = [
     "machine_label",
     "max_depth_to_send",
     "named_project",
-    "on_this_machine",
     "parse_machine_caller",
     "project_needed_text",
     "require_own_session",

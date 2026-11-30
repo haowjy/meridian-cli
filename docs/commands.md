@@ -585,9 +585,12 @@ meridian message jimyao-minibox/c2041 "the PR is up"
 meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 ```
 
-What the command prints there, and its exit status, come back unchanged. Every option goes as
+What the command prints there streams back as it happens, on separate stdout and stderr.
+Its exit status comes back too: 255 becomes 254 (255 belongs to SSH failures), and a signal N
+becomes 128+N. Every option goes as
 typed and means what it means there: `-C`, `--prompt-file`, `-f` and `--config` are paths on
-that machine, and a missing one says "not found on NAME". Text `-` (`message`'s text,
+that machine. On failure in text mode, a footer says where names and paths were looked up;
+when an argument starts with this side's home, it also explains that `~` expanded here. Text `-` (`message`'s text,
 `--prompt-file -`, `spawn rearm --reason-file -`) sends this side's stdin; no other `-` reads it.
 `--json` and `--format` are resolved here and sent, so the output is what it would be here.
 
@@ -617,27 +620,37 @@ The command there is bounded as its caller is here: the caller's session kind, s
 there counts from the caller's depth toward the lower of the two machines' `max_depth`, and a
 sandboxed caller can't start a less sandboxed spawn there. The command gets the `PATH` that a shell there gave the last
 `meridian` a person typed in a terminal, so harnesses a login shell adds are found (`meridian
-machine status` says which); with none recorded it gets SSH's. What needs a terminal or a stream there is refused
-before anything connects: a primary launch (not `--dry-run`), `session browse`, `serve`,
-`streaming serve` (deprecated; removed in 0.31.0, use `meridian spawn`), `sync run`, `telemetry tail`, and a spawn without `--bg`, whose supervisor
-would end with the connection (run `meridian spawn wait ID --machine NAME` for a `--bg` one:
-nothing tells you when it finishes). A call can't reach a third machine: a command that
+machine status` says which); with none recorded it gets SSH's. A primary launch (not `--dry-run`) and `session browse`
+still need a terminal there and are refused before connecting. Foreground spawns,
+`telemetry tail`, `serve` (including its stdio input), `sync run` and `streaming serve`
+(deprecated; removed in 0.31.0) work over the stream. Closing the connection hangs up the
+command; a foreground spawn is cancelled. Use `--bg` and `spawn wait ID --machine NAME`
+when the spawn should survive a dropped connection. A call can't reach a third machine: a command that
 another machine started and that calls yet another machine is refused. Two machines in one
 command is an error. Help (`-h`) is this build's; `--version` is the other machine's. A
 `meridian …` command the output names for you to run next carries `--machine NAME` (and `-C`
-with the project it is about), so it runs there too. What the command printed to stderr comes
-before what it printed to stdout.
+with the project it is about), so it runs there too. Output is forwarded in raw chunks, without line buffering or an output cap.
 
 A call that fails says why in `--json` as `{"ok": false, "machine": ..., "error": {"kind":
-..., "text": ...}}`. Kinds beyond the message kinds: `unreachable` (nothing was sent, safe to
-run again), `auth`, `host_key` (background calls accept only host keys already known; run
+..., "text": ...}}`. Kinds beyond the message kinds: `unreachable` (safe to repeat: either nothing ran or the command changes nothing),
+`auth`, `host_key` (background calls accept only host keys already known; run
 `meridian machine add` in a terminal), `version` (Meridian there is missing or too old: update it there),
 `refused`, `too_large`. A command that ran there and failed prints its own error, as it does
 there. A `machine` command that fails on this machine prints the same object without
-`machine`. When the request was sent and no whole answer came back (the connection ended, the
-hour limit passed), a command that changes nothing is `unreachable`; any other is
-`maybe_delivered`, with what to check before running it again. A call may take up to an hour
-there; a forwarded `spawn wait` stops before that and reports its own timeout.
+`machine`. When a request was written and no acceptance came back, or the
+connection was lost after acceptance, a command that changes nothing is `unreachable`;
+any other is `maybe_delivered`. After connection loss following acceptance, the error names
+`spawn list --machine NAME`,
+`--continue NAME/<id>` and `spawn cancel NAME/<id>`: after a silent network drop the command
+may still run until that machine notices. JSON bytes already printed stay printed, followed
+by a newline and the near side's error object.
+
+Forwarded commands have no hour limit. Internally issued reads (`machine status`, context
+reads) and messages still have deadlines and buffered size limits; a directly forwarded
+`message` streams like other commands. Meridian 0.30 sends only request v3:
+update a machine running 0.29 before calling it. A 0.29 caller can still call 0.30 through the
+v2 receiver until 0.31; request v1 is no longer read. See [upgrade notes](upgrading.md#machine-calls-in-030).
+
 
 **Inside a harness sandbox, only `meridian spawn …`, `meridian message` and `meridian
 inbox` reach another machine.** A harness lets a command out of its sandbox by its first
