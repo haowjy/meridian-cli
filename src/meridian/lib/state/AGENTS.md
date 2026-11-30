@@ -59,11 +59,10 @@ from a durable report, cancellation from a cancel intent, or failure otherwise. 
 
 - Readers get status only from `spawn_status.py` (`read_derived()`, `overlay_derived()`);
   they may return in-memory terminal status but never persist or terminate processes.
-- Cancel/archive selection uses stored status until dead-launch finalization persists an
-  outcome. Retention can prune a stored-active row only while holding its launch lock
-  exclusively; a cleanup claim still blocks deletion. Only a `Claimed` result from
-  `claim_dead_launch()` authorizes `SpawnApplicationService.finalize_dead_launch()`, the sole
-  writer of a dead lock-backed launch's outcome.
+- Cancel/archive/destruction selection uses stored status until dead-launch finalization
+  persists an outcome. Only a `Claimed` result from `claim_dead_launch()` authorizes
+  `SpawnApplicationService.finalize_dead_launch()`, the sole writer of a dead lock-backed
+  launch's outcome.
 - `reconcile_active_spawn()` (`lib/spawn/reaper.py`; doctor repair, root depth only; see `core/depth.py`) persists
   the outcome first, then terminates claimed, birth-validated scopes. Unknown identity or
   access errors never authorize primary scope termination. Read-only projected status is

@@ -18,7 +18,6 @@ from meridian.lib.platform.locking import lock_file, try_lock_file
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.history_changes import HistoryChanges
 from meridian.lib.state.json_doc import read_model
-from meridian.lib.state.launch_lock import lock_path
 from meridian.lib.state.lock_gc import LockGcStats, gc_orphaned_locks
 from meridian.lib.state.paths import RuntimePaths
 from meridian.lib.state.project_identity import (
@@ -505,13 +504,7 @@ def prune_stale_spawn_artifacts(stale: list[StaleSpawnArtifact]) -> SpawnArtifac
             if delete_published_spawn(
                 runtime_root,
                 artifact.spawn_id,
-                # The deletion seam holds an existing launch lock exclusively. A stored
-                # active row with that lock is dead; a lockless active row stays protected.
-                can_delete=lambda row, root=runtime_root: (
-                    row is None
-                    or not is_active_spawn_status(row.status)
-                    or lock_path(root, row.id).is_file()
-                ),
+                can_delete=lambda row: row is None or not is_active_spawn_status(row.status),
             ):
                 removed += 1
     lock_gc = LockGcStats()

@@ -407,8 +407,8 @@ def _doctor_local(
                 payload={"count": obsolete_count},
             )
         )
-    derived = overlay_derived(runtime_root, spawns)
-    active_spawn_ids = {spawn.id for spawn in derived if is_active_spawn_status(spawn.status)}
+    # Destructive pruning stays conservative: stored-active rows remain protected.
+    active_spawn_ids = {spawn.id for spawn in spawns if is_active_spawn_status(spawn.status)}
     protected_spawn_ids = active_spawn_ids | {
         quarantine.spawn_id for quarantine in spawn_scan.quarantines
     }
@@ -494,9 +494,7 @@ def _doctor_local(
             )
         )
 
-    if pruned_spawn_artifacts:
-        spawns = spawn_store.list_spawns(runtime_root).records
-        derived = overlay_derived(runtime_root, spawns)
+    derived = overlay_derived(runtime_root, spawns)
     running = [row.id for row in derived if is_active_spawn_status(row.status)]
     # Stored-active but derived-terminal: the runner is gone and no outcome is
     # persisted yet. --kill-orphans writes the outcome.
