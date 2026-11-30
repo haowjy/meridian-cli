@@ -1,7 +1,7 @@
 """Shared launch-failure finalization policy.
 
 All launch_failure finalization in the execute surface routes through this module.
-The fixed terminal tuple is: status="failed", exit_code=1, origin="launch_failure".
+A pending signal or cancel ends cancelled; other setup errors end launch_failure.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from pathlib import Path
 from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
 from meridian.lib.core.types import SpawnId
 from meridian.lib.launch.artifact_io import LifecycleLog, record_identity_failure
+from meridian.lib.launch.cancellation import current_spawn_cancellation
 from meridian.lib.launch.pre_exec_session import LaunchCancelledError
 from meridian.lib.spawn.service import CompleteSpawnOutcome
 from meridian.lib.state.native_identity import NativeIdentityError
@@ -26,7 +27,7 @@ async def finalize_launch_failure(
     *,
     launch: LaunchPaths | None,
 ) -> CompleteSpawnOutcome:
-    """Finalize a spawn as launch_failure. Owns the fixed tuple.
+    """Finalize a setup failure, preserving cancellation when one was requested.
 
     ``launch`` is None only when a background worker failed before it could read its row;
     an identity failure then has no lifecycle log to land in.
@@ -38,6 +39,16 @@ async def finalize_launch_failure(
             lifecycle=LifecycleLog.for_launch(launch),
         )
     service = build_spawn_application_service_from_roots(project_root, runtime_root)
+    cancellation = current_spawn_cancellation()
+    signal_exit = cancellation.exit_code if cancellation is not None else None
+    if signal_exit is not None:
+        return await service.complete_spawn(
+            spawn_id,
+            "cancelled",
+            signal_exit,
+            origin="cancel",
+            error="cancelled" if signal_exit == 130 else "terminated",
+        )
     if isinstance(error, LaunchCancelledError):
         return await service.complete_spawn(
             spawn_id,

@@ -42,6 +42,7 @@ from meridian.lib.launch.artifact_io import LifecycleLog, record_identity_failur
 from meridian.lib.launch.artifact_io import (
     append_runner_lifecycle_event as _append_runner_lifecycle_event,
 )
+from meridian.lib.launch.cancellation import current_spawn_cancellation
 from meridian.lib.launch.constants import (
     DEFAULT_INFRA_EXIT_CODE,
     REPORT_WATCHDOG_GRACE_SECONDS,
@@ -82,9 +83,7 @@ from meridian.lib.launch.runner_helpers import (
 from meridian.lib.launch.session_scope import SessionAttempt
 from meridian.lib.launch.streaming.terminal_arbitrator import TriggerKind, arbitrate_terminal
 from meridian.lib.platform.signals import (
-    CANCEL_SIGNALS,
     STOP_SIGNALS,
-    SignalCallbackReceiver,
     signal_coordinator,
     signal_to_exit_code,
 )
@@ -194,6 +193,7 @@ class StreamingRunConclusion:
             exit_code=self.exit_code,
             failure_reason=self.failure_reason,
             cancellation_observed=cancellation_observed,
+            cancellation_exit_code=signal_to_exit_code(received_signal) or 130,
             durable_report_completion=(
                 self.extracted is not None and self.extracted.durable_report_completion
             ),
@@ -213,17 +213,22 @@ def _receive_cancel_signals(
     """
 
     def _receive(signum: signal.Signals) -> None:
-        if received_signal[0] is None:
+        first = received_signal[0] is None
+        if first:
             received_signal[0] = signum
-            if on_signal is not None:
+
+        def notify() -> None:
+            if first and on_signal is not None:
                 with suppress(Exception):
                     on_signal(signum)
-        loop.call_soon_threadsafe(shutdown_event.set)
+            shutdown_event.set()
 
-    receiver = SignalCallbackReceiver(target_signals=CANCEL_SIGNALS, callback=_receive)
-    coordinator = signal_coordinator()
-    coordinator.register_receiver(receiver)
-    return lambda: coordinator.unregister_receiver(receiver)
+        # Lifecycle writes take file locks: never run them inside a signal handler,
+        # which may have interrupted the same process while it holds that lock.
+        loop.call_soon_threadsafe(notify)
+
+    cancellation = current_spawn_cancellation()
+    return cancellation.subscribe(_receive) if cancellation is not None else lambda: None
 
 
 def _read_cancel_intent(runtime_root: Path, spawn_id: SpawnId) -> CancelIntent | None:
@@ -1200,10 +1205,7 @@ async def execute_with_streaming(
             runtime_root,
             lifecycle=lifecycle_service,
         )
-        # Defer SIGINT, SIGTERM and SIGHUP racing the finish until runner_completed, the
-        # scope-release marks and the atexit unregister are done; each is re-delivered when the
-        # mask exits, with the receiver gone, so it ends the process with its own number. A
-        # repeat 1s or more after the first force-quits (see mask_termination).
+        # The row owner still receives signals after this mask, through session teardown.
         with signal_coordinator().mask_termination():
             if stop_receiving_signals is not None:
                 stop_receiving_signals()

@@ -15,6 +15,7 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import Spawn, SpawnStatus
 from meridian.lib.core.types import ModelId, SpawnId
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.launch.cancellation import spawn_signal_scope
 from meridian.lib.launch.request import LaunchRuntime, SpawnRequest
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.python_module import module_argv
@@ -199,12 +200,14 @@ def _background_worker_main(
     # Bootstrap and child context derive their runtime from the argv authority.
     os.environ["_MERIDIAN_RUNTIME_DIR"] = str(runtime_root)
     resolved_context = runtime_context(ctx)
-    launch_lock = adopt_handoff(handoff_fd, runtime_root, spawn_id)
-    with launch_lock:
-        prepared = prepare_for_runtime_write(project_root)
-        project_paths = resolve_project_config_paths(project_root=prepared.project_root)
+    with (
+        spawn_signal_scope() as cancellation,
+        adopt_handoff(handoff_fd, runtime_root, spawn_id) as launch_lock,
+    ):
         launch: LaunchPaths | None = None
         try:
+            prepared = prepare_for_runtime_write(project_root)
+            project_paths = resolve_project_config_paths(project_root=prepared.project_root)
             install(
                 TelemetryPlan(
                     mode=TelemetryMode.SEGMENT,
@@ -232,9 +235,9 @@ def _background_worker_main(
                     log_dir=launch.dir.as_posix(),
                     exc_info=True,
                 )
-                return 1
+                return cancellation.exit_code or 1
 
-            return asyncio.run(
+            exit_code = asyncio.run(
                 _execute_existing_spawn(
                     launch=launch,
                     project_paths=project_paths,
@@ -245,6 +248,7 @@ def _background_worker_main(
                     launch_slot=launch_lock,
                 )
             )
+            return cancellation.exit_code or exit_code
         except Exception:
             finalize_launch_failure_sync(
                 runtime_root,
@@ -254,7 +258,7 @@ def _background_worker_main(
                 launch=launch,
             )
             logger.exception("Background worker crashed.", spawn_id=str(spawn_id))
-            return 1
+            return cancellation.exit_code or 1
         finally:
             if launch is not None:
                 _cleanup_background_runtime_artifacts(launch)

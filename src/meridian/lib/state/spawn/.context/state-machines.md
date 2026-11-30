@@ -15,7 +15,7 @@ stateDiagram-v2
   running --> succeeded: complete_spawn, report says done
   running --> failed: complete_spawn, or launch_failure before the harness ran
   running --> timed_out: runner's deadline or rearm window
-  running --> cancelled: cancel.json written, runner ends
+  running --> cancelled: cancel intent or runner signal, launch ends
   running --> failed: reaper, lock free and no report ("crashed")
   succeeded --> running: continue reopens (launch n+1)
   failed --> running: continue reopens (launch n+1)

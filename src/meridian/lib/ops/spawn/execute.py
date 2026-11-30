@@ -13,6 +13,7 @@ import structlog
 from meridian.lib.config.project_paths import resolve_project_config_paths
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.context_ref import context_ref_values
+from meridian.lib.launch.cancellation import spawn_signal_scope
 from meridian.lib.launch.context import PreparedLaunchSurface
 from meridian.lib.launch.continue_launch import ContinueHold
 from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
@@ -469,7 +470,10 @@ def execute_spawn_blocking(
     on_spawn_id: Callable[[str], None] | None = None,
     hold: ContinueHold | None = None,
 ) -> SpawnActionOutput:
-    with nullcontext(hold.slot) if hold is not None else LaunchSlot() as launch_lock:
+    with (
+        spawn_signal_scope() as cancellation,
+        nullcontext(hold.slot) if hold is not None else LaunchSlot() as launch_lock,
+    ):
         reserved = _prepare_then_reserve(
             payload=payload,
             request=request,
@@ -566,7 +570,7 @@ def execute_spawn_blocking(
             failure_row = read_spawn_row(project_paths.project_root, spawn_id_text)
             return SpawnActionOutput(
                 command="spawn.create",
-                status="failed",
+                status=failure_row.status if failure_row is not None else "failed",
                 spawn_id=spawn_id_text,
                 message=f"Spawn execution failed: {exc}",
                 error="execution_crash",
@@ -577,7 +581,7 @@ def execute_spawn_blocking(
                 reference_files=request.reference_files,
                 template_vars=request.template_vars,
                 context_from_resolved=context_from_resolved,
-                exit_code=1,
+                exit_code=cancellation.exit_code or 1,
                 authority_root=execution_contract.control_root.as_posix(),
                 task_cwd=request.task_cwd or initial_execution_cwd,
                 reference_anchor=request.reference_anchor or initial_execution_cwd,
@@ -592,6 +596,7 @@ def execute_spawn_blocking(
                 ),
             )
 
+        exit_code = cancellation.exit_code or exit_code
         duration = time.monotonic() - started
         row = read_spawn_row(project_paths.project_root, str(spawn.spawn_id))
         report_body = read_report(launch)

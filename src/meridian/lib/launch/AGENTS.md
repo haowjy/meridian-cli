@@ -23,10 +23,11 @@ for a real launch.
   owns those. Its calls block.
 - Use `session_scope()` for managed backend cleanup; do not add competing cleanup
   after its exit.
-- Take signals through a `signal_coordinator()` receiver on `CANCEL_SIGNALS` (spawn
-  runners) or `STOP_SIGNALS` (primaries, whose TUI owns Ctrl-C), never `signal.signal`.
-  A handler of a runner's own bypasses the finalize mask, and a signal a runner leaves out
-  (SIGHUP from a closed terminal) kills it before it records the cancel.
+- The code that owns the spawn row holds `spawn_signal_scope()` from before reservation
+  through the final write. Runners subscribe to that scope, never install handlers.
+  The scope is inert off the main thread: an MCP server's signals are not its spawns'.
+  Primaries receive `STOP_SIGNALS` through `signal_coordinator()` (their TUI owns Ctrl-C).
+  Preserve inherited ignored signals, including SIGHUP under `nohup`.
 
 [Context](.context/CONTEXT.md) covers continuation, prompt caching, directories,
 workspace projection and skills. [Process](process/AGENTS.md) covers primary execution;

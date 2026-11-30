@@ -83,6 +83,8 @@ class SignalCoordinator:
 
     def register_receiver(self, receiver: SignalReceiver) -> None:
         with self._lock:
+            if current_thread() is not main_thread():
+                return
             self._receivers.add(receiver)
             self._reconcile_handlers_locked()
 
@@ -137,7 +139,10 @@ class SignalCoordinator:
             return
 
         for signum in desired - self._installed_signals:
-            self._previous_handlers[signum] = cast("signal.Handlers", signal.getsignal(signum))
+            previous = cast("signal.Handlers", signal.getsignal(signum))
+            if previous == signal.SIG_IGN:
+                continue
+            self._previous_handlers[signum] = previous
             signal.signal(signum, self._on_signal)
             self._installed_signals.add(signum)
         for signum in self._installed_signals - desired:

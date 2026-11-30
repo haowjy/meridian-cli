@@ -21,4 +21,6 @@ the result is `finalizing`; intent remains available to the eventual finalizer.
 Terminal writes and `spawn.finished` hooks run under a termination mask so a signal
 cannot interrupt the durable outcome or its hooks. A caller with essential work after
 finalization must hold an outer mask: the streaming runner must mark scopes released
-and record completion before a deferred signal is delivered.
+and record completion before a deferred signal is delivered. Spawn row owners retain their
+signal scope beyond the runner, through the last write and teardown, and return the
+scope's 128+N exit code even when a completed turn keeps its succeeded record.

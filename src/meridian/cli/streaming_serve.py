@@ -21,8 +21,10 @@ from meridian.lib.core.types import launched_harnesses
 from meridian.lib.harness.connections.base import HarnessConnection
 from meridian.lib.harness.registry import get_default_harness_registry, get_process_ports
 from meridian.lib.launch.artifact_io import LifecycleLog, record_identity_failure
+from meridian.lib.launch.cancellation import spawn_signal_scope
 from meridian.lib.launch.extract import enrich_finalize
 from meridian.lib.launch.native_run import bind_entry, conclude_native_run
+from meridian.lib.launch.pre_exec_session import LaunchCancelledError
 from meridian.lib.launch.process.session import build_session_metadata
 from meridian.lib.launch.request import LaunchArgvIntent, SpawnRequest
 from meridian.lib.launch.resolve import (
@@ -34,6 +36,7 @@ from meridian.lib.launch.spawn_prepare import prepare_spawn
 from meridian.lib.launch.streaming_runner import run_streaming_spawn
 from meridian.lib.ops.runtime import OperationRuntime
 from meridian.lib.ops.spawn.execute_init import build_spawn_mars_runtime
+from meridian.lib.platform.signals import signal_coordinator
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.native_identity import NativeIdentityError
@@ -95,7 +98,7 @@ async def streaming_serve(
     )
 
     # Prepare before creating a row so invalid requests leave no spawn state.
-    with LaunchSlot() as launch_lock:
+    with spawn_signal_scope() as cancellation, LaunchSlot() as launch_lock:
         prepared = await prepare_spawn(
             spawn_service.lifecycle,
             spawn_service.runtime_root,
@@ -138,6 +141,12 @@ async def streaming_serve(
         failure_message: str | None = None
         lifecycle_service = build_spawn_lifecycle_service_from_roots(project_root, runtime_root)
         try:
+            if cancellation.exit_code is not None:
+                raise LaunchCancelledError(
+                    "Launch cancelled by signal",
+                    exit_code=cancellation.exit_code,
+                    error="terminated",
+                )
             warm_close_imports()
             with session_scope(
                 runtime_root=runtime_root,
@@ -259,36 +268,49 @@ async def streaming_serve(
                 if run_error is not None:
                     raise run_error
         except BaseException as exc:
-            outcome_status = "failed"
-            outcome_exit_code = 1
             failure_message = str(exc)
-            raise
+            if cancellation.exit_code is None:
+                outcome_status = "failed"
+                outcome_exit_code = 1
+                raise
+            outcome_status = "cancelled"
+            outcome_exit_code = cancellation.exit_code
         finally:
-            usage = None
-            try:
-                extraction = enrich_finalize(
-                    extractor=extractor,
-                    facts=facts,
-                    native_key=native_key,
-                    launch=prepared.launch,
-                    harness_id=harness_id,
-                    policy=launch_ctx.resolved_request.launch_policy_snapshot,
-                    failure_reason=failure_message,
+            with signal_coordinator().mask_termination():
+                usage = None
+                try:
+                    extraction = enrich_finalize(
+                        extractor=extractor,
+                        facts=facts,
+                        native_key=native_key,
+                        launch=prepared.launch,
+                        harness_id=harness_id,
+                        policy=launch_ctx.resolved_request.launch_policy_snapshot,
+                        failure_reason=failure_message,
+                    )
+                    usage = extraction.usage
+                except Exception:
+                    structlog.get_logger(__name__).exception(
+                        "finalize_enrichment_failed", spawn_id=str(spawn_id)
+                    )
+                signal_exit = cancellation.exit_code
+                if signal_exit is not None and outcome_status != "succeeded":
+                    outcome_status = "cancelled"
+                    outcome_exit_code = signal_exit
+                finalize_outcome = await spawn_service.complete_spawn(
+                    spawn_id,
+                    status=outcome_status,
+                    exit_code=outcome_exit_code,
+                    origin="launcher",
+                    usage=usage,
+                    duration_secs=max(0.0, time.monotonic() - start_monotonic),
+                    error=failure_message if outcome_status == "failed" else None,
                 )
-                usage = extraction.usage
-            except Exception:
-                structlog.get_logger(__name__).exception(
-                    "finalize_enrichment_failed", spawn_id=str(spawn_id)
+                if not finalize_outcome.wrote:
+                    print(f"Finalize skipped for spawn {spawn_id} (already terminal or missing)")
+                print(
+                    f"Stopped spawn {spawn_id} (status={outcome_status}, exit={outcome_exit_code})"
                 )
-            finalize_outcome = await spawn_service.complete_spawn(
-                spawn_id,
-                status=outcome_status,
-                exit_code=outcome_exit_code,
-                origin="launcher",
-                usage=usage,
-                duration_secs=max(0.0, time.monotonic() - start_monotonic),
-                error=failure_message if outcome_status == "failed" else None,
-            )
-            if not finalize_outcome.wrote:
-                print(f"Finalize skipped for spawn {spawn_id} (already terminal or missing)")
-            print(f"Stopped spawn {spawn_id} (status={outcome_status}, exit={outcome_exit_code})")
+
+    if cancellation.exit_code is not None:
+        raise SystemExit(cancellation.exit_code)
