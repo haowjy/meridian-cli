@@ -78,7 +78,9 @@ plus claim, offer, origin and hook-log files. `store.py` is its only writer.
 
 `~/.meridian/config.toml`, the user layer of config. A project adds `meridian.toml` and
 `meridian.local.toml` above it. `[message]` and `[inbox]` are read from the user file only,
-and so are the hook rows for machine events such as `inbox.received`. Meridian runs them
+and so are command hooks and hook rows for machine events such as `inbox.received`.
+`--config` and `MERIDIAN_CONFIG` cannot redirect these hooks. Project and local files
+can configure only builtins. Meridian runs commands
 outside the harness sandbox, so a repository's file must not be able to name a program.
 
 - Kind: files

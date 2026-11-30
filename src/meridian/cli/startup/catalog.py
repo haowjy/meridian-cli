@@ -43,6 +43,7 @@ class CommandDescriptor:
     # ``maybe_delivered``. ``none`` also permits a command through agy's tool outside
     # its sandbox, so it grants access beyond remote-call error handling.
     effect: Literal["none", "acts"] = "acts"
+    joins_work: bool = False
     # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
     # "Check there before running it again."
     repeat: str | None = None
@@ -302,13 +303,16 @@ _REPEAT_CONSUMES: Final = (
 )
 
 _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
-    _descriptor(
-        (),
-        StartupClass.PRIMARY_LAUNCH,
-        StateRequirement.RUNTIME_WRITE,
-        TelemetryMode.SEGMENT,
-        "text",
-        "Launch or resume the primary harness.",
+    replace(
+        _descriptor(
+            (),
+            StartupClass.PRIMARY_LAUNCH,
+            StateRequirement.RUNTIME_WRITE,
+            TelemetryMode.SEGMENT,
+            "text",
+            "Launch or resume the primary harness.",
+        ),
+        joins_work=True,
     ),
     replace(
         _descriptor(
@@ -392,13 +396,16 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Install shell completion.",
         needs_project=_never,
     ),
-    _descriptor(
-        ("spawn",),
-        StartupClass.WRITE_RUNTIME,
-        StateRequirement.PROJECT_READ,
-        TelemetryMode.NONE,
-        "text",
-        "Create a spawn via spawn default route.",
+    replace(
+        _descriptor(
+            ("spawn",),
+            StartupClass.WRITE_RUNTIME,
+            StateRequirement.PROJECT_READ,
+            TelemetryMode.NONE,
+            "text",
+            "Create a spawn via spawn default route.",
+        ),
+        joins_work=True,
     ),
     _read_runtime(
         ("spawn", "list"),
