@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +54,9 @@ class MarsRoute(BaseModel):
     effort: str | None = None
     # `{layer, path}`: the file that wrote the list's default.
     decided_by: dict[str, str | None] | None = None
+    # The alias's guide to briefing the model, and its note.
+    prompting: str | None = None
+    note: str | None = None
 
 
 class MarsReason(BaseModel):
@@ -68,7 +72,6 @@ class MarsModelRow(MarsRoute):
     role: str = ""
     when: str | None = None
     description: str = ""
-    note: str | None = None
     runs: bool = True
     reason: MarsReason | None = None
 
@@ -280,7 +283,10 @@ def _run_agents_command(
     exclude = [arg for harness in exclude_harnesses for arg in ("--exclude-harness", harness)]
     result = run(exclude)
     if exclude and result.returncode != 0 and "--exclude-harness" in (result.stderr or ""):
-        return run([])
+        result = run([])
+    if result.returncode == 0 and result.stderr:
+        # Mars's warnings (a project list replacing the user's) are for the reader.
+        sys.stderr.write(result.stderr)
     return result
 
 
@@ -311,38 +317,6 @@ def mars_agent_view(
     return MarsAgentView.model_validate(
         {"name": row.get("name", name), "selected": row["selected"], "models": row["models"]}
     )
-
-
-def mars_model_prompting(project_root: Path, model: str) -> str | None:
-    """The prompting guide for model alias *model*, with the alias's note after it; None when
-    Mars has none or cannot answer."""
-
-    executable = resolve_mars_executable()
-    if executable is None:
-        return None
-    location = mars_location(project_root)
-    try:
-        result = subprocess.run(
-            location.command(executable, "models", "prompting", model, "--json"),
-            cwd=location.cwd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            env=mars_env(),
-        )
-        payload = json.loads(result.stdout)
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    fields = cast("dict[str, object]", payload)
-    parts = [
-        text.strip()
-        for key in ("prompting", "note")
-        if isinstance(text := fields.get(key), str) and text.strip()
-    ]
-    return "\n".join(parts) or None
 
 
 class MarsAgentInventory(BaseModel):
@@ -550,7 +524,6 @@ __all__ = [
     "mars_agent_inventory",
     "mars_agent_view",
     "mars_list_agents",
-    "mars_model_prompting",
     "mars_resolve_agent",
     "mars_root_report",
     "try_mars_agent_inventory",

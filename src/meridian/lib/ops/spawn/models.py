@@ -1476,9 +1476,9 @@ class SpawnSubagentEntry(BaseModel):
 
 
 def _route_label(route: MarsRoute) -> str:
-    if route.model is None:
+    if route.model is None and route.harness is None:
         return "no model"
-    parts = [route.model, route.harness or "no route"]
+    parts = [route.model or "(harness default)", route.harness or "no route"]
     if route.effort:
         parts.append(route.effort)
     return " · ".join(parts)
@@ -1504,11 +1504,10 @@ class SpawnSubagentsOutput(BaseModel):
     # The project listed, for the `--all` command a reader on another machine runs.
     project_root: Path | None = Field(default=None, exclude=True)
     # One agent's view: set only when `name` was given. `models` rows are Mars's, evaluated
-    # as `-m <entry>` would launch them; `briefing` is the selected alias's prompting guide.
+    # as `-m <entry>` would launch them.
     name: str | None = None
     selected: MarsRoute | None = None
     models: tuple[MarsModelRow, ...] = ()
-    briefing: str | None = None
 
     def _all_command(self) -> str:
         return command_for_reader("meridian spawn subagents --all", project=self.project_root)
@@ -1516,8 +1515,11 @@ class SpawnSubagentsOutput(BaseModel):
     def _format_agent(self) -> str:
         assert self.selected is not None
         selected = self.selected
-        if selected.model is None:
+        if selected.model is None and selected.harness is None:
             first = f"{self.name} has no model to run on."
+        elif selected.model is None:
+            effort = f" · {selected.effort}" if selected.effort else ""
+            first = f"{self.name} runs on (harness default) · {selected.harness}{effort}"
         elif selected.harness is None:
             first = f"{self.name} can't run on {selected.model}: no permitted harness offers it."
         else:
@@ -1526,7 +1528,7 @@ class SpawnSubagentsOutput(BaseModel):
                 model = f"{model} ({selected.model_id})"
             effort = f" · {selected.effort}" if selected.effort else ""
             first = f"{self.name} runs on {model} · {selected.harness}{effort}"
-        if (path := _decided_by(selected)) and selected.model is not None:
+        if path := _decided_by(selected):
             first += f"   [{path}]"
         others = [row for row in self.models if row.model != selected.model]
         lines = [first]
@@ -1543,8 +1545,9 @@ class SpawnSubagentsOutput(BaseModel):
                     _row_text(row),
                 )
                 lines.append("  " + "  ".join(cells).rstrip())
-        if self.briefing and selected.model is not None:
-            lines.append(f"Briefing {selected.model}: {self.briefing}")
+        briefing = "\n".join(text for text in (selected.prompting, selected.note) if text)
+        if briefing and selected.model is not None:
+            lines.append(f"Briefing {selected.model}: {briefing}")
         return "\n".join(lines)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:

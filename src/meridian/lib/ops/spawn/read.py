@@ -23,7 +23,7 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_target,
 )
-from meridian.lib.ops.mars import mars_agent_view, mars_list_agents, mars_model_prompting
+from meridian.lib.ops.mars import mars_agent_view, mars_list_agents
 from meridian.lib.ops.runtime import (
     runtime_context,
 )
@@ -637,16 +637,10 @@ def spawn_subagents_sync(
     ]
     if payload.name is not None:
         view = mars_agent_view(project_root, payload.name, excluded)
-        briefing = (
-            mars_model_prompting(project_root, view.selected.model)
-            if view.selected.model is not None
-            else None
-        )
         return SpawnSubagentsOutput(
             name=view.name,
             selected=view.selected,
             models=view.models,
-            briefing=briefing,
             project_root=project_root,
         )
     spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
