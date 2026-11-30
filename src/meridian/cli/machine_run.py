@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import select
@@ -10,9 +11,12 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import suppress
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO, Final
+
+import psutil
 
 from meridian import __version__
 from meridian.env_registry import ENV_VAR_BY_NAME, has_session_env
@@ -21,8 +25,8 @@ from meridian.lib.machines.call import (
     ANSWER_MARKER,
     HANGUP_GRACE_SECONDS,
     READY_MARKER,
-    MachineRequest,
     RequestRefusal,
+    WireRequest,
 )
 from meridian.lib.machines.caller import (
     MACHINE_CALL_ENV,
@@ -31,7 +35,7 @@ from meridian.lib.machines.caller import (
 )
 from meridian.lib.machines.discover import CHECK_WORD
 from meridian.lib.machines.typed_path import recorded_path
-from meridian.lib.platform import get_home_path
+from meridian.lib.platform import get_home_path, termios, tty
 from meridian.lib.platform.python_module import installed_executable, module_argv, scripts_dir
 from meridian.lib.state.machine_identity import read_or_create_machine_identity
 from meridian.lib.state.user_paths import get_user_home
@@ -42,8 +46,15 @@ _KEPT_ENV: Final = ("HOME", "PATH", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR"
 
 
 def _emit(marker: bytes, document: dict[str, object]) -> None:
-    sys.stdout.buffer.write(marker + json.dumps(document, separators=(",", ":")).encode() + b"\n")
-    sys.stdout.buffer.flush()
+    try:
+        sys.stdout.buffer.write(
+            marker + json.dumps(document, separators=(",", ":")).encode() + b"\n"
+        )
+        sys.stdout.buffer.flush()
+    except OSError as exc:
+        if exc.errno == errno.EIO:
+            raise SystemExit(129) from exc
+        raise
 
 
 def _meridian_only_dir() -> Path:
@@ -131,6 +142,11 @@ def _read_exact(fd: int, size: int) -> bytes:
     return bytes(data)
 
 
+def _child_signals() -> None:
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(number, signal.SIG_DFL)
+
+
 def start_child(
     argv: list[str],
     env: dict[str, str],
@@ -150,7 +166,26 @@ def start_child(
         stderr=stderr,
         pass_fds=extra_fds,
         process_group=0,
+        preexec_fn=_child_signals,
     )
+
+
+def _child_exited(pid: int, *, resume_stopped: bool = False) -> bool:
+    # Keep the PID reserved until every group signal is sent. Darwin lacks waitid.
+    if sys.platform == "darwin":
+        status = psutil.Process(pid).status()
+        exited, stopped = status == psutil.STATUS_ZOMBIE, status == psutil.STATUS_STOPPED
+    else:
+        events = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        if resume_stopped:
+            events |= os.WSTOPPED
+        event = os.waitid(os.P_PID, pid, events)
+        stopped = event is not None and event.si_code == os.CLD_STOPPED
+        exited = event is not None and not stopped
+    if resume_stopped and stopped:
+        with suppress(ProcessLookupError):
+            os.killpg(pid, signal.SIGCONT)
+    return exited
 
 
 def _hangup_group(child: subprocess.Popen[bytes]) -> None:
@@ -158,24 +193,43 @@ def _hangup_group(child: subprocess.Popen[bytes]) -> None:
     # its PID cannot be reused while we still signal its descendants.
     with suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGHUP)
+        os.killpg(child.pid, signal.SIGCONT)
     deadline = time.monotonic() + HANGUP_GRACE_SECONDS
     while time.monotonic() < deadline:
-        try:
-            os.killpg(child.pid, 0)
-        except ProcessLookupError:
-            return
+        if _child_exited(child.pid):
+            break
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
     with suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGKILL)
 
 
-def _wait_child(child: subprocess.Popen[bytes], hung: threading.Event) -> int:
-    poller = select.poll()
-    poller.register(1, select.POLLHUP | select.POLLERR)
-    while child.poll() is None:
-        if hung.is_set() or poller.poll(200):
-            _hangup_group(child)
-            break
+@contextmanager
+def _hangup_watch(*, terminal: bool) -> Generator[Callable[[], bool]]:
+    # kqueue observes EOF without reading the child's input; Darwin poll ignores ttys.
+    if terminal and sys.platform == "darwin":
+        queue = select.kqueue()
+        try:
+            queue.control(
+                [select.kevent(1, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD)], 0, 0
+            )
+            yield lambda: any(event.flags & select.KQ_EV_EOF for event in queue.control(None, 1, 0))
+        finally:
+            queue.close()
+    else:
+        poller = select.poll()
+        poller.register(1, select.POLLHUP | select.POLLERR)
+        yield lambda: bool(poller.poll(0))
+
+
+def _wait_child(child: subprocess.Popen[bytes], hung: Callable[[], bool], *, terminal: bool) -> int:
+    with _hangup_watch(terminal=terminal) as disconnected:
+        while True:
+            if hung() or disconnected():
+                _hangup_group(child)
+                break
+            if _child_exited(child.pid, resume_stopped=terminal):
+                break
+            time.sleep(0.05)
     status = child.wait()
     return 128 - status if status < 0 else 254 if status == 255 else status
 
@@ -189,6 +243,47 @@ def _text_input(fd: int, text: str) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def _set_foreground(group: int) -> None:
+    previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    try:
+        os.tcsetpgrp(0, group)
+    finally:
+        signal.signal(signal.SIGTTOU, previous)
+
+
+@contextmanager
+def _foreground_terminal() -> Generator[bool]:
+    terminal = os.isatty(0)
+    if not terminal:
+        yield False
+        return
+    group = os.tcgetpgrp(0)
+    try:
+        yield True
+    finally:
+        with suppress(OSError):
+            _set_foreground(group)
+
+
+def _terminal_env(term: dict[str, str], env: dict[str, str]) -> None:
+    env.update(term)
+    try:
+        found = (
+            subprocess.run(
+                ["infocmp", term["TERM"]],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).returncode
+            == 0
+        )
+    except FileNotFoundError:
+        found = False
+    if not found:
+        env["TERM"] = "xterm-256color"
 
 
 def run_machine_call(*, check: bool) -> None:
@@ -205,6 +300,63 @@ def run_machine_call(*, check: bool) -> None:
     if check:
         print(CHECK_WORD)
         return
+    attrs = termios.tcgetattr(0) if os.isatty(0) else None
+    try:
+        try:
+            if attrs is not None:
+                tty.setraw(0, termios.TCSANOW)
+            request, env, warning = _receive()
+        finally:
+            if attrs is not None:
+                with suppress(OSError, termios.error):
+                    termios.tcsetattr(0, termios.TCSANOW, attrs)
+    except RequestRefusal as exc:
+        _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
+        return
+    hung = False
+
+    def hangup(_n: int, _f: object) -> None:
+        nonlocal hung
+        hung = True
+
+    previous = signal.signal(signal.SIGHUP, hangup)
+    read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
+    try:
+        _emit(ANSWER_MARKER, {"ok": True, "warnings": [warning] if warning else []})
+        with _foreground_terminal() as terminal:
+            if hung:
+                raise SystemExit(129)
+            child = start_child(
+                request.argv,
+                env,
+                stdin=read_fd
+                if read_fd is not None
+                else 0
+                if request.stdin.source in ("pass", "terminal")
+                else subprocess.DEVNULL,
+                stdout=None,
+                stderr=None,
+            )
+            if terminal:
+                _set_foreground(child.pid)
+                # It may have read before tcsetpgrp and stopped on SIGTTIN.
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGCONT)
+            if read_fd is not None and write_fd is not None:
+                os.close(read_fd)
+                threading.Thread(
+                    target=_text_input, args=(write_fd, request.stdin.text or ""), daemon=True
+                ).start()
+            status = _wait_child(child, lambda: hung, terminal=terminal)
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    raise SystemExit(status)
+
+
+__all__ = ["run_machine_call"]
+
+
+def _receive() -> tuple[WireRequest, dict[str, str], str]:
     identity = read_or_create_machine_identity()
     sys.stdout.buffer.write(b"\n")
     _emit(
@@ -222,59 +374,34 @@ def run_machine_call(*, check: bool) -> None:
         from meridian.cli.machine_run_v2 import run_v2
 
         run_v2(first)
-        return
+        raise SystemExit(0)
+    if first != b"\0":
+        raise RequestRefusal("the request is not one this build reads (versions 2, 3)", "version")
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(number, signal.SIG_IGN)
+    size = int.from_bytes(first + _read_exact(0, 7), "big")
+    if size > MAX_REQUEST_BYTES:
+        raise RequestRefusal("the request is over the size limit", "too_large")
     try:
-        if first != b"\0":
-            raise RequestRefusal(
-                "the request is not one this build reads (versions 2, 3)", "version"
-            )
-        size = int.from_bytes(first + _read_exact(0, 7), "big")
-        if size > MAX_REQUEST_BYTES:
-            raise RequestRefusal("the request is over the size limit", "too_large")
-        try:
-            request = MachineRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
-        except (ValueError, UnicodeError) as exc:
-            if isinstance(exc, RequestRefusal):
-                raise
-            raise RequestRefusal("the request is not UTF-8 JSON") from exc
-        limits = _limits(request.caller.limits)
-        if isinstance(limits, str):
-            raise RequestRefusal(f"the request's caller can't be bounded here: {limits}")
-        if request.caller.machine_id == identity.id:
-            raise RequestRefusal(
-                f"the calling machine has the ID of {identity.name}, the machine it called: one "
-                "of the two is a copy. Remove `machine.json` from the copy's Meridian home "
-                "so it gets its own ID"
-            )
-        env, warning = _child_env(request.caller, limits)
-    except RequestRefusal as exc:
-        _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
-        return
-    hung = threading.Event()
-    previous = signal.signal(signal.SIGHUP, lambda _n, _f: hung.set())
-    read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
-    try:
-        _emit(ANSWER_MARKER, {"ok": True, "warnings": [warning] if warning else []})
-        child = start_child(
-            request.argv,
-            env,
-            stdin=read_fd
-            if read_fd is not None
-            else 0
-            if request.stdin.source == "pass"
-            else subprocess.DEVNULL,
-            stdout=None,
-            stderr=None,
+        request = WireRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
+    except (ValueError, UnicodeError) as exc:
+        if isinstance(exc, RequestRefusal):
+            raise
+        raise RequestRefusal("the request is not UTF-8 JSON") from exc
+    limits = _limits(request.caller.limits)
+    if isinstance(limits, str):
+        raise RequestRefusal(f"the request's caller can't be bounded here: {limits}")
+    if request.caller.machine_id == identity.id:
+        raise RequestRefusal(
+            f"the calling machine has the ID of {identity.name}, the machine it called: one "
+            "of the two is a copy. Remove `machine.json` from the copy's Meridian home "
+            "so it gets its own ID"
         )
-        if read_fd is not None and write_fd is not None:
-            os.close(read_fd)
-            threading.Thread(
-                target=_text_input, args=(write_fd, request.stdin.text or ""), daemon=True
-            ).start()
-        status = _wait_child(child, hung)
-    finally:
-        signal.signal(signal.SIGHUP, previous)
-    raise SystemExit(status)
-
-
-__all__ = ["run_machine_call"]
+    env, warning = _child_env(request.caller, limits)
+    if (request.stdin.source == "terminal") != os.isatty(0):
+        raise RequestRefusal(
+            "terminal stdin requires an SSH terminal, and stream stdin requires pipes"
+        )
+    if request.term is not None:
+        _terminal_env(request.term, env)
+    return request, env, warning

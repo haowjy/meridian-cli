@@ -14,7 +14,7 @@ flowchart LR
   cli["meridian on homebox<br/><small>call_machine, the only way to call</small>"]:::module
   saved["machines.json<br/><small>the entry: ssh target and ID</small>"]:::files
   cache["path cache<br/><small>where meridian is over there</small>"]:::files
-  ssh["ssh<br/><small>BatchMode, no terminal, new each call</small>"]:::external
+  ssh["ssh<br/><small>BatchMode, terminal or streams, new each call</small>"]:::external
   run["meridian machine run<br/><small>on minibox</small>"]:::module
   child["the command<br/><small>a child with a stripped environment</small>"]:::module
   target["session c2041<br/><small>gets the framed message</small>"]:::client
@@ -53,7 +53,9 @@ spawn depth, its `max_depth` and its caller boundary).
 written, or an explicit refusal said nothing ran. `Unanswered` means request bytes were
 written without a usable answer, or SSH exited 255 after acceptance. `effect="none"` reads
 this as `unreachable`, other commands as `maybe_delivered`. Forwarded commands stream raw
-stdout and stderr without a cap; internally issued reads and messages buffer with a cap and deadline.
+stdout and stderr without a cap, or attach a person's terminal; internally issued reads and
+messages buffer with a cap and deadline. Terminal SSH uses the primary PTY launcher, with
+stderr on its own pipe until connection failures have been classified.
 `Answered` carries the command's status (255 → 254, signal N → 128+N). It never sends twice
 by itself. The [state machine](../../src/meridian/lib/machines/.context/state-machines.md)
 records the failure split.
@@ -85,7 +87,10 @@ once. Only a path of plain characters (`SAFE_PATH_RE`) goes on the command line.
 
 ## ssh
 
-The OpenSSH client. `BatchMode=yes`, so it never asks for a password, and `-T`, so stdout and stderr stay separate. An exit of 255 before the ready line is reported by `ssh.not_connected`, which
+The OpenSSH client. `BatchMode=yes`, so it never asks for a password. Streams use `-T`, so
+stdout and stderr stay separate. A person at three terminal fds with no session variables
+gets `-tt -e none`; a Stdin parameter `-` forces streams. The local PTY follows window size
+and holds keys until acceptance, and the local terminal is restored when SSH is reaped. An exit of 255 before the ready line is reported by `ssh.not_connected`, which
 also tells a caller in its harness's sandbox that it is `sandboxed`. Meridian keeps no
 connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 
@@ -116,9 +121,12 @@ only `meridian`, then the `PATH` recorded from the last `meridian` a person type
 here (`~/.meridian/machine/path`), else SSH's. With no `-C` or `--project`, a command that needs
 a project (`spawn`, `work list`, `config show` and the others whose catalog descriptor's
 `needs_project` says so) runs in the project that issued its spawn or chat ID, which the ID's
-claim records, or is refused with kind `usage`. `machine run` watches stdout for hangup,
-not stdin EOF. Hangup sends SIGHUP to the child's group, then SIGKILL after the shutdown
-grace, while its child is unreaped. A foreground spawn records cancellation.
+claim records, or is refused with kind `usage`. In terminal mode, the child gets checked TERM
+and COLORTERM (TERM falls back to xterm-256color if terminfo is missing), its own process
+group and the foreground terminal. `machine run` watches stdout for stream hangup or receives
+terminal SIGHUP, never using stdin EOF. Hangup sends SIGHUP to the child's group, waits for
+the unreaped leader to exit or the shutdown grace, then SIGKILLs the group before reaping.
+A foreground spawn records cancellation.
 
 - Kind: module
 

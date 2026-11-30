@@ -42,8 +42,9 @@ A session whose agent names a session on another machine.
 `meridian` on the calling machine. `machine_forward.forward_or_parse` decides, before anything
 is prepared here, whether a command runs here or there, from `--machine` and the references
 that say where it runs; `other_machine` (`lib/machines/resolve.py`) turns them into a machine and
-refuses two. Any command
-may run there as if typed there, except one that needs a terminal or a stream there.
+refuses two. Any command may run there as if typed there. A person at three terminal fds
+gets a terminal there, including primary launches and session browse; pipelines and sessions
+use streams. A Stdin parameter `-` forces streams.
 
 - Kind: service
 - Paths: `src/meridian/cli/machine_forward.py`, `src/meridian/cli/params.py`, `src/meridian/cli/machine_cmd.py`, `src/meridian/cli/machine_add.py`, `src/meridian/cli/machine_back.py`, `src/meridian/lib/machines`

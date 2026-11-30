@@ -544,7 +544,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         print(render_root_help(agent_mode=effective_agent_mode), end="")
         return
 
-    _record_typed_path(options.render_mode)
+    # An SSH receiver can have a terminal without a person's shell PATH.
+    if resolution.command_path != ("machine", "run"):
+        _record_typed_path(options.render_mode)
     # Decide the machine before anything is prepared here: a command that runs on another
     # machine changes no directory, state or environment of this one.
     with invocation_scope(options), project_named_scope(options.project_named):

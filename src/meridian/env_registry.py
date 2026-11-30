@@ -597,6 +597,19 @@ def session_free_env(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in environ.items() if not _is_session_env_name(name)}
 
 
+def env_for_child(environ: Mapping[str, str]) -> dict[str, str]:
+    """Drop non-child session/transport handles; keep configuration and unrelated keys.
+
+    A detached worker still needs its caller's limits. Harness launch applies its own
+    blocked keys and binds fresh session handles after this common inheritance step.
+    """
+
+    blocked = {
+        item.name for item in ENV_VARS if not item.child and item.subtype != EnvSubtype.CONFIG_INPUT
+    }
+    return {name: value for name, value in environ.items() if name.upper() not in blocked}
+
+
 def is_allowed_child_env_name(name: str) -> bool:
     """Return whether the registry permits bind-time child injection of *name*."""
 
@@ -617,6 +630,7 @@ __all__ = [
     "EnvTier",
     "EnvVar",
     "caller_limits",
+    "env_for_child",
     "env_toward_project",
     "has_session_env",
     "is_allowed_child_env_name",

@@ -45,6 +45,7 @@ from meridian.lib.launch.process.terminal_ownership import (
 )
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
 from meridian.lib.launch.resolve import resolve_agent_launch_input
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
 from meridian.lib.ops.relocate_gate import (
     copy_checkout_note,
@@ -546,9 +547,13 @@ def run_primary_launch(
             f"Meridian does not run {launch_harness}"
             + (
                 f", so it cannot fork its chat {selected_fork_target}: "
-                f"`meridian --continue {selected_fork_target}` prints the command that resumes it."
+                f"`{command_for_reader(f'meridian --continue {selected_fork_target}')}` "
+                "prints the command that resumes it."
                 if selected_fork_target is not None
-                else f": `meridian {launch_harness} ...` prints the command to run."
+                else (
+                    f": `{command_for_reader(f'meridian {launch_harness} ...')}` "
+                    "prints the command to run."
+                )
             )
         )
 
@@ -558,7 +563,8 @@ def run_primary_launch(
         printed_ports = get_launch_ports(HarnessId(launch_harness)).printed
         if printed_ports is None:
             raise ValueError(
-                f"`meridian {harness}` prints a command and cannot launch the "
+                f"`{command_for_reader(f'meridian {harness}')}` "
+                "prints a command and cannot launch the "
                 f"{launch_harness} chat it resumes or forks."
             )
         refuse_unreachable_options(
@@ -718,10 +724,10 @@ def run_primary_launch(
         continue_chat_id=continue_chat_id,
         forked_from=output_forked_from,
         resume_command=(
-            f"meridian --continue {continue_chat_id}"
+            command_for_reader(f"meridian --continue {continue_chat_id}")
             if continue_chat_id is not None
             else (
-                f"meridian --continue {launch_result.continue_ref}"
+                command_for_reader(f"meridian --continue {launch_result.continue_ref}")
                 if launch_result.continue_ref is not None
                 else None
             )
