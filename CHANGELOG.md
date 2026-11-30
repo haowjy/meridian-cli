@@ -11,6 +11,9 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 ### Security
 - Restrict Antigravity's Meridian MCP tool to shared sandbox-escaping commands and commands that only read; refuse other actions before they can run outside its sandbox.
 
+### Fixed
+- Fit padded free-text table columns to the terminal width with `…`, while keeping piped output, JSON and full-detail fields unchanged.
+
 ## [0.29.12] - 2026-11-30
 
 ### Deprecated
