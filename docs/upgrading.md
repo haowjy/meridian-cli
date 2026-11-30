@@ -1,5 +1,51 @@
 # Upgrade notes
 
+## Meridian's commands are allowed in Claude's and OpenCode's user settings
+
+New in this release. A Claude or OpenCode session you start yourself, not through Meridian,
+can now run `meridian spawn`, `meridian message`, `meridian inbox` and Meridian's read
+commands (`meridian spawn list`, `meridian work show`, …) without asking. Every Claude or
+OpenCode launch adds the allows to the harness's user settings if they are missing:
+
+- **Claude:** `permissions.allow` (`Bash(meridian spawn *)` and the rest) and
+  `sandbox.excludedCommands` (`meridian spawn *`, `meridian message *`, `meridian inbox *`)
+  in `settings.json` in the config root: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+- **OpenCode V2:** allow rules for the `shell` action appended to `permissions` in the user
+  config: `opencode.jsonc` if it exists, else `opencode.json`, in `$OPENCODE_CONFIG_DIR`,
+  else `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. OpenCode 1.x gets none.
+- **Pi:** nothing. Pi asks before no tool call and has no permission file.
+
+What to know:
+
+- **The file is only added to.** No entry of yours is removed or reordered and the rest of
+  the file keeps its bytes, comments, line endings and byte-order mark included; an empty
+  file gets `{}` plus the entries. A file Meridian can't parse is left alone, and every
+  launch, `--bg` and `--dry-run` included, prints a warning naming it. Meridian's own
+  launches keep working then: they carry their own grants. Nothing removes Meridian's
+  entries: delete them by hand to withdraw them (the README's "Uninstalling" lists them).
+- **They reach every session of that harness**, Meridian's own launches included, so the
+  command decides what a Meridian-launched session may do. One whose profile may not spawn
+  is refused `meridian spawn`, `meridian spawn cancel`, `meridian work path`, and, unless it
+  is a primary, `meridian message` and `meridian inbox`, on every harness and with or
+  without a sandbox. A sandboxed Claude session's standalone `meridian spawn`, `message` and
+  `inbox` run outside the sandbox whatever its profile. The profile decides for a primary
+  too; one started with no profile may spawn. Sessions Meridian didn't start are not
+  checked. A record from an older build without `primary` is refused only with a sandbox
+  floor and `spawn: false`, and only for `spawn` and `work path`; it keeps `message` and
+  `inbox`. Older builds refused only spawn creation and also withheld `work path` in their
+  launch rules. A primary whose profile may not spawn (for example `meridian -a reviewer`)
+  is now refused `meridian spawn` even if the person would approve it.
+- **Your own OpenCode rule for a command wins.** An entry is added only where your
+  `permissions` list has no rule for that exact resource, so a `deny` you wrote for, say,
+  `meridian spawn *` stays in force. Meridian's entries go after the rest, so they win over
+  your broader `shell` rules. A file named by `OPENCODE_CONFIG` is not edited: OpenCode reads
+  it in addition to the user config, and its rules, read later, still decide.
+- **Rollback:** an older build neither reads nor removes the entries, and doesn't check
+  spawn capability in the command. The entries still reach its launches, so an older
+  build's Claude launch whose profile may not spawn can run `meridian spawn`,
+  `meridian spawn cancel`, `meridian message` and `meridian inbox` when unsandboxed; delete
+  the entries to undo that.
+
 ## `session relocate` links a Pi session into the moved project's folder
 
 New in this release. Relocating a Pi chat whose session is in Pi's folder for the old

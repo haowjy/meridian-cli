@@ -18,7 +18,6 @@ from meridian.lib.state.user_paths import get_user_home
 _PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR"
 _PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR"
 _PI_STATE_DIR_ENV = "_MERIDIAN_PI_STATE_DIR"
-_MERIDIAN_EXTENSION_NAMESPACE = "meridian"
 _MERIDIAN_PI_EXTENSION_ROOT_ENV = "MERIDIAN_PI_EXTENSION_INSTALL_ROOT"
 
 
@@ -78,16 +77,6 @@ def resolve_meridian_pi_state_dir(*, env: Mapping[str, str] | None = None) -> Pa
     return get_user_home() / "meridian-pi" / "state"
 
 
-def resolve_pi_extension_target_root(
-    launch_id: str,
-    *,
-    env: Mapping[str, str] | None = None,
-) -> Path:
-    """Legacy per-launch materialization dir (dev/tests only — not hot path)."""
-
-    return resolve_pi_agent_dir(env=env) / "extensions" / _MERIDIAN_EXTENSION_NAMESPACE / launch_id
-
-
 def _env_strip(key: str) -> str:
     return os.environ.get(key, "").strip()
 
@@ -110,6 +99,5 @@ __all__ = [
     "resolve_meridian_pi_state_dir",
     "resolve_pi_agent_dir",
     "resolve_pi_default_user_extension_dir",
-    "resolve_pi_extension_target_root",
     "resolve_pi_session_dir",
 ]

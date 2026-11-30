@@ -41,6 +41,29 @@ def resolve_opencode_home_dir(launch_env: Mapping[str, str] | None = None) -> Pa
     return resolve_opencode_data_root(launch_env) / "opencode"
 
 
+def resolve_opencode_user_config_file(launch_env: Mapping[str, str]) -> Path:
+    """The user config file V2 reads last: ``opencode.jsonc`` over ``opencode.json``.
+
+    ``OPENCODE_CONFIG_DIR`` replaces the user config directory (V2 2.4.2 reads no other
+    then); ``config.json`` there is not read.
+    """
+
+    configured = launch_env.get("OPENCODE_CONFIG_DIR", "").strip()
+    if configured:
+        config_dir = Path(configured).expanduser()
+    else:
+        xdg_config_home = launch_env.get("XDG_CONFIG_HOME", "").strip()
+        home = launch_env.get("HOME", "").strip()
+        base = (
+            Path(xdg_config_home).expanduser()
+            if xdg_config_home
+            else (Path(home).expanduser() if home else get_home_path()) / ".config"
+        )
+        config_dir = base / "opencode"
+    jsonc = config_dir / "opencode.jsonc"
+    return jsonc if jsonc.exists() else config_dir / "opencode.json"
+
+
 def resolve_opencode_storage_root(launch_env: Mapping[str, str] | None = None) -> Path:
 
     return resolve_opencode_home_dir(launch_env) / "storage"

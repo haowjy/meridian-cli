@@ -73,6 +73,7 @@ from meridian.lib.harness.opencode_snapshot import (
 from meridian.lib.harness.opencode_storage import (
     resolve_opencode_home_dir,
     resolve_opencode_storage_root,
+    resolve_opencode_user_config_file,
 )
 from meridian.lib.harness.opencode_transcript import (
     detect_opencode_db_schema,
@@ -90,6 +91,7 @@ from meridian.lib.harness.passthrough.opencode import (
 from meridian.lib.harness.permission_broker import PermissionBroker
 from meridian.lib.harness.projections.permissions_opencode import (
     compile_opencode_permissions,
+    opencode_command_grants,
 )
 from meridian.lib.harness.projections.project_opencode_config import (
     OPENCODE_CONFIG_CONTENT_ENV,
@@ -112,6 +114,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
     stringify_terminal_error,
 )
+from meridian.lib.harness.user_settings import ListEntries, UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -122,6 +125,7 @@ from meridian.lib.launch.composition import (
     render_task_context,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec, TerminalSurfaceMode
+from meridian.lib.launch.permissions import USER_WIDE_COMMANDS
 from meridian.lib.state.native_identity import (
     NativeKey,
     NativeKeyFields,
@@ -215,6 +219,27 @@ def bind_opencode_spec(
             "opencode_version": resolve_opencode_version(env.get(OPENCODE_VERSION_ENV), env=env)
         }
     )
+
+
+def _shell_rule_identity(entry: object) -> object:
+    """A rule's target: the person's own rule for a resource, deny included, stands."""
+
+    if isinstance(entry, dict):
+        rule = cast("dict[str, object]", entry)
+        return (rule.get("action"), rule.get("resource"))
+    return entry
+
+
+# Appended to the user's ``permissions`` list, where V2 applies the last matching rule, unless
+# the list already has a rule for that resource.
+_USER_GRANTS = ListEntries(
+    ("permissions",),
+    tuple(
+        {"action": rule.action, "resource": rule.resource, "effect": rule.effect}
+        for rule in opencode_command_grants(USER_WIDE_COMMANDS, version="v2")
+    ),
+    identity=_shell_rule_identity,
+)
 
 
 def project_opencode_primary_preview(
@@ -429,6 +454,20 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         if not database.is_absolute():
             database = child_cwd / database
         return str(database.resolve())
+
+    def user_settings(
+        self,
+        *,
+        spec: ResolvedLaunchSpec,
+        child_env: Mapping[str, str],
+        child_cwd: Path,
+    ) -> UserSettings | None:
+        """V2's user config; V1 is frozen and gets none."""
+
+        _ = child_cwd
+        if bound_opencode_version(spec.opencode_version) != "v2":
+            return None
+        return UserSettings(resolve_opencode_user_config_file(child_env), (_USER_GRANTS,))
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None

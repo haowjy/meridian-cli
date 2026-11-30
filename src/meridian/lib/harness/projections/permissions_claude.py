@@ -19,6 +19,7 @@ from meridian.lib.core.permission_policy import (
     Allow,
     EnforcementReport,
     PermissionPolicy,
+    PlatformCommand,
     PlatformRule,
     PlatformRuleKind,
     ReportLine,
@@ -46,6 +47,7 @@ from meridian.lib.harness.projections.network_claude import (
     project_claude_network,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.launch.permissions import USER_WIDE_COMMANDS
 from meridian.lib.launch.text_utils import dedupe_nonempty, split_csv_entries
 
 type PermissionMode = Literal["acceptEdits", "auto", "manual", "dontAsk"]
@@ -264,19 +266,39 @@ def _read_passthrough(extra_args: tuple[str, ...]) -> _Passthrough:
     )
 
 
-def _meridian_tools(policy: PermissionPolicy) -> tuple[str, ...]:
-    platform = _platform_rule(policy, "meridian-commands")
-    if platform is None:
-        return ()
+def _command_natives(commands: tuple[PlatformCommand, ...]) -> tuple[str, ...]:
     return tuple(
         native
-        for command in platform.commands
+        for command in commands
         for native in (
             (f"Bash({command.command})",)
             if command.match == "exact"
             else (f"Bash({command.command})", f"Bash({command.command} *)")
         )
     )
+
+
+def _excluded_natives(commands: tuple[PlatformCommand, ...]) -> tuple[str, ...]:
+    return tuple(
+        f"{command.command} *" if command.match == "prefix" else command.command
+        for command in commands
+    )
+
+
+# What Meridian keeps in Claude's user settings (``settings.json`` in the config root), so a
+# session Meridian didn't start can run its commands; Claude merges them into every launch's
+# ``--settings`` too, where the CLI's caller check holds a launch to its own grants. A launch
+# still carries its own grants, so it never depends on that file. Nothing removes them.
+CLAUDE_USER_ALLOWS: tuple[str, ...] = _command_natives(USER_WIDE_COMMANDS)
+CLAUDE_USER_EXCLUDED_COMMANDS: tuple[str, ...] = _excluded_natives(
+    tuple(command for command in USER_WIDE_COMMANDS if command.runs_outside_sandbox)
+)
+_CLAUDE_USER_ALLOW_SET = frozenset(CLAUDE_USER_ALLOWS)
+
+
+def _meridian_tools(policy: PermissionPolicy) -> tuple[str, ...]:
+    platform = _platform_rule(policy, "meridian-commands")
+    return _command_natives(platform.commands) if platform is not None else ()
 
 
 def _filter_passthrough_allows(
@@ -377,10 +399,7 @@ def _available_tools(policy: PermissionPolicy) -> tuple[str, ...]:
 
 
 def _outside_sandbox_commands(policy: PermissionPolicy) -> tuple[str, ...]:
-    return tuple(
-        f"{command.command} *" if command.match == "prefix" else command.command
-        for command in policy.outside_sandbox_commands
-    )
+    return _excluded_natives(policy.outside_sandbox_commands)
 
 
 def _compile_sandbox(
@@ -590,15 +609,7 @@ def _tool_rule_line(
 def _meridian_commands_line(
     policy: PermissionPolicy, platform: PlatformRule, permissions: ClaudePermissions
 ) -> ReportLine:
-    natives = tuple(
-        native
-        for command in platform.commands
-        for native in (
-            (f"Bash({command.command})",)
-            if command.match == "exact"
-            else (f"Bash({command.command})", f"Bash({command.command} *)")
-        )
-    )
+    natives = _command_natives(platform.commands)
     emitted = [native for native in natives if native in permissions.settings.allow]
     # Claude checks every deny and ask before any allow, so a deny or ask that matches a grant
     # keeps restricting it here and on no other harness.
@@ -726,12 +737,16 @@ def _source_lines(
         )
     if policy.is_allowlist or channels.gates:
         for path, allows in settings_allows:
+            # Meridian's own entries are its grants, which the CLI holds to the launch's.
             widening = tuple(
                 entry
                 for entry in allows
-                if not permissions.restrict_tools
-                or split_native(entry)[0] in permissions.available_tools
-                or entry.startswith("mcp__")
+                if entry not in _CLAUDE_USER_ALLOW_SET
+                and (
+                    not permissions.restrict_tools
+                    or split_native(entry)[0] in permissions.available_tools
+                    or entry.startswith("mcp__")
+                )
             )
             if widening:
                 lines.append(
@@ -895,6 +910,8 @@ def compile_claude_permissions(
 
 __all__ = [
     "CLAUDE_NETWORK_ALLOW_DOMAINS",
+    "CLAUDE_USER_ALLOWS",
+    "CLAUDE_USER_EXCLUDED_COMMANDS",
     "ClaudeNetworkSettings",
     "ClaudePermissions",
     "ClaudeSandboxSettings",

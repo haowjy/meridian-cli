@@ -122,6 +122,68 @@ _READ_ONLY_COMMANDS: tuple[PlatformCommand, ...] = (
 _SPAWN_WORK_PATH_COMMAND = _prefix("meridian work path")
 
 
+def _covered(command: PlatformCommand, by: tuple[PlatformCommand, ...]) -> bool:
+    return any(
+        other.match == "prefix" and command.command.startswith(f"{other.command} ") for other in by
+    )
+
+
+def _user_wide_commands() -> tuple[PlatformCommand, ...]:
+    every = (
+        *_COMPLETION_COMMANDS,
+        *_READ_ONLY_COMMANDS,
+        _SPAWN_WORK_PATH_COMMAND,
+        SPAWN_PLATFORM_COMMAND,
+        MESSAGE_PLATFORM_COMMAND,
+        INBOX_PLATFORM_COMMAND,
+    )
+    return tuple(command for command in every if not _covered(command, every))
+
+
+def _grants(command: PlatformCommand, invoked: str) -> bool:
+    return invoked == command.command or (
+        command.match == "prefix" and invoked.startswith(f"{command.command} ")
+    )
+
+
+# Commands that touch only the caller's own children, which a session that may not spawn has
+# none of; Claude's spawn-watch hook runs them in every interactive session.
+_OWN_CHILDREN_COMMANDS: tuple[PlatformCommand, ...] = (
+    _prefix("meridian spawn collect"),
+    _prefix("meridian spawn ack"),
+)
+
+
+def needs_spawn_capability(invoked: str, *, primary: bool) -> bool:
+    """Whether the launch rules grant *invoked* (``meridian spawn cancel``) to this session only
+    if it may spawn, so the command refuses it to one that may not."""
+
+    grants: list[tuple[PlatformCommand, ...]] = []
+    for may_spawn in (True, False):
+        _, rules = launch_permission_rules(
+            tool_rules=(),
+            profile_tool_rules=(),
+            platform_tool_rules=(),
+            spawn=not primary,
+            primary=primary,
+            has_spawn_capability=may_spawn,
+            native_agent_copy=False,
+            allow_builtin_agents=False,
+        )
+        grants.append(tuple(command for rule in rules for command in rule.commands))
+    with_spawn, without_spawn = grants
+    return any(_grants(command, invoked) for command in with_spawn) and not any(
+        _grants(command, invoked) for command in (*without_spawn, *_OWN_CHILDREN_COMMANDS)
+    )
+
+
+# What a harness's user settings grant every session of it, Meridian's or not: every command
+# any launch may be granted, without those another prefix in the set already covers. A
+# session's own profile no longer narrows these where a harness reads them (Claude); the
+# CLI's caller check still holds each launch to its own spawn capability.
+USER_WIDE_COMMANDS: tuple[PlatformCommand, ...] = _user_wide_commands()
+
+
 def _native_subagent_capabilities(
     *,
     tool_rules: tuple[ToolRule, ...],
@@ -199,5 +261,7 @@ def launch_permission_rules(
 
 
 __all__ = [
+    "USER_WIDE_COMMANDS",
     "launch_permission_rules",
+    "needs_spawn_capability",
 ]

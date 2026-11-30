@@ -54,6 +54,11 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
   `OPENCODE_CONFIG_CONTENT`**, built once at bind; connections never rewrite it. Every
   surface that opens or resumes a session must select the reserved policy agent, or the
   session runs without Meridian's permissions.
+- **A harness's user settings file belongs to the person.** An adapter names the file and
+  its entries in `user_settings()`; launch writes them only through
+  `user_settings.ensure_user_settings`, which appends missing entries, keeps every other byte
+  and leaves a file it can't parse alone; never remove or rewrite an entry, and write nothing
+  project-specific there ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
 - **`env_defaults()` fills missing or blank child values** from the launch context and
   effective child env, never ambient env. Forced adapter policy rides
   `project_launch_env()`.

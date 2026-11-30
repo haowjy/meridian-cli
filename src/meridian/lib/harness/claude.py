@@ -79,6 +79,8 @@ from meridian.lib.harness.projections.network_claude import (
     effective_claude_policy,
 )
 from meridian.lib.harness.projections.permissions_claude import (
+    CLAUDE_USER_ALLOWS,
+    CLAUDE_USER_EXCLUDED_COMMANDS,
     compile_claude_permissions,
 )
 from meridian.lib.harness.projections.project_claude import (
@@ -94,6 +96,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
     stringify_terminal_error,
 )
+from meridian.lib.harness.user_settings import ListEntries, UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
     ProjectedContent,
@@ -571,6 +574,22 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         child_cwd: Path,
     ) -> tuple[CompositionWarning, ...]:
         return claude_network_config_warnings(child_cwd, child_env)
+
+    def user_settings(
+        self,
+        *,
+        spec: ResolvedLaunchSpec,
+        child_env: Mapping[str, str],
+        child_cwd: Path,
+    ) -> UserSettings | None:
+        _ = spec
+        return UserSettings(
+            path=resolve_claude_config_root(child_env, child_cwd) / "settings.json",
+            lists=(
+                ListEntries(("permissions", "allow"), CLAUDE_USER_ALLOWS),
+                ListEntries(("sandbox", "excludedCommands"), CLAUDE_USER_EXCLUDED_COMMANDS),
+            ),
+        )
 
     def project_launch_env(
         self,
