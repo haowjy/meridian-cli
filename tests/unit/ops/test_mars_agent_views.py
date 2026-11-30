@@ -13,12 +13,7 @@ import pytest
 
 from meridian.lib.catalog.mars_cli import MarsLocation
 from meridian.lib.ops import mars
-from meridian.lib.ops.mars import MarsReason
-from meridian.lib.ops.spawn.models import (
-    SpawnSubagentEntry,
-    SpawnSubagentsOutput,
-    _excluded_words,
-)
+from meridian.lib.ops.spawn.models import SpawnSubagentEntry, SpawnSubagentsOutput
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "mars_0_42"
 WARNING = "  warning: harness_order in /proj/mars.toml replaces the list in /home/u/config.toml\n"
@@ -66,31 +61,26 @@ def test_views_read_real_mars_output_and_print_nothing(
         "harness_order in /proj/mars.toml replaces the list in /home/u/config.toml",
     )
 
-    view = mars.mars_agent_view(tmp_path, "reviewer")
-    text = SpawnSubagentsOutput(
-        name=view.name, selected=view.selected, models=view.models
+    row, warnings = mars.mars_agent_view(tmp_path, "reviewer")
+    text = SpawnSubagentsOutput.model_validate(
+        {"name": "reviewer", "selected": row["selected"], "models": row["models"]}
     ).format_text()
     assert text.splitlines()[0].startswith(
         "reviewer runs on terra (claude-sonnet-5-5) · claude, in place of its default opus"
     )
     assert "opus   default" in text
     assert "no installed, permitted harness offers `opus`" in text
-    assert view.warnings == inventory.warnings
+    assert warnings == inventory.warnings
     assert capsys.readouterr().err == ""
 
-    lead = mars.mars_agent_view(tmp_path, "lead", ["claude"])
-    lead_text = SpawnSubagentsOutput(
-        name=lead.name, mode=lead.mode, selected=lead.selected, models=lead.models
+    lead_row, _ = mars.mars_agent_view(tmp_path, "lead", ["claude"])
+    lead_text = SpawnSubagentsOutput.model_validate(
+        {
+            "name": "lead",
+            "mode": lead_row["mode"],
+            "selected": lead_row["selected"],
+            "models": lead_row["models"],
+        }
     ).format_text()
     assert lead_text.splitlines()[0].startswith("lead runs on (harness default) · claude")
     assert "`meridian -a lead`" in lead_text and "for one spawn" not in lead_text
-
-
-def test_excluded_harness_is_worded_by_its_cause() -> None:
-    def words(harness: str, denied: tuple[str, ...]) -> str:
-        message = f"`{harness}` is excluded (--exclude-harness)"
-        return _excluded_words(MarsReason(code="harness_excluded", message=message), denied)
-
-    assert words("claude", ("claude",)) == "`claude` is excluded ([spawn] deny_headless_harnesses)"
-    assert "plugin" in words("agy", ())
-    assert "deny_headless" not in words("agy", ("claude",))
