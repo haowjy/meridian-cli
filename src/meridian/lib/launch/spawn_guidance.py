@@ -34,18 +34,12 @@ def _spawn_capabilities(*, via_tool: bool) -> str:
         else "write the brief under the work directory's `prompts/` with `meridian work path`, "
         "pass its absolute path to `--prompt-file`"
     )
-    model_catalog = (
-        ""
-        if via_tool
-        else "\n- Live model catalog / model-specific prompting: `meridian mars models list` / "
-        "`meridian mars models prompting`."
-    )
     return (
         f"- Delegate to an agent: `meridian spawn`; {brief}, attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
         "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
-        f"before delegating.{model_catalog}"
+        f"before delegating."
     )
 
 
@@ -325,7 +319,9 @@ def build_launch_facts_prompt(
     if launched_by:
         lines.append(
             f"- `{launched_by}` — the conversation that launched this spawn "
-            "(`$MERIDIAN_CHAT_ID`), parent for handoff `--from`."
+            "(`$MERIDIAN_CHAT_ID`), parent for handoff `--from`. When you need a "
+            f"decision, ask it with `meridian message {launched_by}`; your report goes there "
+            "when you finish."
         )
     if work_link is not None:
         lines.append(_work_link_line(work_link))
@@ -374,8 +370,7 @@ def build_spawn_usage_contract(
     return f"""\
 # Meridian spawn rules
 
-- Launch each agent `meridian spawn subagents` lists with `meridian spawn -a NAME`,
-  except those it marks native: use your harness's own agent tool for them.
+- Launch each agent `meridian spawn subagents` lists with `meridian spawn -a NAME`.
 - {variants.double_wrap_bullet}
 - {variants.timeout_bullet}
 {wait_rules}"""

@@ -78,7 +78,7 @@ from meridian.lib.launch.session_links import (
 from meridian.lib.launch.workspace_projection import (
     project_workspace_roots,
 )
-from meridian.lib.ops.mars import MarsAgentInventory
+from meridian.lib.ops.mars import MarsAgentInventory, try_mars_agent_inventory
 from meridian.lib.platform import IS_POSIX
 from meridian.lib.state import work_repository
 from meridian.lib.state.native_identity import PrecreatedSession
@@ -590,6 +590,17 @@ def _resolve_deny_headless_harnesses(
     return tuple(load_config(project_paths.project_root).deny_headless_harnesses)
 
 
+def _has_native_copy(agent: str | None, harness: str, project_root: Path) -> bool:
+    """Whether ``meridian spawn subagents`` would call ``agent`` a native copy on ``harness``."""
+
+    if not agent:
+        return False
+    inventory = try_mars_agent_inventory(project_root)
+    return inventory is not None and any(
+        entry.name == agent and entry.native_copy_on(harness) for entry in inventory.agents
+    )
+
+
 def _enforce_headless_harness_policy(
     *,
     request: SpawnRequest,
@@ -606,11 +617,11 @@ def _enforce_headless_harness_policy(
         return
 
     parent_harness = os.getenv("_MERIDIAN_HARNESS", "")
-    if parent_harness == harness.id.value:
+    if parent_harness == harness.id.value and _has_native_copy(
+        request.agent, harness.id.value, project_paths.project_root
+    ):
         agent_hint = (
             f' Use your native Agent(subagent_type="{request.agent}") tool to delegate instead.'
-            if request.agent
-            else " Use your native Agent() tool to delegate instead."
         )
     else:
         agent_hint = (

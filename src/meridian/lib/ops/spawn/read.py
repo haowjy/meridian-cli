@@ -649,8 +649,7 @@ def spawn_subagents_sync(
             description=entry.description,
             mode=entry.mode,
             model_invocable=entry.model_invocable,
-            # A fanout agent is native too, but Meridian stays its route.
-            native=harness in entry.native_harnesses and not entry.fanout,
+            native=entry.native_copy_on(harness),
             declared=agent is None or entry.name in declared,
         )
         for entry in catalog

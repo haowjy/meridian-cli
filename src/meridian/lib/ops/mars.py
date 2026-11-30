@@ -55,6 +55,11 @@ class MarsAgentEntry(BaseModel):
     # Named in `[settings.meridian.fanout]`: Meridian launches it even where native.
     fanout: bool = False
 
+    def native_copy_on(self, harness: str) -> bool:
+        """A caller on ``harness`` may use its own agent tool for this agent."""
+
+        return harness in self.native_harnesses and not self.fanout and self.mode != "primary"
+
 
 def _is_head_constraint(value: object) -> bool:
     if not isinstance(value, str):

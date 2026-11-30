@@ -27,7 +27,7 @@ own `subagents:` list:
 
 ```
 - reviewer: DESCRIPTION
-- design-lead (primary; native: use your harness's agent tool): DESCRIPTION
+- design-lead (primary): DESCRIPTION
 ```
 
 The description is the only text a caller routes on: say what work the agent does and

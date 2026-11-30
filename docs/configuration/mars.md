@@ -103,7 +103,6 @@ agent_emission = "never"  # optional; agent_copy can still emit selected copies
 
 [settings.meridian.agent_copy]
 harnesses = ["claude"]
-include_fanout = false          # default false: skip fan-out (sub-delegate) agents
 ```
 
 Each listed harness must also have an effective managed target (for Claude,
@@ -111,12 +110,9 @@ Each listed harness must also have an effective managed target (for Claude,
 `.mars/agents/` remains the canonical Meridian spawn source.
 `agent_emission = "always"` is broader and emits all native agent copies.
 
-`include_fanout` (default `false`) controls whether fan-out agents — agents that qualify
-for a harness only through their `model-policies` rules, not their own `harness:` or
-`model:` — are materialized as native copies. The profile `fanout` key is gone from
-schema v1; `[settings.meridian.fanout]` below names them instead.
-When `include_fanout = false`, fan-out agents are skipped even if they qualify for
-the selected harness.
+`include_fanout` is deprecated: Mars loads it with a warning and ignores it for one minor
+release, and `meridian init` no longer writes it. The profile `fanout` key is gone from
+schema v1; `[settings.meridian.fanout]` below names fan-out agents instead.
 
 ## Fan-out agent routing
 
@@ -130,12 +126,12 @@ agents = ["reviewer", "browser-prober", "prober"]
 
 `agents` is an allowlist of fan-out agent names. Each listed agent:
 
-1. **Native-copy emission** — qualifies for harness-native materialization even
-   when `include_fanout = false`. The agent must still qualify for the harness via
-   its model policies; `agents` is a scope filter, not a force-emit.
-2. **Meridian stays the route** — `meridian spawn subagents` lists it without the
-   native marker, so callers launch it with `meridian spawn -a <name>`; the native copy
-   (`Agent({subagent_type: "<name>"})` for Claude) remains the escalation route.
+1. **Meridian is the only route** — `meridian spawn subagents` lists it without the
+   native marker, so callers launch it with `meridian spawn -a <name>`.
+2. **No native copy** — Mars writes none, so the harness's own agent tool does not
+   offer it and one agent name means one model and one route. (Until a project syncs
+   with a Mars release that stops writing it, an existing copy stays; Meridian still
+   lists the agent as spawn-only.)
 
 The former `agent_copy` fan-out allowlist key is removed. If present in
 `mars.toml`, mars emits a migration warning pointing to

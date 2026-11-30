@@ -17,4 +17,3 @@ agents = [
 
 [settings.meridian.agent_copy]
 harnesses = ["claude"]
-include_fanout = false

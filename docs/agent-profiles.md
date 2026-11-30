@@ -409,13 +409,17 @@ agents in the caller's `subagents:` list, one line each with its description:
 
 ```
 - coder: Implementation tasks
-- design-lead (primary; native: use your harness's agent tool): Heavy design with research
+- design-lead (primary): Heavy design with research
 - reviewer: Adversarial review
+- mockup-dev (native copy available): Throwaway HTML mockups
+A primary gets its own session (meridian skills handoff__meridian); spawn one only when nobody will steer it. Use a native copy only for a short task you can lose.
 ```
 
-Markers say how to treat an agent: `primary` for a lead, `native` for one installed into
-the session's harness that should go through the harness's own agent tool (a
-`[settings.meridian.fanout]` agent stays on `meridian spawn` even where it is native).
+`meridian spawn` is the default route for every agent. Markers: `primary` for a lead, which
+gets its own session or a spawn and never the harness's agent tool; `native copy available`
+for a subagent installed into the session's harness, which its own agent tool may run for a
+short task you can lose with the session. A `[settings.meridian.fanout]` agent has no
+native copy. A footer line states the rule when the list has either marker.
 Profiles with `model-invocable: false` are left out of the default list.
 
 The `subagents:` list is advisory: `meridian spawn -a NAME` launches any installed agent.
