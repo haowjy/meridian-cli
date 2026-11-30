@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import FrameType
 from typing import Final, Literal, Never, Protocol, cast
 
@@ -388,6 +388,7 @@ class CallProcess(Protocol):
 class Attachment[Process: CallProcess](Protocol):
     @property
     def deadline(self) -> float | None: ...
+    def bind(self, request: MachineRequest) -> MachineRequest: ...
     def start(self, target: str, path: str) -> tuple[Process, CallFds]: ...
     def attach(
         self, accepted: AcceptedConnection, process: Process, request: MachineRequest
@@ -414,6 +415,7 @@ def call_machine[Process: CallProcess](
     if is_machine_call():
         return NotSent("refused", "a call from another machine can't reach a third machine")
     try:
+        request = attachment.bind(request)
         data = request.encode()
     except UnicodeEncodeError as exc:
         return NotSent("usage", f"the text can't be sent as UTF-8: {exc.reason}")
@@ -491,10 +493,18 @@ def call_machine[Process: CallProcess](
 @dataclass(frozen=True)
 class Buffered:
     deadline: float
+    text: str | None = None
+
+    def bind(self, request: MachineRequest) -> MachineRequest:
+        return replace(
+            request,
+            stdin=MachineStdin("text", self.text) if self.text is not None else MachineStdin(),
+            term=None,
+        )
 
     @classmethod
-    def for_seconds(cls, seconds: float) -> Buffered:
-        return cls(time.monotonic() + seconds)
+    def for_seconds(cls, seconds: float, *, text: str | None = None) -> Buffered:
+        return cls(time.monotonic() + seconds, text)
 
     def start(self, target: str, path: str) -> tuple[RawSshProcess, CallFds]:
         return _start_piped(target, path, STDERR_CAP)
@@ -507,6 +517,21 @@ class Buffered:
 
 @dataclass(frozen=True)
 class Streamed:
+    pass_: bool = False
+    text: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.pass_ and self.text is not None:
+            raise ValueError("streamed stdin can't be both text and pass-through")
+
+    def bind(self, request: MachineRequest) -> MachineRequest:
+        stdin = (
+            MachineStdin("text", self.text)
+            if self.text is not None
+            else MachineStdin("pass" if self.pass_ else "none")
+        )
+        return replace(request, stdin=stdin, term=None)
+
     deadline: None = field(default=None, init=False)
 
     def start(self, target: str, path: str) -> tuple[RawSshProcess, CallFds]:

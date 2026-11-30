@@ -178,7 +178,6 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     from meridian.lib.machines.call import (
         CallInterrupted,
         MachineRequest,
-        MachineStdin,
         Streamed,
         call_machine,
     )
@@ -202,19 +201,14 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except ValueError as exc:  # this side's config, read for the caller's `max_depth`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
-    if parsed.reads_stdin:
-        source = MachineStdin("text", stdin)
-    elif descriptor is not None and descriptor.converses:
-        source = MachineStdin("pass")
-    else:
-        source = MachineStdin()
     try:
         result = call_machine(
             target.ssh,
-            MachineRequest(
-                request_argv(raw_args, get_global_options().output.format), caller, source
+            MachineRequest(request_argv(raw_args, get_global_options().output.format), caller),
+            Streamed(
+                pass_=not parsed.reads_stdin and descriptor is not None and descriptor.converses,
+                text=stdin,
             ),
-            Streamed(),
             expect_id=target.id,
             label=target.name,
         )
