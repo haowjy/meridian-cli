@@ -17,9 +17,10 @@ from meridian.lib.launch.cancellation import spawn_signal_scope
 from meridian.lib.launch.context import PreparedLaunchSurface
 from meridian.lib.launch.continue_launch import ContinueHold
 from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
+from meridian.lib.launch.env import inherit_child_env
 from meridian.lib.launch.pre_exec_session import LaunchCancelledError
 from meridian.lib.launch.request import LaunchArgvIntent, SpawnRequest
-from meridian.lib.machines.caller import MACHINE_CALL_ENV, command_for_reader, is_machine_call
+from meridian.lib.machines.caller import command_for_reader, is_machine_call
 from meridian.lib.platform.detach import detached_popen_kwargs
 from meridian.lib.state.launch_lock import HANDOFF_ENV, LaunchSlot
 from meridian.lib.state.paths import resolve_project_paths
@@ -354,11 +355,7 @@ def execute_spawn_background(
         stdout_path = launch.background_stdout
         stderr_path = launch.background_stderr
 
-        # This launches Meridian's background worker, not a harness child. A worker started
-        # by a call from another machine outlives the call: as a call it would have no
-        # project and could never call back.
-        launch_env = dict(os.environ)
-        launch_env.pop(MACHINE_CALL_ENV, None)
+        launch_env = inherit_child_env(os.environ, None)
         launch_env.update(
             _spawn_background_worker_env(
                 project_root=execution_contract.control_root,

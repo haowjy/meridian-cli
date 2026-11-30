@@ -6,6 +6,7 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import cast
 
+from meridian.env_registry import ENV_VARS, EnvSubtype
 from meridian.lib.core.overrides import RUNTIME_OVERRIDE_ENV_VARS
 from meridian.lib.harness.adapter import SpawnParams, SubprocessHarness
 from meridian.lib.harness.connections.base import PiSessionRole
@@ -103,6 +104,10 @@ def inherit_child_env(
 
     contracts = get_default_harness_registry().contracts().values()
     blocked_keys = {name.upper() for name in blocked}
+    # Configuration remains inherited; child=False restricts session/transport handles.
+    blocked_keys.update(
+        item.name for item in ENV_VARS if not item.child and item.subtype != EnvSubtype.CONFIG_INPUT
+    )
     blocked_keys.update(key.upper() for c in contracts for key in c.forbidden_child_env_keys)
     blocked_prefixes = (
         "MERIDIAN_SECRET_",
