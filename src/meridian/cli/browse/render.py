@@ -15,8 +15,8 @@ from meridian.cli.browse.model import (
     LineageState,
     ListState,
 )
-from meridian.cli.browse.text import cell, clip
-from meridian.lib.core.formatting import relative_time
+from meridian.cli.browse.text import cell
+from meridian.lib.core.formatting import clip, relative_time
 from meridian.lib.ops.session_list import SessionListRow
 
 if TYPE_CHECKING:

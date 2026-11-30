@@ -5,7 +5,7 @@ from __future__ import annotations
 import textwrap
 from typing import TYPE_CHECKING
 
-from meridian.cli.browse.text import clip
+from meridian.lib.core.formatting import clip
 
 if TYPE_CHECKING:
     from meridian.lib.ops.session_log import SessionLogEntry

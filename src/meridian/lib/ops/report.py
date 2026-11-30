@@ -113,7 +113,7 @@ class ReportSearchOutput(BaseModel):
             return "(no matching reports)"
         from meridian.lib.core.formatting import tabular
 
-        return tabular([[item.spawn_id, item.snippet] for item in self.results])
+        return tabular([[item.spawn_id, item.snippet] for item in self.results], free_text=(1,))
 
 
 def report_show_sync(

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
+from meridian.lib.core.formatting import tabular
 from meridian.lib.core.refs import is_spawn_id
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
@@ -79,10 +81,11 @@ def _format_spawn_rows(spawns: tuple[WorkDashboardSpawn, ...], *, indent: str) -
     if not spawns:
         return [f"{indent}(no spawns)"]
 
-    from meridian.lib.core.formatting import tabular
-
-    table = tabular([[spawn.id, spawn.model, spawn.status, spawn.desc] for spawn in spawns])
-    return [f"{indent}{line}" for line in table.splitlines()]
+    return tabular(
+        [[spawn.id, spawn.model, spawn.status, spawn.desc] for spawn in spawns],
+        free_text=(3,),
+        indent=indent,
+    ).splitlines()
 
 
 class WorkSessionItem(BaseModel):
@@ -99,8 +102,6 @@ class WorkSessionItem(BaseModel):
 def _format_session_rows(sessions: tuple[WorkSessionItem, ...], *, indent: str) -> list[str]:
     if not sessions:
         return [f"{indent}(no sessions)"]
-
-    from meridian.lib.core.formatting import tabular
 
     rows = [["chat_id", "harness", "status", "model", "harness_session_id"]]
     rows.extend(
@@ -171,10 +172,11 @@ class WorkDashboardOutput(BaseModel):
         has_spawns = False
 
         for item in self.items:
-            row = f"  {item.name}  {item.status}"
             goal = _truncated_goal(item.goal)
-            if goal:
-                row = f"{row}  {goal}"
+            row = f"  {item.name}  {item.status}" + (f"  {goal}" if goal else "")
+            if sys.stdout.isatty():
+                cells = [item.name, item.status] + ([goal] if goal else [])
+                row = tabular([cells], free_text=tuple(range(1, len(cells))), indent="  ")
             lines.append(row)
             if item.task_dir is not None:
                 lines.append(f"    Task dir: {item.task_dir}")
@@ -232,11 +234,9 @@ class WorkListOutput(BaseModel):
         if not self.items:
             lines.append("(no work items)")
         else:
-            from meridian.lib.core.formatting import tabular
-
             rows = [["name", "status", "created"]]
             rows.extend([[item.name, item.status, item.created_at] for item in self.items])
-            lines.append(tabular(rows))
+            lines.append(tabular(rows, free_text=(1,)))
         if self.warnings:
             lines.append("")
             for warning in self.warnings:
