@@ -588,9 +588,18 @@ meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 What the command prints there streams back as it happens, on separate stdout and stderr.
 Its exit status comes back too: 255 becomes 254 (255 belongs to SSH failures), and a signal N
 becomes 128+N. Every option goes as
-typed and means what it means there: `-C`, `--prompt-file`, `-f` and `--config` are paths on
-that machine. On failure in text mode, a footer says where names and paths were looked up;
-when an argument starts with this side's home, it also explains that `~` expanded here. Text `-` (`message`'s text,
+typed and means what it means there, except caller-authored text files.
+`--prompt-file` and `spawn rearm --reason-file` are read here and their text crosses;
+relative paths use the directory you typed in. Beside `-C` or `--project`, use an absolute
+path for these files. A missing or unreadable file fails there with this side's reason.
+`-f` first uses the receiving machine's file or directory, then its own copy of the named
+context (kb and other named contexts). If neither has it, an absolute path can use the
+text sent from here, up to 100 KiB, labelled as a copy with a warning. A relative `-f`
+is looked up only there; folders here are never carried as trees. No named transport
+file is written there. `--prompt-var KEY=@file` cannot cross: put the text in the prompt
+file instead. `-C` and `--config` still name paths on the receiving machine.
+
+A parameter whose `-` reads stdin (`message`,
 `--prompt-file -`, `spawn rearm --reason-file -`) sends this side's stdin; no other `-` reads it.
 `--json` and `--format` are resolved here and sent, so the output is what it would be here.
 

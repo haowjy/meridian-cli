@@ -14,6 +14,25 @@ for work that must survive a drop. After a silent network loss, use `spawn list 
 and `spawn cancel M/<id>` if it is still running; `--continue M/<id>` resumes a stopped
 session. A command whose own exit status is 255 now returns 254 to keep SSH failures distinct.
 
+### Caller-authored files
+
+`--prompt-file` and `spawn rearm --reason-file` now read files on the calling machine.
+Beside a remote `-C` or `--project`, use absolute paths for them. `--prompt-var KEY=@file`
+is refused when forwarding: put the text in the prompt file instead. Other paths still
+name places on the receiving machine.
+
+Absolute `-f` references prefer the receiving machine's own file, then its corresponding
+kb or named-context file, then a labelled copy sent from the caller. Relative `-f` values
+are looked up only there. No named transport files are created. Work-context lookup is
+not enabled until a work join is proved.
+
+No migration or setup is needed. Spawn requests may now contain `reference_copies` beside
+`reference_files`, so background recomposition can use the copied text without the
+transport descriptor. Requests without it keep working. An older build ignores that
+field and cannot reconstruct a reference that exists only in the copy: finish those
+background spawns before rolling back. Stored prompts and native harness sessions remain
+readable; rollback does not remove them.
+
 ## Meridian's commands are allowed in Claude's and OpenCode's user settings
 
 New in this release. A Claude or OpenCode session you start yourself, not through Meridian,

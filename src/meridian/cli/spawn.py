@@ -21,7 +21,7 @@ from meridian.cli.message import (
     MESSAGE_WAKE_HELP,
     run_message,
 )
-from meridian.cli.params import Stdin, Target
+from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.utils import (
     parse_csv_list,
     resolve_cli_observer_context,
@@ -44,6 +44,7 @@ from meridian.lib.launch.request import NetworkOverrides
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import (
     command_for_reader,
+    read_parameter_text,
     require_own_session,
 )
 from meridian.lib.ops.spawn.control import (
@@ -206,20 +207,6 @@ def _read_text_from_stdin(*, label: str) -> str:
     return text
 
 
-def _read_text_from_file(path: str, *, label: str) -> str:
-    if not path.strip():
-        raise ValueError(f"{label} file path is empty")
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise ValueError(f"{label} file not found: {path}") from exc
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"{label} file is not valid UTF-8: {path}") from exc
-    if not text:
-        raise ValueError(f"{label} file is empty: {path}")
-    return text
-
-
 def _resolve_rearm_reason(reason: str | None, reason_file: str | None) -> str | None:
     if reason is not None and reason_file is not None:
         raise ValueError("cannot specify both --reason and --reason-file")
@@ -228,7 +215,7 @@ def _resolve_rearm_reason(reason: str | None, reason_file: str | None) -> str | 
     elif reason_file == "-":
         text = _read_text_from_stdin(label="reason")
     else:
-        text = _read_text_from_file(reason_file, label="reason")
+        text = read_parameter_text("reason_file", reason_file, label="reason")
     if text is None:
         return None
     if not text.strip():
@@ -249,7 +236,7 @@ def _resolve_spawn_prompt(
     if prompt_file is not None:
         if prompt_file == "-":
             return _read_text_from_stdin(label="prompt")
-        return _read_text_from_file(prompt_file, label="prompt")
+        return read_parameter_text("prompt_file", prompt_file, label="prompt")
     if has_files:
         return ""
     raise ValueError("prompt required: pass -p/--prompt or --prompt-file")
@@ -380,10 +367,11 @@ def _spawn_create(
     ] = None,
     prompt_file: Annotated[
         str | None,
+        Carried,
         Stdin,
         Parameter(
             name="--prompt-file",
-            help=("Read prompt text from a file. Preferred for delegation. Use '-' to read stdin."),
+            help=("Read prompt text here, also with --machine. Use '-' to read stdin."),
             allow_leading_hyphen=True,
         ),
     ] = None,
@@ -409,6 +397,7 @@ def _spawn_create(
     ] = None,
     references: Annotated[
         tuple[str, ...],
+        Carried,
         Parameter(
             name=["--file", "-f"],
             help=("Attach reference files to the spawn (repeatable). Does not supply prompt text."),
@@ -1470,10 +1459,11 @@ def _spawn_rearm(
     ] = None,
     reason_file: Annotated[
         str | None,
+        Carried,
         Stdin,
         Parameter(
             name="--reason-file",
-            help="Read the reason from a file; `-` reads stdin.",
+            help="Read the reason here, also with --machine; `-` reads stdin.",
             allow_leading_hyphen=True,
         ),
     ] = None,

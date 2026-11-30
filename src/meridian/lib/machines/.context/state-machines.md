@@ -3,7 +3,11 @@
 A call has no stored state. `call.py` owns the near side's fd handshake and attachments.
 Callers build `MachineRequest`; its encoder and decoder live together. Attachments
 start SSH and supply its fds, then own the accepted bytes. `cli/machine_run.py` owns
-acceptance and the child's lifetime. SSH is a new process per call.
+acceptance and the child's lifetime. SSH is a new process per call. Before acceptance,
+carried texts are validated. The receiver passes their JSON through an unnamed temporary
+file descriptor, whose number it sets in the child's caller block, never trusting one
+from the request. The Meridian child retains it across project re-entry; the launch gate
+closes extra descriptors before a pty harness exec, and detached workers inherit none.
 
 | State | Event | Next state / outcome |
 |---|---|---|

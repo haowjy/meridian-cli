@@ -829,6 +829,26 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "text",
         "Bootstrap an agent runtime.",
     ),
+    _read_rootless(
+        ("completion",), "Show completion commands.", effect="none", needs_project=_never
+    ),
+    _read_rootless(
+        ("config",), "Show configuration commands.", effect="none", needs_project=_never
+    ),
+    _read_rootless(("session",), "Show session commands.", effect="none", needs_project=_never),
+    _read_rootless(
+        ("spawn", "log"), "Removed: use meridian session log.", effect="none", needs_project=_never
+    ),
+    _read_rootless(
+        ("spawn", "report"), "Show report commands.", effect="none", needs_project=_never
+    ),
+    _read_rootless(("streaming",), "Show streaming commands.", effect="none", needs_project=_never),
+    _read_rootless(("sync",), "Show context sync commands.", effect="none", needs_project=_never),
+    _read_rootless(
+        ("sync", "service"), "Show sync service commands.", effect="none", needs_project=_never
+    ),
+    _read_rootless(("telemetry",), "Show telemetry commands.", effect="none", needs_project=_never),
+    _read_rootless(("workspace",), "Show workspace commands.", effect="none", needs_project=_never),
 )
 
 COMMAND_CATALOG = CommandCatalog(_COMMAND_DESCRIPTORS)

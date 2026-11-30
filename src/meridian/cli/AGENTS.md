@@ -50,7 +50,14 @@ there, and no handler checks for another machine. Mark a parameter `Target` only
 reference says where the command runs; a reference the command reads while it runs here
 (`spawn --from`, `inbox offer`'s session) stays plain, and asks the other machine for what it
 needs (`lib/machines/ask.py`). Mark `Stdin` the parameters whose `-` reads
-stdin. A new descriptor sets `effect="none"` only when no form of it changes anything (a
+stdin. Mark `Carried` a file of caller-authored text read once at launch. Only
+`machine_forward` reads markers; a handler reads a prompt/reason through
+`caller.read_parameter_text`, never by opening its path in a v3 machine call. References
+prefer the receiver's own path, then its matching context, then an absolute-path copy.
+Relative reference values are the receiver's only. `--prompt-var KEY=@file` cannot cross.
+The command-tree lint calls `dispatch.register_all_commands`, including nested reports,
+and checks exact catalog coverage and markers on textual parameters only.
+A new descriptor sets `effect="none"` only when no form of it changes anything (a
 `_read_*` class says what startup prepares, not what the command does), `repeat` when
 repeating a lost call needs other advice, and `live` while a form still requires terminal attachment. Set `converses` only for a
 command that exchanges stdin bytes after the handshake (`serve`); ordinary forwarded

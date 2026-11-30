@@ -8,6 +8,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import suppress
@@ -251,29 +252,34 @@ def run_machine_call(*, check: bool) -> None:
         _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
         return
     hung = threading.Event()
-    previous = signal.signal(signal.SIGHUP, lambda _n, _f: hung.set())
-    read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
-    try:
-        _emit(ANSWER_MARKER, {"ok": True, "warnings": [warning] if warning else []})
-        child = start_child(
-            request.argv,
-            env,
-            stdin=read_fd
-            if read_fd is not None
-            else 0
-            if request.stdin.source == "pass"
-            else subprocess.DEVNULL,
-            stdout=None,
-            stderr=None,
-        )
-        if read_fd is not None and write_fd is not None:
-            os.close(read_fd)
-            threading.Thread(
-                target=_text_input, args=(write_fd, request.stdin.text or ""), daemon=True
-            ).start()
-        status = _wait_child(child, hung)
-    finally:
-        signal.signal(signal.SIGHUP, previous)
+    with tempfile.TemporaryFile() as carried:
+        carried.write(json.dumps(request.carried, ensure_ascii=False).encode("utf-8"))
+        carried.flush()
+        previous = signal.signal(signal.SIGHUP, lambda _n, _f: hung.set())
+        env[MACHINE_CALL_ENV] = request.caller.for_child(3, carried_fd=carried.fileno())
+        read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
+        try:
+            _emit(ANSWER_MARKER, {"ok": True, "warnings": [warning] if warning else []})
+            child = start_child(
+                request.argv,
+                env,
+                stdin=read_fd
+                if read_fd is not None
+                else 0
+                if request.stdin.source == "pass"
+                else subprocess.DEVNULL,
+                stdout=None,
+                stderr=None,
+                extra_fds=(carried.fileno(),),
+            )
+            if read_fd is not None and write_fd is not None:
+                os.close(read_fd)
+                threading.Thread(
+                    target=_text_input, args=(write_fd, request.stdin.text or ""), daemon=True
+                ).start()
+            status = _wait_child(child, hung)
+        finally:
+            signal.signal(signal.SIGHUP, previous)
     raise SystemExit(status)
 
 

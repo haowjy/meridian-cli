@@ -77,6 +77,7 @@ class ReferenceItem(BaseModel):
     path: Path
     body: str
     warning: str | None = None
+    copy_warning: str | None = None
 
 
 def is_binary_file(path: Path, *, sample_size: int = BINARY_DETECTION_SAMPLE_SIZE) -> bool:
@@ -395,33 +396,92 @@ def _ensure_reference_exists(
     )
 
 
+def reference_context_roots(project_root: Path, *, include_work: bool = False) -> dict[str, Path]:
+    from meridian.lib.config.context_config import ContextConfig
+    from meridian.lib.context.resolver import resolve_context_paths
+    from meridian.lib.state.paths import load_context_config
+
+    contexts = resolve_context_paths(
+        project_root, load_context_config(project_root) or ContextConfig()
+    )
+    return {
+        context.name: context.path.resolve()
+        for context in contexts.contexts
+        if context.path is not None and (include_work or context.name != "work")
+    }
+
+
+def _reference_source(
+    raw_path: str | Path,
+    *,
+    reference_anchor: Path,
+    kb_dir: Path | None,
+    reference_copies: Mapping[str, Mapping[str, str]],
+    context_roots: Mapping[str, Path],
+) -> tuple[Path, Mapping[str, str] | None]:
+    resolved = _resolve_reference_path(
+        raw_path=raw_path, reference_anchor=reference_anchor, kb_dir=kb_dir
+    )
+    if resolved.exists():
+        return resolved, None
+    copy = reference_copies.get(str(raw_path), reference_copies.get(str(resolved), {}))
+    if "context" in copy and (root := context_roots.get(copy["context"])) is not None:
+        context_path = (root / copy["path"]).resolve()
+        if context_path.is_relative_to(root.resolve()) and context_path.is_file():
+            return context_path, None
+    if Path(raw_path).is_absolute() and "text" in copy:
+        if len(copy["text"].encode("utf-8")) > MAX_FILE_SIZE_BYTES:
+            raise ValueError("carried reference is over the 100 KiB reference limit")
+        return Path(raw_path), copy
+    from meridian.lib.machines.caller import machine_call_caller, machine_label
+
+    caller = machine_call_caller()
+    if caller is not None or copy:
+        sender = copy.get("machine", caller.machine if caller is not None else "the caller")
+        reason = copy.get("none", "relative references are looked up only on the receiving machine")
+        raise FileNotFoundError(
+            f"reference path not found on {machine_label()}: {raw_path}; "
+            f"{sender} sent no copy ({reason})"
+        )
+    _ensure_reference_exists(
+        resolved_path=resolved, raw_path=raw_path, reference_anchor=reference_anchor
+    )
+    return resolved, None
+
+
 def load_reference_items(
     paths: Sequence[str | Path],
     *,
     reference_anchor: Path,
     kb_dir: Path | None,
+    reference_copies: Mapping[str, Mapping[str, str]] | None = None,
+    context_roots: Mapping[str, Path] | None = None,
 ) -> tuple[ReferenceItem, ...]:
-    anchor = reference_anchor.expanduser().resolve()
-    resolved_kb_dir = kb_dir.expanduser().resolve() if kb_dir is not None else None
     loaded: list[ReferenceItem] = []
-
     for raw_path in paths:
-        resolved = _resolve_reference_path(
-            raw_path=raw_path,
-            reference_anchor=anchor,
-            kb_dir=resolved_kb_dir,
+        resolved, copy = _reference_source(
+            raw_path,
+            reference_anchor=reference_anchor.expanduser().resolve(),
+            kb_dir=kb_dir,
+            reference_copies=reference_copies or {},
+            context_roots=context_roots or {},
         )
-        _ensure_reference_exists(
-            resolved_path=resolved,
-            raw_path=raw_path,
-            reference_anchor=anchor,
-        )
-
-        if resolved.is_dir():
+        if copy is not None:
+            loaded.append(
+                ReferenceItem(
+                    path=resolved,
+                    body=copy["text"],
+                    warning=f"A copy sent from {copy['machine']}.",
+                    copy_warning=(
+                        f"`-f {raw_path}` isn't on {copy['receiver']}; "
+                        f"a copy was sent from {copy['machine']}"
+                    ),
+                )
+            )
+        elif resolved.is_dir():
             loaded.append(_load_directory_reference(resolved))
         else:
             loaded.append(_load_file_reference(resolved))
-
     return tuple(loaded)
 
 
@@ -430,25 +490,19 @@ def validate_reference_paths(
     *,
     reference_anchor: Path,
     kb_dir: Path | None,
+    reference_copies: Mapping[str, Mapping[str, str]] | None = None,
+    context_roots: Mapping[str, Path] | None = None,
 ) -> tuple[Path, ...]:
-    anchor = reference_anchor.expanduser().resolve()
-    resolved_kb_dir = kb_dir.expanduser().resolve() if kb_dir is not None else None
-    validated: list[Path] = []
-
-    for raw_path in paths:
-        resolved = _resolve_reference_path(
-            raw_path=raw_path,
-            reference_anchor=anchor,
-            kb_dir=resolved_kb_dir,
-        )
-        _ensure_reference_exists(
-            resolved_path=resolved,
-            raw_path=raw_path,
-            reference_anchor=anchor,
-        )
-        validated.append(resolved)
-
-    return tuple(validated)
+    return tuple(
+        _reference_source(
+            raw,
+            reference_anchor=reference_anchor.expanduser().resolve(),
+            kb_dir=kb_dir,
+            reference_copies=reference_copies or {},
+            context_roots=context_roots or {},
+        )[0]
+        for raw in paths
+    )
 
 
 def measure_rendered_reference_block_bytes(

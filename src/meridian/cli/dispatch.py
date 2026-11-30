@@ -355,3 +355,12 @@ def validate_workspace_subcommand(argv: Sequence[str]) -> None:
     if subcommand in _known_child_commands("workspace"):
         return
     raise ValueError(f"error: Unknown command: workspace {subcommand}")
+
+
+def register_all_commands() -> None:
+    """Build the whole tree, including spawn's nested report group, without running it."""
+    from meridian.cli import root_commands
+
+    _ = root_commands
+    register_commands_for_invocation(["spawn"])
+    register_commands_for_invocation(["--help"])

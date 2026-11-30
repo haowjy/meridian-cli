@@ -13,7 +13,7 @@ import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, cast, get_args
+from typing import Final, Literal, cast, get_args
 
 from meridian.lib.core.refs import (
     is_chat_id,
@@ -40,6 +40,7 @@ CALLER_FIELDS: Final = frozenset(
         "kind",
         "limits",
         "v",
+        "carried_fd",
     }
 )
 
@@ -59,6 +60,8 @@ class MachineCaller:
     kind: SpawnKind | None = None
     """The session's kind (``primary``, ``child``, ``streaming``) from its record there;
     ``None`` for a session with no record, which is not a primary."""
+    request_version: Literal[2, 3] | None = field(default=None, compare=False)
+    carried_fd: int | None = None
     limits: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     # Keep received keys, their order and unrecognized values intact when handing the
     # block to the child. Parsing historically normalized only the reader's view.
@@ -85,12 +88,20 @@ class MachineCaller:
             fields["project_root"] = self.project_root
         if self.project_id is not None:
             fields["project_id"] = self.project_id
+        if self.carried_fd is not None:
+            fields["carried_fd"] = self.carried_fd
         return fields
 
-    def for_child(self, version: int) -> str:
+    def for_child(self, version: int, *, carried_fd: int | None = None) -> str:
         """Limits become child variables; only machine run supplies the request's version."""
 
-        who = {key: value for key, value in self.to_wire().items() if key not in {"limits", "v"}}
+        who = {
+            key: value
+            for key, value in self.to_wire().items()
+            if key not in {"limits", "v", "carried_fd"}
+        }
+        if carried_fd is not None:
+            who["carried_fd"] = carried_fd
         return json.dumps({**who, "v": version})
 
 
@@ -228,7 +239,12 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
             return None
         if "project_root" in fields and caller_path(_text(fields, "project_root")) is None:
             return None
+    carried_fd = fields.get("carried_fd")
+    if carried_fd is not None and (type(carried_fd) is not int or carried_fd < 3):
+        return None
     return MachineCaller(
+        request_version=version,
+        carried_fd=carried_fd,
         machine=machine,
         machine_id=machine_id,
         spawn_id=spawn_id,
@@ -351,3 +367,86 @@ __all__ = [
     "project_needed_text",
     "require_own_session",
 ]
+
+
+def parse_carried(raw: object) -> dict[str, dict[str, dict[str, str]]]:
+    """Validate the wire document, including the optional context-relative reference."""
+    document = json_object(raw)
+    if document is None:
+        raise ValueError("the request's carried texts are not an object")
+    result: dict[str, dict[str, dict[str, str]]] = {}
+    for param, raw_values in document.items():
+        param.encode("utf-8")
+        values = json_object(raw_values)
+        if values is None:
+            raise ValueError("carried parameter values are not an object")
+        result[param] = {}
+        for value, raw_entry in values.items():
+            entry = json_object(raw_entry)
+            if entry is None or not all(isinstance(v, str) for v in entry.values()):
+                raise ValueError("a carried entry is not text")
+            if entry.keys() not in (
+                {"text"},
+                {"none"},
+                {"text", "context", "path"},
+                {"none", "context", "path"},
+            ):
+                raise ValueError("a carried entry has unknown or missing fields")
+            typed = cast("dict[str, str]", entry)
+            for text in (value, *typed.values()):
+                text.encode("utf-8")
+            if "context" in typed:
+                path = Path(typed["path"])
+                if (
+                    not typed["context"]
+                    or path.is_absolute()
+                    or ".." in path.parts
+                    or "\0" in typed["path"]
+                ):
+                    raise ValueError("a carried context path must stay inside its context")
+            result[param][value] = typed
+    return result
+
+
+def carried_texts() -> dict[str, dict[str, dict[str, str]]]:
+    """Read afresh at offset zero: project re-entry execs this command again."""
+    caller = machine_call_caller()
+    if caller is None or caller.carried_fd is None:
+        return {}
+    fd = caller.carried_fd
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks: list[bytes] = []
+    while chunk := os.read(fd, 65536):
+        chunks.append(chunk)
+    return parse_carried(json.loads(b"".join(chunks)))
+
+
+def read_parameter_text(parameter: str, value: str, *, label: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{label} file path is empty")
+    caller = machine_call_caller()
+    if is_machine_call() and (caller is None or caller.request_version != 2):
+        entry = carried_texts().get(parameter, {}).get(value, {})
+        if "text" not in entry:
+            raise ValueError(entry.get("none", f"no carried text for --{label}-file {value}"))
+        text = entry["text"]
+    else:
+        try:
+            text = Path(value).read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            raise ValueError(f"{label} file not found: {value}") from exc
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{label} file is not valid UTF-8: {value}") from exc
+    if not text:
+        raise ValueError(f"{label} file is empty: {value}")
+    return text
+
+
+def carried_reference_files() -> dict[str, dict[str, str]]:
+    caller = machine_call_caller()
+    if caller is None:
+        return {}
+    return {
+        value: {**entry, "machine": caller.machine, "receiver": machine_label()}
+        for value, entry in carried_texts().get("references", {}).items()
+    }

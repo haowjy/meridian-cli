@@ -8,7 +8,7 @@ import structlog
 from meridian.lib.core.context_ref import ContextRef, resolved_context_ref_value
 from meridian.lib.core.logging import warn_once
 from meridian.lib.launch.cwd import LaunchDirectoryContext, TaskCwdResolution, resolve_task_cwd
-from meridian.lib.launch.reference import validate_reference_paths
+from meridian.lib.launch.reference import reference_context_roots, validate_reference_paths
 from meridian.lib.state import work_store
 from meridian.lib.state.paths import resolve_kb_dir
 
@@ -24,12 +24,14 @@ class LaunchInputResolution:
     task_cwd_resolution: TaskCwdResolution
     directory_context: LaunchDirectoryContext
     reference_files: tuple[Path, ...]
+    reference_copies: dict[str, dict[str, str]]
 
     @property
-    def request_updates(self) -> dict[str, str | None | tuple[str, ...]]:
+    def request_updates(self) -> dict[str, object]:
         return {
             "work_id_hint": self.effective_work_id,
             "reference_files": tuple(path.as_posix() for path in self.reference_files),
+            "reference_copies": self.reference_copies,
             "authority_root": self.directory_context.authority_root.as_posix(),
             "task_cwd": self.directory_context.logical_task_cwd.as_posix(),
             "reference_anchor": self.directory_context.reference_anchor.as_posix(),
@@ -52,6 +54,7 @@ def resolve_launch_inputs(
     project_state_dir: Path,
     context_refs: tuple[ContextRef, ...],
     reference_files: tuple[str, ...],
+    reference_copies: dict[str, dict[str, str]] | None = None,
     explicit_task_dir: str | Path | None = None,
     explicit_work_id: str | None = None,
     inherited_task_dir: str | Path | None = None,
@@ -110,6 +113,8 @@ def resolve_launch_inputs(
         reference_files,
         reference_anchor=directory_context.reference_anchor,
         kb_dir=resolve_kb_dir(resolved_authority_root),
+        reference_copies=reference_copies,
+        context_roots=reference_context_roots(resolved_authority_root) if reference_copies else {},
     )
 
     return LaunchInputResolution(
@@ -118,6 +123,9 @@ def resolve_launch_inputs(
         task_cwd_resolution=task_cwd_resolution,
         directory_context=directory_context,
         reference_files=validated_reference_files,
+        reference_copies={
+            str(Path(path)): entry for path, entry in (reference_copies or {}).items()
+        },
     )
 
 

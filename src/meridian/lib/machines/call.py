@@ -74,7 +74,9 @@ class MachineRequest:
     argv: list[str]
     caller: MachineCaller
     stdin: MachineStdin = field(default_factory=MachineStdin)
-    carried: dict[str, object] = field(default_factory=lambda: dict[str, object]())
+    carried: dict[str, dict[str, dict[str, str]]] = field(
+        default_factory=lambda: dict[str, dict[str, dict[str, str]]]()
+    )
     term: dict[str, str] | None = None
 
     def encode(self) -> bytes:
@@ -131,7 +133,13 @@ class MachineRequest:
             )
         if raw_caller is not None and "v" in raw_caller:
             raise RequestRefusal("the caller can't set the request version", "version")
-        caller = parse_machine_caller({**raw_caller, "v": 3}) if raw_caller is not None else None
+        caller = (
+            parse_machine_caller(
+                {**{k: v for k, v in raw_caller.items() if k != "carried_fd"}, "v": 3}
+            )
+            if raw_caller is not None
+            else None
+        )
         if caller is None:
             raise RequestRefusal("the request names no usable caller")
         stdin = json_object(request.get("stdin"))
@@ -151,9 +159,12 @@ class MachineRequest:
                 text.encode("utf-8")
             except UnicodeEncodeError as exc:
                 raise RequestRefusal("the request's stdin is not UTF-8 text") from exc
-        carried = json_object(request.get("carried"))
-        if carried is None or carried:
-            raise RequestRefusal("this build doesn't read carried texts yet", "version")
+        from meridian.lib.machines.caller import parse_carried
+
+        try:
+            carried = parse_carried(request.get("carried"))
+        except (ValueError, UnicodeError) as exc:
+            raise RequestRefusal(str(exc)) from exc
         if "term" in request or source == "terminal":
             raise RequestRefusal("this build doesn't attach a terminal yet", "version")
         return cls(
