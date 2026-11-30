@@ -66,12 +66,15 @@ user, project and local settings; their allows are reported when a gate or allow
 present. `autoAllowBashIfSandboxed` must be explicitly false for gates, allowlists and
 ask: otherwise sandbox auto-approval can bypass them.
 
-A launch with spawn capability excludes `meridian spawn *` from Claude's Bash sandbox, and
-a primary or a launch with spawn capability excludes `meridian message *` and
-`meridian inbox *`, even when sandbox enablement comes from user settings; the user settings
-exclude all three for every session. Claude runs matching standalone commands outside the
-sandbox; compound commands stay inside, and the spawn operation refuses a different PID
-namespace when procfs is readable.
+`OUTSIDE_SANDBOX_COMMANDS` in `core/permission_policy.py` is the single list of
+escaping grants: spawn, message, inbox, notify and the named work-store mutations.
+Launch policy selects grants by spawn capability; work lifecycle and notify are
+available to every launch. Claude excludes each selected command with a trailing
+` *`; user settings exclude the full list for every session. That space keeps
+`meridian work startx` from matching `meridian work start *`. No `meridian work *`
+exclusion is emitted. Matching standalone commands run outside the sandbox;
+compound commands stay inside, and spawn refuses a different PID namespace when
+procfs is readable. Root launches and Mars sync/check are not escaping grants.
 
 Claude's finite network rules (an explicit allowlist, rather than unrestricted
 network access) use domain allow and deny lists. Local binding and Unix
@@ -107,9 +110,12 @@ network policy remains authoritative.
 Codex network restrictions apply only under `workspace-write`; proxy-based restrictions
 are partial because local services remain reachable. `read-only` stays offline. Unset
 network denies access in constrained Claude and Codex sandboxes. Pi and OpenCode
-report restrictions unenforced. Every Codex launch, whatever its policy, writes the three
-Meridian-owned user rules files (`RULES_FILES`): `meridian.rules` (`meridian spawn`, which
-covers `spawn done` and `rearm`), `meridian-message.rules` and `meridian-inbox.rules`. Codex
+report restrictions unenforced. Every Codex launch, whatever its policy, writes the
+Meridian-owned user rules files (`RULES_FILES`), derived from `OUTSIDE_SANDBOX_COMMANDS`.
+The original `meridian.rules` (`meridian spawn`, including `spawn done` and `rearm`),
+`meridian-message.rules` and `meridian-inbox.rules` stay byte-identical. Each later
+command gets its own `meridian-<command>.rules` file. A released file's bytes never
+change. Codex matches token prefixes, so `work startx` cannot match `work start`. Codex
 has no per-launch rule, so each file reaches every session using that Codex home whichever
 launch wrote it; choosing per launch would narrow nothing. A write failure is reported
 without blocking launch, and Meridian removes no rules file, including the

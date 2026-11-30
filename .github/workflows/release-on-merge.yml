@@ -119,58 +119,14 @@ jobs:
             exit 0
           fi
 
-          release_labels="$(grep '^release:' <<<"${labels}" || true)"
-          if [[ -z "${release_labels}" ]]; then
-            echo "::notice::No release:* label present; defaulting to prerelease (rc)."
-            release_labels="release:rc"
-          fi
-
-          unknown_release_labels="$(grep '^release:' <<<"${labels}" | grep -vxE 'release:(skip|patch|stable|minor|major|rc)' || true)"
-          has_patch_label=false
-          has_minor_label=false
-          has_major_label=false
-          has_rc_label=false
-
-          if grep -qxE 'release:(patch|stable)' <<<"${release_labels}"; then
-            has_patch_label=true
-          fi
-          if grep -qx 'release:minor' <<<"${release_labels}"; then
-            has_minor_label=true
-          fi
-          if grep -qx 'release:major' <<<"${release_labels}"; then
-            has_major_label=true
-          fi
-          if grep -qx 'release:rc' <<<"${release_labels}"; then
-            has_rc_label=true
-          fi
-
+          # The guard needs the trigger's kind to allow an RC-to-stable promotion.
+          # The release itself resolves intent from the complete collected range.
           release_kind="rc"
-          bump_kind="patch"
-          if [[ "${has_major_label}" == "true" ]]; then
-            bump_kind="major"
-          elif [[ "${has_minor_label}" == "true" ]]; then
-            bump_kind="minor"
-          elif [[ "${has_patch_label}" == "true" ]]; then
-            bump_kind="patch"
-          fi
-
-          if [[ -n "${unknown_release_labels}" ]]; then
-            bump_kind="patch"
-            echo "::notice::Unknown release label(s) detected (${unknown_release_labels//$'\n'/, }); defaulting to prerelease (rc)."
-          elif [[ "${has_rc_label}" == "true" ]]; then
-            echo "::notice::release:rc label present; creating prerelease (rc) with ${bump_kind} bump."
-          elif [[ "${has_patch_label}" == "true" || "${has_minor_label}" == "true" || "${has_major_label}" == "true" ]]; then
+          if grep -qxE 'release:(patch|stable|minor|major)' <<<"${labels}"; then
             release_kind="stable"
-            echo "::notice::Stable release label present; creating stable ${bump_kind} release."
-          else
-            echo "::notice::release:* label present without explicit stable label; defaulting to prerelease (rc)."
           fi
-
           echo "should_release=true" >> "$GITHUB_OUTPUT"
           echo "release_kind=${release_kind}" >> "$GITHUB_OUTPUT"
-          echo "bump_kind=${bump_kind}" >> "$GITHUB_OUTPUT"
-
-          echo "::notice::Resolved release kind: ${release_kind}; bump kind: ${bump_kind}."
 
       - name: Skip when trigger already released
         if: steps.release_intent.outputs.should_release == 'true'
@@ -429,158 +385,141 @@ jobs:
           corepack enable
           cd src/meridian/pi_runtime && pnpm install --frozen-lockfile && pnpm run build:extensions
 
-      - name: Compute next release version
-        if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
-        id: next_version
-        env:
-          RELEASE_KIND: ${{ steps.release_intent.outputs.release_kind }}
-          BUMP_KIND: ${{ steps.release_intent.outputs.bump_kind }}
-        run: |
-          bump_version() {
-            local version="$1"
-            local bump_kind="${2:-patch}"
-            local major minor patch
-            IFS='.' read -r major minor patch <<<"${version}"
-            case "${bump_kind}" in
-              patch)
-                patch=$((patch + 1))
-                echo "${major}.${minor}.${patch}"
-                ;;
-              minor)
-                minor=$((minor + 1))
-                echo "${major}.${minor}.0"
-                ;;
-              major)
-                major=$((major + 1))
-                echo "${major}.0.0"
-                ;;
-              *)
-                echo "::error::Unsupported bump kind: ${bump_kind}"
-                exit 1
-                ;;
-            esac
-          }
-
-          git fetch --tags --force
-
-          release_kind="${RELEASE_KIND:-rc}"
-          bump_kind="${BUMP_KIND:-patch}"
-
-          base_tag=""
-          while IFS= read -r candidate_tag; do
-            if grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"${candidate_tag}"; then
-              base_tag="${candidate_tag}"
-              break
-            fi
-          done < <(git tag --list 'v*' --sort=-version:refname)
-
-          if [[ -z "${base_tag}" ]]; then
-            base_version="0.0.0"
-            echo "::notice::No stable v* tags found. Bootstrapping from ${base_version}."
-          else
-            base_version="${base_tag#v}"
-            echo "::notice::Using latest stable release tag ${base_tag}."
-          fi
-
-          next_bumped_version="$(bump_version "${base_version}" "${bump_kind}")"
-          if [[ "${release_kind}" == "stable" ]]; then
-            next_version="${next_bumped_version}"
-            while git rev-parse -q --verify "refs/tags/v${next_version}" >/dev/null; do
-              colliding_tag="v${next_version}"
-              colliding_commit="$(git rev-parse "${colliding_tag}^{commit}")"
-              colliding_subject="$(git show -s --format=%s "${colliding_commit}")"
-              echo "::notice::Stable tag collision at ${colliding_tag} (commit=${colliding_commit}, subject='${colliding_subject}'); selecting next candidate version."
-              base_version="${next_version}"
-              next_bumped_version="$(bump_version "${base_version}" "${bump_kind}")"
-              next_version="${next_bumped_version}"
-            done
-            python_version="${next_version}"
-          else
-            escaped_next_bumped_version="$(sed 's/\./\\./g' <<<"${next_bumped_version}")"
-            max_rc=0
-            while IFS= read -r rc_tag; do
-              if [[ "${rc_tag}" =~ ^v${escaped_next_bumped_version}-rc\.([0-9]+)$ ]]; then
-                rc_number="${BASH_REMATCH[1]}"
-                if (( rc_number > max_rc )); then
-                  max_rc="${rc_number}"
-                fi
-              fi
-            done < <(git tag --list "v${next_bumped_version}-rc.*")
-
-            next_rc=$((max_rc + 1))
-            next_version="${next_bumped_version}-rc.${next_rc}"
-            python_version="${next_bumped_version}rc${next_rc}"
-          fi
-
-          echo "next_version=${next_version}" >> "$GITHUB_OUTPUT"
-          echo "python_version=${python_version}" >> "$GITHUB_OUTPUT"
-          echo "release_kind=${release_kind}" >> "$GITHUB_OUTPUT"
-          echo "bump_kind=${bump_kind}" >> "$GITHUB_OUTPUT"
-          echo "base_version=${base_version}" >> "$GITHUB_OUTPUT"
-          echo "Computed next ${release_kind} version ${next_version} (python=${python_version}) from base ${base_version} with ${bump_kind} bump."
-
-      - name: Collect and check release notes
+      - name: Collect release notes
         if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TRIGGER_SHA: ${{ github.sha }}
-          NEXT_VERSION: ${{ steps.next_version.outputs.next_version }}
         run: |
           notes_json="${RUNNER_TEMP}/prs.json"
           scripts/collect-release-notes.sh "${notes_json}" --trigger-sha "${TRIGGER_SHA}"
-          python3 scripts/changelog-notes.py render \
-            --notes-json "${notes_json}" \
-            --version "${NEXT_VERSION}" \
-            --date "$(date -u +%Y-%m-%d)" \
-            --dry-run >/dev/null
 
       - name: Run shared preflight
         if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
         run: scripts/preflight.sh full
 
-      - name: Update release files
-        if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
-        env:
-          NEXT_VERSION: ${{ steps.next_version.outputs.next_version }}
-          PYTHON_VERSION: ${{ steps.next_version.outputs.python_version }}
-        run: |
-          if ! python3 scripts/changelog-notes.py render \
-            --notes-json "${RUNNER_TEMP}/prs.json" \
-            --version "${NEXT_VERSION}" \
-            --date "$(date -u +%Y-%m-%d)"; then
-            echo "::error::A merged PR body's '## Changelog' section is missing or invalid (the error above names it), or CHANGELOG.md has content under '## [Unreleased]'. Edit the named PR body and/or move stale [Unreleased] entries out of CHANGELOG.md, then re-run this workflow."
-            exit 1
-          fi
-
-          # Writes every location in meridian.dev.versions.LOCATIONS and proves each landed:
-          # the release commit and tag must not go out with an old version, which
-          # release.yml's provenance check would only catch after the fact.
-          uv run python -m meridian.dev.versions write "${PYTHON_VERSION}"
-
-      - name: Commit release changes
-        if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
-        id: commit_release
-        env:
-          NEXT_VERSION: ${{ steps.next_version.outputs.next_version }}
-          TRIGGER_SHA: ${{ github.sha }}
-        run: |
-          mapfile -t version_files < <(uv run python -m meridian.dev.versions paths)
-          git add "${version_files[@]}" CHANGELOG.md
-          git commit -m "release: v${NEXT_VERSION}" -m "Release-Trigger: ${TRIGGER_SHA}"
-          echo "release_commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Push release commit and tag
         if: steps.release_intent.outputs.should_release == 'true' && steps.release_guard.outputs.already_released != 'true'
         id: push_release
         env:
-          NEXT_VERSION: ${{ steps.next_version.outputs.next_version }}
           TRIGGER_SHA: ${{ github.sha }}
-          RELEASE_COMMIT_SHA: ${{ steps.commit_release.outputs.release_commit_sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           REPOSITORY: ${{ github.repository }}
           TAG_PUSH_TOKEN: ${{ github.token }}
         run: |
-          release_commit_sha="${RELEASE_COMMIT_SHA}"
+          release_date="$(date -u +%Y-%m-%d)"
+          notes_json="${RUNNER_TEMP}/prs.json"
+
+          compute_version() {
+            bump_version() {
+              local version="$1"
+              local bump_kind="${2:-patch}"
+              local major minor patch
+              IFS='.' read -r major minor patch <<<"${version}"
+              case "${bump_kind}" in
+                patch)
+                  patch=$((patch + 1))
+                  echo "${major}.${minor}.${patch}"
+                  ;;
+                minor)
+                  minor=$((minor + 1))
+                  echo "${major}.${minor}.0"
+                  ;;
+                major)
+                  major=$((major + 1))
+                  echo "${major}.0.0"
+                  ;;
+                *)
+                  echo "::error::Unsupported bump kind: ${bump_kind}"
+                  exit 1
+                  ;;
+              esac
+            }
+
+            git fetch --tags --force
+
+            # Stable labels outrank RC, unknown and skip labels across the range.
+            intent_rank="$(jq '[.[].labels[]? |
+              if . == "release:major" then 3
+              elif . == "release:minor" then 2
+              elif . == "release:patch" or . == "release:stable" then 1
+              else 0 end] | max // 0' "${notes_json}")"
+            release_kind="stable"
+            case "${intent_rank}" in
+              3) bump_kind="major" ;;
+              2) bump_kind="minor" ;;
+              1) bump_kind="patch" ;;
+              0) bump_kind="patch"; release_kind="rc" ;;
+            esac
+
+            base_tag=""
+            while IFS= read -r candidate_tag; do
+              if grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"${candidate_tag}"; then
+                base_tag="${candidate_tag}"
+                break
+              fi
+            done < <(git tag --list 'v*' --sort=-version:refname)
+
+            if [[ -z "${base_tag}" ]]; then
+              base_version="0.0.0"
+              echo "::notice::No stable v* tags found. Bootstrapping from ${base_version}."
+            else
+              base_version="${base_tag#v}"
+              echo "::notice::Using latest stable release tag ${base_tag}."
+            fi
+
+            next_bumped_version="$(bump_version "${base_version}" "${bump_kind}")"
+            if [[ "${release_kind}" == "stable" ]]; then
+              next_version="${next_bumped_version}"
+              while git rev-parse -q --verify "refs/tags/v${next_version}" >/dev/null; do
+                colliding_tag="v${next_version}"
+                colliding_commit="$(git rev-parse "${colliding_tag}^{commit}")"
+                colliding_subject="$(git show -s --format=%s "${colliding_commit}")"
+                echo "::notice::Stable tag collision at ${colliding_tag} (commit=${colliding_commit}, subject='${colliding_subject}'); selecting next candidate version."
+                base_version="${next_version}"
+                next_bumped_version="$(bump_version "${base_version}" "${bump_kind}")"
+                next_version="${next_bumped_version}"
+              done
+              python_version="${next_version}"
+            else
+              escaped_next_bumped_version="$(sed 's/\./\\./g' <<<"${next_bumped_version}")"
+              max_rc=0
+              while IFS= read -r rc_tag; do
+                if [[ "${rc_tag}" =~ ^v${escaped_next_bumped_version}-rc\.([0-9]+)$ ]]; then
+                  rc_number="${BASH_REMATCH[1]}"
+                  if (( rc_number > max_rc )); then
+                    max_rc="${rc_number}"
+                  fi
+                fi
+              done < <(git tag --list "v${next_bumped_version}-rc.*")
+
+              next_rc=$((max_rc + 1))
+              next_version="${next_bumped_version}-rc.${next_rc}"
+              python_version="${next_bumped_version}rc${next_rc}"
+            fi
+
+            NEXT_VERSION="${next_version}"
+            PYTHON_VERSION="${python_version}"
+            echo "Computed next ${release_kind} version ${next_version} (python=${python_version}) from base ${base_version} with ${bump_kind} bump."
+          }
+
+          prepare_release() {
+            compute_version
+            if ! python3 scripts/changelog-notes.py render \
+              --notes-json "${notes_json}" \
+              --version "${NEXT_VERSION}" --date "${release_date}"; then
+              echo "::error::Cannot render release notes for PR body/bodies $(jq -r 'map("#" + (.number | tostring)) | join(", ")' "${notes_json}"). Fix the PR body named by the renderer, or move stale [Unreleased] content into that body, and re-run this job."
+              exit 1
+            fi
+            uv run python -m meridian.dev.versions write "${PYTHON_VERSION}"
+            mapfile -t version_files < <(uv run python -m meridian.dev.versions paths)
+            git add "${version_files[@]}" CHANGELOG.md
+            git commit -m "release: v${NEXT_VERSION}" -m "Release-Trigger: ${TRIGGER_SHA}"
+          }
+
+          prepare_release
           release_remote_url="https://x-access-token:${TAG_PUSH_TOKEN}@github.com/${REPOSITORY}.git"
 
           push_tag_with_retry() {
@@ -671,25 +610,44 @@ jobs:
           }
 
           for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              release_commit_sha="$(git rev-parse HEAD)"
+            if git push --no-follow-tags origin HEAD:main; then
               break
             fi
 
             if [[ "${attempt}" -eq 3 ]]; then
-              echo "::error::Failed to push release commit to main after ${attempt} attempts."
+              echo "::error::Failed to push release commit to main after ${attempt} attempts. Re-run this job, or the next merge's run will release it."
               exit 1
             fi
 
-            echo "::warning::Push to main failed on attempt ${attempt}; rebasing onto latest origin/main and retrying."
+            echo "::warning::Push to main failed on attempt ${attempt}; fetching latest origin/main before retrying."
             git fetch origin main --force
             if ! git merge-base --is-ancestor "${TRIGGER_SHA}" origin/main; then
               echo "::error::Trigger commit ${TRIGGER_SHA} is no longer an ancestor of origin/main; refusing to release."
               exit 1
             fi
-            git rebase origin/main
+            if git merge-base --is-ancestor HEAD origin/main; then
+              echo "::notice::Release commit already reached main; continuing with its tag."
+              break
+            fi
+            release_base="$(git rev-parse HEAD^)"
+            if ! git merge-base --is-ancestor "${release_base}" origin/main; then
+              echo "::error::Release base is no longer an ancestor of origin/main; refusing to release."
+              exit 1
+            fi
+            if [[ "$(git rev-parse origin/main)" != "${release_base}" ]]; then
+              if git log --first-parent --format=%s "${release_base}..origin/main" | grep '^release: v'; then
+                echo "::error::Another release reached main; re-run to resolve its version and release guard."
+                exit 1
+              fi
+              # Rebuild on the new base instead of rebasing a changelog for the old range.
+              git checkout -B main origin/main
+              scripts/collect-release-notes.sh "${notes_json}" --trigger-sha "${TRIGGER_SHA}"
+              scripts/preflight.sh full
+              prepare_release
+            fi
           done
 
+          release_commit_sha="$(git rev-parse HEAD)"
           if git rev-parse -q --verify "refs/tags/v${NEXT_VERSION}" >/dev/null; then
             tag_commit="$(git rev-parse "v${NEXT_VERSION}^{commit}")"
             if [[ "${tag_commit}" != "${release_commit_sha}" ]]; then

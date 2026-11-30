@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.relocate_prompt import RelocateStop
@@ -90,6 +90,11 @@ class PrimaryLaunchOutput(BaseModel):
     # Set instead of the fields above when the harness's command is printed, not run.
     printed: PrintedLaunch | None = None
 
+    @computed_field
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        return tuple(self.warning.splitlines()) if self.warning else ()
+
     @property
     def shell_status(self) -> int:
         """``exit_code`` as a process status: a child killed by signal N (Popen reports
@@ -99,8 +104,6 @@ class PrimaryLaunchOutput(BaseModel):
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
         lines: list[str] = [self.boundary_summary] if self.boundary_summary else []
-        if self.warning:
-            lines.append(f"warning: {self.warning}")
         if self.launch_plan:
             plan = self.launch_plan
             lines.extend(

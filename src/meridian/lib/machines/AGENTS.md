@@ -59,8 +59,11 @@ Calls to other machines over plain SSH.
   help or a session's prompt, which a syntactic rule can't tell from a reader's output.
 - `resolve.other_machine` is the one place that turns references into another
   machine and refuses two machines: for the whole command, for `message`'s library path,
-  for `inbox offer`'s session and for each `--from` source. `call_machine` is the one place that refuses a third machine,
-  from a command another machine asked for. A `--bg` spawn's worker starts without
+  for `inbox offer`'s session and for each `--from` source. `call_machine` refuses forwarding
+  a command received from another machine. Only `ask_machine`'s in-process reads, checked
+  against a descriptor with `effect="none"`, may make one call from there; their bare caller
+  block carries `inside_call`, so the receiving read cannot call again. `inbox offer`
+  refuses a third-machine session before reading it, since its notice would act there. A `--bg` spawn's worker starts without
   `_MERIDIAN_MACHINE_CALL`. Don't decide either elsewhere. `machine run` also refuses to run
   under `_MERIDIAN_MACHINE_CALL`, with its own message.
 - A command that needs a fact from another machine to go on here asks it through
@@ -81,3 +84,8 @@ Calls to other machines over plain SSH.
   command has no hour limit; internal reads (`ask_machine`, `machine status`) and messages
   still have deadlines. A deadline or cap ends our SSH, which hangs the command up there.
 - No connection is reused (no `ControlMaster`): a user may set it in `~/.ssh/config`.
+
+- Inherited work from another machine is proved in `ops/work_join.py`, not by a slug match
+  in the reader. `build_machine_caller` adds the work entry after a near-side sync pass
+  only for a descriptor with `joins_work` and no typed `--work`. Keep that preparation out
+  of transport: commands outside a work item and non-launches pay no pass.

@@ -200,23 +200,14 @@ _SPAWN_REMEDY = (
 )
 
 
-def _state_write_remedy(boundary: CallerBoundary) -> str:
+def _state_write_remedy() -> str:
     """What a Meridian command whose state write the session's sandbox refused can do."""
 
-    if boundary.refuses_spawning and not boundary.primary:
-        escaping = (
-            "Only `meridian spawn done` and `meridian spawn rearm` leave the sandbox for a "
-            f"session whose profile may not spawn, run {_STANDALONE}, {_ESCAPE_GRANTS}."
-        )
-    else:
-        escaping = (
-            f"Only a command that begins {_ESCAPING_OR} leaves the sandbox, run {_STANDALONE}, "
-            f"{_ESCAPE_GRANTS}."
-        )
     return (
-        f"{escaping} Every other Meridian command that writes its state, such as "
-        "`meridian work done`, can't run from inside the sandbox: run it from a terminal, or "
-        "ask the session that started this one to run it."
+        f"Only a command that begins {_ESCAPING_OR} leaves the sandbox, run {_STANDALONE}, "
+        f"{_ESCAPE_GRANTS}. The CLI still checks spawn capability. Every other Meridian "
+        "command that writes its state must run from a terminal or the session that started "
+        "this one."
     )
 
 
@@ -280,7 +271,7 @@ def sandboxed_state_write_text(error: OSError, *, state_root: Path) -> str | Non
         return None
     return (
         f"Meridian can't write its state from inside this session's sandbox ({error}). "
-        f"{_state_write_remedy(boundary)}"
+        f"{_state_write_remedy()}"
     )
 
 

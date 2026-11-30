@@ -97,8 +97,10 @@ connection open. A user who wants reuse sets `ControlMaster` in `~/.ssh/config`.
 `meridian machine run`, the receiving end. Nothing the user typed is on its command line. It
 checks the request's version (2 or 3; the caller sends only 3), the caller's block and its limits,
 and that the caller's machine ID isn't its own (a copied home). It runs any command; the
-child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse a third machine, and `machine run`
-itself refuses to run under it, or in any Meridian session (`has_session_env`), where the
+child's `_MERIDIAN_MACHINE_CALL` makes `call_machine` refuse forwarding again. Only an
+in-process `ask_machine` read may call once from there; its caller block says `inside_call`,
+so its receiver cannot call again. `machine run` itself refuses to run under the marker,
+or in any Meridian session (`has_session_env`), where the
 request would be a local process's word: over SSH the environment has none. An older build
 that lacks v3 support fails before the request is sent, and the
 caller says to update Meridian there.

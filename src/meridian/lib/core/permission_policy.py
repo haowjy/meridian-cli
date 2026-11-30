@@ -167,6 +167,24 @@ OUTSIDE_SANDBOX_COMMANDS: tuple[PlatformCommand, ...] = (
     SPAWN_PLATFORM_COMMAND,
     MESSAGE_PLATFORM_COMMAND,
     INBOX_PLATFORM_COMMAND,
+    *(
+        PlatformCommand(
+            command=f"meridian work {subcommand}", match="prefix", runs_outside_sandbox=True
+        )
+        for subcommand in (
+            "start",
+            "switch",
+            "done",
+            "rename",
+            "task-dir",
+            "update",
+            "delete",
+            "reopen",
+            "clear",
+            "path",
+        )
+    ),
+    PlatformCommand(command="meridian notify", match="prefix", runs_outside_sandbox=True),
 )
 
 

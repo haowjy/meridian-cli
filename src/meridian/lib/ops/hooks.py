@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from meridian.lib.config.loader import load_config
 from meridian.lib.core.util import FormatContext
 from meridian.lib.hooks.builtin import BUILTIN_HOOKS
-from meridian.lib.hooks.config import load_hooks_config
+from meridian.lib.hooks.config import load_hooks_config, load_hooks_config_report
 from meridian.lib.hooks.dispatch import HookDispatcher
 from meridian.lib.hooks.interval import IntervalTracker
 from meridian.lib.hooks.registry import HookRegistry
@@ -40,10 +40,11 @@ class HookListItem(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str
-    event: HookEventName
+    event: str
     hook_type: str
     source: str
     status: str
+    reason: str | None = None
 
 
 class HookListOutput(BaseModel):
@@ -58,7 +59,7 @@ class HookListOutput(BaseModel):
 
         from meridian.lib.core.formatting import tabular
 
-        rows = [["name", "event", "type", "source", "status"]]
+        rows = [["name", "event", "type", "source", "status", "reason"]]
         rows.extend(
             [
                 item.name,
@@ -66,10 +67,11 @@ class HookListOutput(BaseModel):
                 item.hook_type,
                 item.source,
                 item.status,
+                item.reason or "-",
             ]
             for item in self.hooks
         )
-        return tabular(rows)
+        return tabular(rows, free_text=(5,))
 
 
 class HookCheckInput(BaseModel):
@@ -85,6 +87,8 @@ class HookCheckItem(BaseModel):
     ok: bool
     requirements: tuple[str, ...] = ()
     error: str | None = None
+    status: str
+    reason: str | None = None
 
 
 class HookCheckOutput(BaseModel):
@@ -105,9 +109,9 @@ class HookCheckOutput(BaseModel):
             rows.append(
                 [
                     item.name,
-                    "ok" if item.ok else "missing",
+                    item.status,
                     ", ".join(item.requirements) if item.requirements else "-",
-                    item.error or "-",
+                    item.reason or item.error or "-",
                 ]
             )
         return tabular(rows, free_text=(3,))
@@ -315,7 +319,8 @@ def _same_manual_action(left: Hook, right: Hook) -> bool:
 
 def hooks_list_sync(payload: HookListInput) -> HookListOutput:
     authority = resolve_project_authority(payload.project_root)
-    registry = HookRegistry(load_hooks_config(authority.project_root))
+    report = load_hooks_config_report(authority.project_root)
+    registry = HookRegistry(report.require_valid())
     hooks = tuple(
         HookListItem(
             name=hook.name,
@@ -326,6 +331,17 @@ def hooks_list_sync(payload: HookListInput) -> HookListOutput:
         )
         for hook in registry.get_all_hooks()
     )
+    hooks += tuple(
+        HookListItem(
+            name=hook.name,
+            event=hook.event,
+            hook_type="external",
+            source=hook.source,
+            status="ignored",
+            reason=hook.reason,
+        )
+        for hook in report.ignored
+    )
     return HookListOutput(hooks=hooks)
 
 
@@ -333,9 +349,13 @@ def hooks_check_sync(payload: HookCheckInput) -> HookCheckOutput:
     authority = resolve_project_authority(payload.project_root)
     load_config(authority.project_root, authority=authority)
     # Loading validates every hook row.
-    load_hooks_config(authority.project_root, authority=authority)
+    report = load_hooks_config_report(authority.project_root, authority=authority)
+    report.require_valid()
 
-    checks: list[HookCheckItem] = []
+    checks = [
+        HookCheckItem(name=hook.name, ok=True, status="ignored", reason=hook.reason)
+        for hook in report.ignored
+    ]
     all_ok = True
     for name in sorted(BUILTIN_HOOKS):
         implementation = BUILTIN_HOOKS[name]
@@ -345,6 +365,7 @@ def hooks_check_sync(payload: HookCheckInput) -> HookCheckOutput:
             HookCheckItem(
                 name=name,
                 ok=ok,
+                status="ok" if ok else "missing",
                 requirements=tuple(getattr(implementation, "requirements", ())),
                 error=error,
             )

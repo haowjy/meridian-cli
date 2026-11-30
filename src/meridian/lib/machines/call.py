@@ -23,6 +23,7 @@ from meridian.lib.machines.caller import (
     MachineCaller,
     caller_path,
     is_machine_call,
+    machine_call_caller,
     parse_machine_caller,
 )
 from meridian.lib.machines.discover import Discovery, discover, read_cached_path, write_cache
@@ -76,6 +77,8 @@ class MachineRequest:
     stdin: MachineStdin = field(default_factory=MachineStdin)
     carried: dict[str, object] = field(default_factory=lambda: dict[str, object]())
     term: dict[str, str] | None = None
+    in_process_read: bool = False
+    """Local permission set only by ask_machine after checking the read descriptor."""
 
     def encode(self) -> bytes:
         fields: dict[str, object] = {
@@ -411,7 +414,10 @@ def call_machine[Process: CallProcess](
     """Discover and handshake; the caller owns the request and attachment policy."""
 
     label = label or target
-    if is_machine_call():
+    incoming = machine_call_caller()
+    if is_machine_call() and (
+        not request.in_process_read or incoming is None or incoming.inside_call
+    ):
         return NotSent("refused", "a call from another machine can't reach a third machine")
     try:
         data = request.encode()
