@@ -12,9 +12,11 @@ from __future__ import annotations
 import functools
 import json
 import os
+import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from types import UnionType
 from typing import (
     Annotated,
@@ -26,9 +28,11 @@ from typing import (
     get_type_hints,
 )
 
+from cyclopts import Parameter
+
 from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.invocation import get_global_options
-from meridian.cli.params import Stdin, Target
+from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
@@ -52,6 +56,11 @@ class ParsedCommand:
     """The values of its ``Target`` parameters, as typed."""
     reads_stdin: bool
     """A ``Stdin`` parameter is ``-``."""
+    carried: Mapping[str, Carried] = field(default_factory=lambda: dict[str, Carried]())
+    project_named: bool = False
+    parameter_options: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: dict[str, tuple[str, ...]]()
+    )
 
 
 def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
@@ -134,33 +143,58 @@ def _parse(
     arguments = resolution.arguments
     targets: list[str] = []
     reads_stdin = False
-    hints = get_type_hints(_unwrapped(command), include_extras=True)
+    carried: dict[str, Carried] = {}
+    options: dict[str, tuple[str, ...]] = {}
+    hints = get_type_hints(unwrapped_command(command), include_extras=True)
     for name, value in arguments.items():
-        markers = _markers(hints.get(name))
+        markers = parameter_markers(hints.get(name))
+        for marker in markers:
+            if isinstance(marker, Carried):
+                carried[name] = marker
+                metadata = get_args(hints[name])[1:]
+                parameter = next(
+                    (item for item in metadata if isinstance(item, Parameter)), Parameter()
+                )
+                options[name] = tuple(parameter.name or ("--" + name.replace("_", "-"),))
         if Target in markers:
             values = cast("tuple[object, ...]", value) if isinstance(value, tuple) else (value,)
             targets += [item for item in values if isinstance(item, str)]
         if Stdin in markers and value == "-":
             reads_stdin = True
-    return ParsedCommand(descriptor, arguments, tuple(targets), reads_stdin)
+    return ParsedCommand(
+        descriptor,
+        arguments,
+        tuple(targets),
+        reads_stdin,
+        carried,
+        resolution.options.project_named or resolution.project_id is not None,
+        options,
+    )
 
 
-def _unwrapped(command: Callable[..., object]) -> Callable[..., object]:
+def unwrapped_command(command: Callable[..., object]) -> Callable[..., object]:
     while isinstance(command, functools.partial):
         command = command.func
     return command
 
 
-def _markers(hint: object) -> list[object]:
+def parameter_markers(hint: object) -> list[object]:
     """The markers on a parameter's type, wherever they sit: ``Annotated`` inside
     ``Optional`` hides them from a look at the outer type alone."""
 
     origin = get_origin(hint)
     if origin is Annotated:
         inner, *metadata = get_args(hint)
-        return [*(item for item in metadata if item is Target or item is Stdin), *_markers(inner)]
+        return [
+            *(
+                item
+                for item in metadata
+                if item is Target or item is Stdin or isinstance(item, Carried)
+            ),
+            *parameter_markers(inner),
+        ]
     if origin is Union or origin is UnionType:
-        return [marker for arg in get_args(hint) for marker in _markers(arg)]
+        return [marker for arg in get_args(hint) for marker in parameter_markers(arg)]
     return []
 
 
@@ -185,6 +219,14 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     )
 
     descriptor = parsed.descriptor
+    for assignment in cast("tuple[str, ...]", parsed.arguments.get("template_vars", ())):
+        if assignment.partition("=")[2].startswith("@"):
+            refuse(
+                descriptor,
+                "usage",
+                "--prompt-var KEY=@file cannot cross machines: put the text in the prompt file",
+            )
+    carried = _gather_carried(parsed)
     stdin = None
     if parsed.reads_stdin:
         try:
@@ -203,7 +245,9 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     try:
         result = call_machine(
             target.ssh,
-            MachineRequest(request_argv(raw_args, get_global_options().output.format), caller),
+            MachineRequest(
+                request_argv(raw_args, get_global_options().output.format), caller, carried
+            ),
             Terminal()
             if not parsed.reads_stdin
             and not has_session_env(os.environ)
@@ -272,6 +316,71 @@ def _caller_block(parsed: ParsedCommand) -> MachineCaller:
         joins_work=parsed.descriptor is not None and parsed.descriptor.joins_work,
         explicit_work=bool(parsed.arguments.get("work")),
     )
+
+
+def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]]]:
+    from meridian.lib.config.project_root import resolve_project_root_resolution
+    from meridian.lib.launch.reference import MAX_FILE_SIZE_BYTES, reference_context_roots
+    from meridian.lib.machines.resolve import this_machine
+    from meridian.lib.streaming.control_socket import MAX_REQUEST_BYTES
+
+    result: dict[str, dict[str, dict[str, str]]] = {}
+    machine = this_machine().name
+    roots: dict[str, Path] = {}
+    if any(marker.reference for marker in parsed.carried.values()):
+        project = resolve_project_root_resolution().project_root
+        roots = reference_context_roots(project, include_work=True)
+    for parameter, marker in parsed.carried.items():
+        raw = parsed.arguments[parameter]
+        values = cast("tuple[object, ...]", raw) if isinstance(raw, tuple) else (raw,)
+        entries: dict[str, dict[str, str]] = {}
+        for value in values:
+            if not isinstance(value, str) or value == "-":
+                continue
+            path = Path(value)
+            reference = marker.reference
+            aliases = parsed.parameter_options[parameter]
+            label = aliases[0]
+            if reference and not path.is_absolute():
+                continue
+            why = None
+            text = None
+            if not path.is_absolute() and parsed.project_named:
+                why = "a relative path beside -C/--project is ambiguous; use an absolute path"
+            else:
+                try:
+                    info = path.stat()
+                    if stat.S_ISDIR(info.st_mode):
+                        why = "a folder"
+                    elif not stat.S_ISREG(info.st_mode):
+                        why = "not a regular file"
+                    elif reference and info.st_size > MAX_FILE_SIZE_BYTES:
+                        why = "over the 100 KiB reference limit"
+                    else:
+                        with path.open(encoding="utf-8", newline="") as source:
+                            text = source.read(MAX_REQUEST_BYTES + 1)
+                        if reference and "\0" in text:
+                            why, text = "a binary file", None
+                except UnicodeError:
+                    why = "not UTF-8 text"
+                except OSError as exc:
+                    why = str(exc)
+            entry = (
+                {"text": text}
+                if text is not None
+                else {"none": f"{label} file not read on {machine}: {value} ({why})"}
+            )
+            if reference:
+                resolved = path.resolve()
+                for name, root in sorted(
+                    roots.items(), key=lambda item: len(item[1].parts), reverse=True
+                ):
+                    if resolved.is_relative_to(root):
+                        entry.update(context=name, path=resolved.relative_to(root).as_posix())
+                        break
+            entries[value] = entry
+        result[parameter] = entries
+    return result
 
 
 __all__ = [

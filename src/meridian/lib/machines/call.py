@@ -78,7 +78,9 @@ class MachineStdin:
 class MachineRequest:
     argv: list[str]
     caller: MachineCaller
-    carried: dict[str, object] = field(default_factory=lambda: dict[str, object]())
+    carried: dict[str, dict[str, dict[str, str]]] = field(
+        default_factory=lambda: dict[str, dict[str, dict[str, str]]]()
+    )
     in_process_read: bool = field(default=False, kw_only=True)
     """Local permission set only by ask_machine after checking the read descriptor."""
 
@@ -87,7 +89,9 @@ class MachineRequest:
 class WireRequest:
     argv: list[str]
     caller: MachineCaller
-    carried: dict[str, object] = field(default_factory=lambda: dict[str, object]())
+    carried: dict[str, dict[str, dict[str, str]]] = field(
+        default_factory=lambda: dict[str, dict[str, dict[str, str]]]()
+    )
     stdin: MachineStdin = field(default_factory=MachineStdin)
     term: dict[str, str] | None = None
 
@@ -148,9 +152,12 @@ class WireRequest:
                 text.encode("utf-8")
             except UnicodeEncodeError as exc:
                 raise RequestRefusal("the request's stdin is not UTF-8 text") from exc
-        carried = json_object(request.get("carried"))
-        if carried is None or carried:
-            raise RequestRefusal("this build doesn't read carried texts yet", "version")
+        from meridian.lib.machines.caller import parse_carried
+
+        try:
+            carried = parse_carried(request.get("carried"))
+        except (ValueError, UnicodeError) as exc:
+            raise RequestRefusal(str(exc)) from exc
         term = json_object(request.get("term"))
         if source == "terminal":
             if term is None or "TERM" not in term or term.keys() - {"TERM", "COLORTERM"}:

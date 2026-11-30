@@ -59,6 +59,7 @@ class LaunchRequest(BaseModel):
     supplemental_prompt_documents: tuple[PromptDocument, ...] = ()
     context_refs: tuple[ContextRef, ...] = ()  # resolved once by the caller; see SpawnRequest
     reference_files: tuple[str, ...] = ()
+    reference_copies: dict[str, dict[str, str]] = Field(default_factory=dict)
     prompt: str | None = None
     skills: tuple[str, ...] = ()
     goal: str | None = None

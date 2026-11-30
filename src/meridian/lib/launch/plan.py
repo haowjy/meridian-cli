@@ -95,6 +95,7 @@ def build_primary_spawn_request(
         supplemental_prompt_documents=request.supplemental_prompt_documents,
         context_refs=request.context_refs,
         reference_files=request.reference_files,
+        reference_copies=request.reference_copies,
         execution_policy=request.execution_policy,
         session=normalized_session,
         goal=request.goal,
