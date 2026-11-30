@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.13] - 2026-11-30
+
+### Security
+- Restrict Antigravity's Meridian MCP tool to shared sandbox-escaping commands and commands that only read; refuse other actions before they can run outside its sandbox.
+
 ## [0.29.12] - 2026-11-30
 
 ### Deprecated
