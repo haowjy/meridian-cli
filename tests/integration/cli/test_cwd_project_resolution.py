@@ -152,8 +152,6 @@ def test_context_observes_unmaterialized_adhoc_identity_without_writing(
     assert "project_identity_source: path" in result.stdout
     assert "mars_root:" in result.stdout
     assert "mars_scope: user" in result.stdout
-    assert "mars_user_root: (same as primary)" in result.stdout
-    assert "mars_fallback: n/a" in result.stdout
     assert "Mars roots:" not in result.stdout
     _assert_project_not_initialized(cwd_without_project_id)
     assert list(meridian_home.iterdir()) == []
@@ -173,7 +171,7 @@ def test_doctor_observes_bare_directory_without_writing(
     assert result.returncode == 0, result.stderr or result.stdout
     assert "identity_tier: adhoc" in result.stdout
     assert "project_state: no state here" in result.stdout
-    assert "mars_roots.scope: user" in result.stdout
+    assert "mars.kind: user" in result.stdout
     assert list(cwd_without_project_id.iterdir()) == []
     assert list(meridian_home.iterdir()) == []
 

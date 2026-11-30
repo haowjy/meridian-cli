@@ -40,9 +40,7 @@ from meridian.lib.state.spawn.repository import (
 from meridian.lib.state.spawn_status import (
     Claimed,
     Live,
-    Lockless,
     claim_dead_launch,
-    legacy_runner_alive,
 )
 
 
@@ -175,8 +173,7 @@ def recover_crashed_launches(project_root: Path, runtime_root: Path) -> tuple[Sp
 
     Candidates are the index's active rows in spawn-ID order, resuming after
     ``repair-cursor`` and wrapping. Each costs one non-blocking launch-lock
-    attempt, so a pass touches at most 64 rows however many exist. Lockless
-    rows (older builds) are never touched; doctor handles those.
+    attempt, so a pass touches at most 64 rows however many exist.
     """
     if not is_root_side_effect_process():
         return ()
@@ -245,13 +242,7 @@ def reconcile_active_spawn(
     if record.record_mode == "historical" or not is_root_side_effect_process():
         return record
     if is_terminal_spawn_status(record.status):
-        # Cleanup of a finished row, never finalization: lockless rows qualify
-        # once their old runner is gone.
         claim = claim_dead_launch(runtime_root, record.id)
-        if isinstance(claim, Lockless):
-            if legacy_runner_alive(record):
-                return record
-            return _cleanup_after_finalize(runtime_root, record)
         if isinstance(claim, Claimed):
             claim.handle.close()
             return record

@@ -15,12 +15,6 @@ from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.help_tiers import ADVANCED_PARAMS
 from meridian.cli.invocation import Emitter, current_output_sink, emit, get_global_options
-from meridian.cli.message import (
-    MESSAGE_ADDRESS_HELP,
-    MESSAGE_TEXT_HELP,
-    MESSAGE_WAKE_HELP,
-    run_message,
-)
 from meridian.cli.params import Stdin, Target
 from meridian.cli.utils import (
     parse_csv_list,
@@ -291,6 +285,7 @@ def _validate_positional_spawn_prompt(
     )
     raise ValueError(
         f"unknown spawn subcommand '{prompt}'{suggestion}\n"
+        f"Valid spawn subcommands: {', '.join(sorted(subcommands))}.\n"
         "To force a literal one-word prompt, use --prompt."
     )
 
@@ -1496,19 +1491,6 @@ def _spawn_rearm(
         raise SystemExit(1)
 
 
-def _spawn_message(
-    ref: Annotated[str, Target, Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP)] = "",
-    message: Annotated[str, Stdin, Parameter(help=MESSAGE_TEXT_HELP)] = "",
-    *,
-    wake: Annotated[bool, Parameter(name="--wake", help=MESSAGE_WAKE_HELP)] = False,
-) -> None:
-    print(
-        'meridian: `spawn message` is deprecated; use `meridian message <address> "..."`.',
-        file=sys.stderr,
-    )
-    run_message(ref, message, wake)
-
-
 def _spawn_context(
     emit: Emitter,
     ref: Annotated[str, Target, Parameter(help=f"The source: {_INSPECT_REF_FORMS}.")],
@@ -1598,13 +1580,6 @@ def register_spawn_commands(app: App) -> None:
         show=False,
     )
     registered.add("spawn.ack")
-    app.command(
-        _spawn_message,
-        name="message",
-        help="Deprecated: use `meridian message`.",
-        show=False,
-    )
-    registered.add("spawn.message")
     app.command(
         partial(_spawn_context, emit),
         name="context",

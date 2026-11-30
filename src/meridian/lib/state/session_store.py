@@ -88,7 +88,6 @@ from meridian.lib.state.session_fold import (
 from meridian.lib.utils.json_shapes import (
     float_or_none,
     int_or_none,
-    json_list,
     json_object,
     string_or_empty,
 )
@@ -135,12 +134,9 @@ def _row_record(row: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def native_ids(row: Mapping[str, object]) -> frozenset[str]:
-    """All native keys named by a raw row, including pre-schema legacy arrays."""
+    """The native key named by a raw row."""
     record = _row_record(row)
     values = [record.get("harness_session_id")]
-    legacy = json_list(record.get("harness_session_ids"))
-    if legacy is not None:
-        values.extend(legacy)
     return frozenset(value.strip() for value in values if isinstance(value, str) and value.strip())
 
 

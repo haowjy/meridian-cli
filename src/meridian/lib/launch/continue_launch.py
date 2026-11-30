@@ -1,21 +1,16 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
-from meridian.lib.core.domain import is_terminal_spawn_status
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.platform.locking import lock_file
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import (
     Busy,
     Contended,
-    LaunchHandle,
     LaunchSlot,
-    NotFound,
     acquire,
     lock_path,
     shared_try,
@@ -27,9 +22,7 @@ from meridian.lib.state.session_store import chat_lock
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn.repository import (
     read_state,
-    spawn_lock_path,
 )
-from meridian.lib.state.spawn_status import is_live, legacy_runner_alive
 from meridian.plugin_api.types import SpawnKind
 
 
@@ -37,29 +30,6 @@ from meridian.plugin_api.types import SpawnKind
 class ContinueHold:
     slot: LaunchSlot
     spawn: SpawnRecord
-
-
-def _legacy_live_error(spawn_id: str) -> ValueError:
-    return ValueError(f"{spawn_id} is running under an older meridian; wait, or --fork {spawn_id}")
-
-
-def _acquire_source(runtime_root: Path, spawn_id: str) -> LaunchHandle:
-    spawns_dir = runtime_root / "spawns"
-    path = lock_path(runtime_root, spawn_id)
-    if path.exists():
-        return acquire(runtime_root, spawn_id)
-    # Old runners use this same mutation lock. Re-read before converting;
-    # another continue may have created the lifetime lock while we waited.
-    with lock_file(spawn_lock_path(spawns_dir, spawn_id), reentrant=False):
-        row = read_state(spawns_dir, spawn_id, include_prompt=False)
-        if row is None:
-            raise NotFound(f"Spawn '{spawn_id}' not found")
-        if not path.exists():
-            if not is_terminal_spawn_status(row.status) and legacy_runner_alive(row):
-                raise _legacy_live_error(spawn_id)
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
-            os.close(fd)
-        return acquire(runtime_root, spawn_id)
 
 
 def _busy_error(
@@ -143,15 +113,13 @@ def begin_continue(
         lock_free = shared_try(lock_path(runtime_root, spawn_id))
         if lock_free is False:
             raise _busy_error(runtime_root, spawn_id, chat_id, caller_spawn_id)
-        if lock_free is None and is_live(runtime_root, spawn_id):
-            raise _legacy_live_error(spawn_id)
         if parent_id != target.parent_id:
             spawn_store.reject_continue_cycle(
                 RuntimePaths.from_root_dir(runtime_root).spawns_dir, spawn_id, parent_id
             )
         return None
     try:
-        handle = _acquire_source(runtime_root, spawn_id)
+        handle = acquire(runtime_root, spawn_id)
     except (Busy, Contended) as exc:
         raise _busy_error(runtime_root, spawn_id, chat_id, caller_spawn_id) from exc
     slot = LaunchSlot(handle)

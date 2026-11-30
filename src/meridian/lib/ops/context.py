@@ -110,9 +110,6 @@ class ContextOutput(BaseModel):
     mars: MarsRoot | None
     mars_root: str | None
     mars_scope: Literal["project", "user"] | None
-    # Deprecated: ~/.meridian/mars while lookups still read it. Go in the next minor release.
-    mars_user_root: str | None = None
-    mars_fallback: Literal["active", "n/a"]
     extra_contexts: dict[str, ContextEntryOutput] = Field(default_factory=dict)
     sync_status: dict[str, str] = Field(default_factory=dict)
     render_verbose: bool = Field(default=False, exclude=True, repr=False)
@@ -183,11 +180,8 @@ class ContextOutput(BaseModel):
                 ),
             ]
 
-        user_root = self.mars_user_root or "(same as primary)"
         lines.append(f"mars_root: {self.mars_root or '(unknown: Mars did not answer)'}")
         lines.append(f"mars_scope: {self.mars_scope or '(unknown: Mars did not answer)'}")
-        lines.append(f"mars_user_root: {user_root}")
-        lines.append(f"mars_fallback: {self.mars_fallback}")
 
         if self.sync_status:
             lines.append("")
@@ -492,8 +486,6 @@ def context_sync(input: ContextInput) -> ContextOutput:
         mars=mars.root,
         mars_root=mars.root.path.as_posix() if mars.root is not None else None,
         mars_scope=mars.root.kind if mars.root is not None else None,
-        mars_user_root=mars.user_root.as_posix() if mars.user_root is not None else None,
-        mars_fallback=mars.fallback_label,
         extra_contexts=extra_entries,
         sync_status=project_sync_summaries(authority.project_root),
         render_verbose=input.verbose,

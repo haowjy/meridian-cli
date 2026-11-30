@@ -103,7 +103,7 @@ through the connection's `drain_plan`.
 
 Enforced: harness code doesn't import `lib/idle` (the launcher owns idle policy), and doesn't
 start bootstrap at import time; code outside `lib/harness/` doesn't import a harness's own
-module, `adapter_base` or `legacy_native_stores` (two legacy-import exceptions are listed).
+module, `adapter_base` or `legacy_native_stores` (explicit session-repair exceptions are listed).
 
 ## streaming
 

@@ -74,22 +74,24 @@ def _seed_primary_spawn(
     )
     session_store.set_work_attachments(runtime_root, {"c9002": work_id})
     session_store.stop_session(runtime_root, "c9002")
-    spawn_store.start_spawn(
-        runtime_root,
-        spawn_id=spawn_id,
-        chat_id="c9002",
-        model=snapshot.model if snapshot is not None else "gpt-5.3-codex",
-        agent=(snapshot.agent or "agent-a") if snapshot is not None else "agent-a",
-        skills=snapshot.skills if snapshot is not None else ("skill-a",),
-        harness=snapshot.harness if snapshot is not None else "codex",
-        kind="primary",
-        prompt="primary prompt",
-        started_at="2020-01-01T00:00:00+00:00",
-        work_id=work_id,
-        task_cwd=task_cwd,
-        harness_session_id=harness_session_id,
-        launch_policy_snapshot=snapshot,
-    )
+    with LaunchSlot() as launch:
+        spawn_store.start_spawn(
+            runtime_root,
+            spawn_id=spawn_id,
+            chat_id="c9002",
+            model=snapshot.model if snapshot is not None else "gpt-5.3-codex",
+            agent=(snapshot.agent or "agent-a") if snapshot is not None else "agent-a",
+            skills=snapshot.skills if snapshot is not None else ("skill-a",),
+            harness=snapshot.harness if snapshot is not None else "codex",
+            kind="primary",
+            prompt="primary prompt",
+            started_at="2020-01-01T00:00:00+00:00",
+            work_id=work_id,
+            task_cwd=task_cwd,
+            harness_session_id=harness_session_id,
+            launch_policy_snapshot=snapshot,
+            launch_lock=launch,
+        )
 
 
 def _run_primary_continue(
@@ -265,21 +267,23 @@ def test_primary_continue_spawn_session_ref_uses_linked_spawn_snapshot(
         agent="agent-spawn",
         extra_args=("--permission-mode", "acceptEdits"),
     )
-    spawn_store.start_spawn(
-        runtime_root,
-        spawn_id="p51",
-        chat_id="c9005",
-        owner_chat_id="c9002",
-        model=snapshot.model,
-        agent=snapshot.agent or "agent-spawn",
-        skills=snapshot.skills,
-        harness=snapshot.harness,
-        kind="child",
-        prompt="child prompt",
-        started_at="2020-01-01T00:00:00+00:00",
-        harness_session_id="session-spawn",
-        launch_policy_snapshot=snapshot,
-    )
+    with LaunchSlot() as launch:
+        spawn_store.start_spawn(
+            runtime_root,
+            spawn_id="p51",
+            chat_id="c9005",
+            owner_chat_id="c9002",
+            model=snapshot.model,
+            agent=snapshot.agent or "agent-spawn",
+            skills=snapshot.skills,
+            harness=snapshot.harness,
+            kind="child",
+            prompt="child prompt",
+            started_at="2020-01-01T00:00:00+00:00",
+            harness_session_id="session-spawn",
+            launch_policy_snapshot=snapshot,
+            launch_lock=launch,
+        )
     native_store = runtime_root / "native-claude" / "projects"
     native_store.mkdir(parents=True, exist_ok=True)
     (native_store / "session-spawn.jsonl").write_text(

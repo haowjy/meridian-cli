@@ -21,10 +21,11 @@ if TYPE_CHECKING:
 def test_reconciled_descendant_evidence_is_transitive_and_reconciled(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    live_launches,
 ) -> None:
     start_row(tmp_path, "p1", HarnessId.PI, None)
     start_row(tmp_path, "p2", HarnessId.CODEX, "p1")
-    start_row(tmp_path, "p3", HarnessId.CODEX, "p2")
+    start_row(tmp_path, "p3", HarnessId.CODEX, "p2", launch_lock=live_launches())
     descendant_evidence_module.spawn_store.finalize_spawn(
         tmp_path,
         SpawnId("p2"),
@@ -123,7 +124,9 @@ def test_reconciled_descendant_evidence_returns_typed_unknown_on_store_error(
     )
 
 
-def test_archived_intermediate_preserves_live_grandchild_membership(tmp_path: Path) -> None:
+def test_archived_intermediate_preserves_live_grandchild_membership(
+    tmp_path: Path, live_launches
+) -> None:
     start_row(tmp_path, "p1", HarnessId.PI, None)
     start_row(tmp_path, "p2", HarnessId.CODEX, "p1")
     descendant_evidence_module.spawn_store.finalize_spawn(
@@ -138,7 +141,7 @@ def test_archived_intermediate_preserves_live_grandchild_membership(tmp_path: Pa
         refs=("p2",),
         apply=True,
     )
-    start_row(tmp_path, "p3", HarnessId.CODEX, "p2")
+    start_row(tmp_path, "p3", HarnessId.CODEX, "p2", launch_lock=live_launches())
     legacy_rows.mark_finalizing(tmp_path, "p3")
     warm_history_index(tmp_path)
     evidence = ReconciledDescendantEvidence(

@@ -480,9 +480,10 @@ async def test_transport_close_at_expiry_takes_a_ready_tree(
 async def test_transport_close_at_expiry_cleans_up_without_a_nudge(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    live_launches,
 ) -> None:
     coordinator, connection, clock = _coordinator(tmp_path, monkeypatch)
-    start_row(tmp_path, "p2", HarnessId.CODEX, "p1")
+    start_row(tmp_path, "p2", HarnessId.CODEX, "p1", launch_lock=live_launches())
     await coordinator.handle_terminal_event(_EVENT, _SUCCESS, _TERMINATE)
     await _settle(coordinator)
     nudges = len(connection.fake_resident_backend.injected_messages)

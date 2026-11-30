@@ -45,16 +45,16 @@ state-file call passes `PRIVATE_FILE_MODE`.
 
 ## Compatible upgrades
 
-**How.** Old state is migrated on read: spawn rows (`lib/state/spawn/legacy.py`),
-session events (`lib/state/session_fold.py` skips an unknown version with a warning),
-work items (a newer version is shown and refused for mutation). The history index is
+**How.** Spawn rows use v3/v4; obsolete rows are quarantined with a pointer to
+Meridian 0.29 `meridian doctor`, after their deprecation window. Session replay
+(`lib/state/session_fold.py`) skips an unknown version with a warning. Work items
+with a newer version are shown but refused for mutation. The history index is
 rebuilt, never migrated. Deprecated config and flags warn for one minor release. The
 rules: [docs/releasing.md](../docs/releasing.md#compatibility-and-versioning); the
 reasons: the KB's `state/compatibility.md`.
 
-**Checked by** `tests/unit/state/test_spawn_legacy_upgrade.py`,
-`tests/integration/state/test_work_store_safety.py`, and the older row shapes in
-`tests/support/legacy_rows.py`.
+**Checked by** `tests/integration/state/test_work_store_safety.py` and the older
+row shapes still supported in `tests/support/legacy_rows.py`.
 
 **Gaps.** Nothing checks the session-format or history-index version paths, or any
 deprecation warning, and no test reads state written by a real older build.
