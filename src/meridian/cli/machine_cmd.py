@@ -255,10 +255,13 @@ def machine_rename(
                 f"`{new_name}` is the name of a saved machine ({taken.ssh}); pick another",
                 "refused",
             )
+        from meridian.lib.machines.caller import machine_label
+
+        label = machine_label()
         renamed = rename_machine(new_name)
     except (MachineError, SavedMachinesError, MachineIdentityError) as exc:
         _fail(str(exc))
-    _print(_identity(renamed), f"This machine is now `{renamed.name}`.")
+    _print(_identity(renamed), f"Renamed {label} to `{renamed.name}`.")
 
 
 @machine_app.command(name="run", show=False)

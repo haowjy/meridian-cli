@@ -41,8 +41,10 @@ OPTIONS: tuple[Option, ...] = (
     ),
     Option(
         "--project ID",
-        "Run in the project with this ID, as -C <the folder this machine holds it in> would "
-        "(not `message inbox --project-id`).",
+        (
+            "Run in the project with this ID, as -C <the folder the local "
+            "machine holds it in> would (not `message inbox --project-id`)."
+        ),
         True,
     ),
     Option(

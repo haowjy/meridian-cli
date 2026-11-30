@@ -15,7 +15,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import UnionType
 from typing import (
@@ -236,10 +236,10 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         except KeyboardInterrupt:
             raise SystemExit(130) from None
     try:
-        caller = _caller_block(parsed)
+        caller = replace(_caller_block(parsed), ssh=target.ssh)
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
-    except ValueError as exc:  # this side's config, read for the caller's `max_depth`
+    except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
     try:
@@ -314,7 +314,7 @@ def _caller_block(parsed: ParsedCommand) -> MachineCaller:
 
     return build_machine_caller(
         joins_work=parsed.descriptor is not None and parsed.descriptor.joins_work,
-        explicit_work=bool(parsed.arguments.get("work")),
+        explicit_work=cast("str | None", parsed.arguments.get("work")),
     )
 
 

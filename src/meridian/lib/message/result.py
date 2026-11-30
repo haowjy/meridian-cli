@@ -129,6 +129,8 @@ def print_startup_error(text: str, kind: str = "usage") -> None:
 def print_result(result: MessageResult, *, json_mode: bool) -> int:
     """Print the result as text or JSON and return the exit status."""
 
+    from meridian.lib.machines.caller import machine_label
+
     if json_mode:
         print(json.dumps(result_json(result), separators=(",", ":"), sort_keys=True))
     elif isinstance(result, Delivered):
@@ -142,7 +144,9 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         if result.note is not None:
             print(result.note)
     elif isinstance(result, Filed):
-        where = f"{result.receiver.machine}'s" if result.receiver.machine else "this machine's"
+        where = (
+            f"{result.receiver.machine}'s" if result.receiver.machine else f"{machine_label()}'s"
+        )
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)

@@ -75,6 +75,8 @@ def notice(message_id: str, message: Message, holder: str | None = None) -> str:
     *holder* is this machine's name when the session is on another one, which then has to
     name the machine to read or take the message."""
 
+    from meridian.lib.machines.caller import machine_label
+
     name = f"{message_id} on {holder}" if holder else message_id
     about = [name, f"from {shown(message.sender.label())}"]
     if message.via is not None:
@@ -82,7 +84,7 @@ def notice(message_id: str, message: Message, holder: str | None = None) -> str:
     line = ", ".join(about)
     if message.project is not None:
         line += f" (project {shown(message.project)})"
-    where = f"the inbox of {holder}" if holder else "this machine's inbox"
+    where = f"the inbox of {holder}" if holder else f"{machine_label()}'s inbox"
     machine = f" --machine {holder}" if holder else ""
     # Each command has a line to itself and no quoting: Claude's delivery drops backticks.
     return (

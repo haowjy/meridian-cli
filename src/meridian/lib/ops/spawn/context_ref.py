@@ -92,7 +92,7 @@ def _load_report_text(runtime_root: Path, row: SpawnRecord) -> str | None:
     return read_report(LaunchPaths.for_row(runtime_root, row))
 
 
-def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
+def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") -> ContextRef:
     """Resolve one --from value to concrete prior context payload.
 
     A spawn ref (or selector) names that spawn's report; a chat ref, a primary's
@@ -119,7 +119,7 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
     except MachineError as exc:
         raise ContextReadError(visible(exc.text), exc.kind) from exc
     if machine is not None:
-        return _remote_context_ref(machine, parse_ref(normalized).value, project_root)
+        return _remote_context_ref(machine, parse_ref(normalized).value, project_root, label=label)
 
     located = locate(project_root, normalized)
     if isinstance(located, Untracked):
@@ -154,7 +154,9 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
     return _session_context_ref_from_record(chat, project_root)
 
 
-def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) -> ContextRef:
+def _remote_context_ref(
+    machine: SavedMachine, ref_id: str, project_root: Path, *, label: str
+) -> ContextRef:
     """What ``--from`` shows for *ref_id* on *machine*, resolved there: its report, its session
     pointer and the steps to catch up, never its transcript."""
 
@@ -173,8 +175,8 @@ def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) 
             )
         else:
             why = exc.text
-        raise ContextReadError(visible(f"--from {shown}: {why}"), exc.kind) from exc
-    unreadable = f"--from {shown}: {machine.name} sent an answer this build can't read"
+        raise ContextReadError(visible(f"{label} {shown}: {why}"), exc.kind) from exc
+    unreadable = f"{label} {shown}: {machine.name} sent an answer this build can't read"
     try:
         found = _CONTEXT_REF.validate_python(answer)
     except ValidationError as exc:
