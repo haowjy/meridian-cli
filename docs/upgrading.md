@@ -57,6 +57,26 @@ for work that must survive a drop. After a silent network loss, use `spawn list 
 and `spawn cancel M/<id>` if it is still running; `--continue M/<id>` resumes a stopped
 session. A command whose own exit status is 255 now returns 254 to keep SSH failures distinct.
 
+### Caller-authored files
+
+`--prompt-file` and `spawn rearm --reason-file` now read files on the calling machine.
+Beside a remote `-C` or `--project`, use absolute paths for them. `--prompt-var KEY=@file`
+is refused when forwarding: put the text in the prompt file instead. Other paths still
+name places on the receiving machine.
+
+Absolute `-f` references prefer the receiving machine's own file, then its corresponding
+kb or named-context file, then a labelled copy sent from the caller. Relative `-f` values
+are looked up only there. No named transport files are created. Work-context lookup
+uses the receiving machine's joined item only after the join is proved and only for paths
+inside that item. Without a join, it falls back to the labelled copy.
+
+No migration or setup is needed. Spawn requests may now contain `reference_copies` beside
+`reference_files`, so background recomposition can use the copied text without the
+transport descriptor. Requests without it keep working. An older build ignores that
+field and cannot reconstruct a reference that exists only in the copy: finish those
+background spawns before rolling back. Stored prompts and native harness sessions remain
+readable; rollback does not remove them.
+
 ## 0.29.15
 
 ### Work lifecycle and notifications outside sandboxes

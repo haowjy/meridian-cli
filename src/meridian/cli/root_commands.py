@@ -3,7 +3,6 @@
 import subprocess
 import sys
 from collections.abc import Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from cyclopts import Parameter
@@ -23,10 +22,11 @@ from meridian.cli.output import (
     OutputConfig,
     normalize_output_format,
 )
-from meridian.cli.params import Stdin, Target
+from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.utils import parse_csv_list
 from meridian.lib.core.types import harness_choices_text
 from meridian.lib.harness.printed import PrintedLaunch, eval_hint
+from meridian.lib.machines.caller import carried_reference_files, read_parameter_text
 
 if TYPE_CHECKING:
     from meridian.cli.mars_passthrough import MarsPassthroughRequest, MarsPassthroughResult
@@ -46,21 +46,6 @@ def _read_primary_prompt_from_stdin(*, explicit_prompt_file_stdin: bool) -> str:
     return prompt_text
 
 
-def _read_primary_prompt_from_file(prompt_file: str) -> str:
-    if not prompt_file.strip():
-        raise ValueError("prompt file path is empty")
-    prompt_path = Path(prompt_file)
-    try:
-        prompt_text = prompt_path.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise ValueError(f"prompt file not found: {prompt_file}") from exc
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"prompt file is not valid UTF-8: {prompt_file}") from exc
-    if not prompt_text:
-        raise ValueError(f"prompt file is empty: {prompt_file}")
-    return prompt_text
-
-
 def _resolve_primary_prompt(prompt: str | None, prompt_file: str | None) -> str | None:
     if prompt is not None and prompt_file is not None:
         raise ValueError("cannot specify both -p and --prompt-file")
@@ -69,7 +54,7 @@ def _resolve_primary_prompt(prompt: str | None, prompt_file: str | None) -> str 
     if prompt_file is not None:
         if prompt_file == "-":
             return _read_primary_prompt_from_stdin(explicit_prompt_file_stdin=True)
-        return _read_primary_prompt_from_file(prompt_file)
+        return read_parameter_text(Carried.PROMPT, prompt_file, label="prompt")
     return None
 
 
@@ -116,8 +101,9 @@ def root(
             help=(
                 "Run the command on a saved machine (`meridian machine list`) as if typed "
                 "there. Put it after the command words, but before `mars` (`meridian --machine "
-                "M mars ...`): after `mars` it is mars's own argument. Paths (-C, "
-                "--prompt-file, -f, --config) are paths on that machine."
+                "M mars ...`): after `mars` it is mars's own argument. Prompt/reason files "
+                "are read here; -f prefers its file there, then an absolute-path copy "
+                "from here. Other paths (including -C and --config) name places there."
             ),
         ),
     ] = None,
@@ -183,6 +169,7 @@ def root(
     ] = None,
     references: Annotated[
         tuple[str, ...],
+        Carried.REFERENCES,
         Parameter(
             name=["--file", "-f"],
             help="Reference files to include in primary prompt context (repeatable).",
@@ -191,10 +178,11 @@ def root(
     ] = (),
     prompt_file: Annotated[
         str | None,
+        Carried.PROMPT,
         Stdin,
         Parameter(
             name="--prompt-file",
-            help="Read primary prompt text from a file. Use '-' to read stdin.",
+            help="Read primary prompt text here, also with --machine. Use '-' to read stdin.",
             allow_leading_hyphen=True,
         ),
     ] = None,
@@ -412,6 +400,11 @@ def root(
                 ignore_direnv=ignore_direnv,
                 passthrough=options.passthrough_args,
                 reference_files=tuple(references),
+                reference_copies={
+                    path: entry
+                    for path, entry in carried_reference_files().items()
+                    if path in references
+                },
                 prompt=resolved_prompt,
                 skills=tuple(parsed_skills),
                 goal=goal,

@@ -135,6 +135,7 @@ def launch_primary(
         project_state_dir=project_state_dir,
         context_refs=request.context_refs,
         reference_files=request.reference_files,
+        reference_copies=request.reference_copies,
         explicit_task_dir=request.task_dir,
         explicit_work_id=explicit_work_id,
         inherited_task_dir=inherited_task_dir,

@@ -394,16 +394,19 @@ def resolve_task_context_inputs(
     *,
     context_refs: tuple[ContextRef, ...],
     reference_files: tuple[str, ...],
+    reference_copies: dict[str, dict[str, str]] | None = None,
     authority_root: Path,
     reference_anchor: Path,
 ) -> TaskContextInputs:
 
     resolved_authority_root = authority_root.expanduser().resolve()
     resolved_reference_anchor = reference_anchor.expanduser().resolve()
+
     loaded_references = load_reference_items(
         reference_files,
         reference_anchor=resolved_reference_anchor,
         kb_dir=resolve_kb_dir(resolved_authority_root),
+        reference_copies=reference_copies,
     )
     return TaskContextInputs(
         reference_items=loaded_references,
@@ -990,6 +993,7 @@ def _resolve_spawn_prepare_projection(
     task_ctx = resolve_task_context_inputs(
         context_refs=request.context_refs,
         reference_files=request.reference_files,
+        reference_copies=request.reference_copies,
         authority_root=project_paths.project_root,
         reference_anchor=project_paths.execution_cwd,
     )
@@ -1098,6 +1102,7 @@ def _resolve_primary_projection(
     task_ctx = resolve_task_context_inputs(
         context_refs=request.context_refs,
         reference_files=request.reference_files,
+        reference_copies=request.reference_copies,
         authority_root=project_paths.project_root,
         reference_anchor=project_paths.execution_cwd,
     )
@@ -1265,6 +1270,12 @@ def prepare_launch_surface(
         missing_skills_warning=missing_skills_warning,
         continuation_warning=continuation.warning,
     )
+    for reference in content.loaded_references:
+        if reference.copy_warning and reference.copy_warning not in (request.warning or ""):
+            composition_warnings = (
+                *composition_warnings,
+                CompositionWarning(code="carried_reference", message=reference.copy_warning),
+            )
     inline_file_refs_warning = _build_inline_file_refs_warning(content)
     if inline_file_refs_warning is not None:
         composition_warnings = (*composition_warnings, inline_file_refs_warning)

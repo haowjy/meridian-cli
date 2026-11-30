@@ -9,10 +9,11 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import IO, Final
 
@@ -300,57 +301,66 @@ def run_machine_call(*, check: bool) -> None:
     if check:
         print(CHECK_WORD)
         return
-    attrs = termios.tcgetattr(0) if os.isatty(0) else None
-    try:
+    with ExitStack() as stack:
+        attrs = termios.tcgetattr(0) if os.isatty(0) else None
         try:
-            if attrs is not None:
-                tty.setraw(0, termios.TCSANOW)
-            request, env, warning = _receive()
+            try:
+                if attrs is not None:
+                    tty.setraw(0, termios.TCSANOW)
+                request, env, warning = _receive()
+                try:
+                    carried = stack.enter_context(tempfile.TemporaryFile())
+                    carried.write(json.dumps(request.carried, ensure_ascii=False).encode("utf-8"))
+                    carried.flush()
+                except OSError as exc:
+                    raise RequestRefusal(f"cannot prepare carried text: {exc}") from exc
+                env[MACHINE_CALL_ENV] = request.caller.for_child(3, carried_fd=carried.fileno())
+            finally:
+                if attrs is not None:
+                    with suppress(OSError, termios.error):
+                        termios.tcsetattr(0, termios.TCSANOW, attrs)
+        except RequestRefusal as exc:
+            _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
+            return
+        hung = False
+
+        def hangup(_n: int, _f: object) -> None:
+            nonlocal hung
+            hung = True
+
+        previous = signal.signal(signal.SIGHUP, hangup)
+        read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
+        try:
+            _emit(ANSWER_MARKER, {"ok": True, "warnings": [warning] if warning else []})
+            with _foreground_terminal() as terminal:
+                if hung:
+                    raise SystemExit(129)
+                child = start_child(
+                    request.argv,
+                    env,
+                    stdin=read_fd
+                    if read_fd is not None
+                    else 0
+                    if request.stdin.source in ("pass", "terminal")
+                    else subprocess.DEVNULL,
+                    stdout=None,
+                    stderr=None,
+                    extra_fds=(carried.fileno(),),
+                )
+                if terminal:
+                    _set_foreground(child.pid)
+                    # It may have read before tcsetpgrp and stopped on SIGTTIN.
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGCONT)
+                if read_fd is not None and write_fd is not None:
+                    os.close(read_fd)
+                    threading.Thread(
+                        target=_text_input, args=(write_fd, request.stdin.text or ""), daemon=True
+                    ).start()
+                status = _wait_child(child, lambda: hung, terminal=terminal)
         finally:
-            if attrs is not None:
-                with suppress(OSError, termios.error):
-                    termios.tcsetattr(0, termios.TCSANOW, attrs)
-    except RequestRefusal as exc:
-        _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
-        return
-    hung = False
-
-    def hangup(_n: int, _f: object) -> None:
-        nonlocal hung
-        hung = True
-
-    previous = signal.signal(signal.SIGHUP, hangup)
-    read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
-    try:
-        _emit(ANSWER_MARKER, {"ok": True, "warnings": [warning] if warning else []})
-        with _foreground_terminal() as terminal:
-            if hung:
-                raise SystemExit(129)
-            child = start_child(
-                request.argv,
-                env,
-                stdin=read_fd
-                if read_fd is not None
-                else 0
-                if request.stdin.source in ("pass", "terminal")
-                else subprocess.DEVNULL,
-                stdout=None,
-                stderr=None,
-            )
-            if terminal:
-                _set_foreground(child.pid)
-                # It may have read before tcsetpgrp and stopped on SIGTTIN.
-                with suppress(ProcessLookupError):
-                    os.killpg(child.pid, signal.SIGCONT)
-            if read_fd is not None and write_fd is not None:
-                os.close(read_fd)
-                threading.Thread(
-                    target=_text_input, args=(write_fd, request.stdin.text or ""), daemon=True
-                ).start()
-            status = _wait_child(child, lambda: hung, terminal=terminal)
-    finally:
-        signal.signal(signal.SIGHUP, previous)
-    raise SystemExit(status)
+            signal.signal(signal.SIGHUP, previous)
+        raise SystemExit(status)
 
 
 __all__ = ["run_machine_call"]

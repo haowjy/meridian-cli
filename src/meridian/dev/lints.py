@@ -17,6 +17,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cyclopts import App
 
 from meridian.dev.versions import LOCATIONS, disagreements
 from meridian.env_registry import is_registered_env_name
@@ -1085,8 +1089,83 @@ def machine_label_violations(sources: Sources) -> list[Violation]:
     return violations
 
 
+def command_marker_violations(sources: Sources) -> list[Violation]:
+    """Keep parameter markers textual and command policies complete in both directions."""
+    if not any(module.path == "meridian/cli/dispatch.py" for module in sources.python_modules):
+        return []
+    from types import UnionType
+    from typing import Annotated, Union, get_args, get_origin, get_type_hints
+
+    from meridian.cli.app_tree import app
+    from meridian.cli.dispatch import register_all_commands
+    from meridian.cli.machine_forward import parameter_markers, unwrapped_command
+    from meridian.cli.params import Carried
+    from meridian.cli.startup.catalog import COMMAND_CATALOG
+
+    register_all_commands()
+    found: set[tuple[str, ...]] = set()
+    violations: list[Violation] = []
+
+    def textual(hint: object) -> bool:
+        origin = get_origin(hint)
+        if origin is Annotated:
+            return textual(get_args(hint)[0])
+        if origin is Union or origin is UnionType:
+            return all(textual(arg) for arg in get_args(hint) if arg is not type(None))
+        return hint is str or (origin is tuple and get_args(hint) == (str, Ellipsis))
+
+    def walk(node: App, path: tuple[str, ...]) -> None:
+        found.add(path)
+        if node.default_command is not None:
+            for name, hint in get_type_hints(
+                unwrapped_command(node.default_command), include_extras=True
+            ).items():
+                if parameter_markers(hint) and not textual(hint):
+                    violations.append(
+                        Violation(
+                            "meridian/cli/params.py",
+                            0,
+                            f"{' '.join(path) or '(root)'}: marker on non-text parameter {name}",
+                        )
+                    )
+                for marker in parameter_markers(hint):
+                    if isinstance(marker, Carried) and name != marker.parameter:
+                        violations.append(
+                            Violation(
+                                "meridian/cli/params.py",
+                                0,
+                                f"{' '.join(path) or '(root)'}: Carried parameter {name} "
+                                "does not match a carried-text reader",
+                            )
+                        )
+        for name in node:
+            if not name.startswith("-"):
+                walk(node[name], (*path, name))
+
+    walk(app, ())
+    catalog = {descriptor.command_path for descriptor in COMMAND_CATALOG.all_descriptors()}
+    for path in sorted(found - catalog):
+        violations.append(
+            Violation(
+                "meridian/cli/startup/catalog.py",
+                0,
+                f"command has no catalog descriptor: {' '.join(path) or '(root)'}",
+            )
+        )
+    for path in sorted(catalog - found):
+        violations.append(
+            Violation(
+                "meridian/cli/startup/catalog.py",
+                0,
+                f"catalog descriptor has no command: {' '.join(path) or '(root)'}",
+            )
+        )
+    return violations
+
+
 CHECKS: tuple[Check, ...] = (
     machine_label_violations,
+    command_marker_violations,
     raw_write_violations,
     stale_raw_write_allowlist,
     unregistered_env_violations,

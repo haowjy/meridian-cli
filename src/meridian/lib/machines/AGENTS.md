@@ -43,7 +43,16 @@ Calls to other machines over plain SSH.
   terminal doesn't make SSH's short PATH a person's shell PATH.
 - Build and parse caller blocks only in `caller.py`, through `build_machine_caller` and
   `parse_machine_caller`. `MachineCaller.to_wire` encodes typed v3 fields (only v2 preserves raw received fields); `for_child`
-  removes limits and replaces `v` with the request version supplied by `machine run`.
+  removes limits and adds `v` and `carried_fd` with values supplied by `machine run`.
+- Carried texts are one JSON document in an unnamed temporary file, passed only to the
+  Meridian child. `caller.carried_texts` is the one reader and seeks to zero each time:
+  project re-entry uses `execv` and must retain that descriptor. The pty launcher's gate
+  closes all extra fds before a harness exec; subprocess launch and background workers
+  inherit no extra fds.
+  Never put the document in an environment variable or create named transport files.
+  A request-supplied `carried_fd` is refused as an unknown caller field. V2 callers
+  keep their receiver-local prompt/reason paths until the v2 receiver is retired; the
+  typed caller retains `request_version` so the shared reader preserves that meaning.
 - The caller's limits are the variables with a `caller_limit` in `env_registry`; the caller
   block carries what its `send` gives (the variable's value, or for `max_depth`, which lives
   in config, the caller's) and `machine run` sets on its child what `receive` returns, so the
