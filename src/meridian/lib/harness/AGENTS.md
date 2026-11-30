@@ -33,7 +33,7 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
   a harness name (`== "pi"`, a `.claude` path part, a harness's file header): the lint sees
   only imports, so review holds this. The branches left are config tables
   (`config/harness_models.py`), launch policy in `launch/` and old-row readers
-  (`ops/session_repair.py`, `ops/legacy_native_import.py`, `ops/reference.py`'s cwd for
+  (`ops/session_repair.py`, `ops/session_repair_facts.py`,  `ops/reference.py`'s cwd for
   legacy Claude child rows), each going with its owner's change.
 
 - **Terminal events are harness-aware.** `event_type` is not globally unique, so qualify

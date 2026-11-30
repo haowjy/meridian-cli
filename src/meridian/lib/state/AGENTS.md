@@ -21,8 +21,7 @@ Sessions take gate shared, then `sessions.jsonl.flock`, only through
 `session_store.session_writes()`; never take `sessions_flock` alone. `work-store.flock`
 and the session pair are never held together, in either order: a command that changes
 both runs them as sequential steps, work store first (`ops/work_attachment.attach_executions`).
-`ops/legacy_native_import.py` takes `locks/legacy-native-import.lock` before the gate
-during native session import. `inbox.lock` (`lib/inbox/store.py`, the machine inbox) is a
+`inbox.lock` (`lib/inbox/store.py`, the machine inbox) is a
 leaf: held with no other lock, for one write, take, release, offer record or prune
 deletion at a time, and never unlinked; read the spawn store before taking it. Cross-leaf composition (spawn lock +
 projection lock) lives in `spawn_aggregate.py`, not in either leaf repository. Pending
@@ -50,11 +49,9 @@ A launch's terminal usage must be per-launch: `reopen_spawn` folds it into
 The background worker inherits the same open-file description (`dup`/`pass_fds`), then
 restores close-on-exec. Release by closing descriptors; never `LOCK_UN`, which unlocks the
 worker too. Harnesses never inherit it. `LaunchSlot` creates the lock before ID
-allocation; `bind_staged()` returns the `LaunchHandle`. Only low-level `start_spawn`
-permits lockless test seeding. Lockless rows otherwise come mostly from builds before 0.10.18;
-a continue, or the one-time rewrite in `spawn/legacy_rows.py` for a finished row, creates
-their lock under the spawn lock. Never create one for an active lockless row outside a
-command that names it: a free lock would let automatic repair finalize it on PID evidence. For an active lock-backed row, a free lock derives success
+allocation; `bind_staged()` returns the `LaunchHandle`. Every non-historical row needs its
+launch lock; low-level seeding creates one too. Old rows without locks are quarantined,
+not finalized from PID evidence. For an active lock-backed row, a free lock derives success
 from a durable report, cancellation from a cancel intent, or failure otherwise. Details:
 [.context/CONTEXT.md](.context/CONTEXT.md).
 

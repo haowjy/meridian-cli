@@ -50,8 +50,6 @@ person. `ADDRESS` is a spawn ID or a chat ID (that chat's running session),
 `inbox` to leave the message in [the machine's inbox](#the-machine-inbox)
 (`<machine>/inbox` for a saved machine's). A new ID works from any directory; `-C` reaches a
 session with an ID issued before machine-wide IDs in another project.
-`meridian spawn message ADDRESS --message "text"` is the deprecated name for it: it works
-through 0.29.x, prints a line on stderr naming the new command, and fails from 0.30.0.
 Put `-C` after the address so the command begins `meridian message`: a harness lets a
 command out of its sandbox by its first words. A text of `-` reads stdin.
 

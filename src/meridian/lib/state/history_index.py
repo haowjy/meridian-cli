@@ -69,6 +69,7 @@ from meridian.lib.state.session_store import parse_model_observation
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn.repository import (
     SpawnStateNewer,
+    SpawnStateObsolete,
     SpawnStateQuarantined,
     read_state,
     scan_spawn_ids,
@@ -543,8 +544,8 @@ class HistoryIndex:
         ).first()
         try:
             record = read_state(self.root / "spawns", key, include_prompt=False)
-        except SpawnStateNewer as exc:
-            # A later build wrote this row: treat it as absent (delete-and-refresh below).
+        except (SpawnStateNewer, SpawnStateObsolete) as exc:
+            # An unsupported row stays on disk but is absent from discovery.
             logger.warning("%s; skipped", exc)
             record = None
         active = record is not None and (

@@ -113,7 +113,7 @@ def compare_corpus(root: Path, writer: Path, *, limit: int | None = None) -> dic
         harnesses = (
             {record["harness"]} if record.get("harness") else chat_harnesses[record.get("chat_id")]
         )
-        raw_keys = [record.get("harness_session_id"), *record.get("harness_session_ids", [])]
+        raw_keys = [record.get("harness_session_id")]
         native_keys.update(
             (harness, key.strip())
             for harness in harnesses

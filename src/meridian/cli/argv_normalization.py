@@ -76,15 +76,14 @@ def normalize_message_stdin(argv: Sequence[str]) -> list[str]:
     """Spell the message text ``-`` (read stdin) as ``--message=-``, whether it is the bare
     argument or follows ``--message``.
 
-    Cyclopts reads a bare ``-`` as an unknown option. Only ``message`` and its
-    deprecated ``spawn message`` take it.
+    Cyclopts reads a bare ``-`` as an unknown option. Only ``message`` takes it.
     """
 
     from meridian.cli.bootstrap import iter_positional_tokens
     from meridian.lib.cli_args import TOP_LEVEL_VALUE_FLAGS
 
     command = [token for _, token in iter_positional_tokens(argv)][:2]
-    if command[:1] != ["message"] and command != ["spawn", "message"]:
+    if command[:1] != ["message"]:
         return list(argv)
     stop = argv.index("--") if "--" in argv else len(argv)
     normalized = list(argv)

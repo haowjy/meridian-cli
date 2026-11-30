@@ -767,7 +767,7 @@ them:
 - **Spawn capability in the command.** Meridian's grants in a harness's user settings reach
   every session of it, so the command decides: a Meridian-launched session whose record says
   it may not spawn is refused `meridian spawn` (create, `--continue`, `--fork`, `--dry-run`),
-  `spawn cancel`, `spawn cancel-all`, `spawn message`, `work path`, and, unless it is a
+  `spawn cancel`, `spawn cancel-all`, `message`, `work path`, and, unless it is a
   primary, `message` and `inbox`: every command the launch rules grant it only if it may
   spawn, on every harness and with or without a sandbox. The profile decides, for a primary
   too; a primary started with no profile is the person's own session and may. `spawn done`,

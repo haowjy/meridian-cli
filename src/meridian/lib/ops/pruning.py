@@ -26,9 +26,8 @@ from meridian.lib.state.project_identity import (
     RootRecord,
     adhoc_origin_state,
 )
-from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_aggregate import delete_published_spawn
-from meridian.lib.state.spawn_status import legacy_runner_alive, overlay_derived
+from meridian.lib.state.spawn_status import overlay_derived
 from meridian.lib.state.user_paths import get_context_home
 
 _SECONDS_PER_DAY = 24 * 60 * 60
@@ -406,13 +405,6 @@ def _prune_dir(path: Path) -> bool:
     return True
 
 
-def _not_running_legacy(record: SpawnRecord | None) -> bool:
-    """The seam holds the launch lock, which proves no runner; a lockless row has only its PID."""
-    return record is None or not (
-        is_active_spawn_status(record.status) and legacy_runner_alive(record)
-    )
-
-
 def prune_orphan_project_dirs(orphans: list[OrphanProjectDir]) -> int:
 
     removed = 0
@@ -512,7 +504,7 @@ def prune_stale_spawn_artifacts(stale: list[StaleSpawnArtifact]) -> SpawnArtifac
             if delete_published_spawn(
                 runtime_root,
                 artifact.spawn_id,
-                can_delete=_not_running_legacy,
+                can_delete=lambda row: row is None or not is_active_spawn_status(row.status),
             ):
                 removed += 1
     lock_gc = LockGcStats()

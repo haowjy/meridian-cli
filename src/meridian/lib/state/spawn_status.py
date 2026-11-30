@@ -19,9 +19,7 @@ from meridian.lib.state.launch_lock import (
     lock_path,
     shared_hold,
 )
-from meridian.lib.state.liveness import is_process_alive_with_birth
 from meridian.lib.state.paths import LaunchPaths
-from meridian.lib.state.spawn.legacy import warn_unrepaired_spawn_row
 from meridian.lib.state.spawn.model import CancelIntent, SpawnRecord, TerminalFacts
 from meridian.lib.state.spawn.repository import (
     QuarantinedChatIdStatus,
@@ -32,19 +30,9 @@ from meridian.lib.state.spawn.repository import (
     read_state,
 )
 from meridian.lib.state.spawn_report import spawn_report_has_durable_completion
-from meridian.lib.state.timestamps import epoch_to_iso_timestamp, iso_timestamp_to_epoch
+from meridian.lib.state.timestamps import epoch_to_iso_timestamp
 
 CRASHED = "crashed"
-
-
-def legacy_runner_alive(row: SpawnRecord) -> bool:
-    """Old runners have no flock; preserve their pre-worker startup grace."""
-    if row.runner_pid is not None and is_process_alive_with_birth(
-        row.runner_pid, row.runner_created_at_epoch
-    ):
-        return True
-    started_at = iso_timestamp_to_epoch(row.started_at)
-    return bool(not row.runner_pid and started_at is not None and time.time() - started_at < 15.0)
 
 
 def read_cancel_intent(launch: LaunchPaths, row: SpawnRecord) -> CancelIntent | None:
@@ -127,12 +115,7 @@ class Live:
     """The launch could not be claimed as dead."""
 
 
-@dataclass(frozen=True)
-class Lockless:
-    """The row predates runner-lifetime launch locks."""
-
-
-type DeadLaunchClaim = Claimed | Settled | Live | Lockless
+type DeadLaunchClaim = Claimed | Settled | Live
 
 
 def claim_dead_launch(
@@ -140,9 +123,7 @@ def claim_dead_launch(
 ) -> DeadLaunchClaim:
     try:
         handle = acquire(runtime_root, spawn_id)
-    except NotFound:
-        return Lockless()
-    except (Busy, Contended):
+    except (NotFound, Busy, Contended):
         return Live()
     try:
         row = read_state(runtime_root / "spawns", spawn_id, include_prompt=False)
@@ -171,11 +152,7 @@ def _read_current(runtime_root: Path, spawn_id: str) -> tuple[SpawnRecord | None
             return derive(runtime_root, row), is_active_spawn_status(row.status)
         if lock_free is False:
             return row, False
-    if row.record_mode != "historical":
-        warn_unrepaired_spawn_row(spawns_dir / spawn_id / "state.json")
-    if not is_active_spawn_status(row.status) or legacy_runner_alive(row):
-        return row, False
-    return derive(runtime_root, row), True
+    return row, False
 
 
 def _read_launch(runtime_root: Path, spawn_id: str, n: int) -> tuple[SpawnRecord | None, bool]:
@@ -291,13 +268,11 @@ __all__ = [
     "LaunchPoll",
     "Live",
     "LockFree",
-    "Lockless",
     "Running",
     "Settled",
     "claim_dead_launch",
     "derive",
     "is_live",
-    "legacy_runner_alive",
     "overlay_derived",
     "poll_launch",
     "quarantine_may_observe",

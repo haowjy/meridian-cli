@@ -1,5 +1,44 @@
 # Upgrade notes
 
+## Deprecated surfaces removed in 0.30
+
+These removals complete the deprecations carried through 0.29:
+
+- Use `meridian message ADDRESS "text"`, not `meridian spawn message`. The old
+  spelling now gets the ordinary unknown-subcommand error.
+- Delete `model` and `harness` from `[primary]`. They were already ignored;
+  they now receive the ordinary unknown-config-key warning, regardless of value.
+  Model and harness selection through agents and CLI flags is unchanged.
+- Before upgrading, run Meridian 0.29 `meridian doctor` in projects not opened
+  since 0.29, and finish or cancel old active launches there. This build no longer
+  upgrades v2 spawn rows, dogfood boundary fields, or rows without launch locks.
+  Unrepaired rows stay on disk and are skipped by listings with a line naming
+  the 0.29 repair; a direct read refuses the row with the same remedy. For archives containing these obsolete shapes, use 0.29 to inspect or recover
+  their contents before upgrading; 0.30 does not rewrite archives.
+  If you already tried 0.30 before repairing in 0.29, run
+  `meridian session index rebuild --metadata-only` after upgrading again so discovery
+  includes the repaired rows. The empty historical `harness_session_ids` arrays are
+  no longer read.
+- Automatic native-session import, late binding and old Pi recovery have been
+  removed. Run 0.29 on untouched projects before upgrading to import their native
+  bindings. Existing bindings are unchanged; `meridian session repair` remains
+  available for explicit binding of an unbound chat.
+- Move packages from `~/.meridian/mars` to the Mars user level before upgrading,
+  using the [migration script](#mars-chooses-the-root-meridianmars-retires).
+  Meridian no longer reads that directory, passes `--fallback-root`, or reports
+  `legacy_user_mars_root`. The directory is left untouched. Read the `mars` object
+  in JSON instead of `mars_fallback` (`config show` and `context`), `mars_user_root`
+  (`context`) or `mars_roots` (`doctor`); those deprecated fields are gone.
+
+The disposable history projection rebuilds in its own version-15 namespace, so a
+cached 0.29 projection cannot hide an obsolete row behind an upgraded copy. Authority
+files and older builds' index namespaces are untouched. Rollback to 0.29.13 was checked
+on a scratch copy; it can still read the supported and old rows there.
+
+No authoritative on-disk migration is performed by these removals. The earlier notes below describe
+behavior in their named releases, not compatibility still offered by 0.30.
+
+
 ## Machine calls in 0.30
 
 Update saved machines to Meridian 0.30 before calling them from a 0.30 caller. The caller

@@ -11,9 +11,7 @@ An absent event `v` is legacy v1. Events with an unsupported version are
 skipped with a warning rather than being folded as if their shape were current.
 Lock-scoped reads that decide what to append refuse unsupported rows in their chat
 or native-session scope with `UnsupportedSessionFormat`; blind appends never read
-the journal. Paths that run on every command (the one-time import) scope reads to
-the chats they write, so a newer build's rows elsewhere cannot disable an older
-build's commands. Full-snapshot repairs refuse; background runs log that at debug.
+the journal. Scoped writes do not let unsupported rows in other chats disable the command.
 
 A scoped `SessionBindings` snapshot raises `ChatOutsideBindingScope` for chats
 outside its scope; cross-chat repair uniqueness requires `scope=None`.
@@ -66,37 +64,6 @@ rechecks identity under the session lock. Unsupported rows or unavailable source
 defer import without a marker, and restored historical records stay inert. OpenCode
 validation opens the live database read-only; SQLite may touch WAL shared-memory
 read marks, but not native source bytes.
-
-### One-time rewrite of old spawn rows
-
-`spawn/legacy_rows.py` rewrites rows older builds wrote in the format this build writes:
-v2 rows (0.3.42 and older) become v3, dogfood flat boundary fields fold into v3, and a
-finished row without `launch.lock` (mostly from before 0.10.18) gets one. The readers for
-all three stay, for rows the pass has not reached. The file written is the upgraded raw
-object, validated but not re-serialized: a model dump would drop nested keys this build
-ignores and older builds read (0.3.43 to 0.19 read `launch_policy_snapshot` keys such as
-`schema_version` and `bundle_inventory_prompt`). Each row is re-read under the history gate
-(shared) and its spawn lock, written atomically, and marked in `HistoryChanges`; content
-goes before the lock file, so a crash between them leaves a v3 lockless row the next pass
-finishes. A newer build's row and a restored historical row are never touched.
-
-Two rows wait. One whose old runner may be alive keeps its bytes (a v2 runner cannot read
-v3; a dogfood row is still rewritten, since its runner reads the result) and blocks the
-marker. An active lockless row whose runner is gone keeps no lock: crash repair and
-`doctor --kill-orphans` refuse to finalize lockless rows on PID evidence, and a free lock
-would hand them that authority. A cancel naming it records the outcome; doctor then adds
-the lock. These rows do not block the marker, because no later pass would change them.
-
-`legacy-spawn-rows-v1.json` in the runtime root means no later pass of this build would
-change anything, so only a deferred row holds it back; rows this build cannot read stay
-as they are and doctor reports them. The startup background pass runs only without it;
-`meridian doctor` always runs, because the once-per-process read warning sends people
-there. An older build sharing the home can write an old-format row after the marker (a
-0.3.42 spawn writes v2); that is inherent and needs no code, since the readers stay and
-doctor still rewrites it. The chat journal's
-`harness_session_ids` arrays are not rewritten: no release wrote one with an ID in it
-(only `[]` inside 0.5.0 to 0.6.7 `historical_import` records), so they carry nothing, and
-rewriting an append-only journal other builds append to is not worth an empty key.
 
 ### Conversation model selections
 
@@ -242,8 +209,8 @@ are persistence leaves: cross-leaf operations belong in `spawn_aggregate.py`.
 ### Launch ownership
 
 See [state rules](../AGENTS.md) for runner-lifetime lock ownership. Explicit
-continue reuses the spawn and its lock. Lockless legacy rows alone have a bounded
-pre-worker PID-less grace period; a free lock-backed launch derives terminal.
+continue reuses the spawn and its lock. A free launch lock derives terminal; missing
+locks on non-historical rows quarantine them. No PID-only compatibility path remains.
 
 ### History discovery and retention
 

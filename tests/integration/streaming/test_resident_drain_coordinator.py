@@ -162,13 +162,14 @@ async def test_terminal_done_completes_when_descendant_evidence_recovers(
 async def test_rejected_success_validation_preserves_resident_wait_protection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    live_launches,
 ) -> None:
     from meridian.lib.streaming import resident_drain as resident_drain_module
 
     clock = FakeClock(start=100.0)
     monkeypatch.setattr(resident_drain_module.time, "monotonic", clock.monotonic)
-    start_row(tmp_path, "p1", HarnessId.CODEX, None)
-    start_row(tmp_path, "p2", HarnessId.CODEX, "p1")
+    start_row(tmp_path, "p1", HarnessId.CODEX, None, launch_lock=live_launches())
+    start_row(tmp_path, "p2", HarnessId.CODEX, "p1", launch_lock=live_launches())
     connection = FakeResidentConnection(HarnessId.CODEX)
     coordinator = ResidentDrainCoordinator.build(
         launch=launch_paths(tmp_path, SpawnId("p1")),
@@ -208,7 +209,7 @@ async def test_rejected_success_validation_preserves_resident_wait_protection(
         proposed = await coordinator.handle_aux_wake()
         assert proposed.recorded_outcome is None
 
-        start_row(tmp_path, "p3", HarnessId.CODEX, "p1")
+        start_row(tmp_path, "p3", HarnessId.CODEX, "p1", launch_lock=live_launches())
         await coordinator.wait_for_aux_wake()
         rejected = await coordinator.handle_aux_wake()
 
