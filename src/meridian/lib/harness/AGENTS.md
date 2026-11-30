@@ -44,8 +44,8 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
   `(harness, native_store, id)`. The source store comes from the recorded chat, never
   config hints. Cwd, timestamps, logs and newest-file or prefix scans never establish
   chat identity. `observe_after_exit()` never binds or persists; `launch/native_run.py`
-  owns ordering and attribution. `legacy_native_stores.py` is a one-time import, not a
-  runtime fallback.
+  owns ordering and attribution. `legacy_native_stores.py` serves only the explicit `session repair`, not
+  a runtime fallback.
 - **Transcript resolution is exact**: recorded store plus full native ID, and several
   matches fail. A recorded Claude project store is never a config root. A missing file is searched for by exact ID, within the recorded config
   root, only on a tracked `--continue`. Recorded paths change only through

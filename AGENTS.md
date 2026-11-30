@@ -67,6 +67,10 @@ uv run python -m meridian.dev.lints              # source-tree rules
 node tools/atlas/check.mjs docs/atlas/atlas.config.mjs   # the system atlas
 ```
 
+Pyright (and so the pre-push hook) and the Pi run tests need `node` on `PATH`. Without it
+pyright can't install its runtime and `test_pi_run_boundary.py` fails; an agent's shell may
+not load the node a person's login shell has.
+
 [docs/atlas/](docs/atlas/README.md) maps the system as released: what runs where, the code,
 the data on disk, and Mars and meridian-comms around Meridian. Each state machine has a
 `.context/state-machines.md` beside its code, indexed in

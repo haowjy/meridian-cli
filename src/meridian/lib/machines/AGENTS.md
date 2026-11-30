@@ -41,6 +41,7 @@ Calls to other machines over plain SSH.
   ends a terminal, no session variable, not a project's environment (`uv run`). Record only
   `PATH`, never another variable. The SSH receiver `machine run` never records: its
   terminal doesn't make SSH's short PATH a person's shell PATH.
+  `ssh -t host meridian …` still passes these tests and records SSH's PATH (#1185).
 - Build and parse caller blocks only in `caller.py`, through `build_machine_caller` and
   `parse_machine_caller`. `MachineCaller.to_wire` encodes typed v3 fields (only v2 preserves raw received fields); `for_child`
   removes limits and adds `v` and `carried_fd` with values supplied by `machine run`.
@@ -125,3 +126,5 @@ Calls to other machines over plain SSH.
   printed launch writes a script here with the command's PATH and prints `ssh -t -- …`;
   the person runs it, never Meridian. Keep this in `harness/printed.py`, not an adapter name
   check. Reader-facing labels use `machine_label`; a source-tree lint guards literals.
+- Check a change on two real machines with a scratch overlay on each:
+  [.context/live-checks.md](.context/live-checks.md).

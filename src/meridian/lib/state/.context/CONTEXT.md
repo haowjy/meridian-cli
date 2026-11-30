@@ -56,15 +56,6 @@ is inside the source, so a crash can be retried. Spawn rows, work items and task
 links are not session events; the relocation operation updates them separately.
 Older builds ignore the event and retain the old paths.
 
-### One-time native identity import
-
-The one-time import records unresolved chats in an atomic marker; ordinary reads
-never repair missing keys. It validates native sources before locking, then
-rechecks identity under the session lock. Unsupported rows or unavailable sources
-defer import without a marker, and restored historical records stay inert. OpenCode
-validation opens the live database read-only; SQLite may touch WAL shared-memory
-read marks, but not native source bytes.
-
 ### Conversation model selections
 
 `session_store` projects `model_selection` events separately from session liveness
