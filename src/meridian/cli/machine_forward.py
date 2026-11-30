@@ -242,6 +242,11 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
+    terminal = (
+        not parsed.reads_stdin
+        and not has_session_env(os.environ)
+        and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+    )
     try:
         result = call_machine(
             target.ssh,
@@ -249,9 +254,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
                 request_argv(raw_args, get_global_options().output.format), caller, carried
             ),
             Terminal()
-            if not parsed.reads_stdin
-            and not has_session_env(os.environ)
-            and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+            if terminal
             else Streamed(
                 pass_=not parsed.reads_stdin and descriptor is not None and descriptor.converses,
                 text=stdin,
@@ -271,30 +274,62 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except BrokenPipeError:
         # A pipeline's reader has enough. Ending our SSH hangs the remote command up.
         raise SystemExit(0) from None
+    from meridian.lib.core.refs import parse_ref
+
+    session_ref = next(
+        (
+            ref.value
+            for value in parsed.targets
+            if (ref := parse_ref(value)).kind in {"spawn", "chat", "machine"}
+        ),
+        None,
+    )
     failure = call_failure(
         result,
         target.name,
         effect=effect,
         repeat=descriptor.repeat if descriptor is not None else None,
+        session_ref=session_ref,
     )
     if failure is not None:
+        if terminal and isinstance(result, Unanswered):
+            sys.stderr.write("\n")
         if isinstance(result, Unanswered) and get_global_options().output.format == "json":
             # A stream can end mid-object: keep the near-side error on its own line.
             sys.stdout.write("\n")
         fail(target.name, *failure)
     assert isinstance(result, Answered)
     if result.exit not in (0, 130) and get_global_options().output.format != "json":
-        _failure_footer(target.name, raw_args, result.home)
+        _failure_footer(target.name, raw_args, result.home, parsed)
     raise SystemExit(result.exit)
 
 
-def _failure_footer(machine: str, argv: Sequence[str], home: str | None) -> None:
+def _failure_footer(
+    machine: str, argv: Sequence[str], home: str | None, parsed: ParsedCommand
+) -> None:
     from meridian.lib.machines.resolve import this_machine
     from meridian.lib.platform import get_home_path
 
-    sys.stderr.write(
-        f"This ran on {machine}: names and paths in the command were looked up there.\n"
-    )
+    sys.stderr.write(f"This ran on {machine}: names and ordinary paths were looked up there.\n")
+    for parameter, marker in parsed.carried.items():
+        if not parsed.arguments.get(parameter):
+            continue
+        label = parsed.parameter_options[parameter][0]
+        if parsed.arguments[parameter] == "-":
+            sys.stderr.write(
+                f"{label}: stdin was read on {this_machine().name} and its text sent.\n"
+            )
+        elif marker.reference:
+            sys.stderr.write(
+                f"{label}: relative paths were looked up on {machine} from its checkout root; "
+                f"absolute paths prefer its file there, else a labelled copy from "
+                f"{this_machine().name}.\n"
+            )
+        else:
+            sys.stderr.write(
+                f"{label}: file paths were looked up on {this_machine().name}, not on {machine}; "
+                "only text from files that could be read was sent.\n"
+            )
     here_home = str(get_home_path())
     if home is not None and any(
         value.startswith(here_home + "/") or value == here_home

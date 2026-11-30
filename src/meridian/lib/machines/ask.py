@@ -89,6 +89,7 @@ def call_failure(
     *,
     effect: Literal["none", "acts"],
     repeat: str | None,
+    session_ref: str | None = None,
 ) -> tuple[str, str] | None:
     """Why a call gave no whole answer, as a kind and a text; ``None`` when the command ran
     there and all it printed came back. *effect* and *repeat* are the command's descriptor's:
@@ -97,14 +98,16 @@ def call_failure(
     def unanswered(why: str) -> tuple[str, str]:
         if effect == "none":
             return "unreachable", why
+        ref = result.session_ref if isinstance(result, Unanswered) else None
+        ref = ref or session_ref or "<id>"
         return (
             "maybe_delivered",
             f"{why.rstrip('.')}. It may have run on {name}. "
             f"{repeat or 'Check there before running it again.'} "
             f"What ran there may still be running until {name} notices. "
             f"`meridian spawn list --machine {name}` shows it; "
-            f"`meridian --continue {name}/<id>` resumes a session, "
-            f"`meridian spawn cancel {name}/<id>` stops one.",
+            f"`meridian --continue {name}/{ref}` resumes a session, "
+            f"`meridian spawn cancel {name}/{ref}` stops one.",
         )
 
     match result:

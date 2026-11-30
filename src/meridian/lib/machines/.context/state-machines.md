@@ -51,7 +51,9 @@ SIGHUP followed by SIGCONT to the child's own process group, waits for the leade
 then sends SIGKILL to the group, all before reaping the child. Linux uses waitid with WNOWAIT;
 Darwin observes the unreaped leader's zombie status because its Python lacks waitid. A silent network loss can remain unnoticed on M until its TCP
 connection fails; an acting command's error names how to list, resume or cancel the session. A read reports
-only the incomplete answer, regardless of attachment.
+only the incomplete answer, regardless of attachment. Recovery hints use a typed session ID or
+a streamed launcher `Spawn id:` line when available; the stream retains only a bounded
+status tail, never the transcript. Terminal failures start on a fresh line after restoration.
 
 `effect=none` turns an unanswered call into `unreachable`; other commands report
 `maybe_delivered`. A refusal never becomes an uncertain delivery. Request v2 has its own

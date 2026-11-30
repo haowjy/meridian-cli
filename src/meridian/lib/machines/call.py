@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import FrameType
 from typing import Final, Literal, Never, Protocol, cast
 
@@ -726,6 +726,20 @@ def attach_stream(
     """Raw chunks, separate output streams, no cap or command deadline."""
 
     fds = accepted.fds
+    session_ref: str | None = None
+    status_tail = b""
+
+    def observe_status(chunk: bytes | bytearray) -> None:
+        nonlocal session_ref, status_tail
+        # Only the launcher's status stream, not a streamed harness transcript. Keep
+        # enough tail for a status line split across chunks, never the growing output.
+        text = status_tail + chunk
+        found = re.search(rb"(?:^|[\r\n])Spawn id: (p[0-9]+)[\r\n]", text)
+        if found is not None:
+            session_ref = found[1].decode("ascii")
+        status_tail = text[-128:]
+
+    observe_status(fds.pending if fds.terminal else fds.stderr)
     _write_all(sys.stderr.fileno(), "".join(accepted.warnings).encode())
     _write_all(sys.stderr.fileno(), fds.stderr)
     _write_all(sys.stdout.fileno(), fds.pending)
@@ -754,6 +768,8 @@ def attach_stream(
                     keyboard = None
                     process.close_stdin()
             elif chunk:
+                if fd == (fds.read_fd if fds.terminal else fds.stderr_fd):
+                    observe_status(chunk)
                 _write_all(sys.stdout.fileno() if fd == fds.read_fd else sys.stderr.fileno(), chunk)
             else:
                 readers.remove(fd)
@@ -764,7 +780,8 @@ def attach_stream(
                 pending.clear()
                 keyboard = None
                 process.close_stdin()
-    return _outcome(accepted, process.wait())
+    outcome = _outcome(accepted, process.wait())
+    return replace(outcome, session_ref=session_ref) if isinstance(outcome, Unanswered) else outcome
 
 
 def _saved_or_empty() -> list[SavedMachine]:

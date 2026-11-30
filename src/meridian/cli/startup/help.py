@@ -51,7 +51,8 @@ OPTIONS: tuple[Option, ...] = (
         "--machine NAME",
         "Run the command on a saved machine as if typed there (`meridian machine -h`); goes "
         "after the command words, but before `mars`. Paths are paths on that machine, except "
-        "`--prompt-file`, `--reason-file` and `-f`, which are read here.",
+        "`--prompt-file` and `--reason-file`, read here; absolute `-f` prefers its file there, "
+        "else a labelled copy from here; relative `-f` is there only, from its checkout root.",
         True,
     ),
     Option("--config TEXT", "Path to a user config TOML overlay.", False),
