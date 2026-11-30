@@ -197,7 +197,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         caller = replace(_caller_block(parsed), ssh=target.ssh)
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
-    except ValueError as exc:  # this side's config, read for the caller's `max_depth`
+    except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
     try:

@@ -184,7 +184,7 @@ def build_machine_caller(
         return MachineCaller(here.name, here.id, inside_call=is_machine_call())
 
     from meridian.env_registry import caller_limits
-    from meridian.lib.config.project_root import has_project_marker, main_checkout
+    from meridian.lib.config.project_root import git_layout, has_project_marker
     from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
     from meridian.lib.message.reply import can_receive_reply
     from meridian.lib.ops.runtime import resolve_project_authority
@@ -215,7 +215,10 @@ def build_machine_caller(
             ambient_work_id=resolve_active_work_id(authority.project_root),
             caller_cwd=authority.execution_cwd,
         ).task_cwd
-        task_outside_main = main_checkout(task) is not None or not has_project_marker(task)
+        # Only a linked worktree is refused: a folder in no project, or a subfolder of a main
+        # checkout, starts in M's own checkout of that project as a local launch would.
+        task_root = task if has_project_marker(task) else nearest_ancestor_project_marker(task)
+        task_outside_main = task_root is not None and git_layout(task_root) == "worktree"
     # A terminal can be a shell a session started, with the same limits.
     limits = caller_limits()
     spawn_id = caller_spawn_id()
