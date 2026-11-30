@@ -12,8 +12,15 @@ project re-runs the command under `-C` (`cli/project_reentry.py`) rather than tr
 keep the caller's identity out of a launch. A command another machine sent with no `-C` that
 needs a project (its catalog descriptor's `needs_project`) re-runs the same way under the
 project its `Target` IDs' claims name, or is refused before bootstrap: its current directory
-is that machine's home, which no read may answer for and no write may make a project of. So
-nothing below the CLI asks whether a command came from another machine.
+is that machine's home, which no read may answer for and no write may make a project of. The shared session reader also uses the caller block to catch bare references to the
+caller's own IDs, which would otherwise name a different session on this machine.
+
+`resolve_launch_inputs` settles inherited work once. Local inheritance shares the same
+disk; remote inheritance goes through `join_work`, proving project, clone-relative root
+and ancestor commit before choosing the work directory or validating reference files.
+A failed proof returns a launch warning and no attachment, rather than creating an item
+or matching by name. The caller's inherited item precedes `--from`; typed `--work` bypasses
+proof and retains local name semantics.
 
 Work attachment publishes item links before session updates. Holding the work
 and session locks together deadlocks against restore; done and reopen move the

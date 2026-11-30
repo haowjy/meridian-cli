@@ -190,7 +190,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         except KeyboardInterrupt:
             raise SystemExit(130) from None
     try:
-        caller = _caller_block()
+        caller = _caller_block(parsed)
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
     except ValueError as exc:  # this side's config, read for the caller's `max_depth`
@@ -236,12 +236,15 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     raise SystemExit(result.exit)
 
 
-def _caller_block() -> MachineCaller:
+def _caller_block(parsed: ParsedCommand) -> MachineCaller:
     """Who is calling: the session this command runs in, or a terminal of this machine."""
 
     from meridian.lib.machines.caller import build_machine_caller
 
-    return build_machine_caller()
+    return build_machine_caller(
+        joins_work=parsed.descriptor is not None and parsed.descriptor.joins_work,
+        explicit_work=bool(parsed.arguments.get("work")),
+    )
 
 
 __all__ = [

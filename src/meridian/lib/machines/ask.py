@@ -28,8 +28,12 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
     says to update it there before what it said, with its kind kept: that build may not know
     the read. A read added in a release must be one an older build refuses without acting."""
 
+    from meridian.cli.startup.catalog import COMMAND_CATALOG
     from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
 
+    descriptor = COMMAND_CATALOG.classify(argv)
+    if descriptor is None or descriptor.effect != "none":
+        raise ValueError("ask_machine accepts only commands that change nothing")
     result = call_machine(
         target.ssh,
         [*argv, "--format", "json"],
@@ -38,6 +42,7 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
         target.id,
         caller=build_machine_caller(bare=True),
         label=target.name,
+        in_process_read=True,
     )
     failure = call_failure(result, target.name, READ_LIMIT_SECONDS, effect="none", repeat=None)
     if failure is not None:

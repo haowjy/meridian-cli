@@ -16,7 +16,7 @@ import json
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Final, Never, get_args
+from typing import Annotated, Final, Never
 
 from cyclopts import Parameter
 
@@ -24,12 +24,11 @@ from meridian.cli.app_tree import inbox_app
 from meridian.cli.invocation import get_global_options
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.caller_boundary import SANDBOX_DENIAL_ERRNOS, inside_launcher_sandbox
-from meridian.lib.core.refs import parse_ref
 from meridian.lib.inbox.caller import InboxCaller, resolve_caller
 from meridian.lib.inbox.fields import PREVIEW_LABEL, preview, visible
 from meridian.lib.inbox.filing import via_from_flags
 from meridian.lib.inbox.models import Claim, Message
-from meridian.lib.inbox.offer import Target, local_target, offer, taker_running
+from meridian.lib.inbox.offer import Target, offer, taker_running
 from meridian.lib.inbox.prune import prune_if_due
 from meridian.lib.inbox.store import (
     Entry,
@@ -40,16 +39,12 @@ from meridian.lib.inbox.store import (
     release,
     take,
 )
-from meridian.lib.machines.ask import ask_machine
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.message.address import local_machine_name
 from meridian.lib.message.result import Failed, MessageResult, print_result
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.project_identity import ProjectNames
-from meridian.lib.state.saved_machines import SavedMachine
-from meridian.lib.utils.json_shapes import json_list, json_object
-from meridian.plugin_api.types import SpawnKind
 
 _ALL_HELP: Final = (
     "Include messages filed for other projects. A session sees its own project's messages "
@@ -371,38 +366,6 @@ def _now_to_the_second() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
 
 
-def _remote_target(machine: SavedMachine, session_id: str, message: Message) -> Target:
-    """A session on another machine, from what that machine's own commands report.
-
-    `spawn show` gives its kind. Its project ID is only in `spawn list --global`, which
-    lists running sessions, and is asked only for a message that has a project. Whether it
-    runs and whether it is cold is the other machine's `meridian message` to refuse.
-    """
-
-    shown = ask_machine(machine, ["spawn", "show", session_id])
-    kind, spawn_id = shown.get("kind"), shown.get("spawn_id")
-    project: str | None = None
-    if message.project is not None:
-        listed = ask_machine(machine, ["spawn", "list", "--global"])
-        rows = [row for row in map(json_object, json_list(listed.get("spawns")) or []) if row]
-        row = next((row for row in rows if row.get("spawn_id") == spawn_id), None)
-        if row is None or not isinstance(spawn_id, str):
-            raise InboxError(
-                f"session {machine.name}/{session_id} is not running. Nothing was sent.",
-                kind="not_running",
-            )
-        found = row.get("project_id")
-        if isinstance(found, str):
-            project = found
-    return Target(
-        address=f"{machine.name}/{session_id}",
-        # Another machine's answer: only a kind this build knows is kept, and printed.
-        kind=kind if isinstance(kind, str) and kind in get_args(SpawnKind) else None,
-        project=project,
-        machine=machine.name,
-    )
-
-
 @inbox_app.command(name="offer")
 def cmd_inbox_offer(
     message_id: Annotated[str, Parameter(help=_ID_HELP)],
@@ -441,13 +404,25 @@ def cmd_inbox_offer(
         )
 
     def find(message: Message) -> Target:
+        from meridian.lib.machines.caller import is_machine_call
+        from meridian.lib.ops.spawn.context_ref import resolve_context_ref
+
         try:
             away = other_machine([session], option_machine=None)
-            if away is None:
-                return local_target(session, resolve_project_root_resolution().project_root)
-            return _remote_target(away, parse_ref(session).value, message)
+            if away is not None and is_machine_call():
+                raise InboxError(
+                    "a call from another machine can't offer to a third machine. "
+                    "Nothing was read or sent.",
+                    kind="refused",
+                )
+            found = resolve_context_ref(resolve_project_root_resolution().project_root, session)
+            return Target(
+                address=session, kind=found.kind, project=found.project_id, machine=found.machine
+            )
         except MachineError as exc:
             raise InboxError(f"{visible(exc.text)}. Nothing was sent.", kind=exc.kind) from exc
+        except ValueError as exc:
+            raise InboxError(f"{visible(str(exc))}. Nothing was sent.", kind="not_found") from exc
 
     with _inbox_command() as caller:
         _require_changer(caller, "`meridian inbox offer`")

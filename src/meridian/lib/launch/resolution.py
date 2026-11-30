@@ -24,6 +24,7 @@ class LaunchInputResolution:
     task_cwd_resolution: TaskCwdResolution
     directory_context: LaunchDirectoryContext
     reference_files: tuple[Path, ...]
+    warnings: tuple[str, ...] = ()
 
     @property
     def request_updates(self) -> dict[str, str | None | tuple[str, ...]]:
@@ -63,10 +64,36 @@ def resolve_launch_inputs(
     normalized_explicit_work_id = (explicit_work_id or "").strip() or None
     normalized_ambient_work_id = (ambient_work_id or "").strip() or None
     context_work_id = None
+    warnings: list[str] = []
+    from meridian.lib.machines.caller import machine_call_caller
+    from meridian.lib.ops.work_join import join_work
+
+    caller = machine_call_caller()
     if (
         inherit_context_work
         and normalized_explicit_work_id is None
         and normalized_ambient_work_id is None
+        and caller is not None
+        and caller.work is not None
+    ):
+        entry = caller.work
+        context_work_id, warning = join_work(
+            entry.work,
+            entry.project,
+            entry.root,
+            entry.commit,
+            project_root=resolved_authority_root,
+            machine=caller.machine,
+            failure=entry.failure,
+        )
+        if warning:
+            warnings.append(warning)
+    if (
+        inherit_context_work
+        and normalized_explicit_work_id is None
+        and normalized_ambient_work_id is None
+        and context_work_id is None
+        and not (caller is not None and caller.work is not None)
     ):
         # The one place a `--from` source's item is taken or skipped. The new session can
         # attach only to an item in this project: one a rename or delete since removed, one
@@ -74,6 +101,23 @@ def resolve_launch_inputs(
         for ref in context_refs:
             candidate = (ref.work_id or "").strip()
             if not candidate:
+                continue
+            if ref.machine:
+                joined, warning = join_work(
+                    candidate,
+                    ref.project_id,
+                    ref.work_root,
+                    ref.work_commit,
+                    project_root=resolved_authority_root,
+                    machine=ref.machine,
+                    failure=ref.work_failure,
+                    synced=ref.work_synced,
+                )
+                if warning:
+                    warnings.append(warning)
+                if joined:
+                    context_work_id = joined
+                    break
                 continue
             if work_store.work_item_exists(project_state_dir, candidate):
                 context_work_id = candidate
@@ -118,6 +162,7 @@ def resolve_launch_inputs(
         task_cwd_resolution=task_cwd_resolution,
         directory_context=directory_context,
         reference_files=validated_reference_files,
+        warnings=tuple(warnings),
     )
 
 

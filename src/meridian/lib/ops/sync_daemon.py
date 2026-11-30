@@ -385,10 +385,10 @@ def _settled(sync: autosync.CloneSync, written_at: str) -> bool:
     return isinstance(answered, str) and answered >= written_at
 
 
-def sync_now_sync(context: str | None) -> SyncNowOutput:
+def sync_now_sync(context: str | None, *, project_root: Path | None = None) -> SyncNowOutput:
     """Ask the daemon for a pass on the project's git contexts and wait for the answer."""
 
-    root = _project_root()
+    root = project_root or _project_root()
     all_contexts = autosync.git_contexts(root)
     wanted = None if context is None else context.strip().lower()
     if wanted is not None and wanted not in {c.name for c in all_contexts}:

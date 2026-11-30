@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -30,6 +31,51 @@ MACHINE_CALL_ENV: Final = "_MERIDIAN_MACHINE_CALL"
 
 
 @dataclass(frozen=True)
+class WorkEntry:
+    work: str
+    project: str | None
+    root: str | None
+    commit: str | None
+    failure: str | None = None
+
+    def to_wire(self) -> dict[str, object]:
+        return {
+            "work": self.work,
+            "project": self.project,
+            "root": self.root,
+            "commit": self.commit,
+            "failure": self.failure,
+        }
+
+    @classmethod
+    def parse(cls, raw: object) -> WorkEntry | None:
+        from meridian.lib.state.work_state import is_work_slug
+
+        fields = json_object(raw)
+        if raw is None:
+            return None
+        if fields is None:
+            raise ValueError("not a work entry")
+        work = fields.get("work")
+        project = _project_id(fields.get("project"))
+        root, commit, failure = (fields.get(key) for key in ("root", "commit", "failure"))
+        if not isinstance(work, str) or not is_work_slug(work):
+            raise ValueError("not a work slug")
+        if root is not None and (
+            not isinstance(root, str) or root.startswith("/") or ".." in Path(root).parts
+        ):
+            raise ValueError("not a clone-relative work root")
+        if commit is not None and (
+            not isinstance(commit, str)
+            or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is None
+        ):
+            raise ValueError("not a git commit")
+        if failure is not None and not isinstance(failure, str):
+            raise ValueError("not a sync failure")
+        return cls(work, project, root, commit, failure)
+
+
+@dataclass(frozen=True)
 class MachineCaller:
     """The calling machine and, when a session placed the call, that session."""
 
@@ -48,6 +94,8 @@ class MachineCaller:
     """The request's ``v``, which ``machine run`` adds: a version-1 request carries no kind
     and no limits, and keeps the trust it had (``InboxCaller.may_change``)."""
 
+    inside_call: bool = False
+    work: WorkEntry | None = None
     limits: object = None
     # Keep received keys, their order and unrecognized values intact when handing the
     # block to the child. Parsing historically normalized only the reader's view.
@@ -59,6 +107,10 @@ class MachineCaller:
         if self._received is not None:
             return dict(self._received)
         fields: dict[str, object] = {"machine": self.machine, "machine_id": self.machine_id}
+        if self.inside_call:
+            fields["inside_call"] = True
+        if self.work is not None:
+            fields["work"] = self.work.to_wire()
         if self.limits is not None:
             fields["limits"] = self.limits
         if self.kind is not None:
@@ -83,7 +135,9 @@ class MachineCaller:
         return json.dumps({**who, "v": version})
 
 
-def build_machine_caller(*, bare: bool = False) -> MachineCaller:
+def build_machine_caller(
+    *, bare: bool = False, joins_work: bool = False, explicit_work: bool = False
+) -> MachineCaller:
     """What the receiving machine needs about who is calling: the one caller block of every
     command sent to another machine. The other machine believes it.
 
@@ -102,7 +156,7 @@ def build_machine_caller(*, bare: bool = False) -> MachineCaller:
 
     here = this_machine()
     if bare:
-        return MachineCaller(here.name, here.id)
+        return MachineCaller(here.name, here.id, inside_call=is_machine_call())
 
     from meridian.env_registry import caller_limits
     from meridian.lib.message.reply import can_receive_reply
@@ -126,10 +180,21 @@ def build_machine_caller(*, bare: bool = False) -> MachineCaller:
     reply_id = (record.continue_chat_id or record.id) if record is not None else str(spawn_id)
 
     project_root = caller_project_root()
+    work = None
+    if joins_work and not explicit_work and project_root is not None and root is not None:
+        from meridian.lib.ops.work_attachment import resolve_active_work_id
+        from meridian.lib.ops.work_join import work_entry
+
+        slug = resolve_active_work_id(
+            project_root, root, chat_id=record.continue_chat_id if record else None
+        )
+        if slug is not None:
+            work, _ = work_entry(project_root, slug, sync=True)
     return MachineCaller(
         machine=here.name,
         machine_id=here.id,
         limits=limits,
+        work=work,
         kind=record.kind if record is not None else None,
         spawn_id=str(spawn_id),
         reply_id=reply_id,
@@ -193,9 +258,12 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         spawn_id = _session_id(fields.get("spawn_id"))
         reply_id = _session_id(fields.get("reply_id"), chat=True)
         project_id = _project_id(fields.get("project_id"))
+        work = WorkEntry.parse(fields.get("work"))
     except ValueError:
         return None
     if reply_id is not None and spawn_id is None:
+        return None
+    if not isinstance(fields.get("inside_call", False), bool):
         return None
     kind, version = fields.get("kind"), fields.get("v", 2)
     if kind is not None and kind not in get_args(SpawnKind):
@@ -207,6 +275,8 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         machine_id=machine_id,
         spawn_id=spawn_id,
         reply_id=reply_id,
+        inside_call=fields.get("inside_call") is True,
+        work=work,
         claimed=fields.get("claimed") is True,
         can_reply=fields.get("can_reply") is True,
         project_root=_path(_text(fields, "project_root")),
@@ -322,6 +392,7 @@ def require_own_session(what: str) -> None:
 __all__ = [
     "MACHINE_CALL_ENV",
     "MachineCaller",
+    "WorkEntry",
     "build_machine_caller",
     "command_for_reader",
     "is_machine_call",

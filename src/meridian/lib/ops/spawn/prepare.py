@@ -193,6 +193,7 @@ def build_create_payload(
                 for warning in (
                     preflight_warning.strip() if preflight_warning is not None else None,
                     launch_resolution.task_cwd_resolution.warning,
+                    *launch_resolution.warnings,
                 )
                 if warning
             )

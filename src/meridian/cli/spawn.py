@@ -181,14 +181,8 @@ def _spawn_create_exit_code(result: SpawnActionOutput) -> int:
 
 
 def _emit_spawn_warnings(*results: SpawnActionOutput) -> None:
-    """Emit human-mode action warnings through the CLI sink.
+    """Emit action warnings on stderr; JSON also keeps them in the result."""
 
-    JSON results retain their structured ``warning`` fields without also writing
-    unstructured warning text to stderr.
-    """
-
-    if get_global_options().output.format == "json":
-        return
     sink = current_output_sink()
     for result in results:
         if result.warning:

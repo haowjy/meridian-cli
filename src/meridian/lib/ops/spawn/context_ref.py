@@ -1,6 +1,6 @@
 import re
 from pathlib import Path
-from typing import Final
+from typing import Final, TypedDict
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -11,7 +11,7 @@ from meridian.lib.core.context_ref import (
 )
 from meridian.lib.core.refs import RefNotFound, is_chat_id, is_spawn_id, parse_ref
 from meridian.lib.machines.ask import ask_machine
-from meridian.lib.machines.caller import is_machine_call, machine_label
+from meridian.lib.machines.caller import WorkEntry, machine_call_caller, machine_label
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.work_attachment import resolve_active_work_id
@@ -78,15 +78,23 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
         raise ValueError("context reference is required")
 
     _reject_filesystem_path_context_ref(normalized)
+    caller = machine_call_caller()
+    parsed = parse_ref(normalized)
+    if (
+        caller is not None
+        and parsed.kind != "machine"
+        and normalized in (caller.spawn_id, caller.reply_id)
+    ):
+        raise ValueError(
+            f"`{normalized}` is your own session on {caller.machine}; write "
+            f"`{caller.machine}/{normalized}`, or `{machine_label()}/{normalized}` "
+            "for the one here."
+        )
     try:
         machine = other_machine([normalized], option_machine=None)
     except MachineError as exc:
-        if exc.kind == "not_found" and is_machine_call():
-            raise ValueError(_sent_here(normalized)) from exc
         raise ValueError(exc.text) from exc
     if machine is not None:
-        if is_machine_call():
-            raise ValueError(_sent_here(normalized))
         return _remote_context_ref(machine, parse_ref(normalized).value, project_root)
 
     located = locate(project_root, normalized)
@@ -120,17 +128,6 @@ def resolve_context_ref(project_root: Path, ref: str) -> ContextRef:
             "(no harness session id recorded)."
         )
     return _session_context_ref_from_record(chat, project_root)
-
-
-def _sent_here(ref: str) -> str:
-    """Why a command another machine sent here can't read *ref*, which names a machine."""
-
-    here = machine_label()
-    return (
-        f"--from {ref}: this command was sent to {here} (`--machine`), and a command sent to "
-        f"another machine can't call one itself. Drop `--machine` to launch where you are, or "
-        f"run the command on {here}."
-    )
 
 
 def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) -> ContextRef:
@@ -169,13 +166,44 @@ def _remote_context_ref(machine: SavedMachine, ref_id: str, project_root: Path) 
     # Its work item is looked up here by name, and named in a command.
     if found.work_id is not None and not is_work_slug(found.work_id):
         raise ValueError(unreadable)
-    # An item by that name here is the one the new session attaches to: show its goal.
-    # Whether it is inherited is decided with the other sources (`resolve_launch_inputs`).
-    here = found.work_id is not None and work_store.work_item_exists(
-        resolve_project_paths(project_root).root_dir, found.work_id
-    )
-    goal = _work_goal(project_root, found.work_id) if here else found.work_goal
-    return found.model_copy(update={"machine": machine.name, "work_goal": goal, "work_here": here})
+    if found.work_id is not None:
+        try:
+            WorkEntry.parse(
+                {
+                    "work": found.work_id,
+                    "project": found.project_id,
+                    "root": found.work_root,
+                    "commit": found.work_commit,
+                    "failure": found.work_failure,
+                }
+            )
+        except ValueError as exc:
+            raise ValueError(unreadable) from exc
+    return found.model_copy(update={"machine": machine.name})
+
+
+class _WorkFields(TypedDict, total=False):
+    project_id: str | None
+    work_root: str | None
+    work_commit: str | None
+    work_synced: bool
+    work_failure: str | None
+
+
+def _work_fields(project_root: Path, work_id: str | None) -> _WorkFields:
+    from meridian.lib.ops.work_join import work_entry
+    from meridian.lib.state.project_identity import resolve_project_identity, state_id
+
+    fields: _WorkFields = {"project_id": state_id(resolve_project_identity(project_root))}
+    if work_id is not None:
+        entry, synced = work_entry(project_root, work_id)
+        fields.update(
+            work_root=entry.root,
+            work_commit=entry.commit,
+            work_synced=synced,
+            work_failure=entry.failure,
+        )
+    return fields
 
 
 def _work_goal(project_root: Path, work_id: str | None) -> str | None:
@@ -192,6 +220,8 @@ def _spawn_context_ref(row: SpawnRecord, project_root: Path, runtime_root: Path)
     if work_id is None and row.continue_chat_id:
         work_id = resolve_active_work_id(project_root, runtime_root, chat_id=row.continue_chat_id)
     return SpawnContextRef(
+        **_work_fields(project_root, work_id),
+        kind=row.kind,
         spawn_id=row.id,
         status=row.status,
         agent=row.agent or "",
@@ -218,6 +248,8 @@ def _session_context_ref(
 
     work_id = resolve_active_work_id(project_root, runtime_root, chat_id=record.chat_id)
     return SessionContextRef(
+        **_work_fields(project_root, work_id),
+        kind=primary_row.kind,
         chat_id=record.chat_id,
         primary_spawn_id=primary_row.id,
         history_id=record.history_id or primary_row.history_id,
@@ -239,6 +271,7 @@ def _session_context_ref_from_record(
 ) -> SessionContextRef:
     work_id = (session.active_work_id or "").strip() or None
     return SessionContextRef(
+        **_work_fields(project_root, work_id),
         chat_id=session.chat_id,
         history_id=session.history_id,
         status="stopped" if session.stopped_at is not None else "running",

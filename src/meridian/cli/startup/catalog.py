@@ -43,6 +43,7 @@ class CommandDescriptor:
     # ``maybe_delivered``. ``none`` also permits a command through agy's tool outside
     # its sandbox, so it grants access beyond remote-call error handling.
     effect: Literal["none", "acts"] = "acts"
+    joins_work: bool = False
     # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
     # "Check there before running it again."
     repeat: str | None = None
@@ -327,6 +328,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
             "Launch or resume the primary harness.",
         ),
         live=_launch_is_live,
+        joins_work=True,
     ),
     replace(
         _descriptor(
@@ -420,6 +422,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
             "Create a spawn via spawn default route.",
         ),
         live=_spawn_is_live,
+        joins_work=True,
         live_text=(
             "a foreground spawn ends when the connection to {machine} does: add --bg, then "
             "`meridian spawn wait <id> --machine {machine}`"

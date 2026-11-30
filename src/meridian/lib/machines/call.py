@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from typing import Final
 
 from meridian.lib.core.refs import is_machine_id, is_machine_name
-from meridian.lib.machines.caller import MachineCaller, is_machine_call
+from meridian.lib.machines.caller import MachineCaller, is_machine_call, machine_call_caller
 from meridian.lib.machines.discover import (
     Discovery,
     discover,
@@ -168,9 +168,11 @@ def call_machine(
     caller: MachineCaller | None = None,
     binary: str | None = None,
     label: str | None = None,
+    in_process_read: bool = False,
 ) -> CallResult:
     """Run ``meridian <argv>`` on the machine at *target* through ``machine run``. Not from a
-    command another machine asked for: that would reach a third machine.
+    command another machine asked for, except one in-process read through ``ask_machine``.
+    A read made inside a call carries ``inside_call`` and cannot make another call.
 
     *expect_id* is a saved machine's ID: the ready line must carry it, and a new name is
     recorded. *binary* is a path found already (``machine add``); otherwise the cached one is
@@ -179,7 +181,8 @@ def call_machine(
     """
 
     label = label or target
-    if is_machine_call():
+    incoming = machine_call_caller()
+    if is_machine_call() and (not in_process_read or incoming is None or incoming.inside_call):
         return NotSent("refused", "a call from another machine can't reach a third machine")
 
     path = binary or (read_cached_path(expect_id) if expect_id else None)
