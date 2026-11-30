@@ -31,9 +31,13 @@ from meridian.lib.state.spawn.model import SpawnRecord, SpawnStateFields
 from meridian.lib.utils.json_shapes import json_object
 
 MAX_STATE_VERSION = 4
+OBSOLETE_BOUNDARY_FIELDS = frozenset(
+    {"entry_chat_id", "exit_chat_id", "exit_identity", "trampoline_successor_id"}
+)
 V4_ONLY_FIELDS = ("launch", "prior_usage", "owed_launches")
 OBSOLETE_SPAWN_REMEDY = (
-    "run Meridian 0.29 `meridian doctor` in this project; after upgrading run "
+    "run `uvx --from meridian-cli==0.29.15 meridian doctor` in this project; "
+    "after upgrading run "
     "`meridian session index rebuild --metadata-only`"
 )
 
@@ -102,11 +106,8 @@ class SpawnStateObsolete(SpawnStateQuarantined):
     """An old row that needs the 0.29 repair before this build can read it."""
 
     def __init__(self, report: SpawnStateQuarantineReport) -> None:
-        self.report = report
-        ValueError.__init__(
-            self,
-            f"Spawn state quarantined: {report.state_path}; {OBSOLETE_SPAWN_REMEDY}",
-        )
+        super().__init__(report)
+        self.args = (f"{self}; {OBSOLETE_SPAWN_REMEDY}",)
 
 
 class SpawnStateNewer(SpawnStateQuarantined):
@@ -269,22 +270,7 @@ def _read_stored_state(spawns_dir: Path, spawn_id: str) -> StoredSpawnState | No
                         current_chat_id=_str_or_none(raw.get("current_chat_id")),
                     )
                 )
-            if (
-                raw.get("v", 2) == 2
-                or any(
-                    key in raw
-                    for key in (
-                        "entry_chat_id",
-                        "exit_chat_id",
-                        "exit_identity",
-                        "trampoline_successor_id",
-                    )
-                )
-                or (
-                    raw.get("record_mode") != "historical"
-                    and not (path.parent / "launch.lock").is_file()
-                )
-            ):
+            if raw.get("v", 2) == 2 or OBSOLETE_BOUNDARY_FIELDS.intersection(raw):
                 raise SpawnStateObsolete(
                     SpawnStateQuarantineReport(
                         spawn_id=spawn_id, state_path=path, validation_errors=(), obsolete=True

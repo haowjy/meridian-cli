@@ -15,6 +15,7 @@ from meridian.lib.harness.extractors.codex import CODEX_EXTRACTOR
 from meridian.lib.launch.report import extract_or_fallback_report
 from meridian.lib.ops.spawn.models import SpawnRearmInput
 from meridian.lib.state import spawn_store
+from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.streaming.drain_policy import (
     PersistentDrainPolicy,
 )
@@ -277,7 +278,8 @@ async def test_resident_reconciles_finalizing_child_with_durable_report_as_done(
     spawn_id = SpawnId("p1")
     child_id = SpawnId("p2")
     start_row(tmp_path, str(spawn_id), HarnessId.OPENCODE, None)
-    start_row(tmp_path, str(child_id), HarnessId.CODEX, str(spawn_id))
+    with LaunchSlot() as child_launch:
+        start_row(tmp_path, str(child_id), HarnessId.CODEX, str(spawn_id), launch_lock=child_launch)
     legacy_rows.mark_finalizing(tmp_path, str(child_id))
     launch_paths(tmp_path, str(child_id)).report.write_text(
         "# Report\n\nChild completed.\n",

@@ -105,7 +105,6 @@ class ConfigShowOutput(BaseModel):
     mars: MarsRoot | None
     mars_root: str | None
     mars_scope: Literal["project", "user"] | None
-    # Deprecated: whether lookups still read ~/.meridian/mars. Goes in the next minor release.
     # Why Mars could not say which root it uses: no binary, or Mars's own error.
     mars_error: str | None = None
     runtime_root: str | None = None

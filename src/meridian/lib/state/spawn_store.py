@@ -436,8 +436,6 @@ def start_spawn(
             changes.mark(source)
             if launch_lock is not None:
                 launch_lock.bind_staged(resolved_spawn_id, stage_dir)
-            else:
-                (stage_dir / "launch.lock").touch(mode=0o600)
             atomic_publish_dir(stage_dir, spawn_dir)
         return LaunchPaths.for_row(runtime_root, record)
 

@@ -49,9 +49,9 @@ A launch's terminal usage must be per-launch: `reopen_spawn` folds it into
 The background worker inherits the same open-file description (`dup`/`pass_fds`), then
 restores close-on-exec. Release by closing descriptors; never `LOCK_UN`, which unlocks the
 worker too. Harnesses never inherit it. `LaunchSlot` creates the lock before ID
-allocation; `bind_staged()` returns the `LaunchHandle`. Every non-historical row needs its
-launch lock; low-level seeding creates one too. Old rows without locks are quarantined,
-not finalized from PID evidence. For an active lock-backed row, a free lock derives success
+allocation; `bind_staged()` returns the `LaunchHandle`. A missing lock leaves the row's
+stored status unchanged, never finalized from PID evidence. Low-level seeding without a
+`LaunchSlot` leaves the row lockless. For an active lock-backed row, a free lock derives success
 from a durable report, cancellation from a cancel intent, or failure otherwise. Details:
 [.context/CONTEXT.md](.context/CONTEXT.md).
 
@@ -59,10 +59,11 @@ from a durable report, cancellation from a cancel intent, or failure otherwise. 
 
 - Readers get status only from `spawn_status.py` (`read_derived()`, `overlay_derived()`);
   they may return in-memory terminal status but never persist or terminate processes.
-- Cancel/archive/destruction selection uses stored status until dead-launch finalization
-  persists an outcome. Only a `Claimed` result from `claim_dead_launch()` authorizes
-  `SpawnApplicationService.finalize_dead_launch()`, the sole writer of a dead lock-backed
-  launch's outcome.
+- Cancel/archive selection uses stored status until dead-launch finalization persists an
+  outcome. Retention can prune a stored-active row only while holding its launch lock
+  exclusively; a cleanup claim still blocks deletion. Only a `Claimed` result from
+  `claim_dead_launch()` authorizes `SpawnApplicationService.finalize_dead_launch()`, the sole
+  writer of a dead lock-backed launch's outcome.
 - `reconcile_active_spawn()` (`lib/spawn/reaper.py`; doctor repair, root depth only; see `core/depth.py`) persists
   the outcome first, then terminates claimed, birth-validated scopes. Unknown identity or
   access errors never authorize primary scope termination. Read-only projected status is

@@ -11,12 +11,15 @@ These removals complete the deprecations carried through 0.29:
 - Delete `model` and `harness` from `[primary]`. They were already ignored;
   they now receive the ordinary unknown-config-key warning, regardless of value.
   Model and harness selection through agents and CLI flags is unchanged.
-- Before upgrading, run Meridian 0.29 `meridian doctor` in projects not opened
-  since 0.29, and finish or cancel old active launches there. This build no longer
-  upgrades v2 spawn rows, dogfood boundary fields, or rows without launch locks.
-  Unrepaired rows stay on disk and are skipped by listings with a line naming
-  the 0.29 repair; a direct read refuses the row with the same remedy. For archives containing these obsolete shapes, use 0.29 to inspect or recover
-  their contents before upgrading; 0.30 does not rewrite archives.
+- Before upgrading, run `uvx --from meridian-cli==0.29.15 meridian doctor`
+  in each project that needs repair; doctor repairs only the current project.
+  Finish or cancel old active launches there. This build no longer upgrades v2
+  spawn rows or dogfood boundary fields. Unrepaired rows stay on disk and are
+  skipped by listings with a line naming the 0.29 repair; a direct read refuses
+  the row with the same remedy. Doctor also reports their count and remedy.
+  Neither 0.29 nor 0.30 upgrades obsolete rows inside archives.
+  Rows without launch locks remain readable as stored; missing locks never
+  authorize finalization from PID evidence.
   If you already tried 0.30 before repairing in 0.29, run
   `meridian session index rebuild --metadata-only` after upgrading again so discovery
   includes the repaired rows. The empty historical `harness_session_ids` arrays are

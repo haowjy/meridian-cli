@@ -285,7 +285,7 @@ def _validate_positional_spawn_prompt(
     )
     raise ValueError(
         f"unknown spawn subcommand '{prompt}'{suggestion}\n"
-        "To force a literal one-word prompt, use --prompt."
+        f"Valid spawn subcommands: {', '.join(sorted(subcommands))}."
     )
 
 

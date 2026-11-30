@@ -22,7 +22,7 @@ from meridian.lib.spawn.lifecycle import SpawnLifecycleService
 from meridian.lib.spawn.outcome import ExecutionTerminalFacts
 from meridian.lib.spawn.service import SpawnApplicationService
 from meridian.lib.state import spawn_store, spawn_tree
-from meridian.lib.state.launch_lock import acquire
+from meridian.lib.state.launch_lock import LaunchSlot, acquire
 from meridian.lib.state.process_scope_projection import record_scope
 from meridian.lib.state.spawn_status import read_cancel_intent
 from tests.integration.state.conftest import (
@@ -59,18 +59,20 @@ def _start_descendant(
     parent_id: str | None = None,
     launch_mode: str = "foreground",
 ) -> None:
-    spawn_store.start_spawn(
-        runtime_root,
-        spawn_id=spawn_id,
-        chat_id=spawn_id,
-        parent_id=parent_id,
-        model="gpt-5.4",
-        agent="coder",
-        harness="codex",
-        prompt=f"prompt {spawn_id}",
-        status="running",
-        launch_mode=launch_mode,
-    )
+    with LaunchSlot() as launch:
+        spawn_store.start_spawn(
+            runtime_root,
+            spawn_id=spawn_id,
+            chat_id=spawn_id,
+            parent_id=parent_id,
+            model="gpt-5.4",
+            agent="coder",
+            harness="codex",
+            prompt=f"prompt {spawn_id}",
+            status="running",
+            launch_mode=launch_mode,
+            launch_lock=launch,
+        )
 
 
 def _spawn_service(runtime_root: Path) -> SpawnApplicationService:
@@ -147,8 +149,6 @@ async def test_cancel_descendants_reports_only_proven_terminal_descendants(
     monkeypatch.setattr("meridian.lib.spawn.service._CANCEL_KILL_SECS", 0.01)
 
     # p2's runner stays alive (its launch lock is held) and nothing can signal it.
-    for held in ("p2", "p3"):
-        (runtime_root / "spawns" / held / "launch.lock").touch()
     with acquire(runtime_root, "p2"):
         reaped_ids = await _spawn_service(runtime_root).cancel_descendants(SpawnId("p1"))
 
@@ -169,7 +169,6 @@ async def test_cancel_descendants_sweeps_dead_child_scope(tmp_path: Path) -> Non
     runtime_root = tmp_path / ".meridian"
     _start_descendant(runtime_root, "p1")
     _start_descendant(runtime_root, "p2", parent_id="p1")
-    (runtime_root / "spawns" / "p2" / "launch.lock").touch()
     sleeper = subprocess.Popen(["sleep", "30"])
     try:
         record_scope(

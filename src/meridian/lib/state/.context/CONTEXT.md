@@ -210,7 +210,9 @@ are persistence leaves: cross-leaf operations belong in `spawn_aggregate.py`.
 
 See [state rules](../AGENTS.md) for runner-lifetime lock ownership. Explicit
 continue reuses the spawn and its lock. A free launch lock derives terminal; missing
-locks on non-historical rows quarantine them. No PID-only compatibility path remains.
+locks leave rows readable with their stored status. No PID-only compatibility path remains.
+Retention may delete a stale stored-active row under its exclusive launch lock, but not
+without that lock or while a reaper cleanup claim exists.
 
 ### History discovery and retention
 

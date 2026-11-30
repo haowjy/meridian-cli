@@ -42,6 +42,7 @@ from meridian.lib.state import spawn_store, work_repository, work_store
 from meridian.lib.state.lock_gc import LockGcStats, gc_orphaned_locks
 from meridian.lib.state.session_store import cleanup_stale_sessions
 from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.spawn.repository import OBSOLETE_SPAWN_REMEDY
 from meridian.lib.state.spawn_status import overlay_derived
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.telemetry.retention import (
@@ -397,8 +398,17 @@ def _doctor_local(
 
     spawn_scan = spawn_store.list_spawns(runtime_root)
     spawns = spawn_scan.records
-    # Destructive pruning stays conservative: stored-active rows remain protected.
-    active_spawn_ids = {spawn.id for spawn in spawns if is_active_spawn_status(spawn.status)}
+    obsolete_count = sum(report.obsolete for report in spawn_scan.quarantines)
+    if obsolete_count:
+        warnings.append(
+            DoctorWarning(
+                code="obsolete_spawn_rows",
+                message=f"{obsolete_count} obsolete spawn row(s); {OBSOLETE_SPAWN_REMEDY}.",
+                payload={"count": obsolete_count},
+            )
+        )
+    derived = overlay_derived(runtime_root, spawns)
+    active_spawn_ids = {spawn.id for spawn in derived if is_active_spawn_status(spawn.status)}
     protected_spawn_ids = active_spawn_ids | {
         quarantine.spawn_id for quarantine in spawn_scan.quarantines
     }
@@ -484,7 +494,9 @@ def _doctor_local(
             )
         )
 
-    derived = overlay_derived(runtime_root, spawns)
+    if pruned_spawn_artifacts:
+        spawns = spawn_store.list_spawns(runtime_root).records
+        derived = overlay_derived(runtime_root, spawns)
     running = [row.id for row in derived if is_active_spawn_status(row.status)]
     # Stored-active but derived-terminal: the runner is gone and no outcome is
     # persisted yet. --kill-orphans writes the outcome.

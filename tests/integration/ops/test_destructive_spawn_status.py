@@ -224,13 +224,13 @@ def test_old_free_lock_stored_active_row_uses_each_destructive_policy(
         result = _run_entry_point(entry_point, project, tmp_path)
 
         after = _spawn_bytes(root, spawn_id)
-        assert after["state.json"] == state_before
         if entry_point == "doctor":
             assert isinstance(result, DoctorOutput)
-            # Doctor protects every stored-active row from whole-directory pruning.
-            assert result.pruned_spawn_artifacts == 0
-            assert after == before
+            # The exclusive launch lock proves the crashed runner is gone.
+            assert result.pruned_spawn_artifacts == 1
+            assert not (root / "spawns" / spawn_id).exists()
         elif entry_point == "runner-history":
+            assert after["state.json"] == state_before
             assert isinstance(result, SessionArchiveOutput)
             # Runner-history pruning uses derived liveness and may remove only its
             # redundant legacy streams; it never captures or retires the spawn row.
