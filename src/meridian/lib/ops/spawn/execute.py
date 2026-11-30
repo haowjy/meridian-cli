@@ -10,6 +10,7 @@ from typing import Any
 
 import structlog
 
+from meridian.env_registry import env_for_child
 from meridian.lib.config.project_paths import resolve_project_config_paths
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.context_ref import context_ref_values
@@ -17,7 +18,6 @@ from meridian.lib.launch.cancellation import spawn_signal_scope
 from meridian.lib.launch.context import PreparedLaunchSurface
 from meridian.lib.launch.continue_launch import ContinueHold
 from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
-from meridian.lib.launch.env import inherit_child_env
 from meridian.lib.launch.pre_exec_session import LaunchCancelledError
 from meridian.lib.launch.request import LaunchArgvIntent, SpawnRequest
 from meridian.lib.machines.caller import command_for_reader, is_machine_call
@@ -355,7 +355,7 @@ def execute_spawn_background(
         stdout_path = launch.background_stdout
         stderr_path = launch.background_stderr
 
-        launch_env = inherit_child_env(os.environ, None)
+        launch_env = env_for_child(os.environ)
         launch_env.update(
             _spawn_background_worker_env(
                 project_root=execution_contract.control_root,
