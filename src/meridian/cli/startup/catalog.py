@@ -571,6 +571,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("ext", "commands"), "List extension commands.", effect="none", needs_project=_never
     ),
     _read_runtime(("ext", "run"), "Run extension command."),
+    _read_project(("hooks",), "List hooks.", effect="none"),
     _read_project(("hooks", "list"), "List hooks.", effect="none"),
     _read_project(("hooks", "check"), "Check hook configuration.", effect="none"),
     _read_project(("hooks", "run"), "Run hooks."),
@@ -609,6 +610,9 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Initialize workspace config.",
     ),
     _read_rootless(
+        ("kg",), "Summarize the document graph.", effect="none", needs_project=_unless_named("path")
+    ),
+    _read_rootless(
         ("kg", "graph"),
         "Render knowledge graph.",
         effect="none",
@@ -621,10 +625,19 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         needs_project=_unless_named("path"),
     ),
     _read_rootless(
+        ("mermaid",),
+        "Show Mermaid validation help and parser.",
+        effect="none",
+        needs_project=_never,
+    ),
+    _read_rootless(
         ("mermaid", "check"),
         "Check Mermaid diagrams.",
         effect="none",
         needs_project=_unless_named("path"),
+    ),
+    _read_rootless(
+        ("artifact",), "Show artifact serving help.", effect="none", needs_project=_never
     ),
     _write_rootless(
         ("artifact", "serve"),
@@ -787,6 +800,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         effect="none",
     ),
     _read_rootless(("qi",), "Show inline knowledge for current path.", effect="none"),
+    _read_rootless(("qi", "graph"), "Show the project guidance graph.", effect="none"),
     _read_rootless(("qi", "list"), "List all inline knowledge locations.", effect="none"),
     _read_rootless(("qi", "check"), "Check inline knowledge health.", effect="none"),
     _write_runtime(("streaming", "test"), "Run streaming test."),

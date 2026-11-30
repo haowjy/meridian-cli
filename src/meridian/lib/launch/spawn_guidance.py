@@ -25,16 +25,24 @@ from meridian.plugin_api.types import SpawnKind
 # notify) leave subagents without those pointers on purpose.
 _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
-_SPAWN_CAPABILITIES = (
-    "- Delegate to an agent: `meridian spawn`; write the brief under the work directory's "
-    "`prompts/` with `meridian work path`, pass its absolute path to `--prompt-file`, attach "
-    "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
-    "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
-    "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
-    "before delegating.\n"
-    "- Live model catalog / model-specific prompting: `meridian mars models list` / "
-    "`meridian mars models prompting`."
-)
+
+def _spawn_capabilities(*, via_tool: bool) -> str:
+    work_path_hint = "" if via_tool else " with `meridian work path`"
+    model_catalog = (
+        ""
+        if via_tool
+        else "\n- Live model catalog / model-specific prompting: `meridian mars models list` / "
+        "`meridian mars models prompting`."
+    )
+    return (
+        "- Delegate to an agent: `meridian spawn`; write the brief under the work directory's "
+        f"`prompts/`{work_path_hint}, pass its absolute path to `--prompt-file`, attach "
+        "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
+        "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
+        "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
+        f"before delegating.{model_catalog}"
+    )
+
 
 _SPAWN_PROMPTING = """\
 # Prompting subagents
@@ -191,7 +199,7 @@ def build_capabilities_prompt(
         ]
     )
     if spawn_capable:
-        lines.append(_SPAWN_CAPABILITIES)
+        lines.append(_spawn_capabilities(via_tool=via_tool))
     lines.extend(_GENERAL_CAPABILITIES)
 
     if work_link is not None:
@@ -211,8 +219,12 @@ def build_capabilities_prompt(
     task_path = task_dir.as_posix()
     control_path = control_root.as_posix()
     spawn_suffix = (
-        "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
-        "checkout with `meridian spawn --task-dir`"
+        (
+            "; set one spawn's checkout with `meridian spawn --task-dir`"
+            if via_tool
+            else "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
+            "checkout with `meridian spawn --task-dir`"
+        )
         if spawn_capable
         else ""
     )

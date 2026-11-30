@@ -119,7 +119,10 @@ def static_guidance(cwd: Path) -> str:
             loaded_skills=frozenset(),
             spawn_usage_contract=contract,
         ),
-        new_content=capabilities,
+        new_content=capabilities + "\n- The tool runs only spawn, message, inbox, help and "
+        "read-only commands (startup-catalog effect=none) outside the sandbox. "
+        "For work changes (including work task-dir), config writes and other actions, "
+        "ask the person running this session. Do not bypass the sandbox.",
     )
     return render_guidance_blocks(blocks)
 

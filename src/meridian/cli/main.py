@@ -8,7 +8,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
-from cyclopts import Parameter
+from cyclopts import App, Parameter
 
 from meridian.cli.app_tree import (
     app,
@@ -1320,6 +1320,46 @@ def _directory_env_scope(
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = prior
+
+
+def resolve_tool_command(argv: Sequence[str]) -> CommandDescriptor:
+    """Resolve a tool call with the dispatch grammar, without running its handler.
+
+    Help is read-only, but validate its command too: Cyclopts otherwise accepts unknown
+    commands when a help flag is present. Required arguments may be omitted for help.
+    """
+    from cyclopts.exceptions import CycloptsError, MissingArgumentError
+
+    from meridian.cli.cyclopts_internals import parse_command
+    from meridian.cli.startup.catalog import VERSION_DESCRIPTOR
+
+    try:
+        args = canonicalize_argv(argv)
+        cleaned, _ = _bootstrap_extract_global_options(
+            args,
+            normalize_output_format=lambda requested, json: normalize_output_format(
+                requested=requested, json_mode=json
+            ),
+        )
+        cleaned, _ = _split_passthrough_args(cleaned)
+        _register_commands_for_invocation(cleaned)
+        command, _ = parse_command(app, cleaned, print_error=False, exit_on_error=False)
+        informational = isinstance(getattr(command, "__self__", None), App)
+        if informational:
+            first_token = _first_command_token(cleaned)
+            if first_token is None or supports_advanced_help(first_token):
+                cleaned = [arg for arg in cleaned if arg != "--advanced"]
+            cleaned = [arg for arg in cleaned if arg not in {*app.help_flags, *app.version_flags}]
+            with suppress(MissingArgumentError):
+                parse_command(app, cleaned, print_error=False, exit_on_error=False)
+            return VERSION_DESCRIPTOR
+        path, _, _ = app.parse_commands(cleaned)
+        descriptor = COMMAND_CATALOG.get(tuple(path))
+        if descriptor is None:
+            raise ValueError("command has no startup-catalog descriptor")
+        return descriptor
+    except (CycloptsError, SystemExit) as exc:
+        raise ValueError(str(exc).strip() or "command did not resolve") from None
 
 
 def main(argv: Sequence[str] | None = None) -> None:
