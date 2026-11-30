@@ -24,7 +24,7 @@ from meridian.lib.config.model_base import ConfigModel
 from meridian.lib.hooks.builtin import BUILTIN_HOOKS, BuiltinHook
 from meridian.lib.hooks.types import (
     EVENTS,
-    MACHINE_EVENT_SOURCE,
+    USER_HOOK_SOURCE,
     Hook,
     HookEventName,
     HookWhen,
@@ -336,10 +336,10 @@ def hooks_from_spec(
     for event in events:
         if not EVENTS[event].machine:
             continue
-        if source != MACHINE_EVENT_SOURCE:
+        if source != USER_HOOK_SOURCE:
             raise ValueError(
                 f"Invalid value for '{row_source}.event': {event!r} is a machine event, read "
-                f"only from the {MACHINE_EVENT_SOURCE} config; this row never runs."
+                f"only from the {USER_HOOK_SOURCE} config; this row never runs."
             )
         if interval is not None:
             raise ValueError(

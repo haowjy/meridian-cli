@@ -1,0 +1,8 @@
+# Hooks TODO
+
+- The first release containing #1155 starts the command-hook warning window
+  (find it in the changelog; CI assigns its version). After the one-minor-release
+  deprecation window in [releasing](../../../../../docs/releasing.md),
+  make rows containing `command` outside the canonical user config errors instead of ignored
+  rows with warnings. Keep excluding them from runtime dispatch. Update
+  `hooks list/check`, the hooks/configuration docs and the upgrade note together.

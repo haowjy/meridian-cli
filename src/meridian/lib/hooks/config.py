@@ -6,15 +6,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from meridian.lib.config.layers import iter_config_layers, read_config_payload
-from meridian.lib.config.project_root import resolve_user_config_path
+from meridian.lib.config.errors import warn_config
+from meridian.lib.config.layers import iter_config_layers
+from meridian.lib.config.user_only import (
+    read_user_only_section,
+    user_config_path,
+)
 from meridian.lib.hooks.schema import hook_row_values, hooks_from_spec, normalize_hook_row
 from meridian.lib.hooks.types import (
-    MACHINE_EVENT_SOURCE,
     NOTIFICATION_EVENTS,
+    USER_HOOK_SOURCE,
     Hook,
     HookEventName,
 )
+from meridian.lib.utils.json_shapes import json_object
 
 if TYPE_CHECKING:
     from meridian.lib.ops.runtime import RuntimeAuthoritySnapshot
@@ -43,11 +48,20 @@ class HookConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class IgnoredHook:
+    name: str
+    event: str
+    source: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class HookConfigLoad:
-    """Valid hook rows plus every invalid row found while loading them."""
+    """Executable rows, invalid-row errors and ignored project commands."""
 
     config: HooksConfig
     errors: tuple[str, ...] = ()
+    ignored: tuple[IgnoredHook, ...] = ()
 
     def require_valid(self) -> HooksConfig:
         """Return the config or raise every invalid-row diagnostic."""
@@ -60,23 +74,41 @@ class HookConfigLoad:
         return self.config
 
 
-def _hooks_from_payload(
-    payload: dict[str, object], *, source: str, file: Path
-) -> tuple[tuple[Hook, ...], tuple[str, ...]]:
+def _hooks_from_payload(payload: dict[str, object], *, source: str, file: Path) -> HookConfigLoad:
     hooks: list[Hook] = []
     errors: list[str] = []
+    ignored: list[IgnoredHook] = []
 
     raw_hooks = payload.get("hooks")
     if raw_hooks is None:
-        return tuple(hooks), ()
+        return HookConfigLoad(config=HooksConfig(hooks=()))
 
     try:
         rows = hook_row_values(raw_hooks, source=f"{source}.hooks")
     except ValueError as exc:
-        return (), (str(exc),)
+        return HookConfigLoad(config=HooksConfig(hooks=()), errors=(str(exc),))
 
     for index, raw_row in enumerate(rows, start=1):
         row_source = f"{source}.hooks[{index}]"
+        row = json_object(raw_row)
+        # Resolving a repository symlink after reading it could trust different contents.
+        if (
+            row is not None
+            and "command" in row
+            and (source != USER_HOOK_SOURCE or file != user_config_path())
+        ):
+            reason = (
+                f"command hooks load only from user config; move this row to '{user_config_path()}'"
+            )
+            ignored.append(
+                IgnoredHook(
+                    name=str(row.get("name", row_source)),
+                    event=str(row.get("event", "")),
+                    source=source,
+                    reason=reason,
+                )
+            )
+            continue
         try:
             spec = normalize_hook_row(raw_row, source=row_source, file=file)
             if spec is None:
@@ -84,7 +116,9 @@ def _hooks_from_payload(
             hooks.extend(hooks_from_spec(spec, source=source, row_source=row_source))
         except ValueError as exc:
             errors.append(_named_row_error(raw_row, exc))
-    return tuple(hooks), tuple(errors)
+    return HookConfigLoad(
+        config=HooksConfig(hooks=tuple(hooks)), errors=tuple(errors), ignored=tuple(ignored)
+    )
 
 
 def _named_row_error(raw_row: object, exc: ValueError) -> str:
@@ -121,20 +155,46 @@ def load_hooks_config_report(
 
     hooks: list[Hook] = list(_DEFAULT_HOOKS)
     errors: list[str] = []
-    for layer in iter_config_layers(
-        project_root,
-        authority=authority,
-        user_config=user_config,
-    ):
-        layer_hooks, layer_errors = _hooks_from_payload(
-            layer.payload, source=layer.name, file=layer.path
+    ignored: list[IgnoredHook] = []
+    layers = tuple(
+        iter_config_layers(
+            project_root,
+            authority=authority,
+            user_config=user_config,
         )
-        hooks.extend(layer_hooks)
-        errors.extend(layer_errors)
+    )
+    if not any(
+        layer.name == USER_HOOK_SOURCE and layer.path == user_config_path() for layer in layers
+    ):
+        raw_hooks = read_user_only_section("hooks")
+        if raw_hooks is not None:
+            rows = hook_row_values(raw_hooks, source="user.hooks")
+            commands = [
+                row
+                for row in rows
+                if (table := json_object(row)) is not None and "command" in table
+            ]
+            loaded = _hooks_from_payload(
+                {"hooks": commands}, source=USER_HOOK_SOURCE, file=user_config_path()
+            )
+            hooks.extend(loaded.config.hooks)
+            errors.extend(loaded.errors)
+    for layer in layers:
+        loaded = _hooks_from_payload(layer.payload, source=layer.name, file=layer.path)
+        hooks.extend(loaded.config.hooks)
+        errors.extend(loaded.errors)
+        ignored.extend(loaded.ignored)
 
+    if ignored:
+        rows = ", ".join(f"{hook.source}:{hook.name}" for hook in ignored)
+        warn_config(
+            f"Ignoring command hooks outside user config ({rows}): {ignored[0].reason}. "
+            "Project command hooks will become an error after one minor release."
+        )
     return HookConfigLoad(
         config=HooksConfig(hooks=_apply_name_overrides(tuple(hooks))),
         errors=tuple(errors),
+        ignored=tuple(ignored),
     )
 
 
@@ -145,13 +205,14 @@ def load_machine_hooks_config_report() -> HookConfigLoad:
     name and a broken one can't stop the event.
     """
 
-    path = resolve_user_config_path(None)
-    if path is None:
+    path = user_config_path()
+    raw_hooks = read_user_only_section("hooks")
+    if raw_hooks is None:
         return HookConfigLoad(config=HooksConfig(hooks=()))
-    hooks, errors = _hooks_from_payload(
-        read_config_payload(path), source=MACHINE_EVENT_SOURCE, file=path
+    loaded = _hooks_from_payload({"hooks": raw_hooks}, source=USER_HOOK_SOURCE, file=path)
+    return HookConfigLoad(
+        config=HooksConfig(hooks=_apply_name_overrides(loaded.config.hooks)), errors=loaded.errors
     )
-    return HookConfigLoad(config=HooksConfig(hooks=_apply_name_overrides(hooks)), errors=errors)
 
 
 def load_hooks_config(

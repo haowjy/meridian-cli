@@ -476,7 +476,7 @@ def test_hooks_run_json_contract(
     cli_project: tuple[Path, dict[str, str], Path],
 ) -> None:
     project_root, env, _ = cli_project
-    with (project_root / "meridian.toml").open("a", encoding="utf-8") as config:
+    with (Path(env["MERIDIAN_HOME"]) / "config.toml").open("a", encoding="utf-8") as config:
         config.write(
             "[[hooks]]\n"
             'name = "projection-test"\n'

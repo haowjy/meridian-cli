@@ -376,7 +376,7 @@ event   = "notify.needs_permission"
 enabled = false
 ```
 
-**Extension channels.** Any `[[hooks]] command = "..."` row on a notification
+**Extension channels.** A user-config `[[hooks]] command = "..."` row on a notification
 event receives the notification, so a Slack or desktop channel is one row and
 one script. Stdin carries the hook payload (`schema_version` 4) with a
 `notification` object: `title`, `body`, `priority`, `email`, and `label`
@@ -386,6 +386,7 @@ environment adds `MERIDIAN_NOTIFICATION_TITLE`, `MERIDIAN_NOTIFICATION_BODY`
 and `MERIDIAN_NOTIFICATION_PRIORITY` to the usual `MERIDIAN_HOOK_*` variables.
 
 ```toml
+# ~/.meridian/config.toml (not project or local config)
 [[hooks]]
 name    = "desktop"
 command = "./scripts/desktop-notify.sh"   # e.g. notify-send "$MERIDIAN_NOTIFICATION_TITLE" "$MERIDIAN_NOTIFICATION_BODY"
@@ -756,8 +757,12 @@ Workspace config defines filesystem roots projected into harness launches. See
 
 ## Hooks
 
-Hooks are configured in any Meridian config file. See [hooks.md](hooks.md) for
-schema, event names, builtins, and shell behavior guidance.
+Command hooks load only from user config (`~/.meridian/config.toml`, under
+`MERIDIAN_HOME` if set), not `--config` or `MERIDIAN_CONFIG`. Project `meridian.toml` and `meridian.local.toml` can configure
+builtins and their options, but rows containing `command` are ignored with a
+stderr warning naming the user config. They become errors after one minor
+release. See [hooks.md](hooks.md) for schema, precedence and shell behavior, and
+[upgrading](upgrading.md#command-hooks-load-only-from-user-config) to move a row.
 
 ## Context
 

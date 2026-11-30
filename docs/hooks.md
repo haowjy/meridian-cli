@@ -59,12 +59,12 @@ each one to the built-in `notify` hook unless config routes it; see
 `inbox.received` belongs to the machine, not to a project. Its rows differ from
 every other event's in four ways:
 
-- **Only the user config supplies them** (`~/.meridian/config.toml`, or the file
-  `MERIDIAN_CONFIG` names). A project's `meridian.toml` and `meridian.local.toml`
+- **Only the user config supplies them** (`~/.meridian/config.toml`, under
+  `MERIDIAN_HOME` if set; not `--config` or `MERIDIAN_CONFIG`). A project's `meridian.toml` and `meridian.local.toml`
   are not read when the event fires, so a repository cannot add a row, replace
   yours by name, or stop the event with a broken file. An `inbox.received` row in
-  a project file is an invalid row: `hooks list` and `hooks check` report it, and
-  the project's other hooks keep running without it.
+  a project file is ignored with the command-hook warning if it has `command`;
+  a builtin row on that event is invalid. The project's other hooks keep running.
 - **No project in the context.** `project_root` and `runtime_root` are `null` on
   stdin, `MERIDIAN_PROJECT_DIR` is unset, and the command runs in your home
   directory. The context carries `inbox_message.id` and `inbox_message.path`,
@@ -141,17 +141,38 @@ telemetry.
 
 ## Configuring Hooks
 
-Hooks live in any Meridian config file. Precedence is: `default < user < project < local`, where `default` is Meridian's own `notify` routes. A row with the same name and event as a lower layer's replaces it. Execution is ordered by source first (`default`, then `user`, `project`, and `local`), then by descending priority within that source, then by declaration order. A priority value never moves a hook ahead of a hook from an earlier source.
+Command hooks load only from user config (`~/.meridian/config.toml`, under
+`MERIDIAN_HOME` if set). `--config` and `MERIDIAN_CONFIG` cannot supply them. Builtins and their options can also live in project
+`meridian.toml` and `meridian.local.toml`. A project or local row containing
+`command` is ignored, even if disabled or combined with `builtin`; it cannot
+replace a user row. There are no script-path or plugin hook kinds.
+
+Meridian warns once per invocation on stderr, naming the user config to move
+command rows to; `--json` stdout stays JSON. `hooks list` and `hooks check` show
+these rows as `ignored` with a reason. After one minor release, these rows will
+be errors. See [moving command hooks to user config](upgrading.md#command-hooks-load-only-from-user-config).
+
+Hooks run outside a harness sandbox. Keeping commands out of repository config
+prevents a sandboxed session, or a hook arriving by `git pull`, from running
+shell commands as you without your choosing them in user config. Review the
+command and any script it calls before moving it; a user hook pointing into a
+repository still runs that repository's script.
+
+For eligible rows, precedence is: `default < user < project < local`, where `default` is Meridian's own `notify` routes. A row with the same name and event as a lower layer's replaces it. Execution is ordered by source first (`default`, then `user`, `project`, and `local`), then by descending priority within that source, then by declaration order. A priority value never moves a hook ahead of a hook from an earlier source.
 
 ```toml
-# meridian.toml (project) or ~/.meridian/config.toml (user)
+# meridian.toml (project), meridian.local.toml, or user config
 
 [[hooks]]
 name    = "notify-team"
 builtin = "notify"
-event   = "spawn.finished"
+event   = "notify.manual"
 options = { channels = ["ntfy"] }
 
+```
+
+```toml
+# ~/.meridian/config.toml ONLY
 [[hooks]]
 name    = "run-tests"
 command = "make test"
@@ -164,7 +185,7 @@ event   = "spawn.finished"
 | ----- | ---- | -------- | ------- | ------- |
 | `name` | str | yes (unless `builtin`) | builtin name | Unique identifier; used by `hooks run NAME` |
 | `builtin` | str | one of `builtin`/`command` | — | Use a builtin hook |
-| `command` | str | one of `builtin`/`command` | — | Shell command to run |
+| `command` | str | one of `builtin`/`command` | — | Shell command to run (user config only) |
 | `event` | str | yes (unless builtin supplies defaults) | builtin default | Event that triggers the hook |
 | `enabled` | bool | no | `true` | Set to `false` to disable without removing |
 | `priority` | int | no | `0` | Higher values run first within the same source |
