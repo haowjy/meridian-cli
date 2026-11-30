@@ -411,6 +411,9 @@ def resolve_task_context_inputs(
     )
 
 
+_ROUTE_WARNING_CODES = frozenset({"model_warning", "policy_warning"})
+
+
 def _build_composition_warnings(
     *,
     request_warning: str | None,
@@ -433,7 +436,9 @@ def _build_composition_warnings(
         if not normalized:
             continue
         warnings.append(CompositionWarning(code=code, message=normalized))
-    return tuple(warnings)
+    # What the agent runs on comes first whichever path gathered it (a replayed continue adds
+    # its own after the rest): it says whether the launch is the one the user asked for.
+    return tuple(sorted(warnings, key=lambda warning: warning.code not in _ROUTE_WARNING_CODES))
 
 
 _INLINE_FILE_REFS_WARNING_THRESHOLD = 5
