@@ -178,7 +178,7 @@ def _policy_warnings(
         return (
             CompositionWarning(
                 code="policy_warning",
-                message=f"{normalized_profile_warning}\n{normalized_model_warning}",
+                message=f"{normalized_model_warning}\n{normalized_profile_warning}",
             ),
         )
     if normalized_profile_warning:

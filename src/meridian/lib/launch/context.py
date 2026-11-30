@@ -411,11 +411,13 @@ def resolve_task_context_inputs(
     )
 
 
+_ROUTE_WARNING_CODES = frozenset({"model_warning", "policy_warning"})
+
+
 def _build_composition_warnings(
     *,
     request_warning: str | None,
     policy_warnings: tuple[CompositionWarning, ...] = (),
-    route_warning: str | None,
     missing_skills_warning: str | None,
     continuation_warning: str | None,
 ) -> tuple[CompositionWarning, ...]:
@@ -427,7 +429,6 @@ def _build_composition_warnings(
         warnings.append(CompositionWarning(code=code, message=normalized))
     warnings.extend(policy_warnings)
     for code, message in (
-        ("route_warning", route_warning),
         ("missing_skills", missing_skills_warning),
         ("continuation_warning", continuation_warning),
     ):
@@ -435,7 +436,9 @@ def _build_composition_warnings(
         if not normalized:
             continue
         warnings.append(CompositionWarning(code=code, message=normalized))
-    return tuple(warnings)
+    # What the agent runs on comes first whichever path gathered it (a replayed continue adds
+    # its own after the rest): it says whether the launch is the one the user asked for.
+    return tuple(sorted(warnings, key=lambda warning: warning.code not in _ROUTE_WARNING_CODES))
 
 
 _INLINE_FILE_REFS_WARNING_THRESHOLD = 5
@@ -1234,7 +1237,6 @@ def prepare_launch_surface(
     harness = policies.adapter
     resolved_skills = policies.resolved_skills
 
-    route_warning = None
     content = PreparedLaunchContent(final_prompt=request.prompt)
     final_passthrough_args = request.extra_args
     continuation = ResolvedContinuation(harness_session_id=None, continue_fork=False)
@@ -1272,7 +1274,6 @@ def prepare_launch_surface(
     composition_warnings = _build_composition_warnings(
         request_warning=request.warning,
         policy_warnings=policies.warnings,
-        route_warning=route_warning,
         missing_skills_warning=missing_skills_warning,
         continuation_warning=continuation.warning,
     )
