@@ -12,14 +12,20 @@ import logging
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.refs import is_chat_id
-from meridian.lib.machines.caller import MachineCaller
 from meridian.lib.state.saved_machines import (
     SavedMachine,
     SavedMachinesError,
     read_saved_machines,
 )
+from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.streaming.control_socket import control_socket_path
+
+if TYPE_CHECKING:
+    from meridian.lib.machines.caller import MachineCaller
 
 logger = logging.getLogger(__name__)
 
@@ -119,8 +125,22 @@ def machine_sender(caller: MachineCaller) -> Sender | None:
     return Sender(where)
 
 
+def can_receive_reply(sender: SpawnRecord, sender_root: Path) -> bool:
+    """True when a message sent back to the sender would resolve a route.
+
+    Checks the control socket file, not a connect: a dead socket on a live runner
+    still passes. *sender_root* is the runtime root the sender's record came from.
+    """
+
+    return (
+        is_active_spawn_status(sender.status)
+        and control_socket_path(sender_root, sender.id).exists()
+    )
+
+
 __all__ = [
     "Sender",
+    "can_receive_reply",
     "local_sender",
     "machine_sender",
     "reply_tokens",

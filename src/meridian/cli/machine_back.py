@@ -22,8 +22,8 @@ from contextlib import suppress
 from typing import Final
 
 from meridian.cli.machine_prompt import ask, ask_text, say
-from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
+from meridian.lib.machines.caller import build_machine_caller
 from meridian.lib.machines.results import Answered
 from meridian.lib.machines.ssh import TIMED_OUT, SshProcess
 from meridian.lib.state.machine_identity import MachineIdentity
@@ -174,7 +174,7 @@ def _far_machines(target: str, path: str, ready_id: str) -> list[dict[str, objec
         None,
         READ_LIMIT_SECONDS,
         ready_id,
-        caller=base_caller(),
+        caller=build_machine_caller(bare=True),
         binary=path,
     )
     if not isinstance(result, Answered) or result.exit != 0:

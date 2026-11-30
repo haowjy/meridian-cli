@@ -16,8 +16,8 @@ from meridian import __version__
 from meridian.cli.machine_back import offer_way_back
 from meridian.cli.machine_forward import fail
 from meridian.cli.machine_prompt import AddError, ask, is_terminal, say
-from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine, missing_text
+from meridian.lib.machines.caller import build_machine_caller
 from meridian.lib.machines.discover import Discovery, discover, write_cache
 from meridian.lib.machines.resolve import MachineError, this_machine
 from meridian.lib.machines.results import Answered, NotSent
@@ -151,7 +151,12 @@ class _Ready:
 
 def _read_ready(target: str, path: str) -> _Ready:
     result = call_machine(
-        target, ["machine", "name"], None, READ_LIMIT_SECONDS, binary=path, caller=base_caller()
+        target,
+        ["machine", "name"],
+        None,
+        READ_LIMIT_SECONDS,
+        binary=path,
+        caller=build_machine_caller(bare=True),
     )
     if isinstance(result, NotSent):
         raise AddError(result.text)

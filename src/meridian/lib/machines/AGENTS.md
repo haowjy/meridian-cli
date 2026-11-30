@@ -27,6 +27,9 @@ Calls to other machines over plain SSH.
   (`typed_path.py`), else SSH's. Only a person's command records: render mode `human`, both
   ends a terminal, no session variable, not a project's environment (`uv run`). Record only
   `PATH`, never another variable.
+- Build and parse caller blocks only in `caller.py`, through `build_machine_caller` and
+  `parse_machine_caller`. `MachineCaller.to_wire` preserves the request shape; `for_child`
+  removes limits and replaces `v` with the request version supplied by `machine run`.
 - The caller's limits are the variables with a `caller_limit` in `env_registry`; the caller
   block carries what its `send` gives (the variable's value, or for `max_depth`, which lives
   in config, the caller's) and `machine run` sets on its child what `receive` returns, so the

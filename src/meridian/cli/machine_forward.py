@@ -33,6 +33,7 @@ from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error, prints_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
 from meridian.lib.machines.ask import call_failure
+from meridian.lib.machines.caller import MachineCaller
 from meridian.lib.machines.resolve import MachineError, other_machine, resolve_machine
 from meridian.lib.machines.results import Answered
 from meridian.lib.state.saved_machines import SavedMachine
@@ -249,12 +250,12 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     raise SystemExit(result.exit)
 
 
-def _caller_block() -> dict[str, object]:
+def _caller_block() -> MachineCaller:
     """Who is calling: the session this command runs in, or a terminal of this machine."""
 
-    from meridian.cli.message import machine_caller_block
+    from meridian.lib.machines.caller import build_machine_caller
 
-    return machine_caller_block()
+    return build_machine_caller()
 
 
 __all__ = [

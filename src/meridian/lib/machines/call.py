@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from typing import Final
 
 from meridian.lib.core.refs import is_machine_id, is_machine_name
-from meridian.lib.machines.caller import is_machine_call
+from meridian.lib.machines.caller import MachineCaller, is_machine_call
 from meridian.lib.machines.discover import (
     Discovery,
     discover,
@@ -165,7 +165,7 @@ def call_machine(
     limit: int,
     expect_id: str | None = None,
     *,
-    caller: Mapping[str, object] | None = None,
+    caller: MachineCaller | None = None,
     binary: str | None = None,
     label: str | None = None,
 ) -> CallResult:
@@ -220,7 +220,7 @@ def _exchange(
     stdin: str | None,
     limit: int,
     expect_id: str | None,
-    caller: Mapping[str, object] | None,
+    caller: MachineCaller | None,
 ) -> CallResult:
     """From a ready line to a result: the ID check, then the request."""
 
@@ -264,7 +264,7 @@ def _exchange(
         "argv": argv,
         "stdin": stdin,
         "limit": limit,
-        "caller": dict(caller) if caller is not None else None,
+        "caller": caller.to_wire() if caller is not None else None,
     }
     # Whatever can't be sent fails here, before a byte is written: it is not "maybe delivered".
     try:

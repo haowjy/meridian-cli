@@ -8,20 +8,14 @@ from collections.abc import Sequence
 from typing import Literal
 
 from meridian import __version__
-from meridian.lib.machines.resolve import MachineError, this_machine
+from meridian.lib.machines.caller import build_machine_caller
+from meridian.lib.machines.resolve import MachineError
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.utils.json_shapes import json_object
 
 # An error kind is a short word: what the other side sends is not trusted to be one.
 _KIND_RE = re.compile(r"[a-z_]{1,32}")
-
-
-def base_caller() -> dict[str, object]:
-    """The part of a request's ``caller`` every call carries."""
-
-    here = this_machine()
-    return {"machine": here.name, "machine_id": here.id}
 
 
 def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
@@ -42,7 +36,7 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
         None,
         READ_LIMIT_SECONDS,
         target.id,
-        caller=base_caller(),
+        caller=build_machine_caller(bare=True),
         label=target.name,
     )
     failure = call_failure(result, target.name, READ_LIMIT_SECONDS, effect="none", repeat=None)
@@ -141,4 +135,4 @@ def _error(answer: Answered) -> tuple[str, str]:
     return "failed", answer.stderr.strip() or answer.stdout.strip() or f"exit status {answer.exit}"
 
 
-__all__ = ["ask_machine", "base_caller", "call_failure"]
+__all__ = ["ask_machine", "call_failure"]

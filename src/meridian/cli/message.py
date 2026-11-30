@@ -21,7 +21,6 @@ from cyclopts import Parameter
 from meridian.cli.app_tree import message_app
 from meridian.cli.invocation import get_global_options
 from meridian.cli.params import Stdin, Target
-from meridian.env_registry import caller_limits
 from meridian.lib.core.caller_boundary import (
     SANDBOX_BLOCKED_SENTENCE,
     SANDBOX_DENIAL_ERRNOS,
@@ -34,9 +33,13 @@ from meridian.lib.core.refs import RefAmbiguous, RefNotFound, is_chat_id, is_spa
 from meridian.lib.harness.injected_marker import MARKER
 from meridian.lib.inbox.filing import FilingOptions, file_from_command
 from meridian.lib.inbox.store import MESSAGE_ID, InboxError
-from meridian.lib.machines.ask import base_caller
 from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, call_machine
-from meridian.lib.machines.caller import machine_call_caller, on_this_machine
+from meridian.lib.machines.caller import (
+    MachineCaller,
+    build_machine_caller,
+    machine_call_caller,
+    on_this_machine,
+)
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
 from meridian.lib.message.address import (
@@ -48,7 +51,7 @@ from meridian.lib.message.address import (
     parse_address,
 )
 from meridian.lib.message.people import deliver_to_person
-from meridian.lib.message.reply import Sender, local_sender, machine_sender
+from meridian.lib.message.reply import Sender, can_receive_reply, local_sender, machine_sender
 from meridian.lib.message.result import (
     COLD_ADVICE,
     Delivered,
@@ -63,9 +66,7 @@ from meridian.lib.message.result import (
 from meridian.lib.ops.locate import locate_run, run_is_live
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
-from meridian.lib.state.caller import caller_project_root, caller_runtime_root, caller_spawn_id
 from meridian.lib.state.machine_ids import claim_root
-from meridian.lib.state.runtime_root import runtime_root_project_id
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import read_derived
@@ -185,19 +186,6 @@ def _sender_record(runtime_root: Path | None, sender_spawn_id: str | None) -> Sp
     return read_derived(runtime_root, sender_spawn_id)
 
 
-def _can_receive_reply(sender: SpawnRecord, sender_root: Path) -> bool:
-    """True when a message sent back to the sender would resolve a route.
-
-    Checks the control socket file, not a connect: a dead socket on a live runner
-    still passes. *sender_root* is the runtime root the sender's record came from.
-    """
-
-    return (
-        is_active_spawn_status(sender.status)
-        and control_socket_path(sender_root, sender.id).exists()
-    )
-
-
 def _local_sender(
     sender_spawn_id: str | None,
     *,
@@ -209,7 +197,7 @@ def _local_sender(
 
     sender = _sender_record(sender_root, sender_spawn_id)
     can_reply = (
-        sender is not None and sender_root is not None and _can_receive_reply(sender, sender_root)
+        sender is not None and sender_root is not None and can_receive_reply(sender, sender_root)
     )
     # The sender's current chat: after a /clear the entry chat is a past session.
     reply_id = (sender.continue_chat_id or sender.id) if sender is not None and can_reply else None
@@ -414,55 +402,6 @@ async def _send_to_session(
         return may_have_arrived(f"no usable answer from spawn {spawn_id} ({exc})")
 
 
-def machine_caller_block() -> dict[str, object]:
-    """What the receiving machine needs about who is calling: the one caller block of every
-    command sent to another machine. The other machine believes it.
-
-    It carries the session's ``kind``, from its record, and as ``limits`` every variable
-    ``env_registry`` marks a caller limit, which the other machine sets on the command.
-    A session's record is found as the inbox finds its caller (``inbox.caller.resolve_caller``):
-    in its own runtime root, else where its ID's claim points, so a session working in another
-    project's directory is still itself. A session with no record is still that session,
-    which can't be answered, never a terminal, which may do more. ``reply_id`` is the sender's
-    current chat, else its spawn (not the environment: after a ``/clear`` the entry chat is a
-    past session).
-    """
-
-    block = base_caller()
-    # A terminal has limits too: a person may run `meridian` in a shell a session started.
-    block["limits"] = caller_limits()
-    spawn_id = caller_spawn_id()
-    if spawn_id is None:
-        return block
-    own = caller_runtime_root()
-    root, record = own, None
-    for candidate in (own, claim_root(spawn_id)):
-        found = read_derived(candidate, spawn_id) if candidate is not None else None
-        if found is not None:
-            root, record = candidate, found
-            break
-    reply_id = (record.continue_chat_id or record.id) if record is not None else str(spawn_id)
-    if record is not None:
-        block["kind"] = record.kind
-    block.update(
-        {
-            "spawn_id": str(spawn_id),
-            "reply_id": reply_id,
-            "claimed": claim_root(reply_id) is not None,
-            "can_reply": record is not None
-            and root is not None
-            and _can_receive_reply(record, root),
-        }
-    )
-    project_root = caller_project_root()
-    if project_root is not None:
-        block["project_root"] = project_root.as_posix()
-    project_id = runtime_root_project_id(root) if root is not None else None
-    if project_id is not None:
-        block["project_id"] = project_id
-    return block
-
-
 def _delivered_or_failed(
     answer: Answered, receiver: Receiver, machine: str, to: str
 ) -> MessageResult:
@@ -525,7 +464,7 @@ async def _send_to_machine(
     text: str,
     receiver: Receiver,
     *,
-    caller: dict[str, object],
+    caller: MachineCaller,
 ) -> MessageResult:
     """Deliver through ``machine run`` on a saved machine: that machine's own ``message`` does the
     delivery, so its result is read back, never re-derived here. *address* is the address as
@@ -627,7 +566,7 @@ async def send_message(
                 ["--wake"] if wake else [],
                 text,
                 receiver,
-                caller=machine_caller_block(),
+                caller=build_machine_caller(),
             )
         return await _send_to_session(
             parsed.id,
@@ -704,7 +643,6 @@ __all__ = [
     "MESSAGE_WAKE_HELP",
     "cmd_message",
     "framed_message",
-    "machine_caller_block",
     "run_message",
     "send_message",
 ]
