@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from meridian.lib.catalog.mars_cli import (
     MARS_AGENT_NOT_FOUND_CODES,
     MarsAgentNotFoundError,
+    MarsLocation,
     MarsRoot,
     legacy_user_root,
     mars_content_args,
@@ -37,6 +39,50 @@ class UpgradeAvailability(BaseModel):
         return len(self.within_constraint) + len(self.beyond_constraint)
 
 
+class MarsRoute(BaseModel):
+    """What an agent runs on, as ``mars agents list`` (``default``) and ``show`` (``selected``)
+    report it. Fields Meridian does not read (``route_trace``, ``fell_back_from``, ``error``)
+    pass through to ``--json``."""
+
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    model: str | None = None
+    # None for an alias a cold catalog cannot resolve.
+    model_id: str | None = None
+    harness: str | None = None
+    effort: str | None = None
+    # `{layer, path}`: the file that wrote the list's default.
+    decided_by: dict[str, str | None] | None = None
+
+
+class MarsReason(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    code: str
+    message: str
+
+
+class MarsModelRow(MarsRoute):
+    """One entry of an agent's model list, evaluated as ``-m <entry>`` would launch it."""
+
+    role: str = ""
+    when: str | None = None
+    description: str = ""
+    note: str | None = None
+    runs: bool = True
+    reason: MarsReason | None = None
+
+
+class MarsAgentView(BaseModel):
+    """``mars agents show NAME``: the route a spawn started now gets, and every list entry."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    selected: MarsRoute
+    models: tuple[MarsModelRow, ...]
+
+
 class MarsAgentEntry(BaseModel):
     """One Mars agent inventory entry with content-layer provenance."""
 
@@ -54,11 +100,13 @@ class MarsAgentEntry(BaseModel):
     native_harnesses: tuple[str, ...] = ()
     # Named in `[settings.meridian.fanout]`: Meridian launches it even where native.
     fanout: bool = False
+    # None from a Mars older than 0.42, which reports no route.
+    default: MarsRoute | None = None
 
     def native_copy_on(self, harness: str) -> bool:
         """A caller on ``harness`` may use its own agent tool for this agent."""
 
-        return harness in self.native_harnesses and not self.fanout and self.mode != "primary"
+        return harness in self.native_harnesses
 
 
 def _is_head_constraint(value: object) -> bool:
@@ -165,8 +213,12 @@ def _entry_scope(value: object) -> Literal["root", "fallback", "provided"]:
     return "root"
 
 
-def mars_resolve_agent(project_root: Path, name: str) -> Path:
-    """The profile file Mars resolves for agent *name*, the one a launch bundle reads.
+def _mars_agent_row(
+    project_root: Path,
+    name: str,
+    exclude_harnesses: Sequence[str] = (),
+) -> dict[str, object]:
+    """``mars agents show NAME --json`` for the profile Mars resolves.
 
     Raises ``MarsAgentNotFoundError`` when no content layer has it, with Mars's message, and
     ``ValueError`` when Mars cannot answer.
@@ -177,15 +229,7 @@ def mars_resolve_agent(project_root: Path, name: str) -> Path:
         raise ValueError("mars agents show failed: mars is not installed")
     location = mars_location(project_root)
     try:
-        result = subprocess.run(
-            location.command(executable, "agents", "show", name, "--json", *mars_content_args()),
-            cwd=location.cwd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            env=mars_env(),
-        )
+        result = _run_agents_command(executable, location, ("show", name), exclude_harnesses)
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"mars agents show failed: {exc}") from exc
     try:
@@ -205,7 +249,100 @@ def mars_resolve_agent(project_root: Path, name: str) -> Path:
     if result.returncode != 0 or not isinstance(source_path, str) or not source_path.strip():
         detail = (result.stderr or "").strip() or f"exit code {result.returncode}"
         raise ValueError(f"mars agents show failed: {detail}")
-    return Path(source_path)
+    return row
+
+
+def _run_agents_command(
+    executable: str,
+    location: MarsLocation,
+    subcommand: tuple[str, ...],
+    exclude_harnesses: Sequence[str],
+) -> subprocess.CompletedProcess[str]:
+    """Run ``mars agents <subcommand> --json`` with *exclude_harnesses* ruled out of its routes.
+
+    A Mars older than 0.42 rejects ``--exclude-harness`` here; it is run again without, and
+    reports no routes. Drop the retry when the pinned Mars is 0.42.
+    """
+
+    def run(flags: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            location.command(
+                executable, "agents", *subcommand, "--json", *flags, *mars_content_args()
+            ),
+            cwd=location.cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=mars_env(),
+        )
+
+    exclude = [arg for harness in exclude_harnesses for arg in ("--exclude-harness", harness)]
+    result = run(exclude)
+    if exclude and result.returncode != 0 and "--exclude-harness" in (result.stderr or ""):
+        return run([])
+    return result
+
+
+def mars_resolve_agent(project_root: Path, name: str) -> Path:
+    """The profile file Mars resolves for agent *name*, the one a launch bundle reads."""
+
+    return Path(cast("str", _mars_agent_row(project_root, name)["source_path"]))
+
+
+def mars_agent_view(
+    project_root: Path,
+    name: str,
+    exclude_harnesses: Sequence[str] = (),
+) -> MarsAgentView:
+    """What agent *name* runs on and what else it could, evaluated as a launch would.
+
+    Raises ``ValueError`` when Mars is too old to report routes, besides the errors of
+    ``mars_resolve_agent``.
+    """
+
+    row = _mars_agent_row(project_root, name, exclude_harnesses)
+    if not isinstance(row.get("selected"), dict) or not isinstance(row.get("models"), list):
+        raise ValueError(
+            "this Mars is too old to show what an agent runs on: it needs 0.42 or later. "
+            "Upgrade Meridian (for uv tools: uv tool upgrade meridian-cli); it prefers its "
+            "bundled Mars over PATH."
+        )
+    return MarsAgentView.model_validate(
+        {"name": row.get("name", name), "selected": row["selected"], "models": row["models"]}
+    )
+
+
+def mars_model_prompting(project_root: Path, model: str) -> str | None:
+    """The prompting guide for model alias *model*, with the alias's note after it; None when
+    Mars has none or cannot answer."""
+
+    executable = resolve_mars_executable()
+    if executable is None:
+        return None
+    location = mars_location(project_root)
+    try:
+        result = subprocess.run(
+            location.command(executable, "models", "prompting", model, "--json"),
+            cwd=location.cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=mars_env(),
+        )
+        payload = json.loads(result.stdout)
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    fields = cast("dict[str, object]", payload)
+    parts = [
+        text.strip()
+        for key in ("prompting", "note")
+        if isinstance(text := fields.get(key), str) and text.strip()
+    ]
+    return "\n".join(parts) or None
 
 
 class MarsAgentInventory(BaseModel):
@@ -222,8 +359,12 @@ class MarsAgentInventory(BaseModel):
         return any(harness in agent.native_harnesses for agent in self.agents)
 
 
-def mars_agent_inventory(project_root: Path | None) -> MarsAgentInventory:
-    """List every agent profile via ``mars agents list``.
+def mars_agent_inventory(
+    project_root: Path | None,
+    exclude_harnesses: Sequence[str] = (),
+) -> MarsAgentInventory:
+    """List every agent profile via ``mars agents list``, each with the route a launch
+    would pick (``default``) with *exclude_harnesses* ruled out.
 
     Raises ``ValueError`` when Mars cannot answer: the listing is the caller's whole
     result, so an empty answer would be a wrong one.
@@ -234,15 +375,7 @@ def mars_agent_inventory(project_root: Path | None) -> MarsAgentInventory:
         raise ValueError("mars agents list failed: mars is not installed")
     location = mars_location(project_root)
     try:
-        result = subprocess.run(
-            location.command(executable, "agents", "list", "--json", *mars_content_args()),
-            cwd=location.cwd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            env=mars_env(),
-        )
+        result = _run_agents_command(executable, location, ("list",), exclude_harnesses)
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"mars agents list failed: {exc}") from exc
     try:
@@ -296,6 +429,9 @@ def mars_agent_inventory(project_root: Path | None) -> MarsAgentInventory:
                 model_invocable=row.get("model-invocable") is not False,
                 native_harnesses=_string_tuple(row.get("native-harnesses")),
                 fanout=row.get("fanout") is True,
+                default=MarsRoute.model_validate(default)
+                if isinstance(default := row.get("default"), dict)
+                else None,
             )
         )
     root = parse_mars_root(cast("object", payload))
@@ -307,8 +443,11 @@ def mars_agent_inventory(project_root: Path | None) -> MarsAgentInventory:
     )
 
 
-def mars_list_agents(project_root: Path | None) -> tuple[MarsAgentEntry, ...]:
-    return mars_agent_inventory(project_root).agents
+def mars_list_agents(
+    project_root: Path | None,
+    exclude_harnesses: Sequence[str] = (),
+) -> tuple[MarsAgentEntry, ...]:
+    return mars_agent_inventory(project_root, exclude_harnesses).agents
 
 
 def try_mars_agent_inventory(project_root: Path | None) -> MarsAgentInventory | None:
@@ -400,12 +539,18 @@ def format_upgrade_availability(
 __all__ = [
     "MarsAgentEntry",
     "MarsAgentInventory",
+    "MarsAgentView",
+    "MarsModelRow",
+    "MarsReason",
     "MarsRootReport",
+    "MarsRoute",
     "UpgradeAvailability",
     "check_upgrade_availability",
     "format_upgrade_availability",
     "mars_agent_inventory",
+    "mars_agent_view",
     "mars_list_agents",
+    "mars_model_prompting",
     "mars_resolve_agent",
     "mars_root_report",
     "try_mars_agent_inventory",

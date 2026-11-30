@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from enum import StrEnum
 from typing import Annotated, NewType
 
@@ -40,6 +41,14 @@ class HarnessId(StrEnum):
 
 def launched_harnesses() -> tuple[HarnessId, ...]:
     return tuple(harness for harness in HarnessId if harness.launched_by_meridian)
+
+
+def spawn_excluded_harnesses(denied: Iterable[str]) -> tuple[HarnessId, ...]:
+    """The harnesses a spawn never runs on: *denied* (``deny_headless_harnesses``) and every
+    plugin-hosted one, which has no runner. A launch and ``spawn subagents`` both pass this
+    to Mars as ``--exclude-harness``, so the view agrees with the launch."""
+
+    return tuple(HarnessId(name) for name in dict.fromkeys((*denied, *sorted(PLUGIN_HOSTED))))
 
 
 def harness_names_text() -> str:
@@ -127,4 +136,5 @@ __all__ = [
     "TransportId",
     "normalize_mars_target_name",
     "normalize_optional_identity",
+    "spawn_excluded_harnesses",
 ]

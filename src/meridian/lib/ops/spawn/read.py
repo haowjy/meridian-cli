@@ -8,6 +8,7 @@ from typing import Literal
 from meridian.lib.bootstrap.services import (
     RuntimeReadContext,
 )
+from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import (
     ACTIVE_SPAWN_STATUSES,
@@ -17,11 +18,12 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
+from meridian.lib.core.types import spawn_excluded_harnesses
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_target,
 )
-from meridian.lib.ops.mars import mars_list_agents
+from meridian.lib.ops.mars import mars_agent_view, mars_list_agents, mars_model_prompting
 from meridian.lib.ops.runtime import (
     runtime_context,
 )
@@ -628,6 +630,25 @@ def spawn_subagents_sync(
         project_root=payload.project_root,
         prepared=prepared,
     )
+    # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
+    excluded = [
+        harness.value
+        for harness in spawn_excluded_harnesses(load_config(project_root).deny_headless_harnesses)
+    ]
+    if payload.name is not None:
+        view = mars_agent_view(project_root, payload.name, excluded)
+        briefing = (
+            mars_model_prompting(project_root, view.selected.model)
+            if view.selected.model is not None
+            else None
+        )
+        return SpawnSubagentsOutput(
+            name=view.name,
+            selected=view.selected,
+            models=view.models,
+            briefing=briefing,
+            project_root=project_root,
+        )
     spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
     row = (
         read_spawn_row(project_root, spawn_id, runtime_root=runtime_root)
@@ -637,7 +658,7 @@ def spawn_subagents_sync(
     agent = ((row.agent or "").strip() or None) if row is not None else None
     harness = (row.harness or "").strip() if row is not None else ""
 
-    catalog = mars_list_agents(project_root)
+    catalog = mars_list_agents(project_root, excluded)
     caller = next((entry for entry in catalog if entry.name == agent), None)
     # The caller's `subagents:` list is advisory: the default view, with `--all` showing
     # what lies outside it.
@@ -651,6 +672,7 @@ def spawn_subagents_sync(
             model_invocable=entry.model_invocable,
             native=entry.native_copy_on(harness),
             declared=agent is None or entry.name in declared,
+            default=entry.default,
         )
         for entry in catalog
         if payload.all or (entry.name in declared and entry.model_invocable)

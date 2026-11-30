@@ -16,6 +16,7 @@ from meridian.lib.core.permission_policy import EnforcementReport, format_report
 from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.ops.mars import MarsModelRow, MarsRoute
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
 
 
@@ -1444,12 +1445,17 @@ _LAUNCH_RULE_FOOTER = (
 )
 
 
+_MODELS_FOOTER = "Models an agent can run on, and when to change: meridian spawn subagents NAME"
+
+
 class SpawnSubagentsInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     project_root: str | None = None
     # Every installed agent, hidden ones included, not just the caller's `subagents:` list.
     all: bool = False
+    # One agent: what it runs on and what else it could.
+    name: str | None = None
 
 
 class SpawnSubagentEntry(BaseModel):
@@ -1460,27 +1466,91 @@ class SpawnSubagentEntry(BaseModel):
     description: str = ""
     mode: Literal["primary", "subagent"] = "subagent"
     model_invocable: bool = True
-    # Installed natively into the current session's harness and not a fanout agent:
-    # the harness's own agent tool may run it for a short task.
+    # Installed natively into the current session's harness: the harness's own agent tool
+    # may run it for a short task.
     native: bool = False
     # False only under `--all`, for an agent outside the caller's `subagents:` list.
     declared: bool = True
+    # What a spawn started now gets, from cached data; None from a Mars that reports no route.
+    default: MarsRoute | None = None
+
+
+def _route_label(route: MarsRoute) -> str:
+    if route.model is None:
+        return "no model"
+    parts = [route.model, route.harness or "no route"]
+    if route.effort:
+        parts.append(route.effort)
+    return " · ".join(parts)
+
+
+def _decided_by(route: MarsRoute) -> str:
+    deciding = route.decided_by or {}
+    path = deciding.get("path")
+    if path:
+        home = str(Path.home())
+        return "~" + path[len(home) :] if path.startswith(home + "/") else path
+    return deciding.get("layer") or ""
 
 
 class SpawnSubagentsOutput(BaseModel):
+    """The agents to delegate to, or with ``name`` what that one agent runs on."""
+
     model_config = ConfigDict(frozen=True)
 
-    agents: tuple[SpawnSubagentEntry, ...]
+    agents: tuple[SpawnSubagentEntry, ...] = ()
     # Why the default view is empty, so the caller learns `--all` instead of seeing nothing.
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
     # The project listed, for the `--all` command a reader on another machine runs.
     project_root: Path | None = Field(default=None, exclude=True)
+    # One agent's view: set only when `name` was given. `models` rows are Mars's, evaluated
+    # as `-m <entry>` would launch them; `briefing` is the selected alias's prompting guide.
+    name: str | None = None
+    selected: MarsRoute | None = None
+    models: tuple[MarsModelRow, ...] = ()
+    briefing: str | None = None
 
     def _all_command(self) -> str:
         return command_for_reader("meridian spawn subagents --all", project=self.project_root)
 
+    def _format_agent(self) -> str:
+        assert self.selected is not None
+        selected = self.selected
+        if selected.model is None:
+            first = f"{self.name} has no model to run on."
+        elif selected.harness is None:
+            first = f"{self.name} can't run on {selected.model}: no permitted harness offers it."
+        else:
+            model = selected.model
+            if selected.model_id and selected.model_id != model:
+                model = f"{model} ({selected.model_id})"
+            effort = f" · {selected.effort}" if selected.effort else ""
+            first = f"{self.name} runs on {model} · {selected.harness}{effort}"
+        if (path := _decided_by(selected)) and selected.model is not None:
+            first += f"   [{path}]"
+        others = [row for row in self.models if row.model != selected.model]
+        lines = [first]
+        if others:
+            lines.append("Change it for one spawn with -m:")
+            name_width = max(len(row.model or "") for row in others)
+            role_width = max(len(_role_label(row)) for row in others)
+            effort_width = max(len(row.effort or "") for row in others)
+            for row in others:
+                cells = (
+                    (row.model or "").ljust(name_width),
+                    _role_label(row).ljust(role_width),
+                    (row.effort or "").ljust(effort_width),
+                    _row_text(row),
+                )
+                lines.append("  " + "  ".join(cells).rstrip())
+        if self.briefing and selected.model is not None:
+            lines.append(f"Briefing {selected.model}: {self.briefing}")
+        return "\n".join(lines)
+
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
+        if self.name is not None:
+            return self._format_agent()
         if self.empty == "no_current_agent":
             return (
                 f"No calling agent to filter by; run `{self._all_command()}` "
@@ -1503,10 +1573,27 @@ class SpawnSubagentsOutput(BaseModel):
             if not agent.declared:
                 markers.append("outside your subagents list")
             label = f"{agent.name} ({'; '.join(markers)})" if markers else agent.name
+            if agent.default is not None:
+                label = f"{agent.name} [{_route_label(agent.default)}]" + label[len(agent.name) :]
             lines.append(f"- {label}: {agent.description}" if agent.description else f"- {label}")
+        if any(agent.default is not None for agent in self.agents):
+            lines.append(_MODELS_FOOTER)
         if any(a.mode == "primary" or a.native for a in self.agents):
             lines.append(_LAUNCH_RULE_FOOTER)
         return "\n".join(lines)
+
+
+def _role_label(row: MarsModelRow) -> str:
+    return row.role.replace("-", " ")
+
+
+def _row_text(row: MarsModelRow) -> str:
+    if row.reason is not None:
+        prefix = "passed over: " if row.reason.code == "passed_over" else ""
+        if not row.runs:
+            prefix = prefix or "can't run: "
+        return prefix + row.reason.message
+    return " ".join(part for part in (row.when or row.description, row.note) if part)
 
 
 class SpawnContinueInput(SpawnLaunchOptions):
