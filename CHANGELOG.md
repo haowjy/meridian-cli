@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.9] - 2026-11-30
+
+### Upgrade notes
+- `meridian session relocate` of a Pi chat links its session file into the moved project's Pi folder and records that folder; the file itself stays put. A Pi part refused by a file in the way is finished by rerunning relocate with the same `--from` and `--to`. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#session-relocate-links-a-pi-session-into-the-moved-projects-folder).
+
+### Fixed
+- After `meridian session relocate`, plain `pi -r` in the moved project lists the Pi session. Before, only the header `cwd` changed, and the session stayed listed under the old project's folder.
+- A Pi relocate interrupted at any step finishes when rerun. When Pi's part is refused, the message prints `meridian session relocate <chat> --from <old> --to <new>`, which finishes it. Before, it printed the bare `meridian session relocate <chat>`, which fails once Meridian's own paths have moved.
+- A Claude chat launched from a task folder no longer gets a false "directory is gone" relocate prompt after a correct relocate.
+
 ## [0.29.8] - 2026-11-30
 
 ### Upgrade notes
