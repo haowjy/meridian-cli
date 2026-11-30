@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.29.11] - 2026-11-30
+
+### Upgrade notes
+- Every Claude and OpenCode launch now adds allows for Meridian's commands to the harness's user settings if they are missing: `permissions.allow` and `sandbox.excludedCommands` in Claude's `settings.json` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`), and `shell` allow rules appended to `permissions` in OpenCode V2's `opencode.jsonc` or `opencode.json` (`$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`). Pi gets nothing. An entry is skipped where your OpenCode list already has a rule for that resource. They reach every session of that harness, Meridian's own included, and nothing removes them. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#meridians-commands-are-allowed-in-claudes-and-opencodes-user-settings).
+
+### Changed
+- A Claude or OpenCode session you start yourself, not through Meridian, runs `meridian spawn`, `meridian message`, `meridian inbox` and Meridian's read commands without asking.
+- A Meridian-launched session whose agent profile may not spawn is refused `meridian spawn`, `spawn cancel`, `spawn cancel-all`, `spawn message`, `work path`, `message` and `inbox` on every harness, sandboxed or not; before, only a sandboxed one was refused, and only `meridian spawn`. A primary started with no profile may spawn; one whose profile may not spawn is refused the same commands except `message` and `inbox`. Sessions Meridian didn't start are not checked. Older records without `primary` are refused only with a sandbox floor and `spawn: false`, and only for `spawn` and `work path`; they keep `message` and `inbox`. Older builds refused only spawn creation. A primary started with a profile that can't spawn (for example `meridian -a reviewer`) is now refused `meridian spawn` even if the person would approve it.
+- `meridian spawn --bg` prints the warnings the launch's bind produces (an unparseable harness settings file, a network config Meridian couldn't inspect), as a foreground spawn does.
+
 ## [0.29.10] - 2026-11-30
 
 ### Fixed
