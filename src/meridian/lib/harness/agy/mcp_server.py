@@ -33,8 +33,10 @@ from meridian.lib.harness.agy.state import (
 )
 from meridian.lib.platform.python_module import module_argv
 
+_ESCAPING_COMMANDS = ", ".join(grant.command for grant in OUTSIDE_SANDBOX_COMMANDS)
+
 TOOL_DESCRIPTION = (
-    "Run Meridian outside agy's sandbox: spawn, message, inbox and commands that only "
+    f"Run Meridian outside agy's sandbox: {_ESCAPING_COMMANDS}, and commands that only "
     "read (list, show, status, check), plus help. Other commands are refused, even in "
     "person-started sessions. args is the argument list after `meridian`; start with "
     '["-h"]. Spawning and messaging are real actions. Returns stdout, stderr and exit code.'
@@ -58,7 +60,7 @@ def _check_command(args: list[str]) -> None:
             return
     if descriptor.effect != "none":
         raise ToolError(
-            "Nothing ran: this tool only allows spawn, message, inbox and commands that only "
+            f"Nothing ran: this tool only allows {_ESCAPING_COMMANDS}, and commands that only "
             "read (list, show, status, check), plus help, outside agy's sandbox. "
             "Ask the person running this session to run other commands; do not bypass "
             "the sandbox."
