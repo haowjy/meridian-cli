@@ -401,14 +401,12 @@ def resolve_task_context_inputs(
 
     resolved_authority_root = authority_root.expanduser().resolve()
     resolved_reference_anchor = reference_anchor.expanduser().resolve()
-    from meridian.lib.launch.reference import reference_context_roots
 
     loaded_references = load_reference_items(
         reference_files,
         reference_anchor=resolved_reference_anchor,
         kb_dir=resolve_kb_dir(resolved_authority_root),
         reference_copies=reference_copies,
-        context_roots=reference_context_roots(resolved_authority_root) if reference_copies else {},
     )
     return TaskContextInputs(
         reference_items=loaded_references,

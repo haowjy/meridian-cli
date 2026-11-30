@@ -151,7 +151,9 @@ def _parse(
             if isinstance(marker, Carried):
                 carried[name] = marker
                 metadata = get_args(hints[name])[1:]
-                parameter = next(item for item in metadata if isinstance(item, Parameter))
+                parameter = next(
+                    (item for item in metadata if isinstance(item, Parameter)), Parameter()
+                )
                 options[name] = tuple(parameter.name or ("--" + name.replace("_", "-"),))
         if Target in markers:
             values = cast("tuple[object, ...]", value) if isinstance(value, tuple) else (value,)
@@ -226,7 +228,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
                 "usage",
                 "--prompt-var KEY=@file cannot cross machines: put the text in the prompt file",
             )
-    carried = _gather_carried(parsed, raw_args)
+    carried = _gather_carried(parsed)
     stdin = None
     if parsed.reads_stdin:
         try:
@@ -317,9 +319,7 @@ def _caller_block(parsed: ParsedCommand) -> MachineCaller:
     )
 
 
-def _gather_carried(
-    parsed: ParsedCommand, raw_args: Sequence[str]
-) -> dict[str, dict[str, dict[str, str]]]:
+def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]]]:
     from meridian.lib.config.project_root import resolve_project_root_resolution
     from meridian.lib.launch.reference import MAX_FILE_SIZE_BYTES, reference_context_roots
     from meridian.lib.machines.resolve import this_machine
@@ -341,19 +341,7 @@ def _gather_carried(
             path = Path(value)
             reference = marker.reference
             aliases = parsed.parameter_options[parameter]
-            label = next(
-                (
-                    arg.split("=", 1)[0]
-                    for index, arg in enumerate(raw_args)
-                    if (
-                        arg in aliases
-                        and index + 1 < len(raw_args)
-                        and raw_args[index + 1] == value
-                    )
-                    or (arg.partition("=")[0] in aliases and arg.partition("=")[2] == value)
-                ),
-                aliases[0],
-            )
+            label = aliases[0]
             if reference and not path.is_absolute():
                 continue
             why = None

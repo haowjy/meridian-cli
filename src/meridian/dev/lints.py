@@ -1015,7 +1015,6 @@ def command_marker_violations(sources: Sources) -> list[Violation]:
     from meridian.cli.machine_forward import parameter_markers, unwrapped_command
     from meridian.cli.params import Carried
     from meridian.cli.startup.catalog import COMMAND_CATALOG
-    from meridian.lib.machines.caller import CARRIED_PARAMETERS
 
     register_all_commands()
     found: set[tuple[str, ...]] = set()
@@ -1044,10 +1043,7 @@ def command_marker_violations(sources: Sources) -> list[Violation]:
                         )
                     )
                 for marker in parameter_markers(hint):
-                    if isinstance(marker, Carried) and (
-                        name not in CARRIED_PARAMETERS
-                        or CARRIED_PARAMETERS[name] != marker.reference
-                    ):
+                    if isinstance(marker, Carried) and name != marker.parameter:
                         violations.append(
                             Violation(
                                 "meridian/cli/params.py",

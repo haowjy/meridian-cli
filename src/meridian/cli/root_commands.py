@@ -54,7 +54,7 @@ def _resolve_primary_prompt(prompt: str | None, prompt_file: str | None) -> str 
     if prompt_file is not None:
         if prompt_file == "-":
             return _read_primary_prompt_from_stdin(explicit_prompt_file_stdin=True)
-        return read_parameter_text("prompt_file", prompt_file, label="prompt")
+        return read_parameter_text(Carried.PROMPT, prompt_file, label="prompt")
     return None
 
 
@@ -169,7 +169,7 @@ def root(
     ] = None,
     references: Annotated[
         tuple[str, ...],
-        Carried(reference=True),
+        Carried.REFERENCES,
         Parameter(
             name=["--file", "-f"],
             help="Reference files to include in primary prompt context (repeatable).",
@@ -178,7 +178,7 @@ def root(
     ] = (),
     prompt_file: Annotated[
         str | None,
-        Carried(),
+        Carried.PROMPT,
         Stdin,
         Parameter(
             name="--prompt-file",

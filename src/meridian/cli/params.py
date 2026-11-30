@@ -7,16 +7,17 @@ A marker goes in the parameter's ``Annotated`` metadata beside its ``Parameter``
   for another machine sends the whole command there. A reference the command only resolves
   (``spawn --from``, ``inbox offer``'s session) is plain and has no marker: the command runs
   here.
-- ``Carried()``: a file of the caller's text, read before forwarding. References carry a
-  fallback copy with ``Carried(reference=True)``; the receiver prefers its own file.
+- ``Carried.PROMPT`` / ``Carried.REASON``: a file of the caller's text, read before forwarding.
+  References carry a fallback copy with ``Carried.REFERENCES``; the receiver prefers its own file.
 - ``Stdin``: the value ``-`` means "read stdin". Sent to another machine, this machine's stdin
   goes with the request. No other parameter's ``-`` reads stdin there.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Final, final
+
+from meridian.lib.machines.caller import Carried
 
 
 @final
@@ -30,11 +31,6 @@ class _Marker:
 
 Target: Final = _Marker("Target")
 Stdin: Final = _Marker("Stdin")
-
-
-@dataclass(frozen=True)
-class Carried:
-    reference: bool = False
 
 
 __all__ = ["Carried", "Stdin", "Target"]

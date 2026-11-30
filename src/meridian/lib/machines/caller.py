@@ -13,6 +13,7 @@ import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Final, Literal, cast, get_args
 
@@ -491,15 +492,22 @@ def carried_texts() -> dict[str, dict[str, dict[str, str]]]:
     return parse_carried(json.loads(b"".join(chunks)))
 
 
-CARRIED_PARAMETERS = {"prompt_file": False, "reason_file": False, "references": True}
+class Carried(Enum):
+    PROMPT = ("prompt_file", False)
+    REASON = ("reason_file", False)
+    REFERENCES = ("references", True)
+
+    def __init__(self, parameter: str, reference: bool) -> None:
+        self.parameter = parameter
+        self.reference = reference
 
 
-def read_parameter_text(parameter: str, value: str, *, label: str) -> str:
+def read_parameter_text(parameter: Carried, value: str, *, label: str) -> str:
     if not value.strip():
         raise ValueError(f"{label} file path is empty")
     caller = machine_call_caller()
     if is_machine_call() and (caller is None or caller.request_version != 2):
-        entry = carried_texts().get(parameter, {}).get(value, {})
+        entry = carried_texts().get(parameter.parameter, {}).get(value, {})
         if "text" not in entry:
             raise ValueError(entry.get("none", f"no carried text for --{label}-file {value}"))
         text = entry["text"]
@@ -519,7 +527,10 @@ def carried_reference_files() -> dict[str, dict[str, str]]:
     caller = machine_call_caller()
     if caller is None:
         return {}
+    texts = carried_texts()
     return {
         value: {**entry, "machine": caller.machine, "receiver": machine_label()}
-        for value, entry in carried_texts().get("references", {}).items()
+        for parameter in Carried
+        if parameter.reference
+        for value, entry in texts.get(parameter.parameter, {}).items()
     }

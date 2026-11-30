@@ -209,7 +209,7 @@ def _resolve_rearm_reason(reason: str | None, reason_file: str | None) -> str | 
     elif reason_file == "-":
         text = _read_text_from_stdin(label="reason")
     else:
-        text = read_parameter_text("reason_file", reason_file, label="reason")
+        text = read_parameter_text(Carried.REASON, reason_file, label="reason")
     if text is None:
         return None
     if not text.strip():
@@ -230,7 +230,7 @@ def _resolve_spawn_prompt(
     if prompt_file is not None:
         if prompt_file == "-":
             return _read_text_from_stdin(label="prompt")
-        return read_parameter_text("prompt_file", prompt_file, label="prompt")
+        return read_parameter_text(Carried.PROMPT, prompt_file, label="prompt")
     if has_files:
         return ""
     raise ValueError("prompt required: pass -p/--prompt or --prompt-file")
@@ -361,7 +361,7 @@ def _spawn_create(
     ] = None,
     prompt_file: Annotated[
         str | None,
-        Carried(),
+        Carried.PROMPT,
         Stdin,
         Parameter(
             name="--prompt-file",
@@ -391,7 +391,7 @@ def _spawn_create(
     ] = None,
     references: Annotated[
         tuple[str, ...],
-        Carried(reference=True),
+        Carried.REFERENCES,
         Parameter(
             name=["--file", "-f"],
             help=("Attach reference files to the spawn (repeatable). Does not supply prompt text."),
@@ -1453,7 +1453,7 @@ def _spawn_rearm(
     ] = None,
     reason_file: Annotated[
         str | None,
-        Carried(),
+        Carried.REASON,
         Stdin,
         Parameter(
             name="--reason-file",

@@ -116,9 +116,11 @@ def is_help_request(argv: Sequence[str]) -> bool:
 
 
 def _register_spawn() -> None:
+    from meridian.cli.report_cmd import register_report_commands
     from meridian.cli.spawn import register_spawn_commands
 
     register_spawn_commands(spawn_app)
+    register_report_commands(report_app)
 
 
 def _register_session() -> None:
@@ -265,12 +267,6 @@ def _register_qi() -> None:
     _ = _qi_cmd
 
 
-def _register_report() -> None:
-    from meridian.cli.report_cmd import register_report_commands
-
-    register_report_commands(report_app)
-
-
 REGISTRATION_HANDLERS: dict[str, Callable[[], None]] = {
     "spawn": _register_spawn,
     "session": _register_session,
@@ -296,11 +292,7 @@ REGISTRATION_HANDLERS: dict[str, Callable[[], None]] = {
     "machine": _register_machine,
     "idle": _register_idle,
     "qi": _register_qi,
-    "report": _register_report,
 }
-
-
-NESTED_REGISTRATION: dict[str, tuple[str, ...]] = {"spawn": ("report",)}
 
 
 def _register_once(name: str) -> None:
@@ -318,8 +310,6 @@ def register_commands_for_invocation(argv: Sequence[str]) -> None:
         _register_once(bucket)
         if first_token:
             registered_command_groups.add(first_token)
-        for nested in NESTED_REGISTRATION.get(bucket, ()):
-            _register_once(nested)
 
 
 def _top_level_command_names() -> set[str]:

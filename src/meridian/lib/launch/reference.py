@@ -462,7 +462,6 @@ def load_reference_items(
     reference_anchor: Path,
     kb_dir: Path | None,
     reference_copies: Mapping[str, Mapping[str, str]] | None = None,
-    context_roots: Mapping[str, Path] | None = None,
 ) -> tuple[ReferenceItem, ...]:
     loaded: list[ReferenceItem] = []
     for raw_path in paths:
@@ -471,7 +470,7 @@ def load_reference_items(
             reference_anchor=reference_anchor.expanduser().resolve(),
             kb_dir=kb_dir,
             reference_copies=reference_copies or {},
-            context_roots=context_roots or {},
+            context_roots={},
         )
         if copy is not None:
             loaded.append(
@@ -490,26 +489,6 @@ def load_reference_items(
         else:
             loaded.append(_load_file_reference(resolved))
     return tuple(loaded)
-
-
-def validate_reference_paths(
-    paths: Sequence[str | Path],
-    *,
-    reference_anchor: Path,
-    kb_dir: Path | None,
-    reference_copies: Mapping[str, Mapping[str, str]] | None = None,
-    context_roots: Mapping[str, Path] | None = None,
-) -> tuple[Path, ...]:
-    return tuple(
-        resolve_reference_source(
-            raw,
-            reference_anchor=reference_anchor.expanduser().resolve(),
-            kb_dir=kb_dir,
-            reference_copies=reference_copies or {},
-            context_roots=context_roots or {},
-        )[0]
-        for raw in paths
-    )
 
 
 def measure_rendered_reference_block_bytes(
@@ -579,5 +558,4 @@ __all__ = [
     "resolve_reference_source",
     "resolve_template_variables",
     "substitute_template_variables",
-    "validate_reference_paths",
 ]
