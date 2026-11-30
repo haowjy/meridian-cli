@@ -558,19 +558,10 @@ def _outcome(
     status: int,
     stdout: str = "",
     stderr: str = "",
-    *,
-    read: bool = False,
 ) -> CallResult:
     if status == 255 or status < 0:
-        name = accepted.machine
-        if read:
-            return Unanswered(f"the connection to {name} was lost before its answer finished")
         return Unanswered(
-            f"the connection to {name} was lost; what ran there may still be running "
-            f"until {name} notices. "
-            f"`meridian spawn list --machine {name}` shows it; "
-            f"`meridian --continue {name}/<id>` resumes a session, "
-            f"`meridian spawn cancel {name}/<id>` stops one."
+            f"the connection to {accepted.machine} was lost before its answer finished"
         )
     return Answered(
         status, stdout, stderr, accepted.machine, accepted.id, accepted.version, accepted.home
@@ -605,7 +596,6 @@ def attach_buffered(
         status,
         bytes(fds.pending).decode("utf-8", "replace"),
         bytes(fds.stderr).decode("utf-8", "replace"),
-        read=True,
     )
 
 
