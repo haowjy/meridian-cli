@@ -110,7 +110,7 @@ class HookCheckOutput(BaseModel):
                     item.error or "-",
                 ]
             )
-        return tabular(rows)
+        return tabular(rows, free_text=(3,))
 
 
 class HookRunInput(BaseModel):
