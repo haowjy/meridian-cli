@@ -69,6 +69,10 @@ be claimed, so cancel signals the runner instead of starting or claiming the wor
 (`lib/core/caller_boundary.py`, enforced in every spawn's bind,
 `bind_launch_context`). Details: `lib/spawn/.context/cancel.md`, the KB's
 `launch/process-scope.md` and `permissions/sandbox-projection.md`.
+Command hooks run in the launcher outside the harness sandbox, so only user config
+can supply them (`lib/hooks/config.py`); project and local command rows are ignored
+with a warning. Builtin rows remain project-configurable. A user command that calls a
+repository script still trusts that script; moving the row does not sandbox it.
 
 **Checked by** `tests/platform/test_launch_gate.py`, `test_launch_gate_review.py` and
 `test_posix_scope.py` and `test_process_scope_fallback.py`.

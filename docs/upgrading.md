@@ -1,5 +1,37 @@
 # Upgrade notes
 
+## Command hooks load only from user config
+
+New in this release (security fix). A `[[hooks]]` row containing `command` in
+project `meridian.toml`, `meridian.local.toml`, or an alternate file selected by
+`--config` or `MERIDIAN_CONFIG` no longer runs. This closes a
+sandbox escape: a sandboxed session could write a project hook and invoke a
+Meridian command that runs outside its sandbox. It also stops a hook arriving
+by `git pull` from executing without your choosing it.
+
+1. Run `meridian hooks list` or `meridian hooks check` in each project. Ignored
+   rows show the reason; the stderr warning names your user config path.
+2. Review each command and any script it calls. Move wanted rows, including
+   their `when` and `options`, into `~/.meridian/config.toml` (under
+   `MERIDIAN_HOME` if set). `--config` and `MERIDIAN_CONFIG` cannot supply command
+   hooks or machine-event rows: they may point at repository content. Remove migrated rows
+   from project, local and alternate config files. Do not copy commands from an
+   untrusted repository.
+3. Run `meridian hooks check` again. User hooks apply across projects; account
+   for that when moving a project-specific command: check `$MERIDIAN_PROJECT_DIR`
+   in the script and exit without doing work for other projects. Project-event
+   commands still run in the triggering project, so a relative script path refers to
+   that project. Machine-event commands (`inbox.received`) run in your home directory
+   instead.
+
+Builtin rows and their options stay in project config. Ignored command rows
+cannot override user rows. Warnings appear once per invocation on stderr,
+not in `--json` stdout. This warning period lasts one minor release; after
+that, command rows outside canonical user config become errors.
+
+No state migration is needed. Rolling back restores project command execution
+and the vulnerability; do not roll back to regain project hooks.
+
 ## Meridian's commands are allowed in Claude's and OpenCode's user settings
 
 New in this release. A Claude or OpenCode session you start yourself, not through Meridian,
