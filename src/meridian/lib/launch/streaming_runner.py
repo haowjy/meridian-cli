@@ -238,12 +238,20 @@ def _read_cancel_intent(runtime_root: Path, spawn_id: SpawnId) -> CancelIntent |
     return read_cancel_intent(LaunchPaths.for_row(runtime_root, record), record)
 
 
-def _apply_cancel_intent_to_conclusion(
+def _apply_cancellation_to_conclusion(
     conclusion: StreamingRunConclusion,
     *,
     runtime_root: Path,
     spawn_id: SpawnId,
+    received_signal: signal.Signals | None,
 ) -> bool:
+    if received_signal is not None:
+        conclusion.exit_code = signal_to_exit_code(received_signal)
+        conclusion.failure_reason = (
+            "cancelled" if received_signal == signal.SIGINT else "terminated"
+        )
+        conclusion.cancellation_observed = True
+        return True
     intent = _read_cancel_intent(runtime_root, spawn_id)
     if intent is None:
         return False
@@ -958,10 +966,11 @@ async def execute_with_streaming(
         lifecycle_service.record_launch_facts(run.spawn_id, runner_pid=os.getpid())
 
         try:
-            if not _apply_cancel_intent_to_conclusion(
+            if not _apply_cancellation_to_conclusion(
                 conclusion,
                 runtime_root=runtime_root,
                 spawn_id=run.spawn_id,
+                received_signal=received_signal[0],
             ):
                 # The row's launch is the one this runner owns; a resumed launch's usage
                 # is counted from where the previous launch ended.
@@ -1091,10 +1100,11 @@ async def execute_with_streaming(
                         _read_cancel_intent(runtime_root, run.spawn_id) is not None
                         and not extraction.durable_report_completion
                     ):
-                        _apply_cancel_intent_to_conclusion(
+                        _apply_cancellation_to_conclusion(
                             conclusion,
                             runtime_root=runtime_root,
                             spawn_id=run.spawn_id,
+                            received_signal=received_signal[0],
                         )
                     elif attempt_cancelled:
                         if attempt.received_signal is not None:

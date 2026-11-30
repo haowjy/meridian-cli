@@ -47,7 +47,8 @@ Guarantees, which a new implementation keeps:
   crashed as for any killed launch.
 - A cancel already recorded for the launch (`cancel.json`) stops it before the port runs.
   For spawns, the row owner captures signals throughout preparation, including the port,
-  and checks cancellation before starting the harness. The cancelled row records 128+N.
+  and the runner checks both that signal and cancel intent at its pre-attempt gate before
+  starting the harness. The cancelled row records 128+N.
   Primaries retain their own process-level signal handling.
 - A failure propagates inside the launch's own try block and fails the launch, so the
   spawn finalizes as failed with the exception's message as its error. Nothing is
@@ -184,7 +185,8 @@ logging, while structlog follows a different output path.
 ## Execution
 
 The spawn row owner holds one signal scope from before reservation through completion:
-foreground execution, the background worker's handoff adoption, or streaming serve.
+foreground execution, background submission until worker handoff, the background worker's
+handoff adoption, or streaming serve.
 The scope retains the first signal across synchronous preparation, the async runner and
 session teardown. Runners subscribe for wakeups; lifecycle logging is queued on the event
 loop, since writing from a signal handler can deadlock on a file lock it interrupted.

@@ -17,6 +17,7 @@ from meridian.lib.launch.cancellation import spawn_signal_scope
 from meridian.lib.launch.context import PreparedLaunchSurface
 from meridian.lib.launch.continue_launch import ContinueHold
 from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
+from meridian.lib.launch.pre_exec_session import LaunchCancelledError
 from meridian.lib.launch.request import LaunchArgvIntent, SpawnRequest
 from meridian.lib.machines.caller import MACHINE_CALL_ENV, command_for_reader, is_machine_call
 from meridian.lib.platform.detach import detached_popen_kwargs
@@ -249,7 +250,10 @@ def execute_spawn_background(
     ctx: RuntimeContext | None = None,
     hold: ContinueHold | None = None,
 ) -> SpawnActionOutput:
-    with nullcontext(hold.slot) if hold is not None else LaunchSlot() as launch_lock:
+    with (
+        spawn_signal_scope() as cancellation,
+        nullcontext(hold.slot) if hold is not None else LaunchSlot() as launch_lock,
+    ):
         reserved = _prepare_then_reserve(
             payload=payload,
             request=request,
@@ -327,7 +331,7 @@ def execute_spawn_background(
             )
             return SpawnActionOutput(
                 command="spawn.create",
-                status="failed",
+                status="cancelled" if cancellation.exit_code is not None else "failed",
                 spawn_id=spawn_id_text,
                 message=f"Failed to launch background spawn: {exc}",
                 error="background_launch_failed",
@@ -338,7 +342,7 @@ def execute_spawn_background(
                 reference_files=request.reference_files,
                 template_vars=request.template_vars,
                 context_from_resolved=context_from_resolved,
-                exit_code=1,
+                exit_code=cancellation.exit_code or 1,
                 authority_root=execution_contract.control_root.as_posix(),
                 task_cwd=request.task_cwd or execution_cwd_str,
                 reference_anchor=request.reference_anchor or execution_cwd_str,
@@ -375,6 +379,12 @@ def execute_spawn_background(
                 handoff_fd = os.dup(launch_lock.handle.fd)
                 launch_env[HANDOFF_ENV] = str(handoff_fd)
                 try:
+                    if cancellation.exit_code is not None:
+                        raise LaunchCancelledError(
+                            "Launch cancelled by signal",
+                            exit_code=cancellation.exit_code,
+                            error="cancelled" if cancellation.exit_code == 130 else "terminated",
+                        )
                     process = subprocess.Popen(
                         launch_command,
                         cwd=parent_launch_cwd_str,
@@ -395,7 +405,7 @@ def execute_spawn_background(
                 spawn_id=spawn_id_text,
                 worker_pid=process.pid,
             )
-        except OSError as exc:
+        except (OSError, LaunchCancelledError) as exc:
             finalize_launch_failure_sync(
                 context.runtime_root,
                 project_paths.project_root,
@@ -404,14 +414,15 @@ def execute_spawn_background(
                 launch=launch,
             )
             _cleanup_background_runtime_artifacts(launch)
-            logger.exception(
-                "Failed to launch background spawn worker.",
-                spawn_id=spawn_id_text,
-                command=list(launch_command),
-            )
+            if cancellation.exit_code is None:
+                logger.exception(
+                    "Failed to launch background spawn worker.",
+                    spawn_id=spawn_id_text,
+                    command=list(launch_command),
+                )
             return SpawnActionOutput(
                 command="spawn.create",
-                status="failed",
+                status="cancelled" if cancellation.exit_code is not None else "failed",
                 spawn_id=spawn_id_text,
                 message=f"Failed to launch background spawn: {exc}",
                 error="background_launch_failed",
@@ -422,7 +433,7 @@ def execute_spawn_background(
                 reference_files=request.reference_files,
                 template_vars=request.template_vars,
                 context_from_resolved=context_from_resolved,
-                exit_code=1,
+                exit_code=cancellation.exit_code or 1,
                 authority_root=execution_contract.control_root.as_posix(),
                 task_cwd=request.task_cwd or execution_cwd_str,
                 reference_anchor=request.reference_anchor or execution_cwd_str,

@@ -493,13 +493,6 @@ async def launch_prepared_spawn(
                 else 1
             )
 
-        try:
-            check_cancelled()
-        except LaunchCancelledError as exc:
-            await finalize_launch_failure(
-                runtime_root, project_paths.project_root, spawn.spawn_id, exc, launch=launch
-            )
-            return exc.exit_code
         return await _invoke_runner(
             handoff,
             spawn=spawn,
