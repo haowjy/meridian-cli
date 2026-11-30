@@ -217,9 +217,7 @@ def build_machine_caller(
         task = resolve_task_cwd(
             authority.project_root,
             project_state_dir=authority.project_state_dir,
-            explicit_work_id=resolve_current_work_alias(
-                explicit_work, usage="meridian spawn --work <work_id>"
-            ),
+            explicit_work_id=resolve_current_work_alias(explicit_work, usage="--work <work_id>"),
             inherited_task_dir=inheritable_task_dir(authority.project_root, caller_spawn_id()),
             ambient_work_id=resolve_active_work_id(authority.project_root),
             caller_cwd=authority.execution_cwd,
@@ -484,17 +482,22 @@ def require_own_session(what: str) -> None:
 
 __all__ = [
     "MACHINE_CALL_ENV",
+    "Carried",
     "MachineCaller",
     "WorkEntry",
     "build_machine_caller",
+    "carried_reference_files",
+    "carried_texts",
     "command_for_reader",
     "is_machine_call",
     "machine_call_caller",
     "machine_label",
     "max_depth_to_send",
     "named_project",
+    "parse_carried",
     "parse_machine_caller",
     "project_needed_text",
+    "read_parameter_text",
     "require_own_session",
 ]
 
