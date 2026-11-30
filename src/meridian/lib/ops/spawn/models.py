@@ -13,10 +13,11 @@ from meridian.lib.core.domain import (
 )
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
+from meridian.lib.core.types import PLUGIN_HOSTED
 from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.ops.mars import MarsModelRow, MarsRoute
+from meridian.lib.ops.mars import MarsModelRow, MarsReason, MarsRoute
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
 from meridian.lib.state.user_paths import get_user_home
 
@@ -1491,11 +1492,16 @@ def _route_label(route: MarsRoute) -> str:
 _DENY_SETTING = "[spawn] deny_headless_harnesses"
 
 
-def _spawn_words(text: str) -> str:
-    """Mars words a harness the launch rules out as ``--exclude-harness``, a flag the agent
-    never passed; for a spawn the setting supplied it."""
+def _excluded_words(reason: MarsReason, denied: tuple[str, ...]) -> str:
+    """A ``harness_excluded`` reason in the launch's terms: Mars blames ``--exclude-harness``,
+    a flag the agent never passed. Mars names the harness only in its message."""
 
-    return text.replace("(--exclude-harness)", f"({_DENY_SETTING})")
+    harness = next((h for h in (*denied, *PLUGIN_HOSTED) if f"`{h}`" in reason.message), None)
+    if harness in denied:
+        return f"`{harness}` is excluded ({_DENY_SETTING})"
+    if harness is not None:
+        return f"`{harness}` runs inside its own plugin; a spawn has no runner for it"
+    return reason.message
 
 
 def _decided_by(route: MarsRoute) -> str:
@@ -1522,6 +1528,10 @@ class SpawnSubagentsOutput(BaseModel):
     name: str | None = None
     selected: MarsRoute | None = None
     models: tuple[MarsModelRow, ...] = ()
+    # A primary is started, not spawned: its view says how.
+    mode: Literal["primary", "subagent"] = "subagent"
+    # `[spawn] deny_headless_harnesses`, to word an excluded harness's reason.
+    denied: tuple[str, ...] = Field(default=(), exclude=True)
 
     def _all_command(self) -> str:
         return command_for_reader("meridian spawn subagents --all", project=self.project_root)
@@ -1530,9 +1540,7 @@ class SpawnSubagentsOutput(BaseModel):
         assert self.selected is not None
         selected = self.selected
         if selected.harness is None:
-            first = (
-                f"{self.name} can't run: {_spawn_words(selected.error or 'no harness can run it')}"
-            )
+            first = f"{self.name} can't run: {selected.error or 'no harness can run it'}"
         else:
             model = selected.model or "(harness default)"
             if selected.model_id and selected.model_id != model:
@@ -1544,8 +1552,14 @@ class SpawnSubagentsOutput(BaseModel):
         if path := _decided_by(selected):
             first += f"   [{path}]"
         lines = [first]
+        if self.mode == "primary":
+            lines.append(f"Start it with `meridian -a {self.name}` (or a handoff), not a spawn.")
         if self.models:
-            lines.append("Change it for one spawn with -m:")
+            lines.append(
+                "Change it for one launch with -m:"
+                if self.mode == "primary"
+                else "Change it for one spawn with -m:"
+            )
             name_width = max(len(row.model or "") for row in self.models)
             role_width = max(len(_role_label(row)) for row in self.models)
             effort_width = max(len(row.effort or "") for row in self.models)
@@ -1554,7 +1568,7 @@ class SpawnSubagentsOutput(BaseModel):
                     (row.model or "").ljust(name_width),
                     _role_label(row).ljust(role_width),
                     (row.effort or "").ljust(effort_width),
-                    _row_text(row),
+                    _row_text(row, self.denied),
                 )
                 lines.append("  " + "  ".join(cells).rstrip())
         briefing = "\n".join(text for text in (selected.prompting, selected.note) if text)
@@ -1602,12 +1616,17 @@ def _role_label(row: MarsModelRow) -> str:
     return row.role.replace("-", " ")
 
 
-def _row_text(row: MarsModelRow) -> str:
+def _row_text(row: MarsModelRow, denied: tuple[str, ...]) -> str:
     if row.reason is not None:
         prefix = "passed over: " if row.reason.code == "passed_over" else ""
         if not row.runs:
             prefix = prefix or "can't run: "
-        return prefix + _spawn_words(row.reason.message)
+        message = (
+            _excluded_words(row.reason, denied)
+            if row.reason.code == "harness_excluded"
+            else row.reason.message
+        )
+        return prefix + message
     return " ".join(part for part in (row.when or row.description, row.note) if part)
 
 

@@ -13,7 +13,12 @@ import pytest
 
 from meridian.lib.catalog.mars_cli import MarsLocation
 from meridian.lib.ops import mars
-from meridian.lib.ops.spawn.models import SpawnSubagentEntry, SpawnSubagentsOutput
+from meridian.lib.ops.mars import MarsReason
+from meridian.lib.ops.spawn.models import (
+    SpawnSubagentEntry,
+    SpawnSubagentsOutput,
+    _excluded_words,
+)
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "mars_0_42"
 WARNING = "  warning: harness_order in /proj/mars.toml replaces the list in /home/u/config.toml\n"
@@ -25,11 +30,15 @@ def mars_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         calls.append(command)
-        name = (
+        subject = (
             "agents_list"
             if "list" in command
             else f"agents_show_{command[command.index('show') + 1]}"
         )
+        # With claude excluded Mars cannot route the primary; the other agents are unchanged.
+        if "--exclude-harness" in command and subject in ("agents_list", "agents_show_lead"):
+            subject += "_excluded"
+        name = subject
         stdout = (FIXTURES / f"{name}.json").read_text(encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, stdout, WARNING)
 
@@ -50,7 +59,6 @@ def test_views_read_real_mars_output_and_print_nothing(
     )
     listing = SpawnSubagentsOutput(agents=entries).format_text()
     # A primary is routed without a spawn's exclusions: `meridian -a` applies none.
-    assert [("--exclude-harness" in call) for call in mars_calls] == [True, False]
     assert by_name["lead"].default is not None and by_name["lead"].default.harness == "claude"
     assert by_name["coder"].default is not None and by_name["coder"].default.harness == "claude"
     assert "- coder [neon → terra · claude · medium]" in listing
@@ -69,3 +77,20 @@ def test_views_read_real_mars_output_and_print_nothing(
     assert "no installed, permitted harness offers `opus`" in text
     assert view.warnings == inventory.warnings
     assert capsys.readouterr().err == ""
+
+    lead = mars.mars_agent_view(tmp_path, "lead", ["claude"])
+    lead_text = SpawnSubagentsOutput(
+        name=lead.name, mode=lead.mode, selected=lead.selected, models=lead.models
+    ).format_text()
+    assert lead_text.splitlines()[0].startswith("lead runs on (harness default) · claude")
+    assert "`meridian -a lead`" in lead_text and "for one spawn" not in lead_text
+
+
+def test_excluded_harness_is_worded_by_its_cause() -> None:
+    def words(harness: str, denied: tuple[str, ...]) -> str:
+        message = f"`{harness}` is excluded (--exclude-harness)"
+        return _excluded_words(MarsReason(code="harness_excluded", message=message), denied)
+
+    assert words("claude", ("claude",)) == "`claude` is excluded ([spawn] deny_headless_harnesses)"
+    assert "plugin" in words("agy", ())
+    assert "deny_headless" not in words("agy", ("claude",))

@@ -636,19 +636,21 @@ def spawn_subagents_sync(
         prepared=prepared,
     )
     # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
+    config = load_config(project_root)
     excluded = [
-        harness.value
-        for harness in spawn_excluded_harnesses(load_config(project_root).deny_headless_harnesses)
+        harness.value for harness in spawn_excluded_harnesses(config.deny_headless_harnesses)
     ]
     if payload.name is not None and payload.all:
-        raise ValueError("`--all` lists every agent; give it or an agent NAME, not both.")
+        raise ValueError("Pass `--all` or an agent NAME, not both.")
     if payload.name is not None:
         view = mars_agent_view(project_root, payload.name, excluded)
         _warn_all(sink, view.warnings)
         return SpawnSubagentsOutput(
             name=view.name,
+            mode=view.mode,
             selected=view.selected,
             models=view.models,
+            denied=tuple(config.deny_headless_harnesses),
             project_root=project_root,
         )
     spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
@@ -684,4 +686,9 @@ def spawn_subagents_sync(
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
     if not agents and not payload.all:
         empty = "no_current_agent" if agent is None else "no_declared_agents"
-    return SpawnSubagentsOutput(agents=agents, empty=empty, project_root=project_root)
+    return SpawnSubagentsOutput(
+        agents=agents,
+        empty=empty,
+        denied=tuple(config.deny_headless_harnesses),
+        project_root=project_root,
+    )

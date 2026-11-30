@@ -86,6 +86,8 @@ class MarsAgentView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str
+    # A primary's route is the one `meridian -a` launches, not a spawn's.
+    mode: Literal["primary", "subagent"] = "subagent"
     selected: MarsRoute
     models: tuple[MarsModelRow, ...]
     # Mars's stderr: notices such as a project list replacing the user's.
@@ -335,6 +337,7 @@ def mars_agent_view(
     return MarsAgentView.model_validate(
         {
             "name": row.get("name", name),
+            "mode": "primary" if row.get("mode") == "primary" else "subagent",
             "selected": row["selected"],
             "models": row["models"],
             "warnings": warnings,
@@ -415,7 +418,11 @@ def mars_agent_inventory(
     location = mars_location(project_root)
     payload, warnings = _list_payload(executable, location, exclude_harnesses)
     primary_defaults: dict[str, object] = {}
-    if exclude_harnesses:
+    has_primary = any(
+        isinstance(row, dict) and cast("dict[str, object]", row).get("mode") == "primary"
+        for row in cast("list[object]", payload["agents"])
+    )
+    if exclude_harnesses and has_primary:
         unrestricted, _ = _list_payload(executable, location, ())
         for row_obj in cast("list[object]", unrestricted["agents"]):
             if isinstance(row_obj, dict):
