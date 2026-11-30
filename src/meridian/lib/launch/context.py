@@ -415,7 +415,6 @@ def _build_composition_warnings(
     *,
     request_warning: str | None,
     policy_warnings: tuple[CompositionWarning, ...] = (),
-    route_warning: str | None,
     missing_skills_warning: str | None,
     continuation_warning: str | None,
 ) -> tuple[CompositionWarning, ...]:
@@ -427,7 +426,6 @@ def _build_composition_warnings(
         warnings.append(CompositionWarning(code=code, message=normalized))
     warnings.extend(policy_warnings)
     for code, message in (
-        ("route_warning", route_warning),
         ("missing_skills", missing_skills_warning),
         ("continuation_warning", continuation_warning),
     ):
@@ -1234,7 +1232,6 @@ def prepare_launch_surface(
     harness = policies.adapter
     resolved_skills = policies.resolved_skills
 
-    route_warning = None
     content = PreparedLaunchContent(final_prompt=request.prompt)
     final_passthrough_args = request.extra_args
     continuation = ResolvedContinuation(harness_session_id=None, continue_fork=False)
@@ -1272,7 +1269,6 @@ def prepare_launch_surface(
     composition_warnings = _build_composition_warnings(
         request_warning=request.warning,
         policy_warnings=policies.warnings,
-        route_warning=route_warning,
         missing_skills_warning=missing_skills_warning,
         continuation_warning=continuation.warning,
     )
