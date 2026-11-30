@@ -137,6 +137,10 @@ class PrimaryLaunchOutput(BaseModel):
                 lines.append(f"Session forked from {self.forked_from}.")
             else:
                 lines.append(self.message)
+            from meridian.lib.machines.caller import is_machine_call, machine_label
+
+            if is_machine_call():
+                lines.append(f"Harness resume commands above run on {machine_label()}.")
             lines.append("To continue with meridian:")
             lines.append(self.resume_command)
         else:
@@ -308,7 +312,7 @@ def run_primary_launch(
         )
     harness_registry = get_default_harness_registry()
     normalized_continue_ref = continue_ref.strip() if continue_ref is not None else ""
-    resume_target = normalized_continue_ref if normalized_continue_ref else None
+    resume_target = parse_ref(normalized_continue_ref).value if normalized_continue_ref else None
     raw_fork_target = fork_ref.strip() if fork_ref is not None else ""
     raw_fork_fresh_target = fork_fresh_ref.strip() if fork_fresh_ref is not None else ""
     raw_from_target = from_ref.strip() if from_ref is not None else ""
