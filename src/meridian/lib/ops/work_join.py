@@ -87,11 +87,7 @@ def join_work(
 
     def skipped(why: str, *, sync_machine: str | None = None) -> tuple[None, str]:
         why = visible(" ".join(why.split()))
-        status = (
-            f"meridian sync status --machine {sync_machine}"
-            if sync_machine is not None
-            else command_for_reader("meridian sync status")
-        )
+        status = command_for_reader("meridian sync status", machine=sync_machine)
         return None, (
             f"not joined to work item `{slug}`: {why}. "
             f"Run `{status}`. "

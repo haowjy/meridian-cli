@@ -76,7 +76,8 @@ Calls to other machines over plain SSH.
   `caller.command_for_reader`: on a call from another machine it gets `--machine <this machine>`,
   and `-C` with the project the caller passes, since the reader is over there. The options go
   last, where a harness's sandbox grant still matches the command's first words, except before
-  `mars`, whose arguments are Mars's. No lint guards this: most literal `meridian …` text is
+  `mars`, whose arguments are Mars's. For a hint about a named machine, pass `machine`:
+  a hint about the reader's own machine needs no `--machine`. No lint guards this: most literal `meridian …` text is
   help or a session's prompt, which a syntactic rule can't tell from a reader's output.
 - `resolve.other_machine` is the one place that turns references into another
   machine and refuses two machines: for the whole command, for `message`'s library path,

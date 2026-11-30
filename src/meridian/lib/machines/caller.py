@@ -412,22 +412,38 @@ def machine_label() -> str:
     return here.name if here is not None else "the machine you called"
 
 
-def command_for_reader(command: str, *, project: Path | None = None) -> str:
+def command_for_reader(
+    command: str, *, project: Path | None = None, machine: str | None = None
+) -> str:
     """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
     run it. In a command another machine asked for, that reader is on the other machine: the
     command gets ``--machine <this machine>``, and ``-C`` with *project*, the project it is
     about, when there is one: the reader may be in another project.
 
+    An explicit *machine* names the machine the hint is about; when it is the reader's
+    own machine, no routing option is needed.
+
     The options go as late as Meridian reads them. That is the end, so the command still
     begins with its command words, which a harness lets out of its sandbox. For ``mars``,
     whose arguments are all Mars's, it is before ``mars``."""
 
-    if not is_machine_call():
-        return command
-    from meridian.lib.state.machine_identity import machine_identity_or_none
+    caller = machine_call_caller()
+    if machine is not None:
+        if caller is not None and machine == caller.machine:
+            return command
+        if caller is None:
+            from meridian.lib.machines.resolve import this_machine
 
-    here = machine_identity_or_none()
-    options = f"--machine {here.name if here is not None else '<machine>'}"
+            if machine == this_machine().name:
+                return command
+    elif caller is None:
+        return command
+    if machine is None:
+        from meridian.lib.state.machine_identity import machine_identity_or_none
+
+        here = machine_identity_or_none()
+        machine = here.name if here is not None else "<machine>"
+    options = f"--machine {machine}"
     if project is not None:
         options += f" -C {shlex.quote(project.as_posix())}"
     words = command.removeprefix("meridian ")

@@ -292,7 +292,7 @@ def run_primary_launch(
         parts = [item.strip() for item in warnings if item and item.strip()]
         if not parts:
             return None
-        return "; ".join(parts)
+        return "\n".join(parts)
 
     project_root = project_root.resolve() if project_root is not None else Path.cwd().resolve()
     if (
