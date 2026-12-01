@@ -120,7 +120,6 @@ class HoldFacts:
     rearm: bool  # signalled and within budget
     rearm_long: bool  # that rearm asked for the idle limit, not the spacing
     dead: bool  # connection health says BACKEND_DEAD
-    accepts_signals: bool
     skips_ask: bool  # the harness reports its own work, so a turn end needs no confirmation
     unread: tuple[FinishedChild, ...]  # finished children the parent has not consumed
     wake_coming: bool  # a hold cleared at this turn end and the settle has not run out
@@ -216,8 +215,7 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
     if wake is not None:
         return wake
     if (
-        facts.accepts_signals
-        and (state.stays or not facts.skips_ask)
+        (state.stays or not facts.skips_ask)
         and (state.ask is AskPhase.UNASKED or (state.ask is AskPhase.REFUSED and end is not None))
         and not _lease_quiet(state.lease, facts.assessment)
     ):
@@ -359,11 +357,7 @@ def _close(facts: HoldFacts) -> HoldStep:
 
 def _expiry(state: HoldState, facts: HoldFacts) -> HoldStep:
     """Ask once, then clean up if the child does not work in the answer window."""
-    if (
-        facts.accepts_signals
-        and not facts.dead
-        and (state.answer is None or state.answer.retry_left)
-    ):
+    if not facts.dead and (state.answer is None or state.answer.retry_left):
         decision = ProfileDecision(
             action="wait",
             emit_turn_boundary=facts.end is not None,
@@ -385,8 +379,7 @@ def _wake(state: HoldState, facts: HoldFacts) -> HoldStep | None:
     """Name what the parent is owed, once each, when nothing runs and no turn will come."""
     # A failed send re-evaluates at once, so a refusal waits for a turn end or the expiry ask.
     if (
-        not facts.accepts_signals
-        or facts.active_turn
+        facts.active_turn
         or state.ask is AskPhase.SENT
         or (state.ask is AskPhase.REFUSED and facts.end is None)
         or facts.assessment.disposition != "ready"
@@ -406,8 +399,7 @@ def _owed(state: HoldState, facts: HoldFacts) -> tuple[FinishedChild, ...]:
 def _settled(state: HoldState, facts: HoldFacts) -> bool:
     # A refused expiry ask: a ready tree may still publish, once nothing is left unnamed.
     return (
-        not facts.accepts_signals
-        or (facts.skips_ask and not state.stays and state.ask is AskPhase.UNASKED)
+        (facts.skips_ask and not state.stays and state.ask is AskPhase.UNASKED)
         or state.ask is AskPhase.SETTLED
         or (state.ask is AskPhase.REFUSED and not _owed(state, facts))
     )

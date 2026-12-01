@@ -199,7 +199,6 @@ async def awaiting_done_coordinator(
     coordinator = ResidentDrainCoordinator.build(
         launch=launch_paths(tmp_path, SpawnId("p1")),
         send_nudge=connection.send_user_message,
-        completion_signals_available=True,
         backend=resident_backend,
         backend_dead=connection.backend_dead,
         native=None,
@@ -339,7 +338,6 @@ async def coordinator_with_clock(
     coordinator = ResidentDrainCoordinator.build(
         launch=launch_paths(tmp_path, SpawnId("p1")),
         send_nudge=connection.send_user_message,
-        completion_signals_available=True,
         backend=connection.resident_backend,
         backend_dead=connection.backend_dead,
         native=None,
