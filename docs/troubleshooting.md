@@ -76,7 +76,9 @@ provider credentials.
 ## Exit codes
 
 A foreground `meridian spawn` and a primary launch exit with the status Meridian recorded for the
-session. A clean quit is `0`; a harness killed by signal N exits `128+N`.
+session. A clean quit is `0`; a harness killed by signal N exits `128+N`. Spawns detach by
+default and report whether submission succeeded. To make a script receive the child's exit
+code, set `[spawn] auto_bg = false` or `MERIDIAN_SPAWN_AUTO_BG=false`.
 
 | Code | Meaning | What to do |
 |---|---|---|

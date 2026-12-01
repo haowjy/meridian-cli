@@ -68,7 +68,7 @@ def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
     server = FastMCP("meridian", lifespan=lifespan)
 
     async def meridian(args: list[str], ctx: Context[Any, Any, Any]) -> str:
-        command = check_command(args)
+        check_command(args)
         # No row, no run: a command without the session's identity would start children
         # with no parent and a session nobody can message, and say nothing.
         root = root_conversation(_request_meta(ctx))
@@ -84,7 +84,7 @@ def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
             row = await asyncio.to_thread(holds.row_for, root)
         except HoldError as exc:
             raise ToolError(str(exc)) from None
-        return await run_meridian(command, env=call_env(row), cwd=row.cwd)
+        return await run_meridian(args, env=call_env(row), cwd=row.cwd)
 
     server.add_tool(meridian, name="meridian", description=TOOL_DESCRIPTION)
     return server

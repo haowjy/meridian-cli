@@ -64,6 +64,11 @@ full-screen application runs.
 
 ## Spawn output and messages
 
+The root `spawn` handler resolves an omitted background flag from `[spawn] auto_bg`
+in the running project's config. Resolve it here, after machine forwarding, so shell
+and MCP calls behave alike and the receiving project decides for a remote launch.
+Programmatic spawn operations still take an explicit mode.
+
 New spawn subcommands default to JSON unless they surface content agents need
 to read directly. The hidden `spawn collect` and `spawn ack` output shapes are
 a protocol with the Claude runtime mod in

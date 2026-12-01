@@ -609,13 +609,13 @@ class MeridianConfig(ConfigModel):
             env_vars=("MERIDIAN_MIN_WAIT_YIELD_SECONDS",),
         ),
     ] = 30.0
-    mcp_auto_bg: Annotated[
+    auto_bg: Annotated[
         bool,
         config_field(
-            "spawn.mcp_auto_bg",
+            "spawn.auto_bg",
             value_kind="bool",
-            file_aliases=(file_alias("spawn", "mcp_auto_bg"),),
-            env_vars=("MERIDIAN_MCP_AUTO_BG",),
+            file_aliases=(file_alias("spawn", "auto_bg"),),
+            env_vars=("MERIDIAN_SPAWN_AUTO_BG",),
         ),
     ] = True
     deny_headless_harnesses: Annotated[

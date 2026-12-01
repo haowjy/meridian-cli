@@ -84,11 +84,9 @@ Or spawn agents directly:
 ```bash
 # Code on Codex, review on Claude
 meridian spawn -a coder -p "Add rate limiting to the API endpoints"
+meridian spawn wait p1    # use the ID printed by the coder launch
 meridian spawn -a reviewer --from p1 -p "Review the rate limiting implementation"
-
-# Check on work
-meridian spawn list
-meridian spawn show p1
+meridian spawn wait p2    # use the ID printed by the reviewer launch
 ```
 
 Agents route to their configured model and harness automatically. Each spawn gets a fresh context window with only the context it needs.

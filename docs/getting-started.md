@@ -102,15 +102,15 @@ needs Mars 0.41.0 or newer; Meridian checks before it forwards. The user level h
 Write the task to a file, start the spawn in the background, wait, read the report:
 
 ```bash
-meridian spawn -a subagent --prompt-file review-brief.md --bg
-meridian spawn wait p12          # use the ID --bg printed
+meridian spawn -a subagent --prompt-file review-brief.md
+meridian spawn wait p12          # use the spawn ID printed above
 ```
 
-`--bg` prints a spawn ID such as `p12`. `spawn wait p12` returns when the spawn finishes, with
+The spawn detaches by default and prints an ID such as `p12`. `spawn wait p12` returns when the spawn finishes, with
 its report. (`spawn wait` with no ID is for an agent inside a Meridian session, where it waits
 for the spawns that agent started; at your own terminal it refuses.) The report is what the agent wrote at the end; Meridian stores it with the spawn.
 `meridian spawn show p12` reads it again later, and `meridian session log p12` reads the
-transcript. [spawning.md](spawning.md) covers the rest, including why a file and `--bg`.
+transcript. [spawning.md](spawning.md) covers the rest, including why a file and a separate wait.
 
 To see what a spawn would do without paying for it, add `--dry-run`. It prints the model,
 the harness, the command and the permissions the harness will enforce, and runs nothing:

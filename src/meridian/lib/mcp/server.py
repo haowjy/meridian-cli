@@ -6,7 +6,6 @@ import asyncio
 import os
 import signal
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +14,6 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
-from meridian.lib.config.loader import load_config
 from meridian.lib.core.logging import configure_logging
 from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
 from meridian.lib.platform.python_module import module_argv
@@ -32,13 +30,7 @@ TOOL_DESCRIPTION = (
 _OUTPUT_LIMIT = 256 * 1024
 
 
-@dataclass(frozen=True)
-class CheckedCommand:
-    args: tuple[str, ...]
-    auto_bg_candidate: bool
-
-
-def check_command(args: list[str]) -> CheckedCommand:
+def check_command(args: list[str]) -> None:
     try:
         invocation = resolve_invocation(args)
     except InvocationResolutionError as exc:
@@ -58,15 +50,6 @@ def check_command(args: list[str]) -> CheckedCommand:
             f"Nothing ran: this tool only allows {_ALLOWED_COMMANDS} outside the harness sandbox. "
             "Ask the person running this session to run other commands; do not bypass the sandbox."
         )
-    return CheckedCommand(
-        tuple(args),
-        auto_bg_candidate=(
-            invocation.kind == "command"
-            and invocation.command_path == ("spawn",)
-            and not invocation.arguments.get("dry_run")
-            and "background" not in invocation.arguments
-        ),
-    )
 
 
 def _clip(data: bytes) -> str:
@@ -89,19 +72,8 @@ def _resolve_cwd(env: Mapping[str, str]) -> Path:
     return cwd.parent if cwd.name == ".agy" else cwd
 
 
-async def run_meridian(
-    command: CheckedCommand, *, env: Mapping[str, str], cwd: Path | None = None
-) -> str:
+async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path | None = None) -> str:
     cwd = cwd if cwd is not None else _resolve_cwd(env)
-    args = list(command.args)
-    detached = False
-    if command.auto_bg_candidate:
-        project_dir = env.get("MERIDIAN_PROJECT_DIR")
-        if load_config(Path(project_dir) if project_dir else cwd).mcp_auto_bg:
-            # Any args after the separator belong to the harness, not to Meridian.
-            args.insert(args.index("--") if "--" in args else len(args), "--bg")
-            detached = True
-
     # MCP cancels through AnyIO scopes. Get the child handle before accepting
     # cancellation and reap the child before leaving the cancelled scope.
     process: asyncio.subprocess.Process | None = None
@@ -123,21 +95,15 @@ async def run_meridian(
                 process.kill()
             await process.communicate()
         raise
-    code = process.returncode or 0
-    result = format_result(_clip(out), _clip(err), code)
-    if detached and code == 0:
-        return (
-            "Spawn detached so this tool call does not block. "
-            "Collect it with `meridian spawn wait <id>`.\n" + result
-        )
-    return result
+    return format_result(_clip(out), _clip(err), process.returncode or 0)
 
 
 def build_stdio_server() -> FastMCP[Any]:
     server = FastMCP("meridian")
 
     async def meridian(args: list[str]) -> str:
-        return await run_meridian(check_command(args), env=os.environ)
+        check_command(args)
+        return await run_meridian(args, env=os.environ)
 
     server.add_tool(meridian, name="meridian", description=TOOL_DESCRIPTION)
     return server

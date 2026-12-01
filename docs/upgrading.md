@@ -1,6 +1,16 @@
 # Upgrade notes
 
-One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The next release requires Mars 0.44.0.
+One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
+
+## 0.32.0
+
+### Spawns detach by default
+
+A `meridian spawn` launch now returns the spawn ID without waiting for the child.
+Use `meridian spawn wait <id>` to collect the result. Scripts that depend on the child's
+exit code or report on stdout must set `[spawn] auto_bg = false` in `meridian.toml` or set
+`MERIDIAN_SPAWN_AUTO_BG=false` in their environment. An explicit `--bg` still detaches.
+See [how to run in the foreground](reference/configuration.md#run-spawns-in-the-foreground).
 
 ## 0.31.0
 
