@@ -62,10 +62,8 @@ from meridian.lib.ops.spawn.models import normalize_goal
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.caller import caller_in
 from meridian.lib.state.native_identity import NativeSessionUnavailable
-from meridian.lib.state.paths import resolve_project_paths, resolve_project_runtime_root
+from meridian.lib.state.paths import resolve_project_runtime_root
 from meridian.lib.state.spawn.model import SpawnRecord
-from meridian.lib.state.work_state import slugify
-from meridian.lib.state.work_store import work_item_exists
 
 
 class PrimaryLaunchOutput(BaseModel):
@@ -76,8 +74,6 @@ class PrimaryLaunchOutput(BaseModel):
     exit_code: int
     command: tuple[str, ...] = ()
     permission_report: EnforcementReport = ()
-    # Always empty: kept for scripts that read it, removed after 0.22.
-    tool_rules_set_aside: tuple[str, ...] = ()
     launch_plan: ManagedPrimaryPreview | None = None
     continue_ref: str | None = None
     continue_chat_id: str | None = None
@@ -253,16 +249,10 @@ def run_primary_launch(
     supplemental_prompt_documents: tuple[PromptDocument, ...] = (),
     include_bootstrap_documents: bool = False,
     launch_anyway: bool = False,
-    plugin_primary: bool = False,
 ) -> PrimaryLaunchOutput:
     """``launch_anyway`` skips the moved-directory gate: the user chose to let the
     harness's own TUI recover a directory relocate could not repair.
-
-    ``plugin_primary`` is startup's read-only preparation hint. The resolved harness
-    decides whether a runner owns the launch or its plugin registers it after exec.
     """
-    report_only = dry_run
-    dry_run = dry_run or plugin_primary
     if continue_ref is not None and model is not None:
         print(f"warning: {MODEL_OVERRIDE_WARNING}", file=sys.stderr)
         if not model.strip():
@@ -297,17 +287,6 @@ def run_primary_launch(
         return "\n".join(parts)
 
     project_root = project_root.resolve() if project_root is not None else Path.cwd().resolve()
-    if (
-        plugin_primary
-        and work.strip()
-        and not work_item_exists(
-            resolve_project_paths(project_root).root_dir, slugify(work.strip())
-        )
-    ):
-        raise ValueError(
-            f"Work item '{work.strip()}' does not exist, and a plugin-held launch creates "
-            "nothing: run `meridian work start` first."
-        )
     harness_registry = get_default_harness_registry()
     normalized_continue_ref = continue_ref.strip() if continue_ref is not None else ""
     resume_target = parse_ref(normalized_continue_ref).value if normalized_continue_ref else None
@@ -632,11 +611,9 @@ def run_primary_launch(
             {
                 "--fork": fork_ref is not None,
                 "--fork-fresh": fork_fresh_ref is not None,
-                "--from": from_ref is not None,
                 "-f": bool(reference_files),
                 "--skills": bool(skills),
                 "--goal": goal is not None,
-                "--sandbox": sandbox is not None,
                 "--network": network is not None,
                 "--network-allow": bool(network_allow),
                 "--network-deny": bool(network_deny),
@@ -649,7 +626,7 @@ def run_primary_launch(
             plugin_ports,
         )
 
-        if not report_only:
+        if not dry_run:
             assert launch_result.command_cwd is not None
             require_terminal(str(launch_result.plugin_hosted_harness))
             note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None

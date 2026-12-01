@@ -31,7 +31,8 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | --- | --- |
 | `meridian` | Launch the primary agent session with startup context, including the installed agent catalog |
 | `meridian claude`, `codex`, `opencode`, `pi` | Launch the primary on that harness |
-| `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Start Antigravity in your terminal; its plugin registers the session. `meridian agy --continue c12` resumes it. Always execs, even with captured stdout or `--json`; use `--dry-run` for a preview |
+| `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Start Antigravity in your terminal; its plugin registers the session. `meridian agy --continue c12` resumes it. Requires a terminal; use `--dry-run` for a preview |
+
 | `meridian --continue REF` | Resume a prior primary session from a chat (`c123`), spawn (`p123`) or raw harness session ID. Bare `--continue` opens `session browse` |
 | `meridian --fork [REF]` | New primary session forked from `REF`, keeping its agent, model and skills |
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |
@@ -39,6 +40,9 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | `meridian --task-dir PATH` | Override the source-edit directory for this launch only. Rejected with `--continue`; use `--fork --task-dir` |
 | `meridian bootstrap [--add SOURCE] [--link DIR]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first and can't combine with `--dry-run` |
 | `meridian init [--add SOURCE] [--link DIR]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install and link a Mars package |
+
+`meridian spawn -m neon -p "reply OK"` routes to agy headless. It supports profiles,
+messages, reports, usage, resume, cancellation and background-child wake-up like other spawns.
 
 A primary launch exits with the status Meridian recorded for the session (the harness's exit
 code; `128+N` for a signal). Exit codes: [Delegating work](../spawning.md).

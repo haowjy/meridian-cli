@@ -80,8 +80,8 @@ sync's host layer, for `.agy`.
   or `agent_emission = "never"`.
 - `MERIDIAN_VERSION` carries Meridian's version.
 - `MERIDIAN_DELIVERS_AGENTS` names harnesses whose profiles Meridian's plugin delivers itself.
-  Meridian never launches `agy`, so managed mode alone would still have Mars write
-  `.agy/agents/`; when agy's `custom_agent` setting is off the value is `agy`,
+  agy's native `--agent` needs `.agy/agents/`, so managed mode keeps those files by
+  default. When agy's `custom_agent` setting is off the value is `agy`,
   and Mars writes no agy agent files and removes the ones it wrote. Only commands that write get
   it (`delivers_agents` is passed by them), so a malformed Meridian config never breaks
   `meridian mars models` and the other read-only commands. A Mars older than the variable

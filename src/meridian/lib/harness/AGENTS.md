@@ -75,35 +75,39 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
 - **`model_observation.observe_session_model` is the one writer of model observations.**
 - Native idle parsing stays in `*_idle.py`; `lib/idle/` owns policy.
 
-## `agy/` is hosted by its plugin
+## agy ownership
 
 Meridian execs interactive Antigravity; its plugin owns the row, not a Meridian runner.
-`core/types.PLUGIN_HOSTED` lists these harnesses. Spawns remain excluded from them until
-process ports exist. Row readers still use `is_plugin_hosted` for cancel, busy wording,
-repair and import; no Meridian process may signal the person's TUI.
+`core/types.PLUGIN_HOSTED` lists harnesses with this interactive ownership. Headless
+agy spawns have ordinary runner-owned rows and process ports. Row readers ask
+`plugin_hosted.holds_row` for cancel and busy wording; a harness name alone cannot
+identify a plugin-held row. Repair skips plugin-held rows; legacy import still skips agy.
 
-Startup recognizes pinned and continued plugin-held launches read-only
-(`is_plugin_primary_launch`, `GlobalOptions.plugin_primary`): no repairs, autosync or maintenance.
-Execution instead checks the resolved harness after routing. `launch_primary` returns
+Every primary follows the same startup preparation, including autosync, repairs and
+telemetry. Execution checks the resolved harness after routing. `launch_primary` returns
 the prepared command without starting a runner or reserving a row; `run_primary_launch`
 validates options and execs in its directory with the adapter's environment overlay.
 The plugin registers the conversation, including new conversations from `/clear`.
 
-`meridian agy` always execs, including with captured stdout or `--json`;
-`--dry-run` stays a preview. `PluginPrimaryPorts` owns unsupported options, the
+`meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
 workspace note, watcher setup and the explicit continue-row environment handle.
 `project_launch_env` carries the project, agent, profile-delivery and approval handles.
 An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
 copies it to the request and `holds._reopen` checks `resolve_continue_target` before
 acquiring a hold. Without that exact row handle a chat may not change kind or caller.
 
-A root holding `.agy/`
-or `.agents/` is not added (a warning says so). The hook copies the overlay into the request
+A root is not added when its pointer resolves to an existing plugin or `.agents/`
+holds skills, agents or MCP config. A dangling pointer alone loads nothing. The hook copies the overlay into the request
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
 
-Fresh launches run the profile as an agy custom agent (`--agent`) by default. The
-custom-agent setting (`AgyHarnessProfileBase`) can turn it off if billing changes. It reaches
+Fresh launches run the profile as an agy custom agent (`--agent`) by default.
+`agy/billing_fallback.py` owns explicit `custom_agent = false` delivery: the plugin's
+profile block, launch marker, and composed-profile spawn path. Normal callers import
+only its `billing_fallback` branch point. A missing native agent file is a normal
+first-message case, not that fallback. Persisted fallback blocks keep their delivery
+mode when resumed or compacted. The custom-agent setting (`AgyHarnessProfileBase`)
+can turn native agents off if billing changes. It reaches
 bind through the launch env (`launch_env_from_config`, as OpenCode's version does, under the
 field's declared env var) and Mars through
 `plugin_hosted.delivered_agents`, which asks `agy/state.py` `delivers_agents`
@@ -111,7 +115,7 @@ field's declared env var) and Mars through
 `lib/mars_launch.mars_env(delivers_agents=...)` sets or clears the variable; only
 `cli/mars_passthrough.py` passes it, for the subcommands that sync (`MARS_SYNCING_COMMANDS`),
 since `mars_launch` loads no config. The hook injects the profile Mars resolves by name
-(`guidance.profile_block` through `ops/mars.py` `mars_resolve_agent`, as a launch does; keep
+(`billing_fallback.py` through `ops/mars.py` `mars_resolve_agent`, as a launch does; keep
 no lookup of its own): its body and skills line repeat
 what Mars writes into `.agy/agents/<name>.md` (`compiler/agents/lower.rs`), pinned by
 `tests/integration/harness/test_agy_profile_parity.py` against the pinned Mars. It
@@ -132,26 +136,25 @@ report read the result) on launch and `--continue`. `agy` uses the last `--setti
 them, or a person's own `--settings` stops overriding their `settings.json`. The person's
 `--settings` leaves `extra_args`. An unreadable source adds a report warning and the launch goes on
 (an unreadable `--settings` is passed as given, without ours). It never writes `allow`, and leaves `ask`
-out under `approval: never`. A continue has the rules because the plugin's snapshot has
+out under `approval: never` for interactive launches. Headless ask rules become denies. A continue has the rules because the plugin's snapshot has
 `tool_rules_recorded=False` (nothing recorded, as against recorded-none): replay asks Mars with `--agent` and no
 `--agent-tool-rules`, so the agent's current profile rules apply.
 
-`agy` registers launch ports only (`register_harness(LaunchPorts(...))` in `agy/adapter.py`);
-`register_harness` requires process ports exactly when the harness is not plugin-hosted.
-Process code (runners, `primary_attach`, `primary_hold`, streaming serve and dispatch,
-connections) asks `get_process_ports`, which raises `KeyError` for `agy`; code that builds a
-launch asks `get_launch_ports`. `AgyAdapter` extends `AgyReader` (`agy/transcript.py`), so the
-registry's adapter serves `session log`, search, capture and `--from` like any other harness;
-`registry.ids()` and `contracts()` list only runner-owned harnesses. Readers of a stored
-key go through `get_reader`, never `get_subprocess_harness`. An `agy` chat records no native
-store: its layout names it (`plugin_hosted.native_store`, used by `NativeKeyFields.complete()`),
-so the chat record is unchanged and older builds read it as before. Caveat: that store is
-computed from the reading process's `HOME` (one field, two sources: recorded for launched
-harnesses, computed for plugin-hosted ones), so a move of Google's store changes every `agy`
-key. `agy` has no capture dialect, so capture reports it unsupported.
-Outside `lib/harness/`, reach these harnesses only through `plugin_hosted.py` (argv dispatch,
-the owed-notice sweep, store); a second one is a package with `commands.run_command`,
-`notices.send_owed_notices` and `state.native_store`, an adapter, and a line in `_PACKAGES`.
+agy registers launch and process ports. Its stream connection uses managed stdio;
+`agy/events.py` owns outcome, report and cumulative usage extraction. The native task
+source holds the shared drain until every stdin line has a result, including messages
+posted mid-turn. Meridian children use the shared descendant hold and wake-up path.
+`_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption, MCP tools and notices
+in runner-owned processes; it must not reach a nested Meridian launch. An agy started
+directly from that model's shell inherits the handle and remains untracked.
+
+The first stdin message carries guidance and task context. A native agent file carries
+the profile when available and enabled; otherwise the profile joins that first message.
+Content projection receives the bound launch spec, never raw environment or mutable
+adapter state. After compaction, first-message guidance has no re-injection guarantee.
+Ask rules become denies headless; an empty result with `denied_actions` fails rather
+than silently succeeding. Native conversations remain in agy's own store and use the
+same transcript reader as interactive sessions.
 
 `agy/transcript.py`: `transcript_full.jsonl` is the file (`transcript.jsonl` truncates
   fields). The parser skips and flags what it doesn't recognise; Google documents no format
@@ -309,6 +312,13 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
 
 The shell guard and Mars declarations are in `src/meridian/mars/`; the guard hard-codes the
 paths in `agy/state.py`.
+
+### If the terms forbid launching agy again
+
+Stop spawns through config: `[spawn] deny_headless_harnesses = ["agy"]`, or remove agy
+from Mars's `harness_order`. Restore printed `meridian agy` launches by reverting
+Meridian commit `710fb8e71`; restore Mars's unpinned-agy refusal by reverting
+mars-agents commit `8c683f66` (#525). Keep no dormant launch-refusal or printing path.
 
 ## Adding a Harness
 

@@ -36,3 +36,14 @@ Injection uses the committed native session agent, model and variant, falling ba
 the last native user message when fields are absent. Unsent TUI changes are invisible,
 and reading then posting is not atomic against simultaneous TUI submission. Continue
 preserves native choices. See [OpenCode delivery](../../.context/CONTEXT.md).
+
+## agy stream-json
+
+The init frame publishes its conversation ID through the launch's native identity
+observer before the next event is read, so cancellation before a result keeps that ID.
+Each stdin user message receives one result in order. The connection increments its
+native task source before writing, and the shared hold observes each result. A mid-turn
+message therefore keeps the process open after an earlier turn ends. POSTED proves only
+the write, not model consumption. SIGINT ends the entire agy process, not just a turn.
+Shutdown closes stdin, waits briefly, then terminates the owned process scope; native
+background shell commands are not completion blockers.

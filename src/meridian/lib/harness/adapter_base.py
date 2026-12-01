@@ -29,6 +29,7 @@ from meridian.lib.harness.native_witness import Witness
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
+    ContentProjectionContext,
     ProjectedContent,
     project_inline_content,
 )
@@ -519,7 +520,9 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
         _ = is_resume, harness_session_id, passthrough_args
         return SessionSeed()
 
-    def project_content(self, content: ComposedLaunchContent) -> ProjectedContent:
+    def project_content(
+        self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None
+    ) -> ProjectedContent:
         return project_inline_content(content)
 
     def native_session_evidence(

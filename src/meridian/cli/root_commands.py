@@ -24,7 +24,7 @@ from meridian.cli.output import (
 )
 from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.utils import parse_csv_list
-from meridian.lib.core.types import harness_choices_text
+from meridian.lib.core.types import harness_names_text
 from meridian.lib.machines.caller import carried_reference_files, read_parameter_text
 
 if TYPE_CHECKING:
@@ -215,7 +215,7 @@ def root(
         str | None,
         Parameter(
             name="--harness",
-            help=f"Force harness id ({harness_choices_text()}).",
+            help=f"Force harness id ({harness_names_text()}).",
         ),
     ] = None,
     agent: Annotated[
@@ -408,17 +408,12 @@ def root(
                 skills=tuple(parsed_skills),
                 goal=goal,
                 launch_anyway=launch_anyway,
-                plugin_primary=options.plugin_primary,
             )
 
         output = launch_or_offer_relocate(
             launch,
             interactive=(
-                not dry_run
-                and not options.plugin_primary
-                and not options.no_input
-                and sys.stdin.isatty()
-                and sys.stderr.isatty()
+                not dry_run and not options.no_input and sys.stdin.isatty() and sys.stderr.isatty()
             ),
         )
         if output.warning:

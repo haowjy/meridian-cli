@@ -24,7 +24,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.adapter import BootstrapMode
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform.signals import signal_to_exit_code
@@ -266,7 +266,7 @@ class SpawnApplicationService:
         if self.is_terminal(row.status):
             self._cleanup_orphan_managed_primary(spawn_id, row)
             return _cancel_outcome_from_record(str(spawn_id), row, already_terminal=True)
-        if is_plugin_hosted(row.harness):
+        if holds_row(row):
             # Its server holds every conversation of one agy process, and no signal
             # Meridian may send stops agy itself, so force does not lift this.
             raise RuntimeError(f"this session runs in {row.harness}; end it there")

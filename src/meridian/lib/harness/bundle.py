@@ -162,7 +162,7 @@ class ProcessPorts(Generic[SpecT]):
     """What running one harness's process needs: extractor, connections, idle sensors,
     primary message route and event sinks.
 
-    A harness whose plugin hosts its sessions has none: no runner of Meridian's runs it.
+    Plugin-held interactive ownership does not preclude runner-owned headless spawns.
     """
 
     extractor: HarnessExtractor[SpecT]
@@ -179,7 +179,7 @@ _PROCESS: dict[HarnessId, ProcessPorts[Any]] = {}
 
 
 def register_harness(launch: LaunchPorts[Any], process: ProcessPorts[Any] | None = None) -> None:
-    """Register one harness; ``process`` is given exactly when its plugin does not host it."""
+    """Register launch ports and, when supported, runner process ports."""
 
     # Adapter modules call this at import time. Keep this explicit side effect
     # listed in HARNESS_EXTENSION_TOUCHPOINTS for new harness onboarding.
@@ -201,16 +201,6 @@ def register_harness(launch: LaunchPorts[Any], process: ProcessPorts[Any] | None
                 else "is run by Meridian and must register no plugin-primary ports"
             )
         )
-    if hosted == (process is not None):
-        raise ValueError(
-            f"harness {harness_id} "
-            + (
-                "is hosted by its plugin and must register no process ports"
-                if hosted
-                else "must register process ports: Meridian runs it"
-            )
-        )
-
     raw_semantics: object = launch.semantics
     if not isinstance(raw_semantics, HarnessSemantics):  # pyright: ignore[reportUnnecessaryIsInstance]  # Runtime registration validates dynamically constructed ports.
         raise TypeError(f"harness {harness_id} is missing a valid HarnessSemantics port")

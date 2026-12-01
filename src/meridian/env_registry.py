@@ -311,6 +311,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "unset when that file can't be read or created.",
     ),
     _internal_handle(
+        "_MERIDIAN_AGY_RUNNER", "Runner-owned agy spawn; disables the plugin.", child=False
+    ),
+    _internal_handle(
         "_MERIDIAN_AGY_AGENT",
         "Agent a `meridian agy` launch names; the agy hook records it on the row.",
         child=False,

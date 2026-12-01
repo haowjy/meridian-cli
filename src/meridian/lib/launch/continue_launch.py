@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import (
@@ -36,7 +36,7 @@ def _busy_error(
     runtime_root: Path, spawn_id: str, chat_id: str | None, caller_spawn_id: str | None
 ) -> ValueError:
     row = read_state(runtime_root / "spawns", spawn_id, include_prompt=False)
-    if row is not None and is_plugin_hosted(row.harness):
+    if row is not None and holds_row(row):
         # No runner to message and no fork to offer: its plugin's server holds the lock for
         # as long as the person's terminal has the conversation open.
         return ValueError(f"{spawn_id} is open in {row.harness}; close it there, then continue")

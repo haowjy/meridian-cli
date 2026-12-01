@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.harness.plugin_hosted import holds_row, is_plugin_hosted
 from meridian.lib.ops.reference_recovery import recover_recorded_chat_harness_session_id
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.state.session_store import (
@@ -57,7 +57,12 @@ type Launch = Resume | Fork | StartFromLaunch
 
 
 def decide_reentry(
-    *, chat_id: str, live: bool, has_harness_session: bool, harness: str | None
+    *,
+    chat_id: str,
+    live: bool,
+    has_harness_session: bool,
+    harness: str | None,
+    plugin_held: bool,
 ) -> SessionReentryDecision:
 
     if not has_harness_session:
@@ -66,7 +71,9 @@ def decide_reentry(
         # Resuming execs the plugin-held command; a chat whose plugin still holds it is open in a
         # terminal, and a fork of it would be a conversation Meridian cannot create.
         if live:
-            return Blocked(f"open in {harness} already; close it there, then resume")
+            if plugin_held:
+                return Blocked(f"open in {harness} already; close it there, then resume")
+            return Blocked("running already; wait for it to finish, then resume")
         return Resume(chat_id)
     if live:
         return Fork(chat_id)
@@ -97,6 +104,7 @@ def resolve_session_reentry(project_root: str, chat_id: str) -> SessionReentryDe
         chat_id=chat_id,
         live=is_session_lease_owner_alive(roots.runtime_root, chat_id),
         harness=record.harness,
+        plugin_held=holds_row(record),
         has_harness_session=recover_recorded_chat_harness_session_id(
             roots.runtime_root,
             chat_id,

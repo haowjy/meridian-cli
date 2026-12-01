@@ -24,7 +24,7 @@ from meridian.lib.core.permission_policy import (
     resolve_network_policy,
 )
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
-from meridian.lib.core.types import PLUGIN_HOSTED, HarnessId
+from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.ops.mars import MarsAgentInventory
@@ -769,7 +769,7 @@ def _excluded_harnesses_for_surface(surface: SurfacePolicyInput) -> tuple[Harnes
         return ()
     # `spawn subagents` tells Mars only `deny_headless_harnesses`; Mars excludes a plugin-hosted
     # harness (agy) itself. This list is for the launch, which has no runner for it.
-    denied = (*surface.config.deny_headless_harnesses, *sorted(PLUGIN_HOSTED))
+    denied = surface.config.deny_headless_harnesses
     return tuple(HarnessId(name) for name in dict.fromkeys(denied))
 
 

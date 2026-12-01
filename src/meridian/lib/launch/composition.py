@@ -5,6 +5,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from meridian.lib.launch.launch_types import ResolvedLaunchSpec
     from meridian.lib.launch.reference import ReferenceItem
 
 from meridian.lib.core.domain import AvailableSkillEntry
@@ -85,7 +86,7 @@ class InlineFileReferenceContribution:
 @dataclass(frozen=True)
 class ProjectionChannels:
     system_instruction: Literal[
-        "append-system-prompt", "system-field", "config-agent", "inline", "none"
+        "append-system-prompt", "system-field", "config-agent", "inline", "user-turn", "none"
     ]
     user_task_prompt: Literal["user-turn", "inline"]
     task_context: Literal["user-turn", "inline", "native-injection"]
@@ -96,6 +97,11 @@ class ProjectionChannels:
             "user_task_prompt": self.user_task_prompt,
             "task_context": self.task_context,
         }
+
+
+@dataclass(frozen=True)
+class ContentProjectionContext:
+    spec: ResolvedLaunchSpec
 
 
 @dataclass(frozen=True)
@@ -129,15 +135,6 @@ class ComposedLaunchContent:
 
     guidance_blocks: tuple[CompositionBlock, ...] = ()
     """Ordered guidance (skill triggers, capabilities, prompting, rules, context paths)."""
-
-
-def composed_content_for_bind_refresh(
-    composed: ComposedLaunchContent,
-) -> ComposedLaunchContent | None:
-
-    if not has_capabilities_block(composed.guidance_blocks):
-        return None
-    return composed
 
 
 @dataclass(frozen=True)
@@ -386,7 +383,6 @@ __all__ = [
     "ReferenceRouting",
     "build_inline_file_contributions",
     "build_reference_routing",
-    "composed_content_for_bind_refresh",
     "has_capabilities_block",
     "join_content_blocks",
     "project_inline_content",

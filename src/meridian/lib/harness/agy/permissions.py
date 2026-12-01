@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import frontmatter  # pyright: ignore[reportMissingTypeStubs]  # python-frontmatter ships no types.
+
 from meridian.lib.core.permission_policy import ReportLine, rule_element
 from meridian.lib.harness.agy.state import user_settings_path
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
@@ -86,7 +88,9 @@ def _strings(permissions: dict[str, object], action: str) -> list[str]:
     )
 
 
-def compile_agy_permissions(spec: ResolvedLaunchSpec, cwd: Path) -> AgyPermissions:
+def compile_agy_permissions(
+    spec: ResolvedLaunchSpec, cwd: Path, *, agent_file: Path | None = None
+) -> AgyPermissions:
     """The one ``--settings`` value (``None`` when nothing needs one), the other extra args and
     report lines.
 
@@ -103,17 +107,46 @@ def compile_agy_permissions(spec: ResolvedLaunchSpec, cwd: Path) -> AgyPermissio
         permissions = list(rule.native_permission)
         if rule.covered_by is not None or rule.action == "allow" or not permissions:
             continue
-        if rule.action == "ask" and never:
+        if rule.action == "ask" and never and spec.interactive:
             lines.append(ReportLine(rule_element(rule), "unsupported", _ASK_IGNORED))
             continue
-        carried[rule.action].extend(permissions)
+        action = "deny" if rule.action == "ask" and not spec.interactive else rule.action
+        carried[action].extend(permissions)
         lines.append(
             ReportLine(
                 rule_element(rule),
-                "native",
-                f"--settings permissions.{rule.action}: {', '.join(permissions)}",
+                "partial" if action != rule.action else "native",
+                f"--settings permissions.{action}: {', '.join(permissions)}"
+                + (
+                    "; ask becomes deny headless so the turn can continue"
+                    if action != rule.action
+                    else ""
+                ),
             )
         )
+    if agent_file is not None and agent_file.is_file():
+        raw_tools: object = frontmatter.loads(agent_file.read_text()).get("tools")
+        tools = (
+            {tool for tool in cast("list[object]", raw_tools) if isinstance(tool, str)}
+            if isinstance(raw_tools, list)
+            and all(isinstance(tool, str) for tool in cast("list[object]", raw_tools))
+            else None
+        )
+        for rule in policy.rules:
+            if rule.action != "deny" or rule.is_scoped or rule.covered_by is not None:
+                continue
+            if tools is not None and (rule.tools or rule.is_wildcard):
+                allowed = {tool for r in policy.rules if r.action == "allow" for tool in r.tools}
+                enforced = (tools <= allowed) if rule.is_wildcard else not (set(rule.tools) & tools)
+                lines.append(
+                    ReportLine(
+                        rule_element(rule),
+                        "native" if enforced else "partial",
+                        "agent tools list omits the tool"
+                        if enforced
+                        else "agent file still allows the tool; run `meridian mars sync`",
+                    )
+                )
     given, extra_args = _split_settings_arg(spec.extra_args)
     if not any(carried.values()):
         return AgyPermissions(given, extra_args, tuple(lines))

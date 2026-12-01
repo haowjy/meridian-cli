@@ -24,7 +24,7 @@ from meridian.lib.harness.legacy_native_stores import (
     pi_legacy_spawn_dirs,
     pi_sessions_in,
 )
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import ChatHit, Located, Untracked, locate
@@ -206,11 +206,11 @@ def repair_session_reference_sync(payload: SessionRepairInput) -> SessionRepairO
     record = records.get(chat_id)
     if record is None:
         raise ValueError(f"Chat {chat_id} not found.")
-    if is_plugin_hosted(record.harness):
+    if holds_row(record):
         raise ValueError(
-            f"Chat {chat_id} runs in {record.harness}, which Meridian doesn't launch: "
+            f"Chat {chat_id} is held by the {record.harness} plugin: "
             "its transcript is readable with session log, and there is nothing to repair. "
-            "Resume it there."
+            "Resume it in the harness."
         )
     key = record.native_key()
     if key is not None:

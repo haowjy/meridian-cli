@@ -1,6 +1,6 @@
 # Upgrade notes
 
-One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The next release requires Mars 0.43.2.
+One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The next release requires Mars 0.44.0.
 
 ## 0.31.0
 
@@ -11,7 +11,7 @@ the prepared command; the plugin still registers and holds the conversation.
 `--continue` resumes the same way, and `--machine` uses the bridged terminal.
 No launch script is written for terminal exec. agy runs with Meridian's child environment
 (no `MERIDIAN_SECRET_*`, no caller session variables), and `meridian agy` refuses when
-stdin or stdout is not a terminal; agy spawns remain unavailable.
+stdin or stdout is not a terminal. Use `meridian spawn` for headless work.
 
 `eval "$(meridian agy ...)"` no longer works: `meridian agy` always execs agy,
 including when stdout is captured or `--json` is supplied. Run it directly.
@@ -19,6 +19,12 @@ including when stdout is captured or `--json` is supplied. Run it directly.
 now pass agy's `--sandbox`; the shell is confined, but the project and `/tmp` remain writable.
 See [agy](harnesses.md#agy-antigravity).
 
+
+agy primaries follow the same startup path regardless of whether you choose `meridian agy`,
+`--harness agy` or an unpinned model route: autosync, repairs, telemetry and explicit work
+materialization run as for other primaries. The plugin still owns the row and does not
+attach it to the work item. The expired `tool_rules_set_aside` field is removed from
+primary-launch output.
 
 ### Remove per-harness `model` keys
 
@@ -29,10 +35,24 @@ Set models with `-m`, the agent's `models` list or a Mars alias.
 Plain `meridian agy` with no profile or `-m` uses agy's own default model.
 `[harness.agy] custom_agent` and plugin profile delivery when it is false are unchanged.
 
-### Mars 0.43.2 is required
+### agy supports headless spawns
 
-Meridian requires `mars-agents==0.43.2`, which ships Mars's docs as package files and fixes
-the model-probe cache. `meridian mars -h` points to the installed docs.
+`meridian spawn -m neon -p "reply OK"` now routes to agy. Mars 0.44.0 adds agy last in
+its default harness order; existing routes to earlier harnesses keep their preference.
+Projects without a `targets` key need no `.agy/` plugin. To exclude agy, set
+`spawn.deny_headless_harnesses = ["agy"]`; it is no longer excluded implicitly.
+
+Run `meridian mars sync` in projects with an agy plugin to update its cheap hook guard.
+An older guard still stands down through Python. Runner-owned spawns use stdin messages,
+not the plugin, and can be resumed with agy's own CLI without Meridian.
+Rows and native conversations keep the existing formats; no migration is needed.
+Older Meridian builds read them but cannot launch or continue agy spawns.
+See [headless spawns](harnesses.md#headless-spawns).
+
+### Mars 0.44.0 is required
+
+Meridian requires `mars-agents==0.44.0`, which enables agy routing and keeps Mars's
+installed docs and model-probe cache fixes. `meridian mars -h` points to those docs.
 
 ### agy profiles use custom agents by default
 
