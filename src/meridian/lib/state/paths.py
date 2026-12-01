@@ -434,6 +434,10 @@ class LaunchPaths:
         return self.dir / _STARTING_PROMPT_FILENAME
 
     @property
+    def unsent_messages(self) -> Path:
+        return self.dir / "unsent-messages"
+
+    @property
     def system_prompt(self) -> Path:
         return self.dir / "system-prompt.md"
 

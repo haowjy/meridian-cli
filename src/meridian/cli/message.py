@@ -54,6 +54,7 @@ from meridian.lib.message.address import (
     parse_address,
 )
 from meridian.lib.message.people import deliver_to_person
+from meridian.lib.message.recovery import save_unsent
 from meridian.lib.message.reply import Sender, can_receive_reply, local_sender, machine_sender
 from meridian.lib.message.result import (
     COLD_ADVICE,
@@ -66,7 +67,7 @@ from meridian.lib.message.result import (
     error_kind,
     print_result,
 )
-from meridian.lib.ops.locate import locate_run, run_is_live
+from meridian.lib.ops.locate import locate_run
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
 from meridian.lib.state.machine_ids import claim_root
@@ -122,7 +123,7 @@ MESSAGE_VIA_REF_HELP: Final = (
 MESSAGE_VIA_SENDER_HELP: Final = f"Who that program says wrote the message. {_INBOX_ONLY}"
 
 
-def _held_if_cold(runtime_root: Path, spawn_id: str, receiver: Receiver) -> Failed | None:
+def _held_if_cold(runtime_root: Path, record: SpawnRecord, receiver: Receiver) -> Failed | None:
     """``Failed("cold")`` when the session is idle past its cache's expiry, else ``None``.
 
     The same ``idle`` ``spawn list --json`` shows; a session with no idle data is not cold,
@@ -130,9 +131,6 @@ def _held_if_cold(runtime_root: Path, spawn_id: str, receiver: Receiver) -> Fail
     Runs before any byte is sent, so ``cold`` always means nothing was delivered.
     """
 
-    record = read_derived(runtime_root, spawn_id)
-    if record is None:
-        return None
     idle = row_idle(runtime_root, record)
     if idle is None or idle.warm_until is None:
         return None
@@ -142,13 +140,11 @@ def _held_if_cold(runtime_root: Path, spawn_id: str, receiver: Receiver) -> Fail
     idle_for = _duration_text((now - datetime.fromisoformat(idle.since)).total_seconds())
     cost = record.total_usage.total_cost_usd
     cost_text = f"${cost:.2f}" if cost else "nothing recorded"
-    chat = receiver.chat_id or record.continue_chat_id or spawn_id
-    receiver = dataclasses.replace(receiver, chat_id=chat if chat != spawn_id else None)
     return Failed(
         "cold",
-        f"spawn {spawn_id} is cold: idle for {idle_for}, past its prompt cache's expiry. "
+        f"spawn {record.id} is cold: idle for {idle_for}, past its prompt cache's expiry. "
         f"Model {record.model or 'unknown'}; cost so far {cost_text}. Waking it re-reads the whole "
-        f"conversation. Nothing was sent. {COLD_ADVICE} `--from {chat}`.",
+        "conversation. Nothing was sent.",
         receiver,
     )
 
@@ -235,6 +231,7 @@ async def _send_to_session(
     sender_spawn_id: str | None,
     sender_project_root: Path | None,
     wake: bool,
+    save_for_retry: bool,
 ) -> MessageResult:
     """Deliver through a session's control socket.
 
@@ -255,51 +252,58 @@ async def _send_to_session(
         return Failed("usage", str(exc), receiver)
     runtime_root = target.runtime_root
     spawn_id = str(target.spawn_id)
-    if target.chat_id is not None and not run_is_live(target):
-        return Failed("not_running", f"chat {target.chat_id} has no running session", receiver)
     receiver = dataclasses.replace(receiver, spawn_id=spawn_id, chat_id=target.chat_id)
 
-    if not wake and (cold := _held_if_cold(runtime_root, spawn_id, receiver)) is not None:
-        return cold
+    def ended(record: SpawnRecord | None) -> Failed | None:
+        name = f"chat {target.chat_id}" if target.chat_id is not None else spawn_id
+        if record is None:
+            return Failed(
+                "not_running", f"{name} is no longer available; nothing was sent.", receiver
+            )
+        if target.is_live(record):
+            return None
+        if is_active_spawn_status(record.status):
+            reason = (
+                f"{name} no longer has a running session "
+                f"({spawn_id} moved to {record.current_chat_id})"
+            )
+        else:
+            reason = f"{name} already finished ({record.status})"
+        failure = Failed("not_running", f"{reason}; nothing was sent.", receiver)
+        return save_unsent(failure, target, record, text) if save_for_retry else failure
 
     sandbox = inside_launcher_sandbox()
-    remote = machine_call_caller()
-    if remote is not None:
-        sender = machine_sender(remote)
-    else:
-        sender = _local_sender(
-            sender_spawn_id,
-            sender_root=(
-                resolve_runtime_root_for_read(sender_project_root)
-                if sender_project_root is not None
-                else current_root
-            ),
-            runtime_root=runtime_root,
-            reply_project=sender_project_root or project_root,
-        )
-    framed = framed_message(text, sender)
-
     socket_path = control_socket_path(runtime_root, spawn_id)
     discovery_deadline = time.monotonic() + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
+    check_cold = not wake
     while True:
         record = read_derived(runtime_root, spawn_id)
-        if record is None or not is_active_spawn_status(record.status):
-            return Failed(
-                "not_running", f"spawn not running: {spawn_id} has no control endpoint", receiver
-            )
-        if receiver.chat_id is None and record.continue_chat_id:
+        if record is not None and receiver.chat_id is None:
             receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
+        if (failure := ended(record)) is not None:
+            return failure
+        assert record is not None
+        if check_cold:
+            check_cold = False
+            if (cold := _held_if_cold(runtime_root, record, receiver)) is not None:
+                if save_for_retry:
+                    saved = save_unsent(cold, target, record, text)
+                    if saved.recovery is not None:
+                        return saved
+                    cold = saved
+                source = receiver.chat_id or spawn_id
+                return dataclasses.replace(
+                    cold, text=f"{cold.text} {COLD_ADVICE} `--from {source}`."
+                )
         # ``Path.exists()`` reads any OSError as "absent" from Python 3.14 on, which would hide
         # a sandbox's denial; tell the two apart here.
         try:
             os.stat(socket_path)
         except FileNotFoundError:
-            visible = False
+            pass
         except PermissionError:
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         else:
-            visible = True
-        if visible:
             break
         if sandbox is True:
             # A sandbox with a private /tmp hides the socket file; waiting would end in no_route.
@@ -317,6 +321,22 @@ async def _send_to_session(
                 no_route += f"; {SANDBOX_BLOCKED_SENTENCE}"
             return Failed("no_route", no_route, receiver)
         await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
+
+    remote = machine_call_caller()
+    if remote is not None:
+        sender = machine_sender(remote)
+    else:
+        sender = _local_sender(
+            sender_spawn_id,
+            sender_root=(
+                resolve_runtime_root_for_read(sender_project_root)
+                if sender_project_root is not None
+                else current_root
+            ),
+            runtime_root=runtime_root,
+            reply_project=sender_project_root or project_root,
+        )
+    framed = framed_message(text.strip(), sender)
 
     # The server limit applies to the encoded line (JSON escapes non-ASCII to 6 bytes).
     request: dict[str, object] = {"type": "user_message", "text": framed}
@@ -347,6 +367,8 @@ async def _send_to_session(
     except PermissionError:
         return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
     except (ConnectionRefusedError, FileNotFoundError) as exc:
+        if (failure := ended(read_derived(runtime_root, spawn_id))) is not None:
+            return failure
         if sandbox is True:
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         text_ = (
@@ -391,11 +413,7 @@ async def _send_to_session(
         # delivery that may have arrived; the only safe reading is the second.
         error_value = parsed.get("error")
         error_text = error_value.strip() if isinstance(error_value, str) else ""
-        return Failed(
-            error_kind(parsed.get("kind"), unknown="maybe_delivered"),
-            error_text or "unknown error",
-            receiver,
-        )
+        kind = error_kind(parsed.get("kind"), unknown="maybe_delivered")
     except TimeoutError:
         return may_have_arrived(f"timed out waiting for response from spawn {spawn_id}")
     except (ConnectionResetError, BrokenPipeError):
@@ -403,6 +421,13 @@ async def _send_to_session(
     except Exception as exc:
         # Includes a reply over asyncio's 64 KiB line limit and one that isn't JSON.
         return may_have_arrived(f"no usable answer from spawn {spawn_id} ({exc})")
+
+    if (
+        kind == "not_running"
+        and (failure := ended(read_derived(runtime_root, spawn_id))) is not None
+    ):
+        return failure
+    return Failed(kind, error_text or "unknown error", receiver)
 
 
 def _delivered_or_failed(
@@ -502,6 +527,7 @@ async def send_message(
     sender_project_root: Path | None = None,
     wake: bool = False,
     filing: FilingOptions | None = None,
+    save_for_retry: bool = True,
 ) -> MessageResult:
     """Send *message* to the receiver *ref* names and return what happened.
 
@@ -563,17 +589,18 @@ async def send_message(
                 parsed.machine,
                 parsed.id,
                 ["--wake"] if wake else [],
-                text,
+                message,
                 receiver,
                 caller=build_machine_caller(),
             )
         return await _send_to_session(
             parsed.id,
-            text,
+            message,
             receiver,
             sender_spawn_id=sender_spawn_id,
             sender_project_root=sender_project_root,
             wake=wake,
+            save_for_retry=save_for_retry,
         )
     except (AddressError, MachineError) as exc:
         return Failed(exc.kind, exc.text, receiver)

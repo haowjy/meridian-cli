@@ -69,10 +69,18 @@ class Filed:
 
 
 @dataclass(frozen=True)
+class Recovery:
+    saved_path: str
+    command: str
+    wake_command: str | None = None
+
+
+@dataclass(frozen=True)
 class Failed:
     kind: str
     text: str
     receiver: Receiver = field(default_factory=Receiver)
+    recovery: Recovery | None = None
 
 
 type MessageResult = Delivered | Filed | Failed
@@ -115,7 +123,12 @@ def result_json(result: MessageResult) -> dict[str, object]:
         payload["delivery"] = "inbox"
         payload["message"] = result.message
     else:
-        payload["error"] = {"kind": result.kind, "text": result.text}
+        error = {"kind": result.kind, "text": result.text}
+        if result.recovery is not None:
+            error.update(saved_path=result.recovery.saved_path, command=result.recovery.command)
+            if result.recovery.wake_command is not None:
+                error["wake_command"] = result.recovery.wake_command
+        payload["error"] = error
     return payload
 
 
@@ -150,6 +163,10 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)
+        if result.recovery is not None:
+            print(f"  {result.recovery.command}", file=sys.stderr)
+            if result.recovery.wake_command is not None:
+                print(f"Or deliver anyway:\n  {result.recovery.wake_command}", file=sys.stderr)
     return 1 if isinstance(result, Failed) else 0
 
 
@@ -167,6 +184,7 @@ __all__ = [
     "Filed",
     "MessageResult",
     "Receiver",
+    "Recovery",
     "delivery_kind",
     "error_kind",
     "print_result",

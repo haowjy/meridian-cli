@@ -29,7 +29,7 @@ The API change is merged; rebase before you review.
 
 The reviewer answers with exactly that command. Use the address in the line, not one the
 text names: after a `/clear` a session lives in a new chat, and the old chat ID is
-refused with `not_running`.
+refused with `not_running`. Use the new chat ID if you mean the running session.
 
 (The two outputs above come from the source and were not run: a live exchange needs two
 paid sessions. `meridian message c1 "hi"` in a project with no such session prints
@@ -60,21 +60,45 @@ with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to
 saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
 
-### A cold session holds the message
+### The session has ended
+
+If the spawn or chat has ended, nothing is sent. Meridian reports how it ended and
+prints a command that uses the message you already wrote:
+
+```console
+$ meridian message p20417 "Rebase and re-run the tests."
+Error: p20417 already finished (succeeded); nothing was sent. Use the saved text:
+  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20417/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+```
+
+Run the printed command if you want to start work. It continues the same spawn
+when its native session is available. Otherwise it starts a new spawn with
+`--from`, which carries a reference to the previous work without resuming its
+conversation. Neither happens automatically, even when the spawn was cancelled.
+If you messaged another machine, run the command **on that machine**: the saved
+file is there.
+
+Meridian writes the text to a private file beside the receiving launch's starting
+prompt, not in a checkout or work item. It is kept with that spawn: archiving
+includes it, and pruning the spawn removes its local copy. If the spawn's files
+are no longer available or the write fails, there is no saved path or command.
+
+### A cold session is not woken
 
 A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
 `spawn list --json` is in the past). Waking it re-reads the whole conversation at full
 price, so `meridian message` sends nothing and fails with kind `cold`, saying how long it
-has been idle, its model and what it has cost. The two ways on:
+has been idle, its model and what it has cost. It saves the text as above and
+prints two commands. Run the first to start fresh from the old context, or the
+second to deliver to the running session despite the cost:
 
 ```bash
-meridian message c20391 "Rebase and re-run the tests." --wake    # deliver anyway
-meridian --from c20391                                           # or start fresh from its context
+meridian spawn --from c20391 --prompt-file /path/to/saved-message.md
+meridian message c20391 - --wake < /path/to/saved-message.md
 ```
 
 `--wake` belongs to session addresses; with an `@` address it is a `usage` error. A session
-that reports no idle state is delivered to as before. `--wake` and the `--from` outputs were
-not run here (no session was available).
+that reports no idle state is delivered to as before.
 
 ### `--json`
 
@@ -91,13 +115,18 @@ was sent, so sending again is safe. Once the first byte is written, every outcom
 parsed answer is `maybe_delivered`. An error raised before the command runs (an unknown
 option, a missing address) is kind `usage`.
 
+When Meridian saves an unsent message, `error.saved_path` gives its absolute path
+and `error.command` is the suggested spawn command. A saved `cold` message also
+has `error.wake_command`. For a remote address these paths and commands are for
+the receiving machine.
+
 | `error.kind` | Meaning |
 | --- | --- |
 | `usage` | The address or an option is wrong, including `--wake` with `@` |
 | `not_found` | No such session, chat, machine or inbox message |
 | `ambiguous` | The ID names more than one session, or a project has two clones |
-| `cold` | Idle with an expired cache; resend with `--wake` |
-| `not_running` | The session or chat has ended |
+| `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
+| `not_running` | The session or chat has ended or is no longer reachable; use the saved message if one was written |
 | `no_route` | No control socket (see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |
 | `sandboxed` | A harness sandbox blocks the call |
