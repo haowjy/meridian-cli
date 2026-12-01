@@ -368,8 +368,7 @@ class WorkTaskDirOutput(BaseModel):
 def _unattached_warning(work_id: str) -> str:
     return (
         f"Work item '{work_id}' is ready, but no session was attached. Session links did not move. "
-        f"Run `meridian work switch {work_id}` from the session you want to attach "
-        "(use the `meridian` tool in Antigravity)."
+        f"Run `meridian work switch {work_id}` from the session you want to attach."
     )
 
 

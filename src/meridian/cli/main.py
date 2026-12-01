@@ -470,11 +470,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     # Bootstrap and dispatch enter separate invocation scopes; one warning cache
     # spans both so a command warns once per key.
-    with meridian_managed_env_default(), warning_cache_scope():
-        _main_impl(argv=argv)
+    with meridian_managed_env_default(), warning_cache_scope(), ExitStack() as env_scope:
+        _main_impl(argv, env_scope)
 
 
-def _main_impl(argv: Sequence[str] | None = None) -> None:
+def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
     from meridian.lib.core.logging import configure_logging
 
     raw_args = list(sys.argv[1:] if argv is None else argv)
@@ -550,11 +550,15 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         print(render_root_help(agent_mode=effective_agent_mode), end="")
         return
 
+    if resolution.kind != "help":
+        # Recover the source caller before forwarding or a project override can set it aside.
+        env_scope.enter_context(shell_session_scope())
+
     # An SSH receiver can have a terminal without a person's shell PATH.
     if resolution.command_path != ("machine", "run"):
         _record_typed_path(options.render_mode)
     # Decide the machine before anything is prepared here: a command that runs on another
-    # machine changes no directory, state or environment of this one.
+    # machine changes no directory or state on this one.
     with invocation_scope(options), project_named_scope(options.project_named):
         parsed = forward_or_parse(raw_args, resolution, descriptor)
         # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
@@ -619,10 +623,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     project_root = (
         bootstrap_project_root if bootstrap_project_root is not None else options.project_root
     )
-    with (
-        _directory_env_scope(project_root, options.project_named) as caller,
-        shell_session_scope(project_root, enabled=not help_request),
-    ):
+    with _directory_env_scope(project_root, options.project_named) as caller:
         _install_cli_telemetry(
             telemetry_mode=(
                 StartupTelemetryMode.NONE

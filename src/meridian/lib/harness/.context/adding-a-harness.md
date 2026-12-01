@@ -62,6 +62,10 @@ execs interactive sessions without a runner and registers `PluginPrimaryPorts`;
 its plugin holds primary rows, identified by `plugin_hosted.holds_row`. Its headless
 spawns register ordinary `ProcessPorts` and disable the plugin in the launch env.
 `PLUGIN_HOSTED` names interactive ownership, not a prohibition on spawning.
+If the plugin hosts sessions, expose `shell_session.resolve(environ)` in the harness
+package. Return the live hold's spawn, chat and source project for the shell's exact
+native ID, or `None` when it has no valid match. The CLI calls this through
+`plugin_hosted.resolve_shell_session` before it changes projects.
 
 The adapter declares capabilities and a `HarnessContract`, resolves `SpawnParams`
 into a launch spec, and projects composed content onto the harness's actual

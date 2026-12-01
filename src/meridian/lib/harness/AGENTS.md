@@ -256,7 +256,7 @@ same transcript reader as interactive sessions.
   from the shell that started `agy` (`call_env`, below).
   A shell without Meridian IDs can recover that same spawn and chat from its own
   `ANTIGRAVITY_CONVERSATION_ID` (`agy/shell_session.py`). The published hold must match the
-  selected project and live spawn, and a released TUI presence lock rules out a conversation
+  shell's source project and live spawn, and a released TUI presence lock rules out a conversation
   the TUI left. Never use the root conversation as a fallback for a native subagent's shell.
   This read grants no sandbox access; if the state is hidden, the shell has no session.
   Each hold also runs the idle sidecar (`lib/launch/hold_idle.py`: closes the conversation's

@@ -6,9 +6,7 @@ from pathlib import Path
 from meridian.lib.core.types import SpawnId
 
 
-def resolve(
-    environ: Mapping[str, str], project_root: Path | None
-) -> tuple[SpawnId, str, Path] | None:
+def resolve(environ: Mapping[str, str]) -> tuple[SpawnId, str, Path] | None:
     conversation = environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     if not conversation:
         return None
@@ -20,10 +18,10 @@ def resolve(
 
     from meridian.lib.config.project_root import resolve_project_root_resolution
     from meridian.lib.harness.agy.state import (
+        agy_root,
         conversation_present,
-        process_dirs,
+        process_dir_alive,
         read_json,
-        row_path,
     )
     from meridian.lib.state.caller import same_runtime_root
     from meridian.lib.state.project_identity import is_same_project
@@ -32,18 +30,17 @@ def resolve(
     from meridian.lib.state.spawn.repository import SpawnStateQuarantined
     from meridian.lib.state.spawn_status import read_derived
 
-    root = project_root or resolve_project_root_resolution().project_root
+    project = environ.get("MERIDIAN_PROJECT_DIR", "").strip()
+    root = resolve_project_root_resolution(Path(project) if project else None).project_root
     runtime = environment_runtime_root(root, environ)
     if runtime is None:
         return None
 
     try:
         bindings: set[tuple[SpawnId, str]] = set()
-        for proc, alive in process_dirs():
-            if not alive:
-                continue
-            held = read_json(row_path(proc, conversation))
-            if held is None:
+        for manifest in agy_root().glob(f"*/rows/{conversation}.json"):
+            held = read_json(manifest)
+            if held is None or not process_dir_alive(manifest.parents[1]):
                 continue
             held_project, held_runtime = held.get("project_root"), held.get("runtime_root")
             spawn_id, chat_id = held.get("spawn_id"), held.get("chat_id")

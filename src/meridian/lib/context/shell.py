@@ -3,23 +3,18 @@
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
-from pathlib import Path
 
-from meridian.lib.harness.shell_session import resolve_shell_session
+from meridian.lib.harness.plugin_hosted import resolve_shell_session
 
 
 @contextmanager
-def shell_session_scope(project_root: Path | None, *, enabled: bool) -> Generator[None]:
+def shell_session_scope() -> Generator[None]:
     env = os.environ
-    if (
-        not enabled
-        or env.get("MERIDIAN_CHAT_ID", "").strip()
-        or env.get("MERIDIAN_SPAWN_ID", "").strip()
-    ):
+    if env.get("MERIDIAN_CHAT_ID", "").strip() or env.get("MERIDIAN_SPAWN_ID", "").strip():
         yield
         return
 
-    session = resolve_shell_session(env, project_root)
+    session = resolve_shell_session(env)
     if session is None:
         yield
         return
