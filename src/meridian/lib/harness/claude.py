@@ -99,6 +99,7 @@ from meridian.lib.harness.semantics import (
 from meridian.lib.harness.user_settings import ListEntries, UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
+    ContentProjectionContext,
     ProjectedContent,
     ProjectionChannels,
     build_reference_routing,
@@ -715,7 +716,9 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         # and non-interactive).  No seed needed from the session-access layer.
         return SessionSeed()
 
-    def project_content(self, content: ComposedLaunchContent) -> ProjectedContent:
+    def project_content(
+        self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None
+    ) -> ProjectedContent:
         # The profile body leads the file: Claude puts the stub agent prompt first and
         # appends this file after it, which is where the inline agent prompt used to sit.
         system_prompt = join_content_blocks(

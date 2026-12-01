@@ -14,7 +14,7 @@ from meridian.cli.command_groups import (
 )
 from meridian.cli.help_docs import root_footer
 from meridian.cli.startup.catalog import COMMAND_CATALOG
-from meridian.lib.core.types import HarnessId, harness_choices_text
+from meridian.lib.core.types import HarnessId, harness_names_text
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ OPTIONS: tuple[Option, ...] = (
     Option("-m, --model TEXT", "Model id or alias for primary harness.", False),
     Option(
         "--harness TEXT",
-        f"Force harness id ({harness_choices_text()}).",
+        f"Force harness id ({harness_names_text()}).",
         False,
     ),
     Option("--format TEXT", "Set output format: text or json.", False),

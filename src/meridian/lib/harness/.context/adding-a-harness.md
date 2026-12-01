@@ -57,12 +57,11 @@ harness's own module, `adapter_base` or `legacy_native_stores` from there. `lega
 older builds wrote chats for; a new harness never joins it. Do not add another harness-name list or
 `== "claude"` branch outside `lib/harness/`; give the adapter a capability instead.
 
-A harness whose plugin holds the session, like Antigravity, is the exception: Meridian only
-execs it in place with no runner, so it gets a `HarnessId` member with `launched_by_meridian` false, an adapter with
-launch ports only (including registered `PluginPrimaryPorts`), no process ports, and its name in
-`PLUGIN_HOSTED` (`lib/core/types.py`), which `lib/harness/plugin_hosted.py` dispatches on. Its plugin calls `meridian` commands, and rows it
-holds are told apart by `is_plugin_hosted`; see [`lib/harness/AGENTS.md`](../AGENTS.md)
-and the agy section of the [harness notes](../../../../../docs/harnesses.md).
+A harness may use different ownership for interactive and headless sessions. agy
+execs interactive sessions without a runner and registers `PluginPrimaryPorts`;
+its plugin holds primary rows, identified by `plugin_hosted.holds_row`. Its headless
+spawns register ordinary `ProcessPorts` and disable the plugin in the launch env.
+`PLUGIN_HOSTED` names interactive ownership, not a prohibition on spawning.
 
 The adapter declares capabilities and a `HarnessContract`, resolves `SpawnParams`
 into a launch spec, and projects composed content onto the harness's actual

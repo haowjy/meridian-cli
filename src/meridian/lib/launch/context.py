@@ -57,6 +57,7 @@ from meridian.lib.harness.user_settings import (
 )
 from meridian.lib.inbox.count import launch_line
 from meridian.lib.launch.child_env import validate_child_env_keys
+from meridian.lib.launch.composition import ContentProjectionContext
 from meridian.lib.launch.launch_types import (
     CompositionWarning,
     PreparedLaunchContent,
@@ -800,6 +801,7 @@ def _reproject_capabilities_at_bind(
     launch_facts: str,
     spawn_capable: bool,
     primary_prompt_is_synthetic: bool = False,
+    projection_context: ContentProjectionContext | None = None,
 ) -> tuple[str, PreparedPromptPayload, ProjectedContent | None]:
     if composed_content is None or not has_capabilities_block(composed_content.guidance_blocks):
         existing_user_turn = (prompt_payload.user_turn_content or "").strip()
@@ -825,7 +827,7 @@ def _reproject_capabilities_at_bind(
         new_content=capabilities,
     )
     refreshed_content = replace(composed_content, guidance_blocks=refreshed_guidance)
-    updated_projected = harness.project_content(refreshed_content)
+    updated_projected = harness.project_content(refreshed_content, context=projection_context)
     if launch_facts and updated_projected.user_turn_content.strip():
         updated_projected = replace(
             updated_projected,
@@ -1128,7 +1130,15 @@ def _resolve_primary_projection(
         prior_output=task_ctx.prior_output,
     )
 
-    projected = harness.project_content(composed)
+    projected = harness.project_content(
+        composed,
+        context=ContentProjectionContext(
+            interactive=True,
+            agent=request.agent,
+            child_env={},
+            child_cwd=project_paths.project_root,
+        ),
+    )
 
     prompt_payload = prepare_prompt_payload(projected_content=projected)
     if request.primary_prompt_is_synthetic:
@@ -1777,6 +1787,12 @@ def bind_launch_context(
         launch_facts=launch_facts,
         spawn_capable=prepared.has_spawn_capability,
         primary_prompt_is_synthetic=resolved_request.primary_prompt_is_synthetic,
+        projection_context=ContentProjectionContext(
+            interactive=is_primary_launch,
+            agent=resolved_request.agent,
+            child_env=child_context_env,
+            child_cwd=child_cwd,
+        ),
     )
     conversation_intent = resolved_request.session.conversation_intent
     model_override_explicit = (

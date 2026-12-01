@@ -119,6 +119,9 @@ async def run_meridian(
 
 
 def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
+    if os.environ.get("_MERIDIAN_AGY_RUNNER"):
+        return FastMCP("meridian")
+
     @asynccontextmanager
     async def lifespan(_: FastMCP[Any]) -> AsyncGenerator[None]:
         async def adopt_new() -> None:
@@ -163,6 +166,9 @@ def run_server() -> None:
 
     # structlog prints to stdout by default, which is the MCP transport.
     configure_logging()
+    if os.environ.get("_MERIDIAN_AGY_RUNNER"):
+        build_server(None).run(transport="stdio")
+        return
     proc_dir = process_dir(os.getppid())
     holds = ConversationHolds(proc_dir) if proc_dir is not None else None
     # Notices can block for as long as a message send; do not hold up the first tool call.

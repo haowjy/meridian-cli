@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import IntEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -85,7 +87,7 @@ class InlineFileReferenceContribution:
 @dataclass(frozen=True)
 class ProjectionChannels:
     system_instruction: Literal[
-        "append-system-prompt", "system-field", "config-agent", "inline", "none"
+        "append-system-prompt", "system-field", "config-agent", "inline", "user-turn", "none"
     ]
     user_task_prompt: Literal["user-turn", "inline"]
     task_context: Literal["user-turn", "inline", "native-injection"]
@@ -96,6 +98,14 @@ class ProjectionChannels:
             "user_task_prompt": self.user_task_prompt,
             "task_context": self.task_context,
         }
+
+
+@dataclass(frozen=True)
+class ContentProjectionContext:
+    interactive: bool
+    agent: str | None
+    child_env: Mapping[str, str]
+    child_cwd: Path
 
 
 @dataclass(frozen=True)

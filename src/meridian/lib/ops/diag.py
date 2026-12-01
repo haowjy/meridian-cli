@@ -13,7 +13,7 @@ from meridian.lib.config.loader import load_user_config
 from meridian.lib.core.depth import is_root_side_effect_process
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.hooks.config import load_hooks_config_report
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.config_surface import build_config_surface
@@ -338,11 +338,7 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
                 _capture_orphan_primaries(
                     project_root,
                     runtime_root,
-                    [
-                        row.id
-                        for row in recovered
-                        if row.kind == "primary" and not is_plugin_hosted(row.harness)
-                    ],
+                    [row.id for row in recovered if row.kind == "primary" and not holds_row(row)],
                 )
                 send_owed_notices()
 

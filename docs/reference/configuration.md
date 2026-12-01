@@ -150,7 +150,7 @@ it overrides the file.
 | `spawn.deny_headless_harnesses` | list | `[]` | Harnesses `meridian spawn` may not launch; see [below](#deny-headless-spawn-harnesses) | |
 | `harness.<h>.wait_yield_seconds` | float | Claude, Codex: 3000; others: the spawn default | Wait yield for a caller on that harness (`claude`, `codex`, `opencode`, `pi`) | `MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_<H>` |
 | `harness.opencode.version` | `auto`\|`v1`\|`v2` | `auto` | OpenCode backend version | `MERIDIAN_HARNESS_OPENCODE_VERSION` |
-| `harness.agy.custom_agent` | bool | `true` | Run the profile as an agy custom agent (`--agent`); turn off if custom-agent billing changes, and the plugin delivers it instead. Takes effect at the next `meridian mars sync` and fresh `meridian agy` launch | `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |
+| `harness.agy.custom_agent` | bool | `true` | Run the profile as an agy custom agent (`--agent`); turn off if custom-agent billing changes, and the plugin delivers it instead. Spawns without an agent file compose the profile into their first message. Takes effect at the next fresh launch; sync updates native agent files | `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |
 | `primary.agent` | str | unset | Agent a bare `meridian` launches; `-a ""` clears it for one launch | `MERIDIAN_AGENT` |
 | `primary.autocompact` | int | unset | Compaction threshold in context tokens (1000 or more) | `MERIDIAN_AUTOCOMPACT` |
 | `primary.autocompact_pct` | int | unset | Compaction threshold as a percentage of the window (1-100) | `MERIDIAN_AUTOCOMPACT_PCT` |
@@ -461,7 +461,8 @@ agent tool does not offer it and one agent name means one model and one route.
 ### Deny headless spawn harnesses
 
 The key is Meridian's (`spawn.deny_headless_harnesses`), but it acts on Mars routing, so it sits
-with the Mars settings. Headless spawns are allowed on every harness. To keep `meridian spawn`
+with the Mars settings. Headless spawns are allowed on every harness, including agy.
+To retain the previous agy exclusion, set `deny_headless_harnesses = ["agy"]`. To keep `meridian spawn`
 (including `-a <agent>`) off one, name it:
 
 ```toml

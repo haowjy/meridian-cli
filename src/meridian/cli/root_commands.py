@@ -24,7 +24,7 @@ from meridian.cli.output import (
 )
 from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.utils import parse_csv_list
-from meridian.lib.core.types import harness_choices_text
+from meridian.lib.core.types import harness_names_text
 from meridian.lib.machines.caller import carried_reference_files, read_parameter_text
 
 if TYPE_CHECKING:
@@ -215,7 +215,7 @@ def root(
         str | None,
         Parameter(
             name="--harness",
-            help=f"Force harness id ({harness_choices_text()}).",
+            help=f"Force harness id ({harness_names_text()}).",
         ),
     ] = None,
     agent: Annotated[

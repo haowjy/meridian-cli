@@ -75,8 +75,8 @@ package's manifest says what it holds: agents, skills, hooks, MCP servers, boots
 ## provided
 
 The Mars package Meridian ships inside its own install, `src/meridian/mars/`: Meridian's skills
-for every harness, and the hooks and MCP server for agy, the one harness Meridian doesn't
-launch. Nothing copies or registers it: Mars reads it in place. Every passthrough command that
+for every harness, and the hooks and MCP server that hold interactive agy sessions.
+Runner-owned agy spawns disable those plugin components. Nothing copies or registers it: Mars reads it in place. Every passthrough command that
 syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
 `--provided-root meridian@<version>=<dir>`, so `.agy` gets Meridian's skills. Agent and skill
 lookups and the launch bundle pass the directory as `--provided-root` too, where it answers only

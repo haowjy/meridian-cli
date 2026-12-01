@@ -39,6 +39,7 @@ from meridian.lib.harness.native_witness import Witness
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
+    ContentProjectionContext,
     ProjectedContent,
 )
 from meridian.lib.launch.launch_types import (
@@ -666,7 +667,9 @@ class SubprocessHarness(HarnessAdapter[ResolvedLaunchSpec], NativeStoreReader, P
         passthrough_args: tuple[str, ...],
     ) -> SessionSeed: ...
 
-    def project_content(self, content: ComposedLaunchContent) -> ProjectedContent: ...
+    def project_content(
+        self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None
+    ) -> ProjectedContent: ...
 
     def create_session_before_exec(self, request: PreExecSessionRequest) -> str | None: ...
 

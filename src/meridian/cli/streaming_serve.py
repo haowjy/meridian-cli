@@ -17,7 +17,7 @@ from meridian.lib.bootstrap.services import (
     prepare_for_runtime_write,
 )
 from meridian.lib.core.domain import TerminalSpawnStatus, parse_terminal_status
-from meridian.lib.core.types import launched_harnesses
+from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.connections.base import HarnessConnection
 from meridian.lib.harness.registry import get_default_harness_registry, get_process_ports
 from meridian.lib.launch.artifact_io import LifecycleLog, record_identity_failure
@@ -64,11 +64,9 @@ async def streaming_serve(
         raise ValueError("model cannot be empty")
     agent_launch = resolve_agent_launch_input(agent)
 
-    harness_id = next(
-        (item for item in launched_harnesses() if item.value == normalized_harness), None
-    )
+    harness_id = next((item for item in HarnessId if item.value == normalized_harness), None)
     if harness_id is None:
-        supported = ", ".join(item.value for item in launched_harnesses())
+        supported = ", ".join(item.value for item in HarnessId)
         raise ValueError(f"unsupported harness '{harness}'. Supported: {supported}")
 
     project_root = resolve_cli_project_root()

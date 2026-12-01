@@ -1,24 +1,10 @@
-"""The ``agy`` launch adapter, registered with launch ports only.
-
-Meridian execs interactive ``agy``; its plugin hosts the session
-(``harness/plugin_hosted.py``), so there is no extractor, connection or runner.
-The adapter builds the command and, as an ``AgyReader``, reads the sessions ``agy`` stores.
-
-Facts the projection rests on (``agy`` 1.5.14, probes in the work item): ``--add-dir`` keeps
-the working directory and the added directory's skills, hooks and MCP servers load and run;
-``--model <tiered slug>`` with ``--effort`` fails, so Mars folds the effort into the slug and
-``--effort`` is never passed; a resume without ``--model`` returns to the person's own default
-model.
-
-Fresh launches pass ``--agent`` by default; the custom agent's file carries the profile.
-With the custom-agent setting off, the command names the profile only in its environment
-(``AGENT_ENV``, ``DELIVER_PROFILE_ENV``) and the plugin's hook injects its text
-(``hook.py`` ``_profile``). The switch lets people avoid custom-agent billing if it changes.
-"""
+"""agy projections for runner-owned spawns and plugin-held interactive sessions."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -30,7 +16,7 @@ from meridian.lib.core.permission_policy import (
     ReportStatus,
     complete_report,
 )
-from meridian.lib.core.types import HarnessId
+from meridian.lib.core.types import HarnessId, TransportId
 from meridian.lib.harness.adapter import (
     BootstrapMode,
     HarnessCapabilities,
@@ -39,6 +25,7 @@ from meridian.lib.harness.adapter import (
     WorkspaceRoots,
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
+from meridian.lib.harness.agy.events import AGY_EXTRACTOR, AGY_SEMANTICS
 from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_permissions
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
@@ -46,6 +33,8 @@ from meridian.lib.harness.agy.state import (
     CONTINUE_ENV,
     DELIVER_PROFILE_ENV,
     PROJECT_ENV,
+    RUNNER_ENV,
+    native_store,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
 from meridian.lib.harness.agy.user_settings import SettingsRefused, ensure_watcher_grant
@@ -53,23 +42,28 @@ from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
     PluginPrimaryPorts,
+    ProcessPorts,
     register_harness,
 )
-from meridian.lib.harness.semantics import HarnessSemantics
+from meridian.lib.harness.connections.agy_stdio import BASE_COMMAND_AGY_STREAMING, AgyConnection
+from meridian.lib.launch.command import normalize_system_prompt_passthrough_args
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
+    ContentProjectionContext,
     ProjectedContent,
     ProjectionChannels,
+    build_reference_routing,
     join_content_blocks,
+    render_system_instruction_blocks,
+    render_task_context,
 )
 from meridian.lib.launch.launch_types import CompositionWarning, ResolvedLaunchSpec
+from meridian.lib.state.native_identity import LaunchIntent
+from meridian.lib.utils.json_shapes import json_list, json_object
 
 if TYPE_CHECKING:
     from meridian.lib.config.models import MeridianConfig
 
-# A directory with either holds customizations ``agy`` would load: its hooks and MCP servers
-# would run beside the control root's, and a second Meridian plugin runs Meridian's hooks twice.
-_OWN_CUSTOMIZATIONS = (".agy", ".agents")
 # The custom-agent setting, carried from the launch's config to bind and to descendants.
 _CUSTOM_AGENT_ENV = declared_env_var(AgyHarnessProfileBase, "custom_agent")
 
@@ -92,20 +86,27 @@ def bind_agy_spec(
     """Compile the agent's rules and the person's own settings once for argv and the report;
     read the custom-agent setting, which the launch put in the env.
 
-    Refuses a fresh custom-agent launch whose agent file is missing: the
-    ``agy --agent`` would fail.
+    Interactive launches refuse a missing native agent file. Spawns instead compose
+    the profile into the first message when that file is absent.
     """
 
     assert isinstance(spec, AgyLaunchSpec)
-    custom_agent = env.get(_CUSTOM_AGENT_ENV) == "true"
+    custom_agent = env.get(_CUSTOM_AGENT_ENV, "true") == "true"
     if custom_agent and spec.agent_name and not spec.continue_session_id:
         agent_file = _agent_file(child_cwd, spec.agent_name)
         if not agent_file.is_file():
-            raise ValueError(
-                f"{agent_file} is missing, so `agy --agent {spec.agent_name}` would fail: "
-                "run `meridian mars sync`, or set `[harness.agy] custom_agent = false`."
-            )
-    compiled = compile_agy_permissions(spec, child_cwd)
+            if spec.interactive:
+                raise ValueError(
+                    f"{agent_file} is missing; run `meridian mars sync` or set custom_agent = false"
+                )
+            custom_agent = False
+    compiled = compile_agy_permissions(
+        spec,
+        child_cwd,
+        agent_file=(
+            _agent_file(child_cwd, spec.agent_name) if custom_agent and spec.agent_name else None
+        ),
+    )
     return spec.model_copy(
         update={
             "permissions": compiled,
@@ -124,13 +125,47 @@ def _split_roots(spec: ResolvedLaunchSpec) -> tuple[list[Path], list[Path]]:
     added: list[Path] = []
     skipped: list[Path] = []
     for root in spec.workspace_roots:
-        has_own = any((root / name).exists() for name in _OWN_CUSTOMIZATIONS)
+        has_own = _has_customizations(root)
         (skipped if has_own else added).append(root)
     return added, skipped
 
 
+def _has_customizations(root: Path) -> bool:
+    agents = root / ".agents"
+    if any((agents / name).exists() for name in ("skills", "agents", "mcp_config.json")):
+        return True
+    pointer = agents / "plugins.json"
+    try:
+        doc = json_object(json.loads(pointer.read_text()))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        # An unreadable pointer cannot prove that adding this root loads no plugin.
+        return True
+    if doc is None or (entries := json_list(doc.get("entries"))) is None:
+        return True
+    for raw in entries:
+        entry = json_object(raw)
+        if (
+            entry is not None
+            and isinstance(path := entry.get("path"), str)
+            and (root / path).is_dir()
+        ):
+            return True
+    return False
+
+
 class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
-    BASE_COMMAND: ClassVar[tuple[str, ...]] = ("agy",)
+    native_identity = True
+    refused_identity_flags = frozenset(
+        {
+            f"{prefix}{name}"
+            for prefix in ("-", "--")
+            for name in ("conversation", "resume", "continue", "remote-agent")
+        }
+        | {"-c", "-r"}
+    )
+    BASE_COMMAND: ClassVar[tuple[str, ...]] = BASE_COMMAND_AGY_STREAMING
     PRIMARY_BASE_COMMAND: ClassVar[tuple[str, ...]] = ("agy",)
     _CONSUMED_FIELDS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -140,6 +175,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             "user_turn_content",
             "continue_harness_session_id",
             "workspace_roots",
+            "interactive",
         }
     )
 
@@ -151,13 +187,17 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
     def capabilities(self) -> HarnessCapabilities:
         # A resume names its model with ``--model``; without it ``agy`` falls back to the
         # person's default.
-        return HarnessCapabilities(supports_session_resume=True, supports_named_primary_resume=True)
+        return HarnessCapabilities(
+            supports_stdin_prompt=True,
+            supports_session_resume=True,
+            supports_named_primary_resume=True,
+        )
 
     @property
     def contract(self) -> HarnessContract:
         return HarnessContract(
             capabilities=self.capabilities,
-            transport_ids=(),
+            transport_ids=(TransportId.STREAMING,),
             launch_spec_cls="AgyLaunchSpec",
             bootstrap_mode=BootstrapMode.SUBPROCESS_ONLY,
             workspace_roots=WorkspaceRoots.ADD_DIR_ARGS,
@@ -169,28 +209,70 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     @property
     def explicitly_ignored_fields(self) -> frozenset[str]:
-        # ``effort`` rides inside the model slug Mars chose; the profile and Meridian's guidance
-        # reach the session through the plugin's hook or the agent file, not the command.
+        # Mars folds effort into the model slug; composed content already carries the
+        # profile, skills and guidance in user_turn_content.
         return frozenset(SpawnParams.model_fields) - self._CONSUMED_FIELDS
 
+    def native_store_for_launch(self, **kwargs: object) -> str:
+        return str(native_store())
+
+    def validate_intent(self, intent: LaunchIntent) -> None:
+        if intent.operation == "fork":
+            raise ValueError("agy cannot fork a conversation; use --from instead")
+
     def resolve_launch_spec(self, run: SpawnParams) -> AgyLaunchSpec:
+        if not run.interactive:
+            managed = {"agent", "input-format", "output-format", "print", "prompt", "p"}
+            for arg in run.extra_args:
+                if arg.split("=", 1)[0].lstrip("-") in managed:
+                    raise ValueError(f"agy managed spawn refuses {arg} in passthrough extra_args")
+        extra_args, fragments = normalize_system_prompt_passthrough_args(run.extra_args)
         return AgyLaunchSpec(
             harness=HarnessId.AGY,
             model=str(run.model).strip() if run.model else None,
             agent_name=(run.agent or "").strip() or None,
             continue_session_id=(run.continue_harness_session_id or "").strip() or None,
-            user_turn_content=(run.user_turn_content or "").strip() or None,
-            extra_args=run.extra_args,
+            user_turn_content=join_content_blocks(*fragments, run.user_turn_content or "") or None,
+            extra_args=extra_args,
             workspace_roots=run.workspace_roots,
-            interactive=True,
+            interactive=run.interactive,
         )
 
-    def project_content(self, content: ComposedLaunchContent) -> ProjectedContent:
+    def project_content(
+        self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None
+    ) -> ProjectedContent:
         """The --from handoff and the person's prompt, in one ``--prompt-interactive`` value.
 
         The plugin's hook delivers Meridian's guidance. The options that add reference
         documents are refused for a plugin-held launch, so nothing else joins the prompt.
         """
+
+        if context is None or not context.interactive:
+            native_agent = bool(
+                context
+                and context.agent
+                and context.child_env.get(_CUSTOM_AGENT_ENV, "true") == "true"
+                and _agent_file(context.child_cwd, context.agent).is_file()
+            )
+            if native_agent:
+                content = replace(content, agent_profile_body="")
+            routing = build_reference_routing(content.reference_items)
+            system = render_system_instruction_blocks(content)
+            user_turn = join_content_blocks(
+                system,
+                render_task_context(content.reference_items, routing, content.prior_output),
+                content.user_task_prompt,
+            )
+            return ProjectedContent(
+                system_prompt="",
+                user_turn_content=user_turn,
+                reference_routing=routing,
+                channels=ProjectionChannels(
+                    system_instruction="user-turn",
+                    user_task_prompt="user-turn",
+                    task_context="user-turn",
+                ),
+            )
 
         prior_output = content.prior_output.strip()
         user_task_prompt = content.user_task_prompt.strip()
@@ -218,9 +300,10 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             CompositionWarning(
                 code="agy_workspace_root_skipped",
                 message=(
-                    f"Skipped from the agy workspace (own .agy/ or .agents/): {', '.join(roots)}. "
+                    "Skipped from the agy workspace (loads its own customizations): "
+                    f"{', '.join(roots)}. "
                     "Their hooks and MCP servers do not load; the directories stay reachable "
-                    "by absolute path."
+                    "by absolute path; under --sandbox they may not be writable."
                 ),
             ),
         )
@@ -263,7 +346,12 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         primary_mode: bool,
     ) -> dict[str, str]:
         _ = system_prompt_path, primary_mode
-        overlay: dict[str, str] = {}
+        overlay: dict[str, str] = {
+            "MERIDIAN_SESSION_ROLE": "primary" if spec.interactive else "spawn",
+            "_MERIDIAN_HARNESS": self.id.value,
+        }
+        if not spec.interactive:
+            overlay[RUNNER_ENV] = env["MERIDIAN_SPAWN_ID"]
         if project := env.get("MERIDIAN_PROJECT_DIR"):
             overlay[PROJECT_ENV] = project
         if spec.agent_name:
@@ -301,7 +389,7 @@ def project_agy_spec_to_cli_args(
     for root in _split_roots(spec)[0]:
         command += ["--add-dir", root.as_posix()]
     command.extend(spec.extra_args)
-    if spec.user_turn_content:
+    if spec.interactive and spec.user_turn_content:
         command += ["--prompt-interactive", spec.user_turn_content]
     return command
 
@@ -324,7 +412,12 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
                 f"sandbox: {policy.sandbox}",
                 "partial",
                 "--sandbox confines shell commands; /tmp and the project remain writable; "
-                "file tools are unverified",
+                "file tools are unverified"
+                + (
+                    "; Meridian write commands cannot reach ~/.meridian"
+                    if not spec.interactive
+                    else ""
+                ),
             )
         )
     assert isinstance(spec, AgyLaunchSpec)
@@ -397,7 +490,8 @@ register_harness(
             bind_spec=bind_agy_spec,
         ),
         # No events reach Meridian from ``agy``: the plugin writes the row.
-        semantics=HarnessSemantics(events={}),
+        semantics=AGY_SEMANTICS,
         plugin_primary=_PLUGIN_PRIMARY,
-    )
+    ),
+    ProcessPorts(extractor=AGY_EXTRACTOR, connections={TransportId.STREAMING: AgyConnection}),
 )

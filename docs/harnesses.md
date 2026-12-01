@@ -9,7 +9,7 @@ session, and each behaves a little differently once it runs:
 | Codex CLI | `meridian codex` | yes, also for spawns |
 | OpenCode | `meridian opencode` | yes, also for spawns |
 | Pi | `meridian pi` | yes, also for spawns |
-| Antigravity (`agy`) | `meridian agy` | interactive only; its plugin holds the session |
+| Antigravity (`agy`) | `meridian agy` | headless spawns; interactive sessions held by its plugin |
 
 Bare `meridian` launches the harness your default model routes to. Which harness a model runs
 on comes from Mars, not from the model's name. To see where a model goes, or to force a harness
@@ -383,8 +383,9 @@ What Meridian maps for you:
   plus `high` is `gemini-3.8-flash-high`). A continue always passes `--model`; `agy` resumes on
   your default model otherwise.
 - **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`
-  and `--work`'s directory become `--add-dir`, except one that has its own `.agy/` or `.agents/`,
-  which is skipped with a warning.
+  and `--work`'s directory become `--add-dir`, except roots that would load another plugin,
+  skills, agents or MCP config. A pointer to an absent plugin does not exclude a worktree.
+  Skipped roots stay reachable by absolute path but may not be writable under `--sandbox`.
 - **Approval.** No `--approval` adds no flag. `--approval auto` adds `--mode auto`;
   `--approval never` and `--yolo` add `--dangerously-skip-permissions`. `--approval confirm` is
   refused: `agy` has no mode that asks before every edit.
@@ -396,13 +397,53 @@ What Meridian maps for you:
   It confines shell commands, but the project and `/tmp` stay writable; file tools are unverified.
 - **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`,
   `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`. Arguments after `--` go to
-  `agy`. `meridian spawn --harness agy` and `spawn --continue <agy chat>` never route to `agy`.
+  `agy`. These refusals apply to interactive launches, not runner-owned spawns.
   A chat open in another `agy` is refused: close that one first.
+
+### Headless spawns
+
+```bash
+meridian spawn -m neon -p "reply OK"
+meridian spawn -a reviewer -p "review this change"
+meridian spawn --continue c12 -p "continue the review"
+```
+
+Mars routes to agy when it serves the requested model. The default order is Claude,
+Codex, Pi, OpenCode, then agy. No `.agy/` target or plugin is required when the project
+sets no `targets`. An explicit target list must permit agy. To exclude it from spawns,
+set `spawn.deny_headless_harnesses = ["agy"]`.
+
+A runner owns each spawn and starts `agy -p ''` with stream-json input and output.
+Messages sent mid-turn are queued as later turns; the runner waits for their results.
+Background Meridian children hold the spawn open and wake it with their reports.
+`spawn done`, `spawn rearm`, cancellation and timeouts use the shared runner lifecycle.
+The plugin stands down in this process: no duplicate primary row, MCP tools or watcher.
+`spawn show` reports the native conversation ID, final response and this launch's usage;
+`session log` reads agy's native transcript. A continue keeps the conversation and model.
+
+`approval: default` passes no permission flag. If agy auto-denies an approval-required
+action and returns no response, the spawn fails with an explanation instead of reporting
+an empty success. Scoped `ask` rules become denies so the model can report the refusal.
+`approval: never` skips permission prompts, but does not bypass deny rules.
+The sandbox confines shell commands only; project and `/tmp` writes remain possible,
+and Meridian write commands cannot reach `~/.meridian` from a sandboxed spawn.
+Whole-tool denies need the native agent's tools list; the permission report checks that
+file and warns when it is stale. Platform command grants and built-in-agent denies are
+not enforced on agy.
+
+A completed spawn's conversation can be resumed natively without Meridian. To move its
+row to an interactive primary, use `meridian agy --continue <spawn id>` explicitly.
+Using its chat ID refuses the ownership change. Opening it with plain `agy --conversation`
+leaves the spawn row unchanged and the interactive conversation untracked.
 
 ### The profile without `--agent`
 
-`meridian agy -a <profile>` uses a custom agent (`--agent`) by default. Run
-`meridian mars sync` to write its file under `.agy/agents/` before launching.
+Fresh interactive launches and spawns use a custom agent (`--agent`) by default. Run
+`meridian mars sync` to write its file under `.agy/agents/`. A spawn without that file
+composes the profile into its first stdin message instead, without `--agent` or a plugin.
+With `custom_agent = false`, spawns use this first-message delivery too. The guidance
+in that message may be summarized away if agy compacts; native custom-agent profiles
+remain agy's own instructions.
 
 If custom-agent billing changes, set `[harness.agy] custom_agent = false`, run
 `meridian mars sync`, and launch fresh. The sync removes agent files Mars wrote; the command
@@ -416,7 +457,7 @@ enforced because the default agent has all of agy's tools. Scoped `deny` and `as
 apply through `--settings`. Set `custom_agent = true`, sync, and launch fresh to use custom
 agents again.
 
-### What the session can do
+### What an interactive session can do
 
 The plugin gives the `agy` session one tool, `meridian`, which takes the arguments after
 `meridian` (`["spawn", "-m", "...", "-p", "..."]`, `["spawn", "wait", "p1"]`). It allows `spawn`,
@@ -457,16 +498,15 @@ woken in the middle of a turn.
   background command, so a message sent after Esc waits too. The idle push and cache warning
   still go out.
 - `agy` often offers the tool only from a conversation's second prompt.
-- `spawn cancel` on an `agy` session is refused ("this session runs in agy; end it there"), and
+- `spawn cancel` on an interactive `agy` primary is refused ("this session runs in agy; end it there"), and
   `--fork` refuses an `agy` chat. `meridian --continue <chat>` starts the resume.
 - A message `agy` never showed its model is not delivered. The sender is told late: the notice
   goes out when the next `agy` server or primary session starts, in any project.
 - A conversation with no registered row gets an error from the tool, not a command run. Close
   the other `agy` process holding it, or send another prompt.
 
-Google's terms for Antigravity on a personal sign-in forbid using `agy` as another vendor's
-agent's worker. A Claude or Codex session that sends an `agy` session tasks is using it that
-way. Meridian does not warn or refuse.
+Antigravity's terms permit headless CLI use and calling it as a tool or subagent from
+another harness. Meridian uses only agy's supported CLI; it does not read its credentials.
 
 ### Idle notices and keepwarm
 

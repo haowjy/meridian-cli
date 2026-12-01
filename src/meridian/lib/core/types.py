@@ -5,8 +5,8 @@ from typing import Annotated, NewType
 
 from pydantic import BeforeValidator, StringConstraints
 
-# Harnesses whose plugin hosts their sessions; ``lib/harness/plugin_hosted.py`` dispatches to
-# each one's package, ``meridian.lib.harness.<name>``.
+# Harnesses whose plugin hosts interactive sessions. ``lib/harness/plugin_hosted.py``
+# dispatches to each one's package, ``meridian.lib.harness.<name>``.
 PLUGIN_HOSTED = frozenset({"agy"})
 
 
@@ -18,14 +18,6 @@ class HarnessId(StrEnum):
     CODEX = "codex"
     OPENCODE = "opencode"
     PI = "pi"
-
-    @property
-    def launched_by_meridian(self) -> bool:
-        """Whether a Meridian runner can own this harness (including headless spawns).
-
-        Interactive plugin-held sessions exec directly without a runner."""
-
-        return self.value not in PLUGIN_HOSTED
 
     @classmethod
     def _missing_(cls, value: object) -> HarnessId | None:
@@ -39,22 +31,11 @@ class HarnessId(StrEnum):
         return None
 
 
-def launched_harnesses() -> tuple[HarnessId, ...]:
-    return tuple(harness for harness in HarnessId if harness.launched_by_meridian)
-
-
 def harness_names_text() -> str:
-    """Every runner-owned harness id as ``a, b, or c``, for help text."""
+    """Every harness id as ``a, b, or c``, for help text."""
 
-    names = [harness.value for harness in launched_harnesses()]
+    names = [harness.value for harness in HarnessId]
     return f"{', '.join(names[:-1])}, or {names[-1]}"
-
-
-def harness_choices_text() -> str:
-    """``harness_names_text`` plus the plugin-held interactive harnesses, for ``--harness`` help."""
-
-    hosted = [harness.value for harness in HarnessId if not harness.launched_by_meridian]
-    return f"{harness_names_text()}; {', '.join(hosted)} uses its plugin for interactive sessions"
 
 
 class TransportId(StrEnum):
