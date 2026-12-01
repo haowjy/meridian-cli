@@ -6,6 +6,64 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-01
+
+### Upgrade notes
+- agy can now run headless spawns, and Mars 0.44.0 routes to it like any other harness (last in the default order). Set `[spawn] deny_headless_harnesses = ["agy"]` to keep spawns off agy. See [agy headless spawning](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#agy-supports-headless-spawns).
+- `eval "$(meridian agy ...)"` no longer works: `meridian agy` starts agy itself. Run `meridian agy ...` directly; use `--dry-run` for a preview. See [the 0.31 upgrade guide](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0310).
+- Delete per-harness `model` keys (`[harness.<harness>] model`, `[harness] <harness> = "..."`). They never selected launch models and now get the unknown-key warning; select models with `-m`, the agent's `models` list or a Mars alias.
+- Run `meridian mars sync` to write `.agy/agents/` again; set `[harness.agy] custom_agent = false` and sync to keep plugin-delivered profiles. See [agy in 0.31](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#agy-profiles-use-custom-agents-by-default).
+- Update saved machines to Meridian 0.31 before calling them from 0.31; 0.29 and 0.30.x callers can still call 0.31 through request v2 until 0.32. See [machine calls in 0.31](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#machine-calls-in-031).
+- Replace `meridian spawn message ADDRESS "text"` with `meridian message ADDRESS "text"`; the old spelling now gets the ordinary unknown-subcommand error. See [0.31 removals](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#deprecated-surfaces-removed-in-031).
+- Delete `model` and `harness` from `[primary]`; they remain ignored, including non-string values, with an unknown-key warning. See [0.31 removals](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#deprecated-surfaces-removed-in-031).
+- Run `uvx --from meridian-cli==0.29.15 meridian doctor` in each project that needs repair before upgrading; if you already tried 0.31, rebuild its metadata index after the repair. Unrepaired obsolete spawn rows stay on disk, are skipped in listings, and `meridian doctor` reports their count and remedy. See [0.31 removals](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#deprecated-surfaces-removed-in-031).
+- Open untouched projects in 0.29 to import their old native bindings before upgrading; 0.31 keeps existing bindings and explicit `session repair`, but no longer imports automatically. See [0.31 removals](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#deprecated-surfaces-removed-in-031).
+- Move `~/.meridian/mars` packages to the Mars user level and read the `mars` JSON object instead of the removed fallback/root fields; Meridian does not delete the old directory. See [0.31 removals](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#deprecated-surfaces-removed-in-031).
+- Finish background spawns using copy-only references before rolling back; older builds cannot reconstruct those references. See [caller-authored files](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#caller-authored-files).
+
+### Added
+- Run agents on agy headless with `meridian spawn`, including routes chosen by `-m neon`. agy spawns have reports, usage, native conversation IDs, messages (including mid-turn), resume, cancellation and child-result wake-up.
+- An agy spawn without a native agent file gets its profile in its first message, so a project needs no `.agy/` target for agy spawns.
+- An action agy auto-denies because nobody can approve it headless fails the spawn and names the refused commands, instead of reporting an empty success.
+- Interactive sessions and `session browse` now run on another machine in the caller's terminal with `--machine`, including keyboard input, window resizing and Ctrl-C.
+- Session context reads can make one extra machine hop, independently of the machine running the launch. Bare references equal to the caller's own IDs require a machine-qualified reference.
+- Forward prompt and reason files as caller-authored text. Absolute `-f` references can use a labelled copy when the receiving machine has neither the file nor its matching context file. A file in the caller's work item is the receiving machine's own copy once the launch has joined that work item, folders included.
+- Commands sent to a saved machine select the caller's project by committed ID when it has one main checkout there, without requiring `-C`.
+- Printed Antigravity launches and resumes return an SSH command for the person to run, with the receiving machine's PATH preserved in its launch script.
+- The user docs now ship inside the package, and `meridian -h` ends with their folder and a topic-to-file map. Each command group's `-h` (and `spawn subagents -h`) ends with a `Docs:` line holding the absolute path of the page that teaches it and, where one section teaches it, that section's heading.
+
+### Changed
+- `meridian agy`, `meridian --harness agy` and a primary routed to agy go through the same startup as `meridian claude` (autosync, repairs, work, telemetry) before starting agy.
+- `meridian agy` starts agy itself instead of printing a command, including with captured stdout or `--json`. Its plugin still registers and holds the session. It refuses before starting when stdin or stdout is not a terminal (`--dry-run` still works).
+- agy started by `meridian agy` gets the child environment every Meridian launch uses: no `MERIDIAN_SECRET_*`, caller session variables or machine-call marker, and no inherited descriptors beyond stdio.
+- A non-table value under `[harness]` (the old `claude = "..."` form) gets the unknown-key warning instead of an error.
+- Requires Mars 0.44.0 (`mars-agents==0.44.0`): Mars routes to agy without a pin.
+- agy profiles run as custom agents again by default; the custom-agent setting remains available if billing changes.
+- Forwarded commands stream stdout and stderr as output arrives, without the hour limit or output cap. Foreground spawns, telemetry tail, stdio serve and sync run can cross machines.
+- Closing a connection hangs up the remote command and cancels a foreground spawn once the machine notices; use `--bg` for work that must survive a drop.
+- A remote command's exit status 255 becomes 254, keeping SSH connection failures distinct. A command killed by signal N returns 128+N.
+- Failures in text mode explain where names and paths were looked up; a lost connection names how to list, resume or cancel the session.
+- Cross-machine launches join inherited work only after proving the project, work root and source commit. Failed joins run unattached with a reason and an explicit `--work` override.
+- Reject `--prompt-var KEY=@file` when forwarding; put that text in the prompt file instead. Relative prompt/reason files beside remote `-C` or `--project` require an absolute path.
+
+### Removed
+- Removed the expired `tool_rules_set_aside` field from primary-launch output.
+- Removed command printing, launch-script files under `~/.meridian/agy/launch/` and the printed-command JSON response from `meridian agy`.
+- Removed the inert `[harness.<harness>] model` key, its string shorthand and its environment aliases.
+- Request v1 is no longer accepted. A 0.31 caller refuses a machine without request v3 before sending request bytes.
+- Removed `meridian spawn message`; use `meridian message`.
+- Removed the special handling for ignored `[primary] model` and `harness` keys; they now receive the ordinary unknown-key warning.
+- Removed v2 spawn-row upgrades, flat dogfood translation, PID-based lockless launch handling and historical `harness_session_ids` array reads.
+- Removed automatic legacy native-session import, late binding and old Pi recovery.
+- Stopped reading `~/.meridian/mars` and passing Mars `--fallback-root`; removed the deprecated `mars_fallback`, `mars_user_root` and `mars_roots` output fields and the `legacy_user_mars_root` doctor finding.
+
+### Fixed
+- A resumed agy or Claude conversation whose result reports zero usage keeps its running total, so the next resume no longer counts old tokens again.
+- Global telemetry commands sent to another machine no longer require a project.
+- Inbox offers use the same session reader as `--from`; forwarded offers to a third machine are refused before reading the session.
+- Refuse a launch sent to another machine from a linked worktree (or a work item whose task folder is one) unless `--task-dir` names a folder on the receiving machine; before, it ran in that machine's main checkout, where the worktree's changes aren't.
+- Name the receiving machine in output and follow-up commands, and label an inbox offer's session correctly when its machine needs an update (#1172).
+
 ## [0.30.1] - 2026-12-01
 
 ### Changed
