@@ -386,10 +386,6 @@ class HarnessConnection(Generic[SpecT], ABC):
         return None
 
     @property
-    def completion_signals_available(self) -> bool:
-        return True
-
-    @property
     def scope_snapshot(self) -> ProcessScopeSnapshot | None:
         return None
 

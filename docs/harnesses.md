@@ -413,7 +413,7 @@ A runner owns each spawn and starts `agy -p ''` with stream-json input and outpu
 Messages sent mid-turn are queued as later turns; the runner waits for their results.
 Background Meridian children hold the spawn open and wake it with their reports.
 `spawn done`, `spawn rearm`, cancellation and timeouts use the shared runner lifecycle.
-The plugin stands down in this process: no duplicate primary row, MCP tools or watcher.
+The plugin does not register a primary row, run an idle watcher, or send notices for these spawns.
 `spawn show` reports the native conversation ID, final response and this launch's usage;
 `session log` reads agy's native transcript. A continue keeps the conversation and model.
 
@@ -423,9 +423,19 @@ an empty success. Scoped `ask` rules become denies so the model can report the r
 `approval: never` skips permission prompts, but does not bypass deny rules.
 agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project
 and `/tmp` writes remain possible, but Meridian writes under `~/.meridian` fail
-read-only. Spawns have no MCP escape: `--settings` rejects `mcpServers` and agy has
-no per-session MCP configuration flag
-([tracked limitation](https://github.com/haowjy/meridian-cli/issues/1204)).
+read-only. To use the Meridian MCP tool from a headless agy spawn, sync the checkout
+the spawn runs in first:
+
+```bash
+meridian mars sync --root "$PWD"
+meridian spawn -m neon -p 'Use the Meridian MCP tool to run spawn list.'
+```
+
+The plugin's tool uses the spawn's own Meridian identity. If the tool is not listed,
+use `call_mcp_tool` with server `_agy_meridian`, tool `meridian`, and arguments
+`{"args":["spawn","list"]}`. Sync the task checkout too if you launch into a different
+worktree: agy has no per-session MCP configuration flag, so an unsynced checkout
+does not get the plugin's tool.
 Whole-tool denies need the native agent's tools list; the permission report checks that
 file and warns when it is stale. Platform command grants and built-in-agent denies are
 not enforced on agy.

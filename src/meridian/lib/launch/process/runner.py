@@ -808,7 +808,7 @@ def run_harness_process(
                     project_root=config_root,
                     harness_registry=harness_registry,
                 )
-                runtime_context = materialize_launch_context(runtime_context)
+                materialize_launch_context(runtime_context)
                 write_projection_artifacts(
                     launch=launch,
                     launch_context=runtime_context,

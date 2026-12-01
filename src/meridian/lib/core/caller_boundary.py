@@ -12,7 +12,6 @@ from pathlib import Path
 
 from meridian.lib.core.permission_policy import (
     CONSTRAINED_SANDBOX_MODES,
-    OUTSIDE_SANDBOX_COMMANDS,
     SANDBOX_MODE_WEAKNESS,
     EffectivePolicy,
     NetworkPolicy,
@@ -26,22 +25,9 @@ from meridian.lib.utils.json_shapes import loads_json_object
 
 CALLER_BOUNDARY_ENV = "_MERIDIAN_CALLER_BOUNDARY"
 
-_ESCAPING = [f"`{command.command}`" for command in OUTSIDE_SANDBOX_COMMANDS]
-_ESCAPING_OR = f"{', '.join(_ESCAPING[:-1])} or {_ESCAPING[-1]}"
-_STANDALONE = "as a command of its own, with no `cd ... &&`, pipes, `$()`, or `VAR=1` prefix"
-
-# Where Meridian lets the escaping commands out: Codex's rules files, and Claude's user
-# settings (a launch whose profile was granted them also excludes them itself).
-_ESCAPE_GRANTS = (
-    "on Codex once Meridian has written its rules files, and on Claude once Meridian has "
-    "added its entries to Claude's user settings"
-)
-
 SANDBOX_BLOCKED_SENTENCE = (
-    "this command ran inside the session's sandbox, which blocks the connection. Only a "
-    "command of its own (no `cd … &&`, no pipe, no `VAR=1` in front) that begins "
-    f"{_ESCAPING_OR} leaves the sandbox, {_ESCAPE_GRANTS}. Every other Meridian command "
-    "stays inside it."
+    "this command ran inside the session's sandbox, which blocks the connection. "
+    "Run it through the `meridian` MCP tool."
 )
 """What a failed connection is told when ``inside_launcher_sandbox()`` is true (the whole
 error, kind ``sandboxed``) or ``None`` (appended to the error it had)."""
@@ -195,19 +181,15 @@ def boundary_from_caller(value: str) -> str:
     return replace(parsed, pid_namespace=sandbox_identity()).to_env_value()
 
 
-_SPAWN_REMEDY = (
-    f"Run `meridian spawn` {_STANDALONE}: only then does it leave the sandbox, {_ESCAPE_GRANTS}."
-)
+_SPAWN_REMEDY = "Run `meridian spawn` through the `meridian` MCP tool."
 
 
 def _state_write_remedy() -> str:
     """What a Meridian command whose state write the session's sandbox refused can do."""
 
     return (
-        f"Only a command that begins {_ESCAPING_OR} leaves the sandbox, run {_STANDALONE}, "
-        f"{_ESCAPE_GRANTS}. The CLI still checks spawn capability. Every other Meridian "
-        "command that writes its state must run from a terminal or the session that started "
-        "this one."
+        "Run it through the `meridian` MCP tool. If the tool does not support this command, "
+        "run it from a terminal or ask the session that started this one."
     )
 
 
@@ -320,8 +302,11 @@ class CallerBoundaryCheck:
             return cls(caller=None)
         caller = CallerBoundary.from_env_value(raw_boundary)
         # Before the sandbox check: leaving the sandbox wouldn't help this caller.
-        if caller.refuses_spawning:
-            raise ValueError(spawn_refusal_text("meridian spawn"))
+        if not dry_run and caller.refuses_spawning:
+            raise ValueError(
+                "`meridian spawn` refused: this session's agent profile may not spawn. "
+                "Use `meridian spawn --dry-run` to preview a launch without starting it."
+            )
         if not dry_run and caller.pid_namespace:
             namespace = sandbox_identity()
             if namespace is not None and namespace != caller.pid_namespace:

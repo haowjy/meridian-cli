@@ -772,6 +772,7 @@ source = { editable = "." }
 dependencies = [
     { name = "ag-ui-protocol" },
     { name = "aiohttp" },
+    { name = "anyio" },
     { name = "coolname" },
     { name = "cyclopts" },
     { name = "fastapi" },
@@ -817,6 +818,7 @@ dev = [
 requires-dist = [
     { name = "ag-ui-protocol", specifier = ">=0.1" },
     { name = "aiohttp", specifier = ">=3.11" },
+    { name = "anyio", specifier = ">=4.0" },
     { name = "coolname", specifier = ">=4.0.0" },
     { name = "cyclopts", specifier = ">=3.0" },
     { name = "fastapi", specifier = ">=0.115" },

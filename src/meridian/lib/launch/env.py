@@ -115,7 +115,11 @@ def inherit_child_env(
         if key.upper() not in blocked_keys and not key.upper().startswith(blocked_prefixes)
     }
     if env_overrides is not None:
-        inherited.update(env_overrides)
+        inherited.update(
+            (key, value)
+            for key, value in env_overrides.items()
+            if not key.upper().startswith("MERIDIAN_SECRET_")
+        )
     _normalize_meridian_env(inherited)
     return inherited
 

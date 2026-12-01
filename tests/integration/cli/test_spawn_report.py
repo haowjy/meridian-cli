@@ -18,11 +18,18 @@ from tests.support.machine_ids import plant_id_claims
 _CLI_TIMEOUT_SECONDS = 20
 
 
-def _run_fake_claude_spawn(tmp_path: Path, *, explicit_report: str | None) -> dict[str, object]:
+def _run_fake_claude_spawn(
+    tmp_path: Path,
+    *,
+    explicit_report: str | None,
+    launch_flags: tuple[str, ...] = ("--no-bg",),
+    auto_bg: bool | None = None,
+) -> dict[str, object]:
     project_root = tmp_path / "project"
     project_root.mkdir()
     (project_root / "meridian.toml").write_text(
-        f'[project]\nid = "report-test-{tmp_path.name}"\n\n[spawn]\ndeny_headless_harnesses = []\n',
+        f'[project]\nid = "report-test-{tmp_path.name}"\n\n[spawn]\ndeny_headless_harnesses = []\n'
+        + (f"auto_bg = {str(auto_bg).lower()}\n" if auto_bg is not None else ""),
         encoding="utf-8",
     )
     runtime_root = tmp_path / "runtime"
@@ -65,34 +72,38 @@ def _run_fake_claude_spawn(tmp_path: Path, *, explicit_report: str | None) -> di
         "_MERIDIAN_RUNTIME_DIR": str(runtime_root),
         "FAKE_SOCKET_ROOT": str(socket_directory().parent),
     }
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import os, runpy; from pathlib import Path; "
-            "from meridian.lib.streaming import control_socket; "
-            "control_socket._POSIX_SOCKET_ROOT = Path(os.environ['FAKE_SOCKET_ROOT']); "
-            "runpy.run_module('meridian', run_name='__main__')",
-            "--json",
-            "--harness",
-            "claude",
-            "spawn",
-            "-a",
-            "",
-            "-m",
-            "claude-haiku-4-5",
-            "-p",
-            "report selection",
-        ],
-        cwd=project_root,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=_CLI_TIMEOUT_SECONDS,
-        check=False,
+
+    def run(*args: str) -> dict[str, object]:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os, runpy; from pathlib import Path; "
+                "from meridian.lib.streaming import control_socket; "
+                "control_socket._POSIX_SOCKET_ROOT = Path(os.environ['FAKE_SOCKET_ROOT']); "
+                "runpy.run_module('meridian', run_name='__main__')",
+                "--json",
+                "--harness",
+                "claude",
+                *args,
+            ],
+            cwd=project_root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=_CLI_TIMEOUT_SECONDS,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    output = run(
+        "spawn", *launch_flags, "-a", "", "-m", "claude-haiku-4-5", "-p", "report selection"
     )
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    if output["status"] == "running":
+        # Drain the worker before pytest removes its runtime.
+        run("spawn", "wait", str(output["spawn_id"]))
+    return output
 
 
 @pytest.mark.integration
@@ -109,3 +120,23 @@ def test_report_falls_back_to_last_message(tmp_path: Path) -> None:
     output = _run_fake_claude_spawn(tmp_path, explicit_report=None)
 
     assert output["report"] == "# Report\n\nfallback assistant"
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize(
+    ("auto_bg", "flags", "detached"),
+    [
+        (None, (), True),
+        (False, (), False),
+        (False, ("--bg",), True),
+        (True, ("--no-bg",), False),
+    ],
+)
+def test_spawn_detachment_default_and_overrides(
+    tmp_path: Path, auto_bg: bool | None, flags: tuple[str, ...], detached: bool
+) -> None:
+    output = _run_fake_claude_spawn(
+        tmp_path, explicit_report=None, launch_flags=flags, auto_bg=auto_bg
+    )
+    assert output["status"] == ("running" if detached else "succeeded")

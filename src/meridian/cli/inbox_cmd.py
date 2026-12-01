@@ -89,11 +89,7 @@ def _inbox_command() -> Generator[InboxCaller]:
                 raise
             raise InboxError(
                 f"the inbox can't be reached ({exc}): this command ran inside the session's "
-                "sandbox. Run it as a command of its own that begins `meridian inbox` (no "
-                "`cd … &&`, no pipe, no `VAR=1` in front). On Codex every session has a "
-                "grant for that once Meridian has written its rules files; on Claude only a "
-                "primary session or one whose profile may spawn does, and one started before "
-                "Meridian 0.28 has none: restart it.",
+                "sandbox. Run it through the `meridian` MCP tool.",
                 kind="sandboxed",
             ) from exc
     except InboxError as exc:

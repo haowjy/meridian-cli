@@ -3,6 +3,7 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 
+from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.lib.bundled_skills import list_bundled_skills
 from meridian.lib.catalog.agent import AgentProfile
 from meridian.lib.config.context_config import ContextConfig
@@ -11,7 +12,7 @@ from meridian.lib.context.resolver import (
     context_env_key,
     resolve_context_paths,
 )
-from meridian.lib.harness.adapter import SpawnUsageContractVariants
+from meridian.lib.harness.adapter import RunPromptPolicy
 from meridian.lib.launch.composition import (
     CAPABILITIES_BLOCK_NAME,
     CompositionBlock,
@@ -26,16 +27,11 @@ from meridian.plugin_api.types import SpawnKind
 _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
 
-def _spawn_capabilities(*, via_tool: bool) -> str:
-    brief = (
-        "pass the brief inline with `-p` or write it inside the workspace and pass its "
-        "absolute path to `--prompt-file`"
-        if via_tool
-        else "write the brief under the work directory's `prompts/` with `meridian work path`, "
-        "pass its absolute path to `--prompt-file`"
-    )
+def _spawn_capabilities() -> str:
     return (
-        f"- Delegate to an agent: `meridian spawn`; {brief}, attach "
+        "- Delegate with `meridian spawn --bg`: write the brief under the work directory's "
+        "`prompts/` with `meridian work path` and pass its absolute path to `--prompt-file`, "
+        "or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its checkout with `--task-dir`, or override its model with `-m` "
         "(an agent's models to pick from: `meridian spawn subagents NAME`).\n"
@@ -64,7 +60,7 @@ when the caller asks or the work needs more depth or a capability the defaults
 lack. To get more depth, change the model, not the agent."""
 
 _PRIMARY_WAIT_BULLET = """\
-- Launch spawns with --bg and collect their results with
+- Collect spawn results with
   `meridian spawn wait`; with no arg it finds your running and owed spawns.
   Run the wait in your harness's background execution, so you keep working
   and can reply while it blocks; re-invoke it to keep waiting. If your
@@ -73,7 +69,7 @@ _PRIMARY_WAIT_BULLET = """\
   output."""
 
 _CHILD_WAIT_BULLET = """\
-- To wait for --bg spawns, end your turn. You stay open while they run,
+- To wait for detached spawns, end your turn. You stay open while they run,
   and when they have all finished Meridian wakes you with each spawn and
   its report path. You can't act until then, so if you need a result in
   this turn use no-arg `meridian spawn wait`; do not pipe or truncate
@@ -128,16 +124,6 @@ def _task_link_line(task_link: Path, *, detail: str = "", note: str = "", env: b
     )
 
 
-_TOOL_INTRO = (
-    "Run Meridian through the `meridian` tool: `args` is the command after `meridian`, "
-    'for example `["task-dir"]`. Make one command per call: the tool has no shell, so '
-    "pipes, `cd ... &&`, `$()` and `VAR=1` do not work.",
-    "Every command has `-h`; if one is refused, tell your caller or the human—do "
-    "not work around it. If the tool cannot be reached, say so and carry on "
-    "without Meridian instead of trying the shell.",
-)
-
-
 def _chat_lines(chat_id: str | None, project_root: Path, *, env: bool = True) -> list[str]:
     resolved_chat_id = (chat_id or "").strip()
     if not resolved_chat_id:
@@ -168,13 +154,15 @@ def build_capabilities_prompt(
     task_link: Path | None = None,
     work_link: Path | None = None,
     paths_in_user_turn: bool = False,
+    session_facts_follow: bool = False,
     chat_id: str | None = None,
     context_config: ContextConfig | None = None,
     resolved_context: ResolvedContextPaths | None = None,
-    via_tool: bool = False,
+    policy: RunPromptPolicy,
 ) -> str:
-    """``via_tool``: the session has no shell and runs Meridian through one tool whose
-    ``args`` list is the command, so shell guidance and the shell cwd are left out."""
+    """Describe how this session runs Meridian and where its context lives."""
+
+    shell_env = policy.meridian_shell_env
 
     # Per-launch facts belong in the user turn so sibling prompts share a cache prefix.
 
@@ -185,29 +173,47 @@ def build_capabilities_prompt(
             context_config = load_context_config(project_root) or ContextConfig()
         resolved_context = resolve_context_paths(project_root, context_config)
 
-    lines = (
-        ["# Meridian capabilities", "", *_TOOL_INTRO, ""]
-        if via_tool
-        else [
-            "# Meridian capabilities",
-            "",
-            "Run each Meridian command as its own shell call, for example `meridian task-dir`.",
-            "Restricted shells refuse `cd ... && meridian ...`, pipes, `$()`, `VAR=1`, and "
-            "`$VAR` expansion.",
+    lines = ["# Meridian capabilities", ""]
+    if policy.meridian_tool_name is None:
+        lines.append("Run Meridian commands in your shell, for example `meridian task-dir`.")
+    else:
+        tool = f"`{policy.meridian_tool_name}`"
+        if policy.meridian_wait_in_shell:
+            shell_actions = ", ".join(
+                f"`meridian {' '.join(descriptor.command_path)}`"
+                for descriptor in COMMAND_CATALOG.all_descriptors()
+                if descriptor.route == "shell" and descriptor.effect == "acts"
+            )
+            lines.append(
+                f"Use the shell for reads and {shell_actions}. "
+                f"Use the {tool} tool for other Meridian commands it allows."
+            )
+        else:
+            lines.append(f"Run Meridian commands through the {tool} tool, not the shell.")
+        lines.append(
+            'Pass the words after `meridian` as `args`, for example `["spawn","list"]`. '
+            "Use absolute paths: the tool does not follow your shell's cwd."
+        )
+        if policy.meridian_tool_note is not None:
+            lines.append(policy.meridian_tool_note)
+    lines.extend(
+        (
             "Every command has `-h`; if one is refused, tell your caller or the human—do "
             "not work around it.",
             "",
-        ]
+        )
     )
     if spawn_capable:
-        lines.append(_spawn_capabilities(via_tool=via_tool))
+        lines.append(_spawn_capabilities())
     lines.extend(_GENERAL_CAPABILITIES)
+    if not spawn_capable:
+        lines.append("- You can preview a child launch with `meridian spawn --dry-run`.")
 
     if work_link is not None:
         # A per-chat link outlives the launch and follows `work start`,
         # `work switch`, `work done` and `work rename`, so it replaces both the
         # work-item ID and its scratch directory: either would go stale mid-run.
-        lines.append(_work_link_line(work_link, env=not via_tool))
+        lines.append(_work_link_line(work_link, env=shell_env))
 
     # The goal text never enters a prompt: it is per-conversation state that can be
     # edited mid-conversation, and a primary with no task must start no turn. The
@@ -215,23 +221,20 @@ def build_capabilities_prompt(
     # stale after `work switch`.
     lines.append("- Your work item's goal and status: run `meridian work show`.")
 
-    lines.extend(_chat_lines(chat_id, project_root, env=not via_tool))
+    lines.extend(_chat_lines(chat_id, project_root, env=shell_env))
 
     task_path = task_dir.as_posix()
     control_path = control_root.as_posix()
     spawn_suffix = (
-        (
-            "; set one spawn's checkout with `meridian spawn --task-dir`"
-            if via_tool
-            else "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
-            "checkout with `meridian spawn --task-dir`"
-        )
+        "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
+        "checkout with `meridian spawn --task-dir`"
         if spawn_capable
         else ""
     )
-    if via_tool:
-        # The tool runs in the session's cwd and has no shell to cd in; the session's
-        # own links arrive in its `# Meridian session` message once its row exists.
+    task_env = _env_ref("MERIDIAN_TASK_DIR", shown=shell_env)
+    project_env = _env_ref("MERIDIAN_PROJECT_DIR", shown=shell_env)
+    if session_facts_follow:
+        # The agy hook sends the session facts once its row exists.
         lines.append(
             "- Your work directory and source checkout are the links the `# Meridian "
             "session` message names; write those literal paths, never the directories "
@@ -243,45 +246,41 @@ def build_capabilities_prompt(
         lines.append(
             _task_link_line(
                 task_link,
-                detail=(
-                    f"; shell cwd is `{control_path}` (`$MERIDIAN_PROJECT_DIR`), "
-                    "so use absolute paths"
-                ),
+                detail=(f"; shell cwd is `{control_path}`{project_env}, so use absolute paths"),
                 note=f"; inspect: `meridian task-dir`{spawn_suffix}",
+                env=shell_env,
             )
         )
     elif paths_in_user_turn:
         # The user turn names the link; naming the directory it resolves to here would
         # be a second answer to "where do I work".
         lines.append(
-            f"- Shell cwd is `{control_path}` (`$MERIDIAN_PROJECT_DIR`); your work "
-            "directory and source checkout are the links `$MERIDIAN_ACTIVE_WORK_DIR` and "
-            "`$MERIDIAN_TASK_DIR`, which this spawn's `# Meridian spawn` block names. Write "
+            f"- Shell cwd is `{control_path}`{project_env}; your work directory and "
+            "source checkout are the links in this spawn's `# Meridian spawn` block. Write "
             "those literal paths, never the directories they resolve to; inspect: "
             f"`meridian task-dir`{spawn_suffix}."
         )
     elif task_dir == control_root:
         lines.append(
-            f"- `{task_path}` — source checkout and shell cwd "
-            "(`$MERIDIAN_TASK_DIR`, `$MERIDIAN_PROJECT_DIR`); inspect: `meridian task-dir`"
-            f"{spawn_suffix}."
+            f"- `{task_path}` — source checkout{task_env} and shell cwd{project_env}; "
+            f"inspect: `meridian task-dir`{spawn_suffix}."
         )
     else:
         lines.append(
-            f"- `{task_path}` — source checkout (`$MERIDIAN_TASK_DIR`); shell cwd is "
-            f"`{control_path}` (`$MERIDIAN_PROJECT_DIR`), so use absolute paths; inspect: "
+            f"- `{task_path}` — source checkout{task_env}; shell cwd is "
+            f"`{control_path}`{project_env}, so use absolute paths; inspect: "
             f"`meridian task-dir`{spawn_suffix}."
         )
 
     if resolved_context.kb_root is None:
         lines.append(
-            f"- No resolved knowledge base{_env_ref('MERIDIAN_CONTEXT_KB_DIR', shown=not via_tool)}"
+            f"- No resolved knowledge base{_env_ref('MERIDIAN_CONTEXT_KB_DIR', shown=shell_env)}"
             "; inspect: `meridian context kb`."
         )
     else:
         lines.append(
             f"- `{resolved_context.kb_root.as_posix()}` — durable knowledge base"
-            f"{_env_ref('MERIDIAN_CONTEXT_KB_DIR', shown=not via_tool)}; "
+            f"{_env_ref('MERIDIAN_CONTEXT_KB_DIR', shown=shell_env)}; "
             "inspect: `meridian context kb`."
         )
 
@@ -289,12 +288,12 @@ def build_capabilities_prompt(
     if resolved_context.work_archive is not None:
         other_context.append(
             f"`{resolved_context.work_archive.as_posix()}` — work archive"
-            f"{_env_ref(context_env_key('work_archive'), shown=not via_tool)}"
+            f"{_env_ref(context_env_key('work_archive'), shown=shell_env)}"
         )
     for name in sorted(resolved_context.extra):
         path, _ = resolved_context.extra[name]
         other_context.append(
-            f"`{path.as_posix()}` — {name}{_env_ref(context_env_key(name), shown=not via_tool)}"
+            f"`{path.as_posix()}` — {name}{_env_ref(context_env_key(name), shown=shell_env)}"
         )
     if other_context:
         lines.append("- " + "; ".join(other_context) + "; inspect: `meridian context`.")
@@ -308,26 +307,28 @@ def build_launch_facts_prompt(
     chat_id: str | None = None,
     work_link: Path | None = None,
     task_link: Path | None = None,
+    shell_env: bool = True,
 ) -> str:
     lines: list[str] = []
     own_spawn_id = (spawn_id or "").strip()
     if own_spawn_id:
         lines.append(
-            f"- `{own_spawn_id}` — your spawn ID (`$MERIDIAN_SPAWN_ID`), the ID your caller "
-            "holds; use it in names."
+            f"- `{own_spawn_id}` — your spawn ID{_env_ref('MERIDIAN_SPAWN_ID', shown=shell_env)}, "
+            "the ID your caller holds; use it in names."
         )
     launched_by = (chat_id or "").strip()
     if launched_by:
         lines.append(
-            f"- `{launched_by}` — the conversation that launched this spawn "
-            "(`$MERIDIAN_CHAT_ID`), parent for handoff `--from`. When you need a "
+            f"- `{launched_by}` — the conversation that launched this spawn"
+            f"{_env_ref('MERIDIAN_CHAT_ID', shown=shell_env)}, parent for handoff `--from`. "
+            "When you need a "
             f"decision, ask it with `meridian message {launched_by}`; your report goes there "
             "when you finish."
         )
     if work_link is not None:
-        lines.append(_work_link_line(work_link))
+        lines.append(_work_link_line(work_link, env=shell_env))
     if task_link is not None:
-        lines.append(_task_link_line(task_link))
+        lines.append(_task_link_line(task_link, env=shell_env))
     if not lines:
         return ""
     return "\n".join(("# Meridian spawn", "", *lines))
@@ -359,21 +360,22 @@ def build_session_facts_prompt(
     )
 
 
-def build_spawn_usage_contract(
-    variants: SpawnUsageContractVariants, *, kind: SpawnKind, wait_rules: str | None = None
-) -> str:
-    """``wait_rules`` replaces the wait bullets for a harness whose waiting differs."""
-
-    if wait_rules is None:
+def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> str:
+    if kind != "primary":
+        wait_rules = f"{_CHILD_WAIT_BULLET}\n{_CHILD_CLOSE_BULLET}"
+    elif not policy.meridian_wait_in_shell:
+        wait_rules = (
+            "- Collect results with `meridian spawn wait`. With no arguments it finds "
+            "your running and owed spawns. The tool call blocks your turn, so launch "
+            "everything first. If it returns a checkpoint, call it again to keep waiting."
+        )
+    else:
         wait_rules = _PRIMARY_WAIT_BULLET
-        if kind != "primary":
-            wait_rules = f"{_CHILD_WAIT_BULLET}\n{_CHILD_CLOSE_BULLET}"
     return f"""\
 # Meridian spawn rules
 
-- Launch each agent `meridian spawn subagents` lists with `meridian spawn -a NAME`.
-- {variants.double_wrap_bullet}
-- {variants.timeout_bullet}
+- Launch each agent `meridian spawn subagents` lists with `meridian spawn -a NAME --bg`.
+  Pass `--bg` even when the project disables automatic detachment.
 {wait_rules}"""
 
 

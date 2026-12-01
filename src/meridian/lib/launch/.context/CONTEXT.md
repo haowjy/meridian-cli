@@ -21,8 +21,8 @@ spawn capability (the profile's; a primary with no profile may) and network poli
 the child environment. Before that, a spawn's bind (not a primary's) refuses a child
 whose sandbox or network is weaker than the boundary it inherited: every spawn launch
 binds (`spawn`, its background worker, `streaming serve`), so this is the one place
-the floor is enforced. The CLI also refuses a session that may not spawn the commands
-the launch rules grant only to one that may. User-config detection contributes warnings,
+the floor is enforced. The CLI checks the catalog's spawn-capability tier after it
+parses the arguments. A dry run keeps the floor check but does not need spawn capability. User-config detection contributes warnings,
 not the child guardrail or permission report. Projected roots are not part of that
 guardrail. Mars owns model and harness selection and policy precedence; its route
 trace is diagnostic, not a retry queue. The network default is resolved after final
@@ -166,8 +166,8 @@ moves. The task path resolves from an execution pin, then its work item, then th
 project root. Pin only a checkout the store cannot recompute: explicit task-dir, an
 outside-project launch, or an inherited pin read from the launcher's spawn scope.
 Do not inherit `MERIDIAN_TASK_DIR` itself: in a managed run it names the launcher's
-link. A checkout derived from an item follows later work switches. Restricted shells
-need literal paths because they cannot expand variables or run compound `cd` calls.
+link. A checkout derived from an item follows later work switches. Pass literal paths to the
+Meridian MCP tool; it does not expand shell variables or follow a shell's working directory.
 
 An item's task directory that is not a folder here (deleted, or recorded on another
 machine; `work_store.task_dir_here`) resolves exactly as if none were set, plus the reader's

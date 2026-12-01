@@ -59,6 +59,7 @@ def test_claude_resumes_meridian_session(tmp_path: Path) -> None:
             "--harness",
             "claude",
             "spawn",
+            "--no-background",
             "-a",
             "",
             "-m",

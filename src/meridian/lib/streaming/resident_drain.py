@@ -155,6 +155,9 @@ class HoldEvidence:
 ASK_GRACE_SECONDS = 30.0
 
 
+_ACCEPTED_SIGNALS: frozenset[SpawnSignalKind] = frozenset({"done", "rearm"})
+
+
 class _HoldProfile:
     """Gather facts for `decide`, apply its step, and own the send and the signals."""
 
@@ -172,7 +175,6 @@ class _HoldProfile:
         grace_seconds: float,
         rearm_budget: int | None,
         clock: Callable[[], float],
-        completion_signals_available: bool,
     ) -> None:
         self._launch = launch
         self._runtime_root = launch.runtime_root
@@ -189,9 +191,6 @@ class _HoldProfile:
         self._unread = unread
         self._native_cleared = native_cleared
         self.skips_ask = skips_ask
-        self._accepted_signals: frozenset[SpawnSignalKind] = (
-            frozenset({"done", "rearm"}) if completion_signals_available else frozenset()
-        )
         self._clock = clock
         self._ask_grace_seconds = grace_seconds
         self._awaiting_done = False
@@ -224,8 +223,6 @@ class _HoldProfile:
         trigger: AssessmentTrigger,
     ) -> CompletionDirectives:
         del state, trigger
-        if not self._accepted_signals:
-            return CompletionDirectives()
         signals = consume_resident_signals(self._launch)
         self._state, rearm = after_signals(
             self._state,
@@ -255,7 +252,6 @@ class _HoldProfile:
                 rearm=context.directives.rearm,
                 rearm_long=context.directives.rearm_long,
                 dead=self._backend_dead(),
-                accepts_signals=bool(self._accepted_signals),
                 skips_ask=self.skips_ask,
                 unread=self._unread(),
                 wake_coming=self._native_cleared()
@@ -355,7 +351,7 @@ class _HoldProfile:
 
     @property
     def accepted_signals(self) -> frozenset[SpawnSignalKind]:
-        return self._accepted_signals
+        return _ACCEPTED_SIGNALS
 
     @property
     def reply_replaces_report(self) -> bool:
@@ -446,7 +442,6 @@ class ResidentDrainCoordinator(CompletionCoordinator):
         *,
         launch: LaunchPaths,
         send_nudge: Deliver,
-        completion_signals_available: bool,
         backend: ResidentBackendControl | None,
         backend_dead: Callable[[], bool],
         native: NativeTaskSource | None,
@@ -468,7 +463,7 @@ class ResidentDrainCoordinator(CompletionCoordinator):
                 ReconciledDescendantEvidence(
                     runtime_root=runtime_root,
                     root_spawn_id=spawn_id,
-                    reads_unread=completion_signals_available,
+                    reads_unread=True,
                 ),
                 poll_seconds=resolved_poll,
                 clock=clock,
@@ -483,7 +478,6 @@ class ResidentDrainCoordinator(CompletionCoordinator):
             unread=evidence.unread,
             native_cleared=evidence.native_cleared,
             skips_ask=native is not None,
-            completion_signals_available=completion_signals_available,
             deadline_seconds=deadline_seconds,
             grace_seconds=ASK_GRACE_SECONDS,
             rearm_budget=rearm_budget,

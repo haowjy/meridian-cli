@@ -241,12 +241,13 @@ def _spawn_after(tokens: list[str], start: int) -> SpawnCommand | None:
     # a management subcommand (`list`, `show`, ...) that does not wake the session.
     if not rest or not rest[0].startswith("-"):
         return None
+    # Missing --bg is not a foreground request: the launch may auto-detach.
     for arg in rest:
         if arg == "--":
             break
-        if arg in {"--bg", "--background"} or arg.startswith(("--bg=", "--background=")):
-            return None
-    return SpawnCommand(waits=False)
+        if arg in {"--no-bg", "--no-background"}:
+            return SpawnCommand(waits=False)
+    return None
 
 
 def spawn_command(command: str) -> SpawnCommand | None:

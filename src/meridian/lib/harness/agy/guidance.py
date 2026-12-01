@@ -12,14 +12,27 @@ given the tool for that, and ``meridian spawn subagents`` lists what it may star
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from meridian.lib.harness.adapter import RunPromptPolicy
 
 # Heading the static guidance always carries, from ``build_capabilities_prompt``.
 STATIC_HEADING = "# Meridian capabilities"
-_WAIT_RULES = """\
-- Launch spawns with --bg and collect their results with `meridian spawn wait`; with no
-  arg it finds your running and owed spawns. A tool call blocks your turn until it
-  returns and the tool has no background mode, so launch everything first, then wait once.
-  Do not pipe or truncate its output."""
+
+
+def run_prompt_policy() -> RunPromptPolicy:
+    from meridian.lib.harness.adapter import RunPromptPolicy
+
+    return RunPromptPolicy(
+        meridian_tool_name="meridian",
+        meridian_wait_in_shell=False,
+        meridian_shell_env=False,
+        meridian_tool_note=(
+            "If the `meridian` tool is missing, use `call_mcp_tool` on "
+            "`_agy_meridian/meridian` with the same `args`; do not use `BypassSandbox`."
+        ),
+    )
 
 
 def _project_root(cwd: Path) -> Path:
@@ -31,8 +44,6 @@ def _project_root(cwd: Path) -> Path:
 def static_guidance(cwd: Path) -> str:
     """Skills index, capabilities without per-session IDs, spawn rules and prompting."""
 
-    from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
-    from meridian.lib.harness.adapter import SpawnUsageContractVariants
     from meridian.lib.launch.composition import (
         render_guidance_blocks,
         replace_capabilities_block,
@@ -44,26 +55,15 @@ def static_guidance(cwd: Path) -> str:
     )
 
     project_root = _project_root(cwd)
-    contract = build_spawn_usage_contract(
-        SpawnUsageContractVariants(
-            intro_line="Launch detached, then wait once.",
-            double_wrap_bullet=(
-                "`meridian spawn --bg` detaches itself: call it directly; the tool has no\n"
-                "  background mode to wrap it in."
-            ),
-            timeout_bullet=(
-                "NEVER omit --bg for a long spawn: the call blocks your turn until it ends."
-            ),
-        ),
-        kind="primary",
-        wait_rules=_WAIT_RULES,
-    )
+    policy = run_prompt_policy()
+    contract = build_spawn_usage_contract(kind="primary", policy=policy)
     capabilities = build_capabilities_prompt(
         spawn_capable=True,
         project_root=project_root,
         control_root=project_root,
         task_dir=project_root,
-        via_tool=True,
+        session_facts_follow=True,
+        policy=policy,
     )
     blocks = replace_capabilities_block(
         build_guidance_blocks(
@@ -73,17 +73,7 @@ def static_guidance(cwd: Path) -> str:
             excluded_skills=frozenset({"prompt-authoring__meridian", "handoff__meridian"}),
             spawn_usage_contract=contract,
         ),
-        new_content=capabilities
-        + "\n- agy sandboxes shell commands by default: Meridian writes fail there. "
-        "Run these commands through the `meridian` MCP tool, not the shell: "
-        + ", ".join(f"`{grant.command}`" for grant in OUTSIDE_SANDBOX_COMMANDS)
-        + ". The tool may be lazy and absent from your tool list. Use `call_mcp_tool` "
-        "with server `_agy_meridian`, tool `meridian`, and `args` containing the words "
-        'after `meridian` (for example, `{"args":["work","start","my-task"]}`). '
-        "It also runs help and commands that only read (list, show, status, check) "
-        "outside the sandbox. Other commands are refused. For Mars commands, config "
-        "writes and root launches, ask the person running this session. "
-        "Do not use `BypassSandbox`.",
+        new_content=capabilities,
     )
     return render_guidance_blocks(blocks)
 

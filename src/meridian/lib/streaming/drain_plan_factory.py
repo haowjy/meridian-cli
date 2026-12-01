@@ -72,7 +72,6 @@ def build_drain_plan(
         coordinator = ResidentDrainCoordinator.build(
             launch=launch,
             send_nudge=partial(deliver, spawn_id, source="completion_nudge"),
-            completion_signals_available=receiver.completion_signals_available,
             backend=resident_backend,
             backend_dead=receiver.backend_dead,
             native=native,

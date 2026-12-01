@@ -5,19 +5,19 @@ Hand a task to another agent, keep working, and read what it found.
 ```bash
 meridian work path prompts/review.md      # prints the absolute path; creates parent dirs
 # write the brief to the printed path, then paste that path literally:
-meridian spawn -a subagent --prompt-file /abs/work/path/prompts/review.md --bg
-meridian spawn wait p12                   # the ID --bg printed
+meridian spawn -a subagent --prompt-file /abs/work/path/prompts/review.md
+meridian spawn wait p12                   # the spawn ID printed above
 ```
 
 `work path` needs a work scope, which a session has (a person in a bare terminal gets
 `No active work scope is resolvable`; write the file anywhere and pass its path).
-`--bg` prints the spawn ID (`p12`); `spawn wait p12` waits for it and prints its report. An
+`meridian spawn` detaches by default and prints the spawn ID (`p12`); `spawn wait p12` waits for it and prints its report. An
 agent inside a session can run `spawn wait` with no ID: it waits for every spawn that session
 started and prints each report as it ends. At your own terminal that form refuses. Read a
 finished spawn again with `meridian spawn show p12`, and its whole conversation with
 `meridian session log p12`.
 
-## Why a prompt file and `--bg` plus `wait`
+## Why a prompt file and a separate wait
 
 **A file beats `-p`.** A brief of any length has no shell quoting to survive. The file in the
 work directory outlives your context: after a compaction or a restart you can reread what you
@@ -25,12 +25,17 @@ asked for, and the next agent can too. Use `-p` for a sentence, and for follow-u
 spawn. `--prompt-file -` reads stdin. Write the file after your last `work switch`, because the
 work path follows the current work item ([work.md](work.md)).
 
-**`--bg` plus `wait` beats a foreground spawn.** A foreground spawn blocks your turn until it
-ends and dies with your terminal. A `--bg` spawn runs in its own session: closing the terminal
-that started it leaves it running. You can launch several, keep working, and wait for them
+**Detached spawns survive their terminal.** A foreground spawn blocks your turn until it
+ends and dies with your terminal. A detached spawn runs in its own session: closing the
+terminal that started it leaves it running. You can launch several, keep working, and wait for them
 together. A primary runs `wait` in its harness's background execution, so it keeps working
 and answering you while it blocks. Do not poll with `spawn show` or `session log`; `wait`
 returns when results are ready.
+
+If a script needs the child's exit code, pass `--no-bg` for that invocation or set
+`MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment. A detached launch reports
+whether submission succeeded, not whether the child succeeded. An agent passes `--bg`
+so the launch detaches even when automatic detachment is off.
 
 Pass `--goal "..."` to state the exit condition the spawn must reach. A goal is a
 checkable end state ("`pytest tests/auth` passes"), not a restatement of the task.
@@ -69,6 +74,12 @@ way and exits 1. A dry run exits 0.
 | `meridian session log REF --full` | The whole segment; add `--no-truncate` for untruncated replies |
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
 | `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts |
+
+When you call `{"args":["spawn","wait","p12"]}` through the Meridian MCP tool,
+the wait may return a **Still pending** checkpoint before your harness's tool
+timeout. Re-run the wait with the same ID to collect the result. This cap also
+applies if you ask for a longer `--yield-after-secs` or `--timeout`; a shorter
+explicit `--timeout` still fails as it does in a shell. Shell waits are unchanged.
 
 `spawn wait` takes `--metadata` for model, cost, tokens and duration inline; `spawn show`,
 `status` and `wait` take `--verbose` for internals. `--format json` is for scripts. Fields of the JSON output (`idle`, `activity`,

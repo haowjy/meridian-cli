@@ -1143,7 +1143,12 @@ def command_marker_violations(sources: Sources) -> list[Violation]:
                 walk(node[name], (*path, name))
 
     walk(app, ())
-    catalog = {descriptor.command_path for descriptor in COMMAND_CATALOG.all_descriptors()}
+    catalog = {
+        descriptor.command_path
+        for descriptor in COMMAND_CATALOG.all_descriptors()
+        # Mars owns the passthrough subtree, so it has no Cyclopts handlers.
+        if descriptor.command_path[:1] != ("mars",) or len(descriptor.command_path) == 1
+    }
     for path in sorted(found - catalog):
         violations.append(
             Violation(

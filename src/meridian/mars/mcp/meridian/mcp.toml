@@ -1,2 +1,3 @@
 command = "meridian"
 args = ["harness-mcp", "agy"]
+eager_tools = ["meridian"]

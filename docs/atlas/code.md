@@ -96,7 +96,9 @@ its connection (`connections/`). Everything outside reaches a harness through th
 `adapter.py` and the registry, or, for what short-lived commands ask, `command_ports.py`.
 A new harness is one adapter plus registration. Pi's own
 completion engine (`pi_drain.py` and its `pi_*` parts) lives here too; streaming reaches it
-through the connection's `drain_plan`.
+through the connection's `drain_plan`. Claude and Codex's projections also carry the
+`meridian` MCP registration, scoped to this launch, not written into the user's MCP
+config.
 
 - Kind: package
 - Paths: `src/meridian/lib/harness`
@@ -187,12 +189,14 @@ scopes and the signal coordinator. `lib/safety/` holds the budget and guardrail 
 
 ## surfaces
 
-The ways other programs call Meridian besides the CLI. `server/` is an MCP server on stdio,
-`lib/extensions/` is the extension registry and its command surface, and `plugin_api/` is the
-stable surface for outside plugins, kept free of state internals.
+The ways other programs call Meridian besides the CLI. `server/` serves the public MCP API.
+`lib/mcp/` builds one server for all harnesses. The CLI catalog resolves the call and
+decides what the tool can run; the harness supplies its client's deadline and the
+call's working directory and environment. The call runs outside the shell sandbox. `lib/extensions/` is the extension registry and
+`plugin_api/` is the stable surface for outside plugins, kept free of state internals.
 
 - Kind: package
-- Paths: `src/meridian/server`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`
+- Paths: `src/meridian/server`, `src/meridian/lib/mcp`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`
 
 ## runtime
 

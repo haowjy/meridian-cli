@@ -21,6 +21,7 @@ from meridian.lib.harness.adapter import (
     BootstrapMode,
     HarnessCapabilities,
     HarnessContract,
+    RunPromptPolicy,
     SpawnParams,
     WorkspaceRoots,
 )
@@ -56,6 +57,7 @@ from meridian.lib.launch.composition import (
     join_content_blocks,
 )
 from meridian.lib.launch.launch_types import CompositionWarning, ResolvedLaunchSpec
+from meridian.lib.launch.permissions import meridian_tool_report
 from meridian.lib.state.native_identity import LaunchIntent
 from meridian.lib.utils.json_shapes import json_list, json_object
 
@@ -239,6 +241,11 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             interactive=run.interactive,
         )
 
+    def run_prompt_policy(self) -> RunPromptPolicy:
+        from meridian.lib.harness.agy.guidance import run_prompt_policy
+
+        return run_prompt_policy()
+
     def project_content(
         self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None
     ) -> ProjectedContent:
@@ -374,6 +381,11 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
     assert isinstance(spec, AgyLaunchSpec)
     if spec.permissions is not None:
         reported.extend(spec.permissions.lines)
+    reported.append(
+        meridian_tool_report(
+            note="available when the project has the Meridian MCP plugin; caller limits still apply"
+        )
+    )
     return complete_report(policy, reported, harness="agy")
 
 

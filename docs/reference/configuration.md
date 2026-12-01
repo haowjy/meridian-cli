@@ -147,6 +147,7 @@ it overrides the file.
 | `timeouts.pi_task_ping_interval_seconds` | float | extension default | Pi background-task ping interval | `MERIDIAN_PI_TASK_PING_INTERVAL_SECONDS` |
 | `spawn.default_wait_yield_seconds` | float | 3000 | Default yield interval of `spawn wait` | `MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS` |
 | `spawn.min_wait_yield_seconds` | float | 30 | Floor for the yield interval | `MERIDIAN_MIN_WAIT_YIELD_SECONDS` |
+| `spawn.auto_bg` | bool | `true` | Detach spawns by default; see [below](#run-spawns-in-the-foreground) | `MERIDIAN_SPAWN_AUTO_BG` |
 | `spawn.deny_headless_harnesses` | list | `[]` | Harnesses `meridian spawn` may not launch; see [below](#deny-headless-spawn-harnesses) | |
 | `harness.<h>.wait_yield_seconds` | float | Claude, Codex: 3000; others: the spawn default | Wait yield for a caller on that harness (`claude`, `codex`, `opencode`, `pi`) | `MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_<H>` |
 | `harness.opencode.version` | `auto`\|`v1`\|`v2` | `auto` | OpenCode backend version | `MERIDIAN_HARNESS_OPENCODE_VERSION` |
@@ -203,6 +204,22 @@ is also user-scope, and `meridian config set` does not write it.
 | `[[hooks]]` | `event`, `command`, `builtin`, `options`, `when`, `interval`, `enabled` | [Hooks](../hooks.md) |
 
 ## Per-key notes
+
+### Run spawns in the foreground
+
+`meridian spawn --prompt-file task.md` detaches and returns a spawn ID by default.
+Collect the report with `meridian spawn wait <id>`. This works the same in a shell and
+through the Meridian MCP tool; it does not change help, dry runs, or spawn subcommands.
+
+For one script that needs the child's output and exit code, pass `--no-bg`:
+
+```bash
+meridian spawn --no-bg --prompt-file task.md
+```
+
+For multiple calls, set `MERIDIAN_SPAWN_AUTO_BG=false` in that script's environment.
+Both override the project default; only set `[spawn] auto_bg = false` in `meridian.toml`
+if you want to change the default for the whole project. An explicit `--bg` still detaches.
 
 ### OpenCode versions
 

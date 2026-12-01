@@ -11,7 +11,6 @@ from meridian.cli.invocation import GlobalOptions, invocation_scope
 from meridian.cli.output import OutputConfig
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.types import HarnessId
-from meridian.lib.harness.codex_rules import MERIDIAN_RULES_FILE_CONTENT
 from meridian.lib.ops.runtime import resolve_runtime_root
 from meridian.lib.state.spawn_store import get_spawn
 from meridian.lib.streaming.spawn_manager import DrainOutcome
@@ -59,9 +58,6 @@ async def test_streaming_serve_shutdown_finalizes_once_as_cancelled(
 
     async def _run_streaming_spawn(**kwargs: object) -> DrainOutcome:
         helper_calls.append((str(kwargs["spawn_id"]), str(kwargs["runtime_root"])))
-        assert (codex_home / "rules" / "meridian.rules").read_text(
-            encoding="utf-8"
-        ) == MERIDIAN_RULES_FILE_CONTENT
         return DrainOutcome(status="cancelled", exit_code=1)
 
     monkeypatch.setattr(streaming_serve_module, "run_streaming_spawn", _run_streaming_spawn)

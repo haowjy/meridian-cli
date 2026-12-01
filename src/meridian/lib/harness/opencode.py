@@ -126,7 +126,7 @@ from meridian.lib.launch.composition import (
     render_task_context,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec, TerminalSurfaceMode
-from meridian.lib.launch.permissions import USER_WIDE_COMMANDS
+from meridian.lib.launch.permissions import shell_commands
 from meridian.lib.state.native_identity import (
     NativeKey,
     NativeKeyFields,
@@ -237,7 +237,9 @@ _USER_GRANTS = ListEntries(
     ("permissions",),
     tuple(
         {"action": rule.action, "resource": rule.resource, "effect": rule.effect}
-        for rule in opencode_command_grants(USER_WIDE_COMMANDS, version="v2")
+        for rule in opencode_command_grants(
+            shell_commands(primary=True, spawner=True), version="v2"
+        )
     ),
     identity=_shell_rule_identity,
 )

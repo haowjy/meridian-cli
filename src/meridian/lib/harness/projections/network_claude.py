@@ -97,7 +97,6 @@ def claude_network_line(
     projection: NetworkProjection[ClaudeNetworkSettings | None],
     *,
     sandbox_enabled: bool,
-    excluded_commands: tuple[str, ...],
 ) -> ReportLine:
 
     element = network_policy_element(policy.network)
@@ -151,16 +150,9 @@ def claude_network_line(
             "processes in the same sandbox can still connect over its private TCP "
             "loopback, so deny is partial on Linux"
         )
-    if excluded_commands:
-        notes.append(
-            "excludedCommands run outside the sandbox and can still use the network: "
-            + ",".join(excluded_commands)
-        )
     return ReportLine(
         element,
-        "partial"
-        if sys.platform.startswith("linux") or local_services or excluded_commands
-        else "native",
+        "partial" if sys.platform.startswith("linux") or local_services else "native",
         "; ".join(notes),
     )
 

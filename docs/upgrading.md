@@ -1,6 +1,60 @@
 # Upgrade notes
 
-One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The next release requires Mars 0.44.0.
+One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
+
+## 0.32.0
+
+### Claude Code and Codex run Meridian through MCP
+
+New `meridian claude`, `meridian codex` and spawn launches register the `meridian` MCP
+tool automatically. Restart running sessions to get it. Pass the words after
+`meridian` as `args`: for example, `{"args":["work","show"]}`.
+
+- **Claude Code:** use `mcp__meridian__meridian` to launch and cancel spawns, send
+  messages, use the inbox, change work items and notify. Keep reads, `spawn wait`,
+  `spawn done` and `spawn rearm` in Bash. Run `spawn wait` in background Bash if you
+  need to keep working while it waits.
+- **Codex:** use the tool for all Meridian commands, including waits and completion
+  signals. A wait tool call blocks the turn, so launch your spawns first and wait
+  when you need a result. If the wait would run past Codex's tool timeout, Meridian
+  returns a checkpoint early. Re-run the wait to collect the result.
+
+If you start plain `claude` or `codex`, run `meridian doctor` from a terminal and follow
+its one-time registration instructions. It gives a Claude command or a Codex
+`config.toml` snippet that runs `meridian` from your PATH. In Codex, add the names
+of any additional variables the server needs to `env_vars`, not their values. Do not
+add `MERIDIAN_SECRET_*`. Meridian writes neither registration file.
+
+No state migration is needed. Upgrades leave existing Codex `meridian*.rules` and
+Claude `sandbox.excludedCommands` and Bash allows alone; only new ones are no longer
+added. To use the tool as the only escape, review `meridian*.rules` in Codex's
+`rules/` directory and the Meridian entries in Claude's `sandbox.excludedCommands`;
+remove the old grants you no longer want. If you added user-level MCP registration
+and roll back, remove that registration
+or point it at an installed build with `harness-mcp stdio`. The previous release still
+writes its own shell grants.
+
+The tool also accepts `[]` for help, `task-dir set` / `clear`, plain `doctor`
+(without `--prune`, `--kill-orphans` or `--global`), and `mars list`,
+`mars models list` and `mars check`. A session need not be allowed to spawn
+to send messages, list/read/offer inbox messages, cancel spawns, use `work path`
+or preview a launch with `spawn --dry-run`. See
+[platform rules](reference/agent-profile.md#platform-rules).
+
+### agy tool waits return before the client times out
+
+When `["spawn", "wait", "p12"]` runs through the Meridian tool, a long wait now returns
+a checkpoint after about 2 minutes and 45 seconds. The child keeps running; re-run
+the wait after the checkpoint. This works with already-synced plugins and does not
+require a longer agy timeout. See [waiting for results](spawning.md#read-the-result).
+
+### Spawns detach by default
+
+A `meridian spawn` launch now returns the spawn ID without waiting for the child.
+Use `meridian spawn wait <id>` to collect the result. Scripts that depend on the child's
+exit code or report on stdout should pass `--no-bg` or set
+`MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment. An explicit `--bg` still detaches.
+See [how to run in the foreground](reference/configuration.md#run-spawns-in-the-foreground).
 
 ## 0.31.0
 

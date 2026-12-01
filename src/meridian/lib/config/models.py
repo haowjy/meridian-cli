@@ -609,6 +609,15 @@ class MeridianConfig(ConfigModel):
             env_vars=("MERIDIAN_MIN_WAIT_YIELD_SECONDS",),
         ),
     ] = 30.0
+    auto_bg: Annotated[
+        bool,
+        config_field(
+            "spawn.auto_bg",
+            value_kind="bool",
+            file_aliases=(file_alias("spawn", "auto_bg"),),
+            env_vars=("MERIDIAN_SPAWN_AUTO_BG",),
+        ),
+    ] = True
     deny_headless_harnesses: Annotated[
         tuple[str, ...],
         config_field(

@@ -95,8 +95,8 @@ class HarnessProjectionPorts(Generic[SpecT]):
     # Resolves the spec's facts that depend on the launch environment or child cwd once at
     # bind, so every projection and the connection read one value.
     bind_spec: Callable[[SpecT, Mapping[str, str], Path], SpecT] | None = None
-    # Performs adapter-owned writes only on a real launch, after pure bind.
-    materialize_spec: Callable[[SpecT, Mapping[str, str], Path], SpecT] | None = None
+    # Resolves runtime facts that need the final child environment.
+    bind_runtime: Callable[[SpecT, Mapping[str, str]], SpecT] | None = None
     managed_primary: ManagedPrimaryProjectionPorts[SpecT, object] | None = None
 
 
@@ -380,18 +380,18 @@ def project_effective_policy(
     return projector(policy, native_config=native_config)
 
 
-def materialize_launch_spec(
+def bind_launch_runtime(
     harness_id: HarnessId,
     spec: SpecT,
     *,
     env: Mapping[str, str],
-    child_cwd: Path,
 ) -> SpecT:
+    """Project runtime facts after all child environment overlays are applied."""
 
     bundle = _require_launch_spec(harness_id, spec)
-    if bundle.projections.materialize_spec is None:
+    if bundle.projections.bind_runtime is None:
         return spec
-    return cast("SpecT", bundle.projections.materialize_spec(spec, env, child_cwd))
+    return cast("SpecT", bundle.projections.bind_runtime(spec, env))
 
 
 def project_subprocess_spec(
@@ -460,12 +460,12 @@ __all__ = [
     "PluginPrimaryPorts",
     "PrimaryMessageRoute",
     "ProcessPorts",
+    "bind_launch_runtime",
     "bind_launch_spec",
     "get_connection_cls",
     "get_launch_ports",
     "get_launch_registry",
     "get_process_ports",
-    "materialize_launch_spec",
     "project_effective_policy",
     "project_managed_primary_backend_command",
     "project_managed_primary_bootstrap",

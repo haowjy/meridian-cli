@@ -124,7 +124,8 @@ The harness process: Claude Code, Codex, OpenCode, Pi or agy. Meridian execs an 
 agy directly, without a runner-owned row. agy's plugin calls `meridian harness-hook agy`
 and registers and holds the session. agy primaries require a terminal and exec directly.
 agy spawns instead have a Meridian runner, which owns their row and exchanges stream-json
-messages with `agy -p`; the plugin stands down in that process.
+messages with `agy -p`. The plugin does not adopt runner-owned rows or inject hooks; in a
+synced checkout its MCP tool still runs, using the runner's session identity.
 
 - Kind: client
 - Paths: `src/meridian/lib/harness`

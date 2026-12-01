@@ -468,6 +468,10 @@ def spawn_wait_sync(
     started = time.monotonic()
     use_checkpoint = not payload.timeout_explicit
     wait_seconds = checkpoint_seconds if use_checkpoint else timeout_seconds
+    budget = payload.tool_wait_budget_secs
+    if budget is not None and wait_seconds > budget:
+        wait_seconds = budget
+        use_checkpoint = True
     wait_deadline = started + max(wait_seconds, 0.0)
     targets = _resolve_wait_targets(
         payload,

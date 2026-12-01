@@ -80,6 +80,12 @@ def _main_impl() -> None:
             if isinstance(stream, io.TextIOWrapper):
                 stream.reconfigure(encoding="utf-8", errors="replace")
 
+    if sys.argv[1:3] == ["harness-mcp", "stdio"]:
+        from meridian.lib.harness.mcp import run_stdio_command
+
+        run_stdio_command(sys.argv[3:])
+        return
+
     hosted_exit = run_plugin_hosted_command(sys.argv[1:])
     if hosted_exit is not None:
         raise SystemExit(hosted_exit)

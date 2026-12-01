@@ -695,12 +695,6 @@ async def test_codex_resident_finalization_preserves_artifact_report(tmp_path: P
         await manager.stop_spawn(spawn_id)
 
 
-class _SignalingConnection(FakeResidentConnection):
-    @property
-    def completion_signals_available(self) -> bool:
-        return True
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("harness_id", "event_type"),
@@ -716,7 +710,7 @@ async def test_completion_nudge_is_journaled_as_a_control_action(
 ) -> None:
     spawn_id = SpawnId("p1")
     start_row(tmp_path, str(spawn_id), harness_id, None)
-    connection = _SignalingConnection(harness_id)
+    connection = FakeResidentConnection(harness_id)
     manager = await start_manager(
         tmp_path, connection, spawn_id=spawn_id, resident_poll_seconds=5.0
     )
