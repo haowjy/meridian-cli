@@ -136,8 +136,6 @@ class OpenCodeHarnessProfileBase(HarnessProfileConfig):
 class AgyHarnessProfileBase(HarnessProfileConfig):
     """agy-only profile fields used by the generated harness model."""
 
-    # Off while Google bills a conversation an agy custom agent runs at about 4x the Gemini
-    # quota of the default agent (since agy 1.5.17).
     custom_agent: Annotated[
         bool,
         config_field(
@@ -146,7 +144,7 @@ class AgyHarnessProfileBase(HarnessProfileConfig):
             file_aliases=(file_alias(("harness", "agy"), "custom_agent"),),
             env_vars=("MERIDIAN_HARNESS_AGY_CUSTOM_AGENT",),
         ),
-    ] = False
+    ] = True
 
 
 class BundleToggleConfig(ConfigModel):

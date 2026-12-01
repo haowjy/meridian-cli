@@ -152,7 +152,7 @@ it overrides the file.
 | `harness.claude`, `harness.codex`, `harness.opencode` | str | Claude and Codex: unset; OpenCode: `opencode-go/kimi-k2.6` | The default **model** for that harness (a table key `model` in the same file), not a route | `MERIDIAN_HARNESS_MODEL_<H>` |
 | `harness.<h>.wait_yield_seconds` | float | Claude, Codex: 3000; others: the spawn default | Wait yield for a caller on that harness (`claude`, `codex`, `opencode`, `pi`) | `MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_<H>` |
 | `harness.opencode.version` | `auto`\|`v1`\|`v2` | `auto` | OpenCode backend version | `MERIDIAN_HARNESS_OPENCODE_VERSION` |
-| `harness.agy.custom_agent` | bool | `false` | Run the profile as an agy custom agent (`--agent`); off, the plugin delivers it. Takes effect at the next `meridian mars sync` and fresh `meridian agy` launch | `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |
+| `harness.agy.custom_agent` | bool | `true` | Run the profile as an agy custom agent (`--agent`); turn off if custom-agent billing changes, and the plugin delivers it instead. Takes effect at the next `meridian mars sync` and fresh `meridian agy` launch | `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |
 | `primary.agent` | str | unset | Agent a bare `meridian` launches; `-a ""` clears it for one launch | `MERIDIAN_AGENT` |
 | `primary.autocompact` | int | unset | Compaction threshold in context tokens (1000 or more) | `MERIDIAN_AUTOCOMPACT` |
 | `primary.autocompact_pct` | int | unset | Compaction threshold as a percentage of the window (1-100) | `MERIDIAN_AUTOCOMPACT_PCT` |

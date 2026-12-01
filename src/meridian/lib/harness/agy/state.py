@@ -40,9 +40,7 @@ def native_store() -> Path:
 
 
 def delivers_agents(config: MeridianConfig) -> bool:
-    """Whether the hook delivers the profile, so Mars writes no ``.agy/agents/``: Google bills
-    a conversation a custom agent runs, its subagents included, at about 4x the default
-    agent's rate. The custom-agent setting keeps the files."""
+    """Whether the hook delivers the profile instead of Mars writing ``.agy/agents/``."""
 
     return not config.harness.agy.custom_agent
 

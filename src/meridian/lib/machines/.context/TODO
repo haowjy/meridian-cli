@@ -1,4 +1,4 @@
-- In 0.31.0, remove request v2. V2 callers keep their buffered result, cap, hour limit and
+- In 0.32.0, remove request v2. V2 callers keep their buffered result, cap, hour limit and
   stdin-EOF stop until then. Delete together, or the rest is left dead:
   - `cli/machine_run_v2.py` and the first-byte dispatch to it in `cli/machine_run.py`;
   - `_child_env`'s `version` parameter and its write of `_MERIDIAN_MACHINE_CALL` (only v2 uses

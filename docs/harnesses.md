@@ -401,18 +401,20 @@ What Meridian maps for you:
 
 ### The profile without `--agent`
 
-Since `agy` 1.5.17, a conversation run by a custom agent (`--agent`) is billed at about four
-times the Gemini quota of the default agent. So `meridian agy -a <profile>` prints a command for
-the default agent, and Meridian's plugin hook gives the conversation the profile: on the first
-hook call of a new conversation, a system message headed `# Agent Profile: <profile>` with the
-profile body and one line naming its skills. A resume finds the block and adds nothing; after a
-compaction it is injected again. A conversation that began without a profile, or as a custom
-agent, never gains one.
+`meridian agy -a <profile>` uses a custom agent (`--agent`) by default. Run
+`meridian mars sync` to write its file under `.agy/agents/` before launching.
 
-What you lose: the custom agent's `tools:` list, so a profile's whole-tool denies (`edit: deny`
-on a reviewer) are not enforced; its scoped `deny` and `ask` rules still are, through
-`--settings`. To go back to custom agents, set `[harness.agy] custom_agent = true`, run
-`meridian mars sync`, and launch fresh.
+If custom-agent billing changes, set `[harness.agy] custom_agent = false`, run
+`meridian mars sync`, and launch fresh. The sync removes agent files Mars wrote; the command
+then runs agy's default agent, and the plugin hook delivers the profile body and its skills
+line in a system message headed `# Agent Profile: <profile>`. A resume keeps the block; after
+compaction the hook injects it again. Conversations that started as custom agents keep that
+mode when continued.
+
+With the setting off, a profile's whole-tool denies (`edit: deny` on a reviewer) are not
+enforced because the default agent has all of agy's tools. Scoped `deny` and `ask` rules still
+apply through `--settings`. Set `custom_agent = true`, sync, and launch fresh to use custom
+agents again.
 
 ### What the session can do
 

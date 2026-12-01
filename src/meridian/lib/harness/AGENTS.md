@@ -107,10 +107,8 @@ or `.agents/` is not added (a warning says so). The hook copies the overlay into
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
 
-The command runs `agy`'s default agent, never `--agent`: Google bills a conversation a custom
-agent runs at about 4x the Gemini quota (since 1.5.17). The custom-agent setting
-(`AgyHarnessProfileBase`; its name may still change, so name it only there, in the docs that
-tell people to set it and in the refusal) restores `--agent` on a fresh launch. It reaches
+Fresh launches run the profile as an agy custom agent (`--agent`) by default. The
+custom-agent setting (`AgyHarnessProfileBase`) can turn it off if billing changes. It reaches
 bind through the launch env (`launch_env_from_config`, as OpenCode's version does, under the
 field's declared env var) and Mars through
 `plugin_hosted.delivered_agents`, which asks `agy/state.py` `delivers_agents`

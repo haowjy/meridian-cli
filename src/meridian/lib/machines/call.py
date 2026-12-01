@@ -351,7 +351,7 @@ def handshake(
         name, ident, version, versions = checked
         if REQUEST_VERSION not in versions:
             return NotSent(
-                "version", f"this needs Meridian 0.30 or newer on {label}: update it there"
+                "version", f"this needs Meridian 0.31 or newer on {label}: update it there"
             )
         if expect_id is not None and ident != expect_id:
             return NotSent(

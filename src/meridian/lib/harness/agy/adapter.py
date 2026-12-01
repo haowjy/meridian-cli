@@ -10,11 +10,10 @@ the working directory and the added directory's skills, hooks and MCP servers lo
 ``--effort`` is never passed; a resume without ``--model`` returns to the person's own default
 model.
 
-The session runs as ``agy``'s default agent: Google bills a conversation a custom agent runs
-at about 4x the Gemini quota (since 1.5.17). The command names the profile only in its
-environment (``AGENT_ENV``, ``DELIVER_PROFILE_ENV``) and the plugin's hook injects its text
-(``hook.py`` ``_profile``). The custom-agent setting passes ``--agent`` on a fresh launch
-instead; the custom agent's file carries the profile and the flag is unset.
+Fresh launches pass ``--agent`` by default; the custom agent's file carries the profile.
+With the custom-agent setting off, the command names the profile only in its environment
+(``AGENT_ENV``, ``DELIVER_PROFILE_ENV``) and the plugin's hook injects its text
+(``hook.py`` ``_profile``). The switch lets people avoid custom-agent billing if it changes.
 """
 
 from __future__ import annotations
@@ -84,7 +83,7 @@ class AgyLaunchSpec(ResolvedLaunchSpec):
     permissions: AgyPermissions | None = None
     # The custom-agent setting, read at bind: the profile runs as an ``agy`` custom agent
     # (``--agent``) instead of the hook delivering it to the default agent.
-    custom_agent: bool = False
+    custom_agent: bool = True
 
 
 def bind_agy_spec(

@@ -204,7 +204,8 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "MERIDIAN_HARNESS_AGY_CUSTOM_AGENT",
         EnvTier.PUBLIC,
         EnvSubtype.CONFIG_INPUT,
-        "Run a printed `meridian agy` launch's profile as an agy custom agent (`--agent`).",
+        "Run a printed `meridian agy` launch's profile as an agy custom agent (`--agent`); "
+        "on by default. Turn off if custom-agent billing changes.",
         child=True,
     ),
     _public_config("MERIDIAN_HARNESS_MODEL_CLAUDE", "Claude harness model mapping."),

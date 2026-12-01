@@ -1,8 +1,21 @@
 # Upgrade notes
 
-One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The bundled Mars is 0.42.1.
+One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The next release requires Mars 0.43.2.
 
 ## 0.31.0
+
+### Mars 0.43.2 is required
+
+Meridian requires `mars-agents==0.43.2`, which ships Mars's docs as package files and fixes
+the model-probe cache. `meridian mars -h` points to the installed docs.
+
+### agy profiles use custom agents by default
+
+Run `meridian mars sync` after upgrading so `.agy/agents/` is written again. Fresh
+`meridian agy -a <profile>` launches use `--agent <profile>`. Set `[harness.agy]
+custom_agent = false` and sync to keep the plugin-delivered behavior if custom-agent
+billing changes. Existing conversations keep their delivery mode when continued.
+See [the profile without `--agent`](harnesses.md#the-profile-without---agent).
 
 ### Deprecated surfaces removed in 0.31
 
@@ -45,13 +58,14 @@ on a scratch copy; it can still read the supported and old rows there.
 No authoritative on-disk migration is performed by these removals. The earlier notes below describe
 behavior in their named releases, not compatibility still offered by 0.31.
 
-### Machine calls
+### Machine calls in 0.31
 
 Update saved machines to Meridian 0.31 before calling them from a 0.31 caller. The caller
-checks request-version support before sending any request bytes and refuses 0.29 machines
-with `kind: version`. A 0.29 caller can still call a 0.31 machine through request v2 until
-0.32. Request v1 is no longer accepted. No saved machines, session records or harness
-transcripts change; rolling back restores the older call protocol without a state migration.
+checks request-version support before sending any request bytes and refuses 0.29 and 0.30.x
+machines with `kind: version`: a 0.31 caller needs request v3 on the receiving machine.
+0.29 and 0.30.x callers use request v2 and can still call a 0.31 machine until 0.32.
+Request v1 is no longer accepted. No saved machines, session records or harness transcripts
+change; rolling back restores the older call protocol without a state migration.
 
 Foreground commands now stream output, without an hour limit or an output cap. A dropped
 connection cancels a foreground spawn once the machine notices; use `--bg` and `spawn wait`

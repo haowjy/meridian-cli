@@ -1,4 +1,4 @@
-"""V2 receiving compatibility, unchanged wire semantics until removal in 0.31.0."""
+"""V2 receiving compatibility, unchanged wire semantics until removal in 0.32.0."""
 
 from __future__ import annotations
 

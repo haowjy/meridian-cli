@@ -72,7 +72,7 @@ Calls to other machines over plain SSH.
 - Send only request v3. A receiver lacking 3 is refused before any request byte. Unknown
   top-level or caller fields require a version refusal, not silent dropping. V2 is read
   only by `cli/machine_run_v2.py`, imported only by the receiver's first-byte dispatch;
-  remove it in 0.31.0. V1 is not read. Only `machine run` supplies `v` in the child's caller.
+  remove it in 0.32.0. V1 is not read. Only `machine run` supplies `v` in the child's caller.
 - A `meridian …` command printed for the reader to run goes through
   `caller.command_for_reader`: on a call from another machine it gets `--machine <this machine>`,
   and `-C` with the project the caller passes, since the reader is over there. The options go

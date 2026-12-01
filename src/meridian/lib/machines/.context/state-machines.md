@@ -57,4 +57,4 @@ status tail, never the transcript. Terminal failures start on a fresh line after
 
 `effect=none` turns an unanswered call into `unreachable`; other commands report
 `maybe_delivered`. A refusal never becomes an uncertain delivery. Request v2 has its own
-compatibility receiver until 0.31.0 and does not enter this machine.
+compatibility receiver until 0.32.0 and does not enter this machine.
