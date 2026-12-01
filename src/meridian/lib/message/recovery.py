@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import shlex
 from dataclasses import replace
 from pathlib import Path
@@ -63,44 +62,41 @@ def _can_continue(target: RunTarget, row: SpawnRecord) -> bool:
         return False
 
 
-def _write_unsent(directory: Path, text: str) -> Path:
-    path = saved_message_path(str(directory / f"{uuid4().hex}.md"))
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+def _write_unsent(directory: Path, text: str, prompt_path: Path | None) -> Path:
+    directory = directory.resolve()
+    if directory.name != UNSENT_MESSAGES_DIRNAME or not directory.is_relative_to(
+        (get_user_home() / "projects").resolve()
+    ):
+        raise ValueError("Unsent messages must stay in Meridian's project state")
+    if prompt_path is not None:
+        source = prompt_path.resolve()
+        if source.parent == directory and source.is_file():
+            return source
+    path = directory / f"{uuid4().hex}.md"
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     atomic_write_text(path, text, permissions=PRIVATE_FILE_MODE)
     return path
 
 
-def saved_message_path(value: str) -> Path:
-    """The wake option reads recovery files, not arbitrary files outside the sandbox."""
-    path = Path(value).resolve()
-    if (
-        path.parent.name != UNSENT_MESSAGES_DIRNAME
-        or not path.is_relative_to((get_user_home() / "projects").resolve())
-        or re.fullmatch(r"[0-9a-f]{32}\.md", path.name) is None
-    ):
-        raise ValueError("--saved-message needs the path printed by meridian message")
-    return path
-
-
-def _write_launch(launch: LaunchPaths, text: str) -> Path:
+def _write_launch(launch: LaunchPaths, text: str, prompt_path: Path | None) -> Path:
     with published_artifact_lock(launch.runtime_root, launch.spawn_id):
-        return _write_unsent(launch.unsent_messages, text)
+        return _write_unsent(launch.unsent_messages, text, prompt_path)
 
 
-def _write_sender(text: str) -> Path:
+def _write_sender(text: str, prompt_path: Path | None) -> Path:
     # A local -C may already have changed cwd and dropped the sending session's environment.
     env = starting_env()
     caller = caller_identity(env)
     if caller is not None:
         row = read_derived(caller.runtime_root, caller.spawn_id)
         if row is not None:
-            return _write_launch(LaunchPaths.for_row(caller.runtime_root, row), text)
+            return _write_launch(LaunchPaths.for_row(caller.runtime_root, row), text, prompt_path)
     project = resolve_project_authority(caller_project_root(env) or starting_cwd())
     if project.project_id is None:
         raise ValueError("The sender's project has no state identity")
     root = resolve_project_runtime_root_for_write(project.project_root)
     with lock_file(project_lifetime_lock_path(root), mode="shared", read_only_existing=True):
-        return _write_unsent(root / UNSENT_MESSAGES_DIRNAME, text)
+        return _write_unsent(root / UNSENT_MESSAGES_DIRNAME, text, prompt_path)
 
 
 def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Recovery:
@@ -120,12 +116,13 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
             rendered += " -C " + shlex.quote(str(project))
         return rendered
 
-    prompt = ["--prompt-file", str(path)] if path is not None else ["--prompt", "<message>"]
-    spawn = command(["meridian", "spawn", *route, *prompt])
+    prompt_file = ["--prompt-file", str(path)] if path is not None else []
+    spawn = command(["meridian", "spawn", *route, *(prompt_file or ["--prompt", "<message>"])])
     wake = None
     if retry.wake is not None:
-        message = ["--saved-message", str(path)] if path is not None else ["<message>"]
-        wake = command(["meridian", "message", retry.wake, "--wake", *message])
+        wake = command(
+            ["meridian", "message", retry.wake, "--wake", *(prompt_file or ["<message>"])]
+        )
     return Recovery(str(path) if path is not None else None, spawn, wake)
 
 
@@ -156,13 +153,13 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
 
 
 def recover_for_sender(
-    failure: Failed, text: str, *, machine: str | None, saved_path: Path | None
+    failure: Failed, text: str, *, machine: str | None, prompt_path: Path | None
 ) -> Failed:
     retry = failure.retry
     if retry is None:
         return failure
     try:
-        path = saved_path if saved_path is not None else _write_sender(text)
+        path = _write_sender(text, prompt_path)
     except (OSError, ValueError, PublishedArtifactUnavailable):
         return replace(
             failure,

@@ -51,6 +51,11 @@ harness lets a command out of its sandbox by its first words.
 The old `meridian spawn message ADDRESS --message "text"` works through 0.30.x, prints a
 line on stderr naming the new command, and is removed in 0.31.0.
 
+To send a file's contents rather than its path, run `meridian message c20391
+--prompt-file handoff.md`. Meridian reads the file on the sending machine.
+Use `--prompt-file -` to read stdin instead of a file. Pass either the text
+argument or `--prompt-file`, not both.
+
 ### Delivery and what "delivered" means
 
 `Message delivered` means the harness answered the request that carried the message
@@ -98,11 +103,11 @@ second to deliver to the running session despite the cost:
 
 ```bash
 meridian spawn --from c20391 --prompt-file /path/to/saved-message.md
-meridian message c20391 --wake --saved-message /path/to/saved-message.md
+meridian message c20391 --wake --prompt-file /path/to/saved-message.md
 ```
 
-`--saved-message` accepts only a saved unsent message path. It works without shell
-redirection, including in harnesses that allow only simple Meridian commands.
+`--prompt-file` works without shell redirection, including in harnesses that
+allow only simple Meridian commands.
 `--wake` belongs to session addresses; with an `@` address it is a `usage` error.
 A session that reports no idle state is delivered to as before.
 
@@ -278,7 +283,7 @@ meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 
 Most commands stream their output back unchanged. A session message waits for
 its answer so it can save unsent text on the sending machine. `-C` and `--config`
-name paths on the other machine; `--prompt-file` and `--saved-message` read text
+name paths on the other machine; `--prompt-file` reads text
 here and send it. `--json` and `--format` choose what Meridian prints. Details
 that decide whether a call works:
 

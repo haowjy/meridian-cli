@@ -400,19 +400,18 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
         for value in values:
             if not isinstance(value, str) or value == "-":
                 continue
-            given = Path(value)
+            path = Path(value)
             reference = marker.reference
             aliases = parsed.parameter_options[parameter]
             label = aliases[0]
-            if reference and not given.is_absolute():
+            if reference and not path.is_absolute():
                 continue
             why = None
             text = None
-            if not given.is_absolute() and parsed.project_named:
+            if not path.is_absolute() and parsed.project_named:
                 why = "a relative path beside -C/--project is ambiguous; use an absolute path"
             else:
                 try:
-                    path = marker.local_path(value)
                     info = path.stat()
                     if stat.S_ISDIR(info.st_mode):
                         why = "a folder"
@@ -427,7 +426,7 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
                             why, text = "a binary file", None
                 except UnicodeError:
                     why = "not UTF-8 text"
-                except (OSError, ValueError) as exc:
+                except OSError as exc:
                     why = str(exc)
             entry = (
                 {"text": text}
@@ -435,7 +434,7 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
                 else {"none": f"{label} file not read on {machine}: {value} ({why})"}
             )
             if reference:
-                resolved = given.resolve()
+                resolved = path.resolve()
                 for name, root in sorted(
                     roots.items(), key=lambda item: len(item[1].parts), reverse=True
                 ):

@@ -561,20 +561,12 @@ def carried_texts() -> dict[str, dict[str, dict[str, str]]]:
 
 class Carried(Enum):
     PROMPT = ("prompt_file", False)
-    SAVED_MESSAGE = ("saved_message", False)
     REASON = ("reason_file", False)
     REFERENCES = ("references", True)
 
     def __init__(self, parameter: str, reference: bool) -> None:
         self.parameter = parameter
         self.reference = reference
-
-    def local_path(self, value: str) -> Path:
-        if self is Carried.SAVED_MESSAGE:
-            from meridian.lib.message.recovery import saved_message_path
-
-            return saved_message_path(value)
-        return Path(value)
 
 
 def read_parameter_text(parameter: Carried, value: str, *, label: str) -> str:
@@ -588,7 +580,7 @@ def read_parameter_text(parameter: Carried, value: str, *, label: str) -> str:
         text = entry["text"]
     else:
         try:
-            text = parameter.local_path(value).read_text(encoding="utf-8")
+            text = Path(value).read_text(encoding="utf-8")
         except FileNotFoundError as exc:
             raise ValueError(f"{label} file not found: {value}") from exc
         except UnicodeDecodeError as exc:

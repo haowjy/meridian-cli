@@ -640,13 +640,14 @@ async def send_message(
         return Failed("failed", str(exc) or type(exc).__name__, receiver)
 
 
-def _read_message(message: str, saved_message: str | None) -> tuple[str, Path | None]:
-    if saved_message is None:
+def _read_message(message: str, prompt_file: str | None) -> tuple[str, Path | None]:
+    if prompt_file is None:
         return (sys.stdin.read() if message == "-" else message), None
     if message:
-        raise ValueError("pass message text or --saved-message, not both")
-    text = read_parameter_text(Carried.SAVED_MESSAGE, saved_message, label="message")
-    return text, Path(saved_message).absolute()
+        raise ValueError("pass message text or --prompt-file, not both")
+    if prompt_file == "-":
+        return sys.stdin.read(), None
+    return read_parameter_text(Carried.PROMPT, prompt_file, label="prompt"), Path(prompt_file)
 
 
 def run_message(
@@ -655,7 +656,7 @@ def run_message(
     wake: bool = False,
     filing: FilingOptions | None = None,
     *,
-    saved_message: str | None = None,
+    prompt_file: str | None = None,
 ) -> None:
     """The body of ``meridian message``."""
 
@@ -663,7 +664,7 @@ def run_message(
     json_mode = options.output.format == "json"
     result: MessageResult
     try:
-        text, saved_path = _read_message(message, saved_message)
+        text, prompt_path = _read_message(message, prompt_file)
     except UnicodeDecodeError as exc:
         result = Failed("usage", f"message is not UTF-8 text: {exc}", Receiver(address=ref.strip()))
     except (OSError, ValueError) as exc:
@@ -686,7 +687,7 @@ def run_message(
                 result,
                 text,
                 machine=options.forwarding.machine.name if options.forwarding is not None else None,
-                saved_path=saved_path,
+                prompt_path=prompt_path,
             )
     raise SystemExit(print_result(result, json_mode=json_mode))
 
@@ -702,10 +703,15 @@ def cmd_message(
     message: Annotated[str, Stdin, Parameter(help=MESSAGE_TEXT_HELP)] = "",
     *,
     wake: Annotated[bool, Parameter(name="--wake", help=MESSAGE_WAKE_HELP)] = False,
-    saved_message: Annotated[
+    prompt_file: Annotated[
         str | None,
-        Carried.SAVED_MESSAGE,
-        Parameter(help="Read text from an unsent message saved by Meridian on this machine."),
+        Carried.PROMPT,
+        Stdin,
+        Parameter(
+            name="--prompt-file",
+            help="Read message text here, also with --machine. Use '-' to read stdin.",
+            allow_leading_hyphen=True,
+        ),
     ] = None,
     project_id: Annotated[
         str | None, Parameter(name="--project-id", help=MESSAGE_PROJECT_ID_HELP)
@@ -728,7 +734,7 @@ def cmd_message(
         message,
         wake,
         FilingOptions(project_id, reply_to, via_program, via_ref, via_sender),
-        saved_message=saved_message,
+        prompt_file=prompt_file,
     )
 
 
