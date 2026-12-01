@@ -45,8 +45,7 @@ paid sessions. `meridian message c1 "hi"` in a project with no such session prin
 | `inbox`, `jimyao-minibox/inbox` | The [machine inbox](#the-machine-inbox) |
 
 `@latest`, `@last-failed` and `@last-completed` are not addresses. A text of `-` reads
-stdin. Put `-C <repo>` after the address, so the command begins `meridian message`: a
-harness lets a command out of its sandbox by its first words.
+stdin. For an ID issued before machine-wide IDs, pass `-C <repo>` to name its project.
 
 The old `meridian spawn message ADDRESS --message "text"` works through 0.30.x, prints a
 line on stderr naming the new command, and is removed in 0.31.0.

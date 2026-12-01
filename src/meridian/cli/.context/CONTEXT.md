@@ -84,8 +84,7 @@ its parser and these output shapes together.
 `meridian message` frames the message as
 text with the sender and, when available, a reply command: recipients otherwise
 cannot tell who sent it or how to reply. The reply begins `meridian message`, with
-`-C` after the address only for a sender whose ID is not machine-wide: a harness
-lets a command out of its sandbox by its first words. The reply uses the sender's
+`-C` after the address only for a sender whose ID is not machine-wide. The reply uses the sender's
 current chat so it survives `/clear`; its control
 socket must exist for a reply route to be offered. A Claude primary binds that
 socket only after Claude publishes its inbox; bare or pre-2.1.224 primaries have
