@@ -383,6 +383,7 @@ async def _serve(
     stop: threading.Event,
     readopted: bool,
 ) -> None:
+    from meridian.lib.harness.agy.child_results import watch_children
     from meridian.lib.launch.process.primary_control_socket import serving_route
 
     async def deliver(text: str, sender: MessageSender | None) -> DeliveryKind:
@@ -391,12 +392,16 @@ async def _serve(
 
     async with serving_route(launch, MessageRoute(deliver, _ROUTE_NOTE)):
         idle = asyncio.create_task(_run_idle(launch, held, conversation, proc_dir, stop, readopted))
+        children = asyncio.create_task(watch_children(proc_dir, conversation, held))
         try:
             await asyncio.to_thread(stop.wait)
         finally:
             idle.cancel()
+            children.cancel()
             with suppress(asyncio.CancelledError):
                 await idle
+            with suppress(asyncio.CancelledError):
+                await children
 
 
 async def _run_idle(

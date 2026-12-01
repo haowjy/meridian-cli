@@ -482,14 +482,22 @@ gets the same spawn and prompting guidance other harnesses get at launch, worded
 its own chat and spawn IDs arrive one message later, so the first prompt lacks them.
 
 - **A row in `meridian spawn list --primary`.** The first prompt registers the conversation;
-  children it spawns are its children, and `spawn wait` with no argument works.
+  it owns the children it spawns.
 - **Messages.** `meridian message <spawn or chat> "..."` prints `queued`: `agy` cannot take a
   push, so the message reaches the model at its next model call. The plugin confirms it by finding
   it in `agy`'s transcript and queues it again if it is missing, up to three sends.
-- **Waking for messages.** An idle session wakes about a second after a message arrives while its
-  watcher runs. The watcher is a background `meridian harness-watch agy` command that the model
+- **Waking for messages and child results.** An idle session wakes when a message or a child
+  result is ready while its watcher runs. The watcher is a background `meridian harness-watch agy` command that the model
   starts when the plugin's `Stop` hook asks at the end of a turn; the TUI shows it as `1 task(s)`.
   It is not asked in `agy -p`. If you or the model decline twice, it asks less often.
+
+  For example, to have an interactive agy session send a task to a configured `coder`, ask
+  it to run `["spawn","-a","coder","--bg","-p","Review the latest commit for regressions."]` through
+  the tool and end its turn. Let it start the watcher if asked. The session can answer other
+  prompts while the coder works. When the coder finishes, the next turn gets the result and
+  instructions to acknowledge it. The session can fetch the full report with `spawn show`.
+  It does not need to block on `spawn wait`. A result already collected by `spawn wait`
+  is not delivered again.
 - **The one rule Meridian writes into agy's settings.** The watcher runs in `agy`'s terminal
   sandbox, which hides `~/.meridian`. So `meridian agy` (and the plugin, when a conversation
   registers) adds `read_file(<home>/.meridian/agy/watch)` to `permissions.allow` in
@@ -508,7 +516,8 @@ woken in the middle of a turn.
 
 ### Limits
 
-- A message to a session whose watcher is not running waits until you type.
+- A message to a session whose watcher is not running waits until you type. Child results
+  stay available through `spawn wait` if you cannot run the watcher.
 - After you cancel a turn with Esc, `agy` waits for you to type before it acts on a finished
   background command, so a message sent after Esc waits too. The idle push and cache warning
   still go out.

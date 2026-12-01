@@ -161,6 +161,7 @@ class RunPromptPolicy(BaseModel):
     meridian_wait_in_shell: bool = True
     meridian_shell_env: bool = True
     meridian_tool_note: str | None = None
+    primary_waiting_line: str | None = None
     child_waiting_line: str | None = None
 
 

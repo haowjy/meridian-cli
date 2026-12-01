@@ -102,6 +102,7 @@ config.
 
 - Kind: package
 - Paths: `src/meridian/lib/harness`
+- Machines: [an agy watcher](../../src/meridian/lib/harness/agy/.context/state-machines.md)
 
 Enforced: harness code doesn't import `lib/idle` (the launcher owns idle policy), and doesn't
 start bootstrap at import time; code outside `lib/harness/` doesn't import a harness's own

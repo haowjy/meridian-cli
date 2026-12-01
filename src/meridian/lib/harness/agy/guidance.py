@@ -28,6 +28,11 @@ def run_prompt_policy() -> RunPromptPolicy:
         meridian_tool_name="meridian",
         meridian_wait_in_shell=False,
         meridian_shell_env=False,
+        primary_waiting_line=(
+            "- Start the watcher when the Stop hook asks, then end your turn. "
+            "It wakes you when child results are ready. Acknowledge them as instructed "
+            "on the next turn. Do not block on `meridian spawn wait`."
+        ),
         meridian_tool_note=(
             "If the `meridian` tool is missing, use `call_mcp_tool` on "
             "`_agy_meridian/meridian` with the same `args`; do not use `BypassSandbox`."

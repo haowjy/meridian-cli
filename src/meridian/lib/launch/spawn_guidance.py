@@ -363,6 +363,8 @@ def build_session_facts_prompt(
 def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> str:
     if kind != "primary":
         wait_rules = f"{_CHILD_WAIT_BULLET}\n{_CHILD_CLOSE_BULLET}"
+    elif policy.primary_waiting_line is not None:
+        wait_rules = policy.primary_waiting_line
     elif not policy.meridian_wait_in_shell:
         wait_rules = (
             "- Collect results with `meridian spawn wait`. With no arguments it finds "

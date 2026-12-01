@@ -30,7 +30,9 @@ ends and dies with your terminal. A detached spawn runs in its own session: clos
 terminal that started it leaves it running. You can launch several, keep working, and wait for them
 together. A primary runs `wait` in its harness's background execution, so it keeps working
 and answering you while it blocks. Do not poll with `spawn show` or `session log`; `wait`
-returns when results are ready.
+returns when results are ready. In [interactive agy](harnesses.md#what-an-interactive-session-can-do),
+launch with `--bg` through the tool and end your turn instead. The watcher wakes the session
+when results are ready.
 
 If a script needs the child's exit code, pass `--no-bg` for that invocation or set
 `MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment. A detached launch reports

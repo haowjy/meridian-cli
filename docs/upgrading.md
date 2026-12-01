@@ -41,7 +41,13 @@ to send messages, list/read/offer inbox messages, cancel spawns, use `work path`
 or preview a launch with `spawn --dry-run`. See
 [platform rules](reference/agent-profile.md#platform-rules).
 
-### agy tool waits return before the client times out
+### Interactive agy wakes for child results
+
+Run `meridian mars sync` and restart interactive agy sessions to get the updated
+watcher. Launch with `--bg`, start the watcher when asked, and end the turn. The
+next turn gets finished results and instructions to acknowledge them. No spawn
+rows or observation records change. To roll back, restart with the previous
+build, sync again, and collect results with `spawn wait`.
 
 When `["spawn", "wait", "p12"]` runs through the Meridian tool, a long wait now returns
 a checkpoint after about 2 minutes and 45 seconds. The child keeps running; re-run

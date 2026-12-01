@@ -4,7 +4,7 @@
 # watch/<pid>-<birth>/busy/<conversation> (a turn is running; the Stop hook removes it).
 # watch/ is the part agy's sandbox can read, for the message watcher.
 # Then starts Meridian for Stop always, and for the other events only when this
-# conversation has no request file yet, has queued messages, has a row the
+# conversation has no request file yet, has queued messages or child results, has a row the
 # hook has not yet briefed it on, or whose transcript shows a compaction since the hook
 # last looked (the seen file: "<offset> <transcript>"; grep stops at the first hit) or is
 # shorter than that offset, so a session with nothing to do pays for a shell, not for
@@ -34,6 +34,7 @@ if [ "$event" = PreInvocation ]; then
 fi
 if [ "$event" != Stop ] && [ -e "$p/requests/$c.json" ] \
   && [ ! -s "$root/inbox/$c.jsonl" ] \
+  && [ ! -e "$root/watch/$pid-$birth/children/$c" ] \
   && { [ ! -e "$p/rows/$c.json" ] || [ -e "$p/briefed/$c" ]; }; then
   off= file=
   [ -r "$p/seen/$c" ] && read -r off file < "$p/seen/$c"

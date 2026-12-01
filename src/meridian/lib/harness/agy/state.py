@@ -205,9 +205,9 @@ def watch_root() -> Path:
 
     ``user_settings.py`` grants ``read_file`` on it so the watcher can run in the sandbox.
     It holds only what the watcher reads: per ``agy`` process, the watch locks and busy
-    marks; per conversation, the inbox stamp. Never put message text, a sender, a request,
-    a script or anything secret in it: every sandboxed command of every ``agy`` session can
-    read and list it.
+    marks and child-result stamps; per conversation, the inbox stamp. Never put message text,
+    a sender, a request, a script or anything secret in it: every sandboxed command of
+    every ``agy`` session can read and list it.
     """
 
     return agy_root() / "watch"
@@ -279,6 +279,12 @@ def inbox_stamp_path(conversation_id: str) -> Path:
     return watch_root() / "stamps" / conversation_id
 
 
+def child_stamp_path(proc_dir: Path, conversation_id: str) -> Path:
+    """Empty wake signal; the reports themselves never enter the watch subtree."""
+
+    return process_watch_dir(proc_dir) / "children" / conversation_id
+
+
 def inflight_path(conversation_id: str) -> Path:
     return agy_root() / "inflight" / f"{conversation_id}.jsonl"
 
@@ -322,6 +328,7 @@ __all__ = [
     "briefed_path",
     "busy_path",
     "busy_since",
+    "child_stamp_path",
     "delivers_agents",
     "inbox_path",
     "inbox_stamp_path",

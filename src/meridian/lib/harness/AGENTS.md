@@ -188,8 +188,10 @@ same transcript reader as interactive sessions.
   agent when a background command it started exits, so the agent keeps `harness-watch agy`
   running. The watcher imports only `state.py`, reads state and writes none: it opens
   its lock in `watch/` (which `Stop` creates) and holds its `flock` while it lives. It
-  exits, waking the agent, when the session is not busy and the inbox stamp changed since it
-  started (keepwarm pings and the state reminder arrive as inbox messages). It exits silently
+  exits, waking the agent, when the session is not busy and an inbox stamp changed or a
+  child-result stamp is present. See [the agy watcher state machine](agy/.context/state-machines.md)
+  for how the MCP server and hook share result ownership and delivery with `spawn collect`.
+  Keepwarm pings and the state reminder still arrive as inbox messages. It exits silently
   when its parent is gone (`getppid()` changes); it checks no PID of `agy`'s, so it works
   inside the sandbox's own process list.
   `guard.sh` creates the busy mark on every
@@ -221,7 +223,9 @@ same transcript reader as interactive sessions.
   and `busy/<conversation>` (`guard.sh`), and per conversation `watch/stamps/<conversation>`,
   an empty file `inbox.py` keeps in step with the inbox (present while it holds entries,
   replaced on every change). Never message text, a sender, a request, a script or a secret.
-  The watcher waits on the stamp, never the inbox. A listing shows conversation IDs and
+  The watcher waits on stamps, never on the inbox or spawn rows. Child-result stamps are
+  empty files in the process's `children/` directory; never put child IDs or reports there.
+  A listing shows conversation IDs and
   process names, and a read-only lock taken on another conversation's file makes its `Stop`
   think a watcher runs (known limit). The hook adds the rule at every conversation's
   registration when it is missing: the hook runs for a hand-started `agy` too, a per-session
@@ -238,12 +242,12 @@ same transcript reader as interactive sessions.
   `--agy-pid` is the deprecated spelling a pre-upgrade session's model still
   holds (`commands.py`). These files live in the `agy` process
   directory and its part of `watch/`, so the notice sweep's removal of both is their only
-  cleanup. The message itself
-  still arrives through `PreInvocation`.
+  cleanup. Messages and child results arrive through `PreInvocation`.
 - `harness-mcp agy` (`mcp_server.py`, `holds.py`): the shared tool in `lib/mcp/server.py`
   checks the command before row lookup or subprocess creation. agy's default shell sandbox
   makes `~/.meridian` read-only or hidden, so catalog reads need this route too. The server
-  owns interactive Meridian state for agy. It holds one row per primary conversation
+  alone adopts and holds rows; the hook only records delivery for an adopted row. The
+  server holds one row per primary conversation
   through `launch/primary_hold.py`, with no runner PID, so the launch lock is the row's
   liveness. Stdout is the MCP transport. Each command runs with piped stdio and the identity of
   the calling conversation's row, never the `MERIDIAN_*` session names the server inherited
