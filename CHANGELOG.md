@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-01
+
+### Changed
+- The spawn rules Meridian injects into a launched prompt name `meridian spawn subagents NAME` beside `-m`, as where an agent's models to pick from are listed.
+
 ## [0.30.0] - 2026-12-01
 
 ### Added
