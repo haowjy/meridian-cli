@@ -190,7 +190,7 @@ once, saying why: a name never fails a read. `set_project_id` adds the ID to a
 
 Work items live under the configured `[context.work]` root. Marked projects may
 use project-relative paths; ad-hoc read resolution does not fall back to them.
-See `docs/configuration.md` for context-path resolution.
+See `docs/reference/configuration.md` for context-path resolution.
 
 A work item has three absolute paths, `task_dir`, `worktree.path` and `worktree.repo_path`,
 each a path on one machine, and the work store syncs to all of them. Beside each, a

@@ -38,4 +38,4 @@ snapshot's `*` rule, and keeps the agent's per-agent exemption. A snapshot rule 
 `capability` (written by an older build) cannot be sent; such a snapshot keeps all its rules
 and gains the current project-wide denies. If Mars cannot be asked the replay fails.
 Only profile and overlay rules can opt a spawn out of the platform `task` deny. See
-`docs/agent-profiles.md` for harness limits.
+`docs/reference/agent-profile.md` for harness limits.

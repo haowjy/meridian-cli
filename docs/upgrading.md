@@ -1943,7 +1943,7 @@ In a project whose `mars.toml` declares `[package]`, `migrate` rewrites the pack
   `mcp-tools`; a skill's `tools`, `allowed-tools` and `disallowed-tools`. Sync alone drops them
   without naming them, so run `migrate` and restore what you still want: compaction on
   `[models.<alias>]`, fan-out candidates in
-  [`[settings.meridian.fanout]`](configuration/mars.md#fan-out-agent-routing), MCP grants as
+  [`[settings.meridian.fanout]`](reference/configuration.md#fan-out-agent-routing), MCP grants as
   `mcp(server): allow` entries in `tools`.
 - **Moved:** `resident-rearm-budget` and `meridian-capabilities` now live under
   `harness-overrides.meridian-cli`. See [Mars 0.23.4](#mars-0234).

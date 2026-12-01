@@ -70,7 +70,6 @@ path = "strategy"
 
 # -- Workspace roots ---------------------------------------------------------
 # Use parent directory to avoid Claude Code skill leakage from individual repos.
-# See docs/configuration.md "Claude Code Skill Leakage" for details.
 [workspace.sibling-repos]
 path = ".."
 
