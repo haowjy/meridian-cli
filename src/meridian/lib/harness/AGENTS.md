@@ -319,7 +319,7 @@ paths in `agy/state.py`.
 
 ## Adding a Harness
 
-Follow [`docs/harness-integration.md`](../../../../docs/harness-integration.md) and touch
+Follow [adding a harness](.context/adding-a-harness.md) and touch
 every file in `HARNESS_EXTENSION_TOUCHPOINTS`.
 
 ## Depth
