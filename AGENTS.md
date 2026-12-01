@@ -86,6 +86,13 @@ area. `meridian mars sync` rewrites `.claude/`, `.codex/`, `.opencode/` and
 `.pi/`: change agents and skills at their source in `../prompts/<package>`
 (`../prompts/AGENTS.md`).
 
+## Docs
+
+**User docs teach the task.** Each page under `docs/` (outside `docs/atlas/` and
+`docs/releasing.md`) shows how to do what a reader came to do, with a working example, and says
+why they would do it that way. A reference row listing a key is not enough on its own. A change
+in behavior updates the doc that teaches it, in the same change.
+
 ## Merging and Releasing
 
 A fix restores intended behavior; changing what users are meant to see is a feature.
