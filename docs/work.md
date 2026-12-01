@@ -1,0 +1,194 @@
+# Organize work: items, checkouts, shared context
+
+A work item groups the spawns, sessions and scratch files of one effort, so the effort
+survives compaction, a restart and a handoff.
+
+```bash
+meridian work start auth-fix --task-dir ../repo.worktrees/auth-fix
+meridian work path prompts/review.md     # absolute path under the item's directory
+meridian spawn -a subagent --prompt-file /that/printed/path --bg
+meridian work done                       # archive the item when the effort ends
+```
+
+`work start` creates the item or switches to it, and attaches the current session to it.
+`--task-dir` records the checkout where the item's source edits happen. Every spawn the
+session starts joins the item, and so does a spawn started with `--work auth-fix`. A person
+at a bare terminal has no session to attach; the item and its directory still exist, but
+`work path` and `work show` without a slug need a session.
+
+## What a work item holds
+
+- **A directory** for scratch artifacts: briefs, plans, reports, notes. It lives under
+  `~/.meridian/context/<project id>/work/<slug>` (`meridian work root` prints the parent), or
+  wherever `[context.work]` points. Meridian never creates a `.work` directory in your repo.
+- **A checkout** (the task directory), when you set one.
+- **The sessions and spawns** attached to it: `meridian work` shows active ones,
+  `work show [SLUG]` one item, `work sessions [SLUG]` its sessions, and
+  `spawn list --work SLUG --view all` its whole history.
+
+| Command | Does |
+| --- | --- |
+| `work start LABEL [--task-dir PATH]` | Create the item if missing, or switch to it; reopens a done item |
+| `work switch SLUG` | Attach this session to another item |
+| `work clear` | Detach this session from its item |
+| `work current` | Print the active work directory |
+| `work path RELPATH` | Print an absolute path under it, creating parent directories |
+| `work task-dir [PATH\|--clear]` | Show, set or clear the item's checkout |
+| `work update [SLUG] --status/--desc/--goal` | Change the item's fields |
+| `work rename [OLD] NEW` | Rename; with one argument, renames this session's item |
+| `work done [SLUG]` | Mark done and archive the directory |
+| `work reopen SLUG` | Move it back from the archive |
+| `work delete [SLUG]` | Delete the item. It fails when scratch artifacts exist unless you add `--force` |
+| `work list`, `work show`, `work sessions`, `work root` | Read |
+
+Commands that act on an item default to the session's own, and `current` names it anywhere
+a slug is accepted (`spawn --work current`). `current` is reserved: `start` and `rename`
+refuse it as a name.
+
+`work done` moves the directory to the archive at once. A spawn still running keeps writing
+through the same path, and its writes land in the archive. A primary attached to the item
+keeps it, and `work switch` to a done item reopens it. `work rename` moves the directory and
+the live executions attached to it onto the new name; an interrupted rename finishes when you
+run it again with the same two names. A move never deletes either copy: if the directory
+exists in both places, Meridian refuses and names both paths.
+
+## Why: stable paths for a moving target
+
+The work directory and the checkout can change under a running agent: you switch items, finish
+one, or point the item at a new worktree. Meridian keeps two symlinks per chat under the
+runtime root, and puts the literal paths in the environment:
+
+| Variable | Link | Points at |
+| --- | --- | --- |
+| `MERIDIAN_ACTIVE_WORK_DIR` | `sessions/<chat>/work` | The item's directory (or, with no item, the session's ambient spawn directory) |
+| `MERIDIAN_TASK_DIR` | `sessions/<chat>/task` | The checkout: the execution's own pin, else its item's checkout, else the project root |
+
+The link follows `work start`, `switch`, `rename`, `done` and `reopen`, and survives a Claude
+`/clear` or `/resume`. An agent can write a prompt file at the literal path and pass it to
+`--prompt-file` without resolving anything again. A path saved before a `work switch` still
+names the same link, and now reaches the new item, so write a brief after your last switch.
+The chat in the path is the execution's own: a primary's entry chat, or a spawn's own chat.
+
+`meridian task-dir` prints the resolved checkout, not the link.
+
+### Siblings share a checkout, one run can have its own
+
+Set the item's checkout once (`work task-dir PATH`, or `work start --task-dir PATH`) and
+every spawn in the item edits there. To give one run its own checkout, pass
+`--task-dir PATH` to a spawn or primary launch, or run `meridian task-dir set PATH` in the
+session; `meridian task-dir clear` removes that pin. A launch from a directory outside the
+project counts as `--task-dir`. A child of a run that follows its item inherits no pin, so it
+follows `work task-dir` and `work switch`. Use `--task-dir`, not `-C`: `-C` retargets the
+whole project and control root.
+
+An item's checkout is a path on the machine that set it. On another machine the item has no
+checkout, and commands run as if none were set, with a one-line note naming the machine.
+
+Claude Code matches file-permission rules against literal paths and does not follow these
+links. A profile's scoped `Edit` grant on the real work or checkout path does not authorize
+a write through the link. Meridian's root projection already covers the runtime root, which
+holds both links; a scoped `Edit` rule needs `sessions/<chat>/` instead of the real path.
+
+## Share context through git
+
+`work` and `kb` are named contexts, and you can add more. By default they sit under
+`~/.meridian/context/<project id>/`. To put them in a git repo that every machine and teammate
+clones, point them at remotes:
+
+```toml
+# meridian.toml (or ~/.meridian/config.toml)
+[context.work]
+source  = "git"
+remote  = "git@github.com:team/docs.git"
+path    = "project/work"
+archive = "project/archive/work"
+
+[context.kb]
+source = "git"
+remote = "git@github.com:team/kb.git"
+path   = "knowledge"
+```
+
+`path` is relative to the clone root. `meridian context` prints every resolved path
+(`--verbose` adds the source), and `meridian context NAME` prints one. Each context also
+becomes a `MERIDIAN_CONTEXT_<NAME>_DIR` variable in sessions. The remaining keys
+(`autosync`, the `{user_home}` and `{project}` placeholders, extra `[context.NAME]` tables)
+are in [reference/configuration.md](reference/configuration.md).
+
+### The sync daemon
+
+`meridian-sync`, which ships with meridian-cli, keeps each git context's clone in step with
+its remote: it commits local edits, fetches, merges and pushes. It is the only thing that
+syncs. The first time a person runs `meridian` in a project with a git context, Meridian
+installs it as a user service (a systemd user unit on Linux, a launchd agent on macOS) and
+prints one line. It is not installed from an agent session, from a dev install, or when
+`MERIDIAN_HOME` is not the default; use `meridian sync service install` or
+`meridian sync run` there. Without a service manager (a container, WSL without systemd), run
+`meridian sync run` under whatever supervises processes.
+
+| Command | Does |
+| --- | --- |
+| `meridian sync status` | The service, the daemon, and each clone: `synced`, `retrying`, `stopped`, `pending` or `off`, with the reason and fix when stopped (`--json` for scripts) |
+| `meridian sync now [CONTEXT]` | Ask for a pass, wait up to 60 s, print each clone's state. Exits non-zero unless every clone ended `synced` |
+| `meridian sync run` | Run the daemon in the foreground |
+| `meridian sync service install` / `uninstall` | Add or remove the user service; `uninstall` also stops a later launch from reinstalling it |
+
+`autosync = false` on a context turns sync off for it. A clone syncs when any context that
+names it has `autosync` on.
+
+A clone stops when its last pass conflicted, when passes have failed for 15 minutes, or when
+it left the default branch. `meridian` prints a line per stopped clone before the harness
+starts, and `meridian doctor` shows it. On a merge conflict the daemon writes
+`SYNC-CONFLICT.md` into each context directory of the clone (never committed; it goes away
+after the next good pass). Say so in each context's `AGENTS.md`, so an agent that finds the
+file knows what to do. `meridian sync now` on a conflicted clone prints each conflicting
+file with both sides.
+
+### An ssh remote needs an agent the service can see
+
+The service starts outside your shell, so a `SSH_AUTH_SOCK` set only in a login shell is not
+there. The symptom is `meridian sync status` showing `fetch_failed` with
+`Permission denied (publickey)`, and, after 15 minutes, a stopped clone. This was not run on
+a real ssh remote for this page; the commands are the standard systemd and OpenSSH ones.
+
+1. Start an ssh agent in your login session and add your key: `ssh-add`.
+2. Make the agent's socket known to the user service manager:
+   `systemctl --user import-environment SSH_AUTH_SOCK`. A socket-activated agent
+   works too.
+3. If `meridian sync status` still shows the failure, run `meridian sync service install`,
+   which repairs a stopped daemon so it starts with the variable.
+4. Run `meridian sync now`. Every clone should end `synced`.
+
+An https remote with a credential helper avoids the agent altogether.
+
+## Workspace roots for sibling repos
+
+An agent can only touch the project and the paths Meridian projects into its sandbox. To work
+across sibling repos, add workspace roots:
+
+```bash
+meridian workspace init       # writes meridian.local.toml with a commented example
+```
+
+```toml
+# meridian.toml: the layout the team expects
+[workspace.prompts]
+path = "../prompts"
+
+# meridian.local.toml: this machine only; same name replaces the committed path
+[workspace.local-data]
+path = "/data/large-dataset"
+```
+
+A relative path resolves against the project root. Only roots that exist as directories are
+projected: Claude gets them as `permissions.additionalDirectories`, Codex as `--add-dir`,
+OpenCode through `OPENCODE_CONFIG_CONTENT`. A committed root missing on your machine is
+skipped with a `workspace_missing_root` finding; a stale local root gives
+`workspace_local_missing_root`. `meridian config show` reports `workspace.roots.projected`
+and `.skipped` (`--verbose` or `--json` lists each root).
+
+Workspace roots live only in repo-local files, never in user config, because they widen
+what an agent may touch. There is no way to switch off a committed root except to remove its
+directory. Skills in a root's `.claude/skills/` are not loaded into a Claude session
+Meridian launches (checked on Claude Code 2.1.322). Names match `^[a-z][a-z0-9_-]*$`. The
+full schema is in [reference/configuration.md](reference/configuration.md).
