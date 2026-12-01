@@ -448,7 +448,7 @@ warns with the move. Mars now chooses the root itself: Meridian runs it in your 
 directory and names its project only as where Mars's walk-up starts. Mars takes the nearest
 project `mars.toml`, else the user level for a lookup. Your home
 directory's `mars.toml` is never a project any more; Mars warns where it finds one and its
-[guide](https://github.com/haowjy/mars-agents/blob/main/docs/cli/user-level.md#moving-a-home-project)
+guide (Mars's `cli/user-level.md`, in the docs folder `meridian mars -h` prints)
 says how to move it. The migration script below does those steps for you.
 
 - **`meridian mars --user …` addresses the Mars user level**, forwarded as `mars --user …`,
@@ -1768,7 +1768,7 @@ package that relies on these settings should declare `requires-mars = ">=0.22.0"
 because Mars 0.20.2 only warns about the `meridian-cli` block and older Meridian never reads it. If a
 profile already sets one of these keys under `harness-overrides.meridian-cli`, that value wins and the
 top-level twin is dropped with a note; the keys it does not set move over. Package authors: Mars's
-[migration guide](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/migrating-to-schema-v1.md#what-it-changes)
+migration guide (Mars's `config/migrating-to-schema-v1.md`, in the docs folder `meridian mars -h` prints)
 lists what the migration changes.
 
 **Renamed namespace.** Mars 0.22.0 reports a
@@ -1877,8 +1877,8 @@ See [Agents](agents.md).
 
 Meridian 0.15.0 pinned `mars-agents==0.20.2`, up from 0.18.4. Mars 0.20 reads and writes schema v1,
 and it carries 0.19.0's changes too, which the old pin skipped. Mars documents the format
-([schema v1](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/schema-v1.md),
-[migrating a package](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/migrating-to-schema-v1.md))
+(schema v1 (Mars's `config/schema-v1.md`, in the docs folder `meridian mars -h` prints),
+migrating a package (Mars's `config/migrating-to-schema-v1.md`, in the docs folder `meridian mars -h` prints))
 and each change in its [0.20.2](https://github.com/meridian-flow/mars-agents/releases/tag/v0.20.2),
 [0.20.1](https://github.com/meridian-flow/mars-agents/releases/tag/v0.20.1), [0.20.0](https://github.com/meridian-flow/mars-agents/releases/tag/v0.20.0)
 and [0.19.0](https://github.com/meridian-flow/mars-agents/releases/tag/v0.19.0) release notes.
@@ -1903,7 +1903,7 @@ Run `meridian mars sync` once. Sync rewrites installed `.mars/` content as schem
 
 Mars checks `[agents.<name>]` overlays when `mars.toml` loads. A bad value fails every
 `meridian mars` command and every launch, not only sync.
-Mars's [overlay reference](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/mars-toml.md#agentsname-overlay)
+Mars's overlay reference (`config/mars-toml.md`, in the docs folder `meridian mars -h` prints)
 lists the accepted keys.
 
 | You have | Mars 0.20.0 does | Change it to |
@@ -1918,7 +1918,7 @@ run as `never`. Only `mars.toml` and profile files lost `yolo`.
 
 Mars now takes compaction only from the model alias. Set `autocompact` or `autocompact_pct` under
 `[models.<alias>]` in `mars.toml` (see Mars's
-[`[models]` reference](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/mars-toml.md#models)),
+`[models]` reference (`config/mars-toml.md`, in the docs folder `meridian mars -h` prints)),
 so it applies to every launch that uses the alias, or set `primary.autocompact` /
 `primary.autocompact_pct` in `meridian.toml` for the primary session only. An alias that sets
 its own value wins over `primary.autocompact`.
@@ -1952,7 +1952,7 @@ A package you publish with `[package] schema = 1` is read strictly: a removed ke
 exit 2 and changes nothing. `mars migrate` also adds `requires-mars = ">=0.20.0"` to a package
 that declares no requirement, and `meridian mars check` warns when a `schema = 1` package has no
 requirement or one that allows an older Mars. Package maintainers: see Mars's
-[migration guide](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/migrating-to-schema-v1.md).
+migration guide (Mars's `config/migrating-to-schema-v1.md`, in the docs folder `meridian mars -h` prints).
 
 #### If you depend on packages
 
@@ -2114,7 +2114,7 @@ local sockets. Built-in web tools remain controlled separately by `tools: web`.
 also carry denies. Exact hosts, IP addresses, `*.x` (subdomains only), and `**.x` (apex plus
 subdomains) are accepted. Plain host lists add across config/profile/overlay/CLI layers,
 while an allowed `{replace: [...]}` clears lower entries; denies win. An empty allowlist
-fails closed to `deny`. See Mars's [network profile reference](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/agent-profiles.md#network)
+fails closed to `deny`. See Mars's network profile reference (`config/agent-profiles.md`, in the docs folder `meridian mars -h` prints)
 for full merge and replacement rules.
 
 When `network` is omitted, it follows the profile sandbox:
