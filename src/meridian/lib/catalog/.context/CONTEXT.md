@@ -78,3 +78,27 @@ stale one from another Meridian version. Meridian's skills likewise: `meridian s
 wheel only, launches read the bundle through `--provided-root`, and every passthrough command
 in `MARS_SYNCING_COMMANDS` (Mars's list of commands that sync) hands the bundle to Mars as a
 sync's host layer, for `.agy`.
+
+## The environment Mars runs with
+
+`mars_env()` (`lib/mars_launch.py`) builds the environment of every Mars subprocess.
+
+- `MERIDIAN_MANAGED=1` is set unless the caller already set it, so an explicit outer value
+  stands. Mars reads it as "Meridian reads agents from `.mars/agents/`" and suppresses native
+  agent copies in harness directories (`.claude/agents/` and the like). The selective override
+  is `[settings.meridian.agent_copy] harnesses = [...]` in a Mars config; it materializes the
+  qualifying copies for a listed harness that is an effective target, even under managed mode
+  or `agent_emission = "never"`.
+- `MERIDIAN_VERSION` carries Meridian's version.
+- `MERIDIAN_DELIVERS_AGENTS` names harnesses whose profiles Meridian's plugin delivers itself.
+  Meridian never launches `agy`, so managed mode alone would still have Mars write
+  `.agy/agents/`; while agy's `custom_agent` setting is off (the default) the value is `agy`,
+  and Mars writes no agy agent files and removes the ones it wrote. Only commands that write get
+  it (`delivers_agents` is passed by them), so a malformed Meridian config never breaks
+  `meridian mars models` and the other read-only commands. A Mars older than the variable
+  ignores it.
+- In Claude launches, generic native `Agent()` is allowed only when Mars installed at least one
+  agent into `.claude`. `mars agents list` reports that from the last sync, whatever caused it
+  (`agent_copy` in any Mars config layer, `agent_emission = "always"`, or a bare `mars sync` run
+  outside Meridian). Without it the launch denies native `Agent` and points to `meridian spawn`.
+  Claude's built-in agents (`Explore`, `Plan`, `General-purpose`) stay denied.
