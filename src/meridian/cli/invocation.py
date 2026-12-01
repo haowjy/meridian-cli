@@ -19,9 +19,12 @@ from meridian.cli.output import (
     flush_sink,
 )
 from meridian.cli.output import emit as emit_output
+from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
+
+CANCEL_COMMANDS = frozenset({("spawn", "cancel"), ("spawn", "cancel-all")})
 
 
 class Caller(BaseModel):
@@ -61,6 +64,8 @@ class GlobalOptions(BaseModel):
     """The user named the project, by ``-C`` or ``--project``, whether or not a root is
     installed."""
     caller: Caller | None = None
+    displaced_cancel_caller: RuntimeContext | None = None
+    """Identity for cancel authorization only, when project selection removed it."""
 
 
 class Emitter(Protocol):

@@ -206,7 +206,7 @@ def resolve_work_id_argument(
     reading `HEAD` — and no caller has to carry an ID that can go stale.
     """
 
-    resolved = _resolve_work_reference(
+    resolved = resolve_work_reference(
         work_id,
         project_root=project_root,
         runtime_root=runtime_root,
@@ -253,7 +253,7 @@ def ensure_work_name_is_usable(name: str) -> None:
         )
 
 
-def _resolve_work_reference(
+def resolve_work_reference(
     work_id: str | None,
     *,
     project_root: Path | None,

@@ -7,7 +7,7 @@ from typing import Annotated
 from cyclopts import App, Parameter
 
 from meridian.cli.ext_registration import register_extension_cli_group
-from meridian.cli.invocation import Emitter, current_output_sink, emit
+from meridian.cli.invocation import Emitter, current_output_sink, emit, get_global_options
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.extensions.registry import get_command_registry
 from meridian.lib.ops.context import (
@@ -136,10 +136,19 @@ def _work_show(
     emit: Emitter,
     work_id: Annotated[
         str,
-        Parameter(help=_CURRENT_ITEM_HELP),
+        Parameter(
+            help=_CURRENT_ITEM_HELP + " If none is attached, prints how to start one (JSON: null)."
+        ),
     ] = "",
 ) -> None:
-    output = work_show_sync(WorkShowInput(work_id=work_id))
+    output = work_show_sync(WorkShowInput(work_id=work_id)).root
+    if output is None:
+        emit(
+            None
+            if get_global_options().output.format == "json"
+            else "No work item attached; start one with `meridian work start`"
+        )
+        return
     if output.warning:
         current_output_sink().warning(output.warning)
     emit(output)

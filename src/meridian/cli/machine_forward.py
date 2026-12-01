@@ -31,7 +31,7 @@ from typing import (
 from cyclopts import Parameter
 
 from meridian.cli.bootstrap import extract_global_options
-from meridian.cli.invocation import get_global_options
+from meridian.cli.invocation import CANCEL_COMMANDS, get_global_options
 from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error
@@ -128,6 +128,17 @@ def forward_or_parse(
         refuse(descriptor, exc.kind, exc.text)
     if target is None:
         return parsed
+    if (
+        descriptor is not None
+        and descriptor.command_path in CANCEL_COMMANDS
+        and has_session_env(os.environ)
+    ):
+        refuse(
+            descriptor,
+            "caller_scope",
+            "A session cannot prove spawn ownership on another machine. "
+            "Message the spawn's owner or cancel it from a terminal.",
+        )
     _forward(target, raw_args, parsed)
 
 

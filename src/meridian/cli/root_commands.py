@@ -139,9 +139,8 @@ def root(
         Parameter(
             name="--fork",
             help=(
-                "Fork from a session ref while preserving launch identity "
-                "(agent/model/skills): chat id (c123), spawn id (p123), "
-                "or raw harness session id."
+                "Fork from a chat ID, spawn ID, or native session ID and keep its agent, "
+                "model and skills. With -a, -m or --skills, acts as --fork-fresh."
             ),
         ),
     ] = None,
@@ -405,7 +404,7 @@ def root(
                     if path in references
                 },
                 prompt=resolved_prompt,
-                skills=tuple(parsed_skills),
+                skills=tuple(parsed_skills) if skills else None,
                 goal=goal,
                 launch_anyway=launch_anyway,
             )

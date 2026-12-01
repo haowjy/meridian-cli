@@ -525,7 +525,7 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
         ),
         handler="meridian.lib.ops.work_dashboard:work_show_sync",
         input_type="meridian.lib.ops.work_dashboard:WorkShowInput",
-        output_type="meridian.lib.ops.work_dashboard:WorkShowOutput",
+        output_type="meridian.lib.ops.work_dashboard:WorkShowResult",
         cli_group="work",
         cli_name="show",
         surfaces=frozenset({ExtensionSurface.CLI}),

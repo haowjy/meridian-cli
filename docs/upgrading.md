@@ -1,6 +1,21 @@
 # Upgrade notes
 
-One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The next release requires Mars 0.44.0.
+One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
+
+## 0.32.0
+
+### Spawn cancellation follows ownership
+
+Run `meridian spawn cancel-all --include-others` from a terminal with no session
+context. From inside a session, `meridian spawn cancel` and `cancel-all` can only
+stop the calling spawn and its descendants. To stop a sibling, message its owner
+instead. See [End a spawn](spawning.md#end-a-spawn).
+
+### Unattached work show is a successful read
+
+If a script uses a failed `meridian --json work show` to detect an unattached
+session, check for `null` on stdout instead. Looking up an explicit unknown
+slug still fails. See [Work items](work.md).
 
 ## 0.31.0
 

@@ -65,6 +65,7 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn children [ID]` | Direct children |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
 | `meridian session log REF` | The conversation: the last 5 entries of user messages and assistant replies |
+| `meridian session log REF --last 20` | The last 20 entries; `-n 20` and `--tail 20` do the same |
 | `meridian session log REF --tools` | Also tool calls, their output and injected messages |
 | `meridian session log REF --full` | The whole segment; add `--no-truncate` for untruncated replies |
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
@@ -92,11 +93,8 @@ Four flags start a spawn from earlier work. Each takes a spawn ID (`p12`), a cha
 | `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
 
 `--continue` needs a prompt; without one it exits 1, because resending the original prompt
-would redo the task. `--fork` rejects `-m`, `-a` and `--skills`:
-
-```text
---fork preserves launch identity. Use --fork-fresh to change agent, model, or skills.
-```
+would redo the task. If you type `--fork p12 -a reviewer` (or supply `-m` or `--skills`),
+Meridian notes that it is using `--fork-fresh` and takes the new settings.
 
 If the forked spawn's agent profile no longer exists, `--fork` fails and names
 `--fork-fresh REF -a <agent>`; `--continue` warns and goes on.
@@ -142,11 +140,15 @@ So `--from` for context never pulls a spawn out of the item you are in.
 ## End a spawn
 
 ```bash
-meridian spawn cancel p12          # a running spawn; a primary needs --force
-meridian spawn cancel-all          # this chat's spawns (a nested spawn: its subtree)
+meridian spawn cancel p12          # inside a session: your own spawn or one below it
+meridian spawn cancel-all          # your spawn and its descendants, excluding primaries
 ```
 
-`cancel-all` takes `--work SLUG`, `--include-primaries` and `--include-others`.
+If a sibling or ancestor owns the target, Meridian names the owner to message. From a terminal
+with no session context, you can cancel a managed spawn across sessions or on another machine. To cancel a live
+primary, add `--force`. Bulk cancellation takes `--work SLUG` to narrow the set and
+`--include-primaries` to include primaries. To cancel across sessions, run
+`meridian spawn cancel-all --include-others` from a terminal with no session context.
 
 Two commands are for the agent inside a spawn that stays open between turns to wait for
 something:
@@ -188,3 +190,9 @@ A harness that ends itself with SIGTERM also gives `143`; tell the two apart by 
 spawn only ([work.md](work.md)). `--approval`, `--sandbox`, `--network`, `--yolo` set
 permissions for one launch; [reference/agent-profile.md](reference/agent-profile.md) says which
 harness honors which. `meridian spawn -h --advanced` lists every flag.
+
+A child inherits the caller's sandbox floor and network floor when it leaves those settings
+unset. For example, a read-only session can run `meridian spawn -a "" -m MODEL -p "Review this
+file"` to start a profile-free child that stays read-only. Meridian prints what the child
+inherited. An explicitly weaker policy is refused; pass `--sandbox read-only` or choose a
+profile that fits the caller's floor.
