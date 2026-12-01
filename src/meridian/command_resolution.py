@@ -47,6 +47,26 @@ class ResolvedInvocation:
         return COMMAND_CATALOG.get(self.command_path)
 
 
+def _mars_command_path(args: Sequence[str]) -> tuple[str, ...]:
+    """Resolve known passthrough routes without treating option values as commands."""
+
+    from meridian.cli.startup.catalog import COMMAND_CATALOG
+
+    path = ("mars",)
+    words = iter(args)
+    for word in words:
+        if word == "--root":
+            next(words, None)
+            continue
+        if word in {"--user", "--json"} or word.startswith("--root="):
+            continue
+        candidate = (*path, word)
+        if COMMAND_CATALOG.get(candidate) is None:
+            break
+        path = candidate
+    return path
+
+
 def resolve_invocation(argv: Sequence[str]) -> ResolvedInvocation:
     from cyclopts import App
     from cyclopts.exceptions import CycloptsError
@@ -98,7 +118,7 @@ def resolve_invocation(argv: Sequence[str]) -> ResolvedInvocation:
     arguments: dict[str, object] = {}
     if mars:
         kind = "mars"
-        path = ("mars",)
+        path = _mars_command_path(cleaned[1:])
     elif is_root_help_request(cleaned):
         kind = "help"
         path = ()

@@ -132,6 +132,7 @@ async def test_streaming_attempt_bounds_backend_startup_with_no_events(
                 child_env={},
             ),
             run_spec=ResolvedLaunchSpec(
+                codex_runtime=None,
                 model=str(run.model),
                 harness=HarnessId.CODEX,
             ),

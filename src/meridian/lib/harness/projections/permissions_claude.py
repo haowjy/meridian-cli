@@ -38,6 +38,7 @@ from meridian.lib.core.tools import (
     split_native,
     strictest,
 )
+from meridian.lib.harness.claude_mcp import MERIDIAN_MCP_TOOL
 from meridian.lib.harness.projections.compaction import compaction_report
 from meridian.lib.harness.projections.native_config import unsupported_native_config_report
 from meridian.lib.harness.projections.network_claude import (
@@ -47,7 +48,7 @@ from meridian.lib.harness.projections.network_claude import (
     project_claude_network,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
-from meridian.lib.launch.permissions import MERIDIAN_SHELL_COMMANDS
+from meridian.lib.launch.permissions import shell_commands
 from meridian.lib.launch.text_utils import dedupe_nonempty, split_csv_entries
 
 type PermissionMode = Literal["acceptEdits", "auto", "manual", "dontAsk"]
@@ -276,24 +277,17 @@ def _command_natives(commands: tuple[PlatformCommand, ...]) -> tuple[str, ...]:
     )
 
 
-_MERIDIAN_MCP_TOOL = "mcp__meridian__meridian"
+_SHELL_COMMANDS = shell_commands(primary=True, spawner=True, tool_available=True)
 CLAUDE_USER_ALLOWS: tuple[str, ...] = (
-    _MERIDIAN_MCP_TOOL,
-    *_command_natives(MERIDIAN_SHELL_COMMANDS),
+    MERIDIAN_MCP_TOOL,
+    *_command_natives(_SHELL_COMMANDS),
 )
 _CLAUDE_USER_ALLOW_SET = frozenset(CLAUDE_USER_ALLOWS)
 
 
-def _meridian_tools(policy: PermissionPolicy) -> tuple[str, ...]:
+def _meridian_shell(policy: PermissionPolicy) -> tuple[PlatformCommand, ...]:
     platform = _platform_rule(policy, "meridian-commands")
-    commands = (
-        _command_natives(
-            tuple(command for command in platform.commands if command in MERIDIAN_SHELL_COMMANDS)
-        )
-        if platform is not None
-        else ()
-    )
-    return (_MERIDIAN_MCP_TOOL, *commands)
+    return platform.commands if platform is not None else ()
 
 
 def _filter_passthrough_allows(
@@ -320,7 +314,7 @@ def _filter_passthrough_allows(
 
 
 def _compile_channels(policy: PermissionPolicy, passthrough: _Passthrough) -> _Channels:
-    meridian_tools = _meridian_tools(policy)
+    meridian_tools = (MERIDIAN_MCP_TOOL, *_command_natives(_meridian_shell(policy)))
     allow: list[str] = []
     deny: list[str] = []
     ask: list[str] = []
@@ -389,12 +383,8 @@ def _compile_channels(policy: PermissionPolicy, passthrough: _Passthrough) -> _C
 def _available_tools(policy: PermissionPolicy) -> tuple[str, ...]:
     if not policy.is_allowlist:
         return ()
-    meridian_tools = (
-        split_native(native)[0]
-        for native in _meridian_tools(policy)
-        if native != _MERIDIAN_MCP_TOOL
-    )
-    return tuple(dedupe_nonempty((*callable_tools(policy.rules), *meridian_tools)))
+    shell = ("Bash",) if _meridian_shell(policy) else ()
+    return tuple(dedupe_nonempty((*callable_tools(policy.rules), *shell)))
 
 
 def _compile_sandbox(
@@ -603,7 +593,8 @@ def _tool_rule_line(
 def _meridian_commands_line(
     policy: PermissionPolicy, platform: PlatformRule, permissions: ClaudePermissions
 ) -> ReportLine:
-    natives = _meridian_tools(policy)
+    commands = _meridian_shell(policy)
+    natives = _command_natives(commands)
     emitted = [native for native in natives if native in permissions.settings.allow]
     # Claude checks every deny and ask before any allow, so a deny or ask that matches a grant
     # keeps restricting it here and on no other harness.
@@ -612,9 +603,7 @@ def _meridian_commands_line(
         blocker = _shadow(native, permissions)
         if native not in emitted or blocker is not None:
             blocked.setdefault(blocker or "", []).append(native)
-    for command in platform.commands:
-        if command not in MERIDIAN_SHELL_COMMANDS:
-            continue
+    for command in commands:
         for rule in policy.rules:
             if rule.origin == PLATFORM_ORIGIN or rule.action == "allow":
                 continue

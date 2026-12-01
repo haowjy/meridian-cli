@@ -12,15 +12,27 @@ given the tool for that, and ``meridian spawn subagents`` lists what it may star
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from meridian.lib.harness.adapter import RunPromptPolicy
 
 # Heading the static guidance always carries, from ``build_capabilities_prompt``.
 STATIC_HEADING = "# Meridian capabilities"
 
 
-TOOL_NOTE = (
-    "If the `meridian` tool is missing, use `call_mcp_tool` on `_agy_meridian/meridian` "
-    "with the same `args`; do not use `BypassSandbox`."
-)
+def run_prompt_policy() -> RunPromptPolicy:
+    from meridian.lib.harness.adapter import RunPromptPolicy
+
+    return RunPromptPolicy(
+        meridian_tool_name="meridian",
+        meridian_wait_in_shell=False,
+        meridian_shell_env=False,
+        meridian_tool_note=(
+            "If the `meridian` tool is missing, use `call_mcp_tool` on "
+            "`_agy_meridian/meridian` with the same `args`; do not use `BypassSandbox`."
+        ),
+    )
 
 
 def _project_root(cwd: Path) -> Path:
@@ -43,15 +55,15 @@ def static_guidance(cwd: Path) -> str:
     )
 
     project_root = _project_root(cwd)
-    contract = build_spawn_usage_contract(kind="primary", mode="via_tool")
+    policy = run_prompt_policy()
+    contract = build_spawn_usage_contract(kind="primary", policy=policy)
     capabilities = build_capabilities_prompt(
         spawn_capable=True,
         project_root=project_root,
         control_root=project_root,
         task_dir=project_root,
         session_facts_follow=True,
-        mode="via_tool",
-        tool_note=TOOL_NOTE,
+        policy=policy,
     )
     blocks = replace_capabilities_block(
         build_guidance_blocks(

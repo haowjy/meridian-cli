@@ -46,6 +46,7 @@ from meridian.lib.harness.claude_boundary import (
 )
 from meridian.lib.harness.claude_idle import detect_ttl
 from meridian.lib.harness.claude_inbox import claude_primary_message_route
+from meridian.lib.harness.claude_mcp import CLAUDE_MCP_ARGS, MERIDIAN_MCP_TOOL
 from meridian.lib.harness.claude_runtime_resolver import resolve_claude_runtime
 from meridian.lib.harness.claude_sessions import (
     candidate_claude_project_dirs,
@@ -74,7 +75,6 @@ from meridian.lib.harness.connections.claude_ws import ClaudeConnection
 from meridian.lib.harness.extractors.claude import CLAUDE_EXTRACTOR
 from meridian.lib.harness.launch_types import SessionSeed
 from meridian.lib.harness.legacy_native_stores import claude_session_evidence
-from meridian.lib.harness.mcp import claude_stdio_argv
 from meridian.lib.harness.model_observation import iter_json_objects, nested_str
 from meridian.lib.harness.projections.network_claude import (
     effective_claude_policy,
@@ -330,7 +330,8 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def run_prompt_policy(self) -> RunPromptPolicy:
         return RunPromptPolicy(
             child_waiting_line=_CHILD_WAITING_LINE,
-            meridian_command_mode="hybrid",
+            meridian_tool_name=MERIDIAN_MCP_TOOL,
+            meridian_tool_note="Load the tool with ToolSearch if deferred.",
         )
 
     def shell_network_guidance(
@@ -536,6 +537,7 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             if load_launch_config(run.control_root).harness.claude.spawn_watch.enabled:
                 plugin_names += (_SPAWN_WATCH_PLUGIN,)
         return ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.CLAUDE,
             model=str(run.model).strip() if run.model else None,
             effort=normalized_effort,
@@ -580,7 +582,7 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         servers = json_object(state.get("mcpServers")) or {}
         if json_object(servers.get("meridian")) is not None:
             return None
-        command = shlex.join(claude_stdio_argv())
+        command = shlex.join(("meridian", *CLAUDE_MCP_ARGS))
         return (
             f"To use the Meridian tool in hand-started Claude Code sessions, register it once:\n"
             f"  claude mcp add --transport stdio -s user meridian -- {command}"

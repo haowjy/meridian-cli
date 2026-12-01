@@ -5,32 +5,38 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any
 
 from anyio import CancelScope
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
-from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
 from meridian.lib.platform.python_module import module_argv
 
-_ESCAPING_COMMANDS = ", ".join(grant.command for grant in OUTSIDE_SANDBOX_COMMANDS)
-_ALLOWED_COMMANDS = (
-    f"{_ESCAPING_COMMANDS}, commands that only read (list, show, status, check), and help"
+_ACTION_GROUPS = ", ".join(
+    dict.fromkeys(
+        descriptor.command_path[0]
+        for descriptor in COMMAND_CATALOG.all_descriptors()
+        if descriptor.tool_allowed and descriptor.effect == "acts"
+    )
 )
+_ALLOWED_COMMANDS = f"reads, help, and selected actions under {_ACTION_GROUPS}"
 TOOL_DESCRIPTION = (
     f"Run Meridian outside the harness sandbox. Allowed: {_ALLOWED_COMMANDS}. "
     'Pass the argument list after `meridian`; start with ["-h"]. '
-    "Spawning and messaging are real actions. Returns stdout, stderr and exit code."
+    "Pass --bg when you spawn. Returns stdout, stderr and exit code."
 )
 _OUTPUT_LIMIT = 256 * 1024
 
 
 def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str]:
+    args = args or ["-h"]
     try:
         invocation = resolve_invocation(args)
     except InvocationResolutionError as exc:
@@ -40,11 +46,8 @@ def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str
         raise ToolError(
             "Nothing ran: command has no catalog descriptor; ask the person running this session."
         )
-    path = ("meridian", *descriptor.command_path)
-    if descriptor.effect != "none" and not any(
-        path == (words := tuple(grant.command.split()))
-        or (grant.match == "prefix" and path[: len(words)] == words)
-        for grant in OUTSIDE_SANDBOX_COMMANDS
+    if not descriptor.tool_allowed or any(
+        name in invocation.arguments for name in descriptor.tool_excluded_options
     ):
         raise ToolError(
             f"Nothing ran: this tool only allows {_ALLOWED_COMMANDS} outside the harness sandbox. "
@@ -72,15 +75,21 @@ def format_result(stdout: str, stderr: str, exit_code: int) -> str:
     return "\n".join(parts)
 
 
-def _resolve_cwd(env: Mapping[str, str]) -> Path:
+type ToolContext = Context[Any, Any, Any]
+type CallLocation = tuple[Mapping[str, str], Path]
+
+
+def task_cwd(env: Mapping[str, str], *, fallback: Path) -> Path:
     if (task_dir := env.get("MERIDIAN_TASK_DIR")) and (path := Path(task_dir)).is_dir():
         return path
-    cwd = Path.cwd()
-    return cwd.parent if cwd.name == ".agy" else cwd
+    return fallback
 
 
-async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path | None = None) -> str:
-    cwd = cwd if cwd is not None else _resolve_cwd(env)
+async def _stdio_location(_: ToolContext) -> CallLocation:
+    return os.environ, task_cwd(os.environ, fallback=Path.cwd())
+
+
+async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path) -> str:
     # MCP cancels through AnyIO scopes. Get the child handle before accepting
     # cancellation and reap the child before leaving the cancelled scope.
     process: asyncio.subprocess.Process | None = None
@@ -105,18 +114,26 @@ async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path | N
     return format_result(_clip(out), _clip(err), process.returncode or 0)
 
 
-def build_stdio_server(*, tool_timeout_seconds: float) -> FastMCP[Any]:
-    server = FastMCP("meridian")
+def build_server(
+    *,
+    tool_timeout_seconds: float,
+    resolve_call: Callable[[ToolContext], Awaitable[CallLocation]] = _stdio_location,
+    lifespan: Callable[[FastMCP[Any]], AbstractAsyncContextManager[Any]] | None = None,
+) -> FastMCP[Any]:
+    server = FastMCP("meridian", lifespan=lifespan)
 
-    async def meridian(args: list[str]) -> str:
+    async def meridian(args: list[str], ctx: Context[Any, Any, Any]) -> str:
         command = prepare_command(args, tool_timeout_seconds=tool_timeout_seconds)
-        return await run_meridian(command, env=os.environ)
+        env, cwd = await resolve_call(ctx)
+        return await run_meridian(command, env=env, cwd=cwd)
 
     server.add_tool(meridian, name="meridian", description=TOOL_DESCRIPTION)
     return server
 
 
 def serve_stdio(server: FastMCP[Any]) -> None:
+    configure_logging()
+
     async def serve() -> None:
         loop = asyncio.get_running_loop()
         serving = loop.create_task(server.run_stdio_async())
@@ -129,8 +146,3 @@ def serve_stdio(server: FastMCP[Any]) -> None:
             loop.remove_signal_handler(signal.SIGTERM)
 
     asyncio.run(serve())
-
-
-def run_stdio_server(*, tool_timeout_seconds: float) -> None:
-    configure_logging()
-    serve_stdio(build_stdio_server(tool_timeout_seconds=tool_timeout_seconds))

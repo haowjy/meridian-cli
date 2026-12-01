@@ -13,12 +13,11 @@ import os
 import threading
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
-from meridian.lib.core.logging import configure_logging
 from meridian.lib.harness.agy.holds import ConversationHolds, HoldError, call_env
 from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
@@ -29,18 +28,21 @@ from meridian.lib.harness.agy.state import (
     process_dir,
 )
 from meridian.lib.mcp.server import (
-    TOOL_DESCRIPTION,
-    prepare_command,
-    run_meridian,
-    run_stdio_server,
+    CallLocation,
+    ToolContext,
+    build_server,
     serve_stdio,
+    task_cwd,
 )
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 _ADOPT_POLL_SECONDS = 1.0
 _TOOL_TIMEOUT_SECONDS = 180.0
 
 
-def _request_meta(ctx: Context[Any, Any, Any]) -> dict[str, Any]:
+def _request_meta(ctx: ToolContext) -> dict[str, Any]:
     meta = ctx.request_context.meta
     return dict(meta.model_extra or {}) if meta is not None else {}
 
@@ -52,7 +54,7 @@ def root_conversation(meta: Mapping[str, Any]) -> str | None:
     return root if is_safe_id(root) else None
 
 
-def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
+def _build_held_server(holds: ConversationHolds | None) -> FastMCP[Any]:
     @asynccontextmanager
     async def lifespan(_: FastMCP[Any]) -> AsyncGenerator[None]:
         async def adopt_new() -> None:
@@ -66,10 +68,7 @@ def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
         finally:
             poller.cancel()
 
-    server = FastMCP("meridian", lifespan=lifespan)
-
-    async def meridian(args: list[str], ctx: Context[Any, Any, Any]) -> str:
-        command = prepare_command(args, tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS)
+    async def resolve_call(ctx: ToolContext) -> CallLocation:
         # No row, no run: a command without the session's identity would start children
         # with no parent and a session nobody can message, and say nothing.
         root = root_conversation(_request_meta(ctx))
@@ -85,29 +84,38 @@ def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
             row = await asyncio.to_thread(holds.row_for, root)
         except HoldError as exc:
             raise ToolError(str(exc)) from None
-        return await run_meridian(command, env=call_env(row), cwd=row.cwd)
+        return call_env(row), row.cwd
 
-    server.add_tool(meridian, name="meridian", description=TOOL_DESCRIPTION)
-    return server
+    return build_server(
+        tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS, resolve_call=resolve_call, lifespan=lifespan
+    )
+
+
+async def _runner_location(_: ToolContext) -> CallLocation:
+    cwd = Path.cwd()
+    # agy can start the plugin executable from its install directory.
+    fallback = cwd.parent if cwd.name == ".agy" else cwd
+    return os.environ, task_cwd(os.environ, fallback=fallback)
 
 
 def run_server() -> None:
     """Serve until ``agy`` closes stdin; then end this process's rows before SIGKILL arrives."""
 
     if os.environ.get(RUNNER_ENV):
-        run_stdio_server(tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS)
+        serve_stdio(
+            build_server(tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS, resolve_call=_runner_location)
+        )
         return
-    configure_logging()
     proc_dir = process_dir(os.getppid())
     holds = ConversationHolds(proc_dir) if proc_dir is not None else None
     # Notices can block for as long as a message send; do not hold up the first tool call.
     threading.Thread(target=send_owed_notices, name="meridian-agy-notices", daemon=True).start()
 
     try:
-        serve_stdio(build_server(holds))
+        serve_stdio(_build_held_server(holds))
     finally:
         if holds is not None:
             holds.close()
 
 
-__all__ = ["build_server", "run_server"]
+__all__ = ["run_server"]

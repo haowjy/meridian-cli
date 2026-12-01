@@ -106,7 +106,7 @@ _SPAWN_USAGE_EPILOGUE = (
     "Spawns detach by default. Launch, then track:\n\n"
     "  meridian spawn --prompt-file PATH    Launch; returns a spawn ID\n"
     "  meridian spawn wait ID              Collect the result\n\n"
-    "Set [spawn] auto_bg = false to wait in the foreground and return the child's exit code.\n"
+    "Pass --no-bg to wait in the foreground and return the child's exit code.\n"
     "A detached launch survives its terminal closing. If the launch command was killed,\n"
     "reconcile with `meridian spawn wait` or `meridian spawn status`.\n"
 )
@@ -492,14 +492,16 @@ def _spawn_create(
     stream: Annotated[
         bool,
         Parameter(
-            name="--stream", help="Stream raw harness output to terminal (debug only).", show=False
+            name="--stream",
+            help="Stream raw foreground harness output (debug only; use --no-bg).",
+            show=False,
         ),
     ] = False,
     background: Annotated[
         bool | None,
         Parameter(
             name=["--background", "--bg"],
-            help="Choose detached or foreground execution. Overrides spawn.auto_bg.",
+            help="Detach by default. Pass --no-bg for the foreground. Overrides spawn.auto_bg.",
         ),
     ] = None,
     timeout: Annotated[
@@ -852,12 +854,6 @@ def _spawn_create(
         emit(result.format_text(FormatContext(verbosity=1)))
     else:
         emit(result)
-    if auto_bg and result.status == "running" and result.spawn_id and result.background:
-        wait = result.caller_wait_command or f"meridian spawn wait {result.spawn_id}"
-        current_output_sink().status(
-            f"Detached because spawn.auto_bg is on. Collect with `{wait}`. "
-            "Set spawn.auto_bg = false to run in the foreground."
-        )
     exit_code = _spawn_create_exit_code(result)
     if exit_code != 0:
         raise SystemExit(exit_code)

@@ -73,6 +73,7 @@ async def rpc_process(
         child_env={**os.environ, "MERIDIAN_PI_BINARY": str(shim)},
     )
     spec = ResolvedLaunchSpec(
+        codex_runtime=None,
         harness=HarnessId.PI,
         prompt=prompt,
     )

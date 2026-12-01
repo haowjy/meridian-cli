@@ -185,6 +185,7 @@ def test_execute_primary_process_uses_contract_bootstrap_mode_not_harness_id(
         task_cwd=None,
         child_env={},
         launch_spec=ResolvedLaunchSpec(
+            codex_runtime=None,
             prompt="hello",
             interactive=True,
         ),
@@ -259,6 +260,7 @@ def test_contract_attach_fallback_does_not_reuse_stale_launcher_diagnostics(
         task_cwd=None,
         child_env={},
         launch_spec=ResolvedLaunchSpec(
+            codex_runtime=None,
             prompt="hello",
             interactive=True,
         ),

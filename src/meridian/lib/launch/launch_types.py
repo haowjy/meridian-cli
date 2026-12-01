@@ -108,10 +108,9 @@ class ClaudeRuntimeResolution:
 
 @dataclass(frozen=True)
 class CodexRuntimeResolution:
-    """Per-launch stdio MCP environment and wait budget."""
+    """Per-launch stdio MCP environment."""
 
-    mcp_env_vars: tuple[str, ...] = ()
-    mcp_tool_timeout_sec: float | None = None
+    mcp_env_vars: tuple[str, ...]
 
 
 class ResolvedLaunchSpec(BaseModel):
@@ -161,7 +160,7 @@ class ResolvedLaunchSpec(BaseModel):
     report_output_path: str | None = None
     base_instructions: str | None = None
     developer_instructions: str | None = None
-    codex_runtime: CodexRuntimeResolution = CodexRuntimeResolution()
+    codex_runtime: CodexRuntimeResolution | None
 
     skills: tuple[str, ...] = ()
     # Using Any for reference_items to avoid circular import with ReferenceItem.

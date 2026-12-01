@@ -456,6 +456,7 @@ def _config(runtime_root: Path, spawn_id: SpawnId) -> ConnectionConfig:
 
 def _spec() -> ResolvedLaunchSpec:
     return ResolvedLaunchSpec(
+        codex_runtime=None,
         harness=HarnessId.PI,
         prompt="hello",
     )

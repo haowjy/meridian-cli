@@ -235,6 +235,7 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
                 child_env={},
             ),
             ResolvedLaunchSpec(
+                codex_runtime=None,
                 harness=HarnessId.CODEX,
                 prompt="FIRST",
             ),
@@ -318,6 +319,7 @@ async def test_pi_busy_turn_inject_queues_follow_up_and_completes_both_turns(
             pi_session_role="spawned",
         ),
         ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.PI,
             prompt="FIRST",
         ),
@@ -382,6 +384,7 @@ async def test_pi_rejected_inject_is_reported_and_does_not_fail_spawn(
             pi_session_role="spawned",
         ),
         ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.PI,
             prompt="FIRST",
         ),

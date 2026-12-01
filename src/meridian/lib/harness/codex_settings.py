@@ -8,7 +8,6 @@ from typing import cast
 import structlog
 
 from meridian.lib.harness.codex_rollout import resolve_codex_home
-from meridian.lib.harness.mcp import codex_stdio_argv
 from meridian.lib.harness.projections.native_config import codex_toml_literal
 from meridian.lib.launch.launch_types import CompositionWarning
 from meridian.lib.utils.json_shapes import json_object
@@ -108,6 +107,11 @@ def codex_network_config_warnings(
 __all__ = ["codex_network_config_warnings"]
 
 
+# codex-rs/codex-mcp/src/rmcp_client.rs (DEFAULT_TOOL_TIMEOUT).
+CODEX_TOOL_TIMEOUT_SECONDS = 300.0
+CODEX_MCP_ARGS = ("harness-mcp", "stdio")
+
+
 def codex_mcp_registration_hint(env: Mapping[str, str]) -> str | None:
     path = resolve_codex_home(env) / "config.toml"
     try:
@@ -120,7 +124,6 @@ def codex_mcp_registration_hint(env: Mapping[str, str]) -> str | None:
     if server is not None and server.get("enabled", True) is True:
         return None
 
-    command, *args = codex_stdio_argv()
     names = (
         "ANTHROPIC_API_KEY",
         "CODEX_HOME",
@@ -134,8 +137,8 @@ def codex_mcp_registration_hint(env: Mapping[str, str]) -> str | None:
         "To use the Meridian tool in hand-started Codex sessions, add or replace "
         f"this server in {path}:\n"
         "[mcp_servers.meridian]\n"
-        f"command = {codex_toml_literal(command)}\n"
-        f"args = {codex_toml_literal(args)}\n"
+        'command = "meridian"\n'
+        f"args = {codex_toml_literal(CODEX_MCP_ARGS)}\n"
         "enabled = true\n"
         f"env_vars = {codex_toml_literal(names)}\n"
         "\n[mcp_servers.meridian.tools.meridian]\n"

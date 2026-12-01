@@ -412,16 +412,14 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def run_prompt_policy(self) -> RunPromptPolicy:
         return RunPromptPolicy(
-            meridian_command_mode="via_tool",
-            meridian_tool_note=(
-                "The tool stops waiting after the configured `spawn wait` timeout plus "
-                "one minute, even if you pass a longer `--timeout`."
-            ),
+            meridian_tool_name="meridian",
+            meridian_wait_in_shell=False,
         )
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None
         return ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.CODEX,
             model=str(run.model).strip() if run.model else None,
             effort=run.effort,
@@ -713,14 +711,11 @@ CODEX_SEMANTICS = _CodexSemantics(
 )
 
 
-def _bind_codex_runtime(
-    spec: ResolvedLaunchSpec, env: Mapping[str, str], wait_timeout_minutes: float
-) -> ResolvedLaunchSpec:
+def _bind_codex_runtime(spec: ResolvedLaunchSpec, env: Mapping[str, str]) -> ResolvedLaunchSpec:
     return spec.model_copy(
         update={
             "codex_runtime": CodexRuntimeResolution(
                 mcp_env_vars=tuple(sorted(env)),
-                mcp_tool_timeout_sec=wait_timeout_minutes * 60 + 60,
             )
         }
     )

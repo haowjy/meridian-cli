@@ -190,8 +190,9 @@ scopes and the signal coordinator. `lib/safety/` holds the budget and guardrail 
 ## surfaces
 
 The ways other programs call Meridian besides the CLI. `server/` serves the public MCP API.
-`lib/mcp/` serves the harness tool: it checks the CLI command policy, then runs the allowed
-command outside the harness shell sandbox. `lib/extensions/` is the extension registry and
+`lib/mcp/` builds one server for all harnesses. The CLI catalog resolves the call and
+decides what the tool can run; the harness supplies its client's deadline and the
+call's working directory and environment. The call runs outside the shell sandbox. `lib/extensions/` is the extension registry and
 `plugin_api/` is the stable surface for outside plugins, kept free of state internals.
 
 - Kind: package

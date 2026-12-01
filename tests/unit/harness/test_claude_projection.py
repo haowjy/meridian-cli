@@ -6,7 +6,6 @@ from typing import Any
 import pytest
 
 from meridian.lib.core.permission_policy import (
-    SPAWN_PLATFORM_COMMAND,
     Allow,
     Hosts,
     PermissionPolicy,
@@ -36,7 +35,11 @@ _STRICT_OFFLINE_NETWORK = {
 }
 
 
+_COMPLETION_GRANT = PlatformCommand(command="meridian spawn done", match="prefix")
+
+
 def _spec(**values: object) -> ResolvedLaunchSpec:
+    values.setdefault("codex_runtime", None)
     values.setdefault("settings_file_path", "/launch/claude-settings.json")
     return ResolvedLaunchSpec.model_validate(values)
 
@@ -268,9 +271,7 @@ def test_claude_projection_defaults_sandboxed_network_to_deny() -> None:
         harness=HarnessId.CLAUDE,
         prompt="test",
         permission_policy=PermissionPolicy(
-            platform_rules=(
-                PlatformRule(kind="meridian-commands", commands=(SPAWN_PLATFORM_COMMAND,)),
-            ),
+            platform_rules=(PlatformRule(kind="meridian-commands", commands=(_COMPLETION_GRANT,)),),
             sandbox="workspace-write",
         ),
     )
@@ -296,7 +297,7 @@ def test_claude_network_report_stays_on_meridian_projected_policy(
             platform_rules=(
                 PlatformRule(
                     kind="meridian-commands",
-                    commands=(SPAWN_PLATFORM_COMMAND,),
+                    commands=(_COMPLETION_GRANT,),
                 ),
             ),
         ),
@@ -403,9 +404,7 @@ def test_claude_projection_does_not_escape_user_configured_default_sandbox() -> 
         harness=HarnessId.CLAUDE,
         prompt="test",
         permission_policy=PermissionPolicy(
-            platform_rules=(
-                PlatformRule(kind="meridian-commands", commands=(SPAWN_PLATFORM_COMMAND,)),
-            )
+            platform_rules=(PlatformRule(kind="meridian-commands", commands=(_COMPLETION_GRANT,)),)
         ),
     )
 
@@ -418,9 +417,7 @@ def test_claude_projection_does_not_exclude_spawn_when_sandbox_is_disabled() -> 
         harness=HarnessId.CLAUDE,
         prompt="test",
         permission_policy=PermissionPolicy(
-            platform_rules=(
-                PlatformRule(kind="meridian-commands", commands=(SPAWN_PLATFORM_COMMAND,)),
-            ),
+            platform_rules=(PlatformRule(kind="meridian-commands", commands=(_COMPLETION_GRANT,)),),
             sandbox="danger-full-access",
         ),
     )

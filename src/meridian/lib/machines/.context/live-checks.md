@@ -42,10 +42,9 @@ Confirm the overlay by checking a behaviour only the branch has.
 
 ## Who can run it
 
-The `prober` profile may not spawn: `meridian spawn` and `meridian inbox` refuse it, so a
-prober can check `doctor`, refusals and error texts but not a launch, a message, `spawn wait`
-or a dropped connection. Coders may not push, spawn or message either. A check of those
-paths runs in the lead's session or in an agent whose profile may spawn.
+The `prober` profile cannot start a child. It can preview a launch with
+`meridian spawn --dry-run`, send messages and read the inbox. To test a real launch
+or a dropped connection, run from a terminal or a profile that can spawn.
 
 On M, run Meridian only through the wrapper. `ssh -t M meridian …` against the real home
 records SSH's bare `PATH` as the person's (#1185), and every later command sent to M finds

@@ -302,7 +302,7 @@ class CallerBoundaryCheck:
             return cls(caller=None)
         caller = CallerBoundary.from_env_value(raw_boundary)
         # Before the sandbox check: leaving the sandbox wouldn't help this caller.
-        if caller.refuses_spawning:
+        if not dry_run and caller.refuses_spawning:
             raise ValueError(spawn_refusal_text("meridian spawn"))
         if not dry_run and caller.pid_namespace:
             namespace = sandbox_identity()

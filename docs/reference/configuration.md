@@ -211,15 +211,15 @@ is also user-scope, and `meridian config set` does not write it.
 Collect the report with `meridian spawn wait <id>`. This works the same in a shell and
 through the Meridian MCP tool; it does not change help, dry runs, or spawn subcommands.
 
-For a script that needs the child's exit code, add this to the project's `meridian.toml`:
+For one script that needs the child's output and exit code, pass `--no-bg`:
 
-```toml
-[spawn]
-auto_bg = false
+```bash
+meridian spawn --no-bg --prompt-file task.md
 ```
 
-Or set `MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment to override the file.
-An explicit `--bg` still detaches; `--no-background` requests a foreground run.
+For multiple calls, set `MERIDIAN_SPAWN_AUTO_BG=false` in that script's environment.
+Both override the project default; only set `[spawn] auto_bg = false` in `meridian.toml`
+if you want to change the default for the whole project. An explicit `--bg` still detaches.
 
 ### OpenCode versions
 

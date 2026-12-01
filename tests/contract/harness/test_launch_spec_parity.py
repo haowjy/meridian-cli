@@ -34,6 +34,7 @@ def test_codex_approval_policy_mapping_contract(approval_mode: str, expected: st
         approval=approval_mode,
     )
     spec = ResolvedLaunchSpec(
+        codex_runtime=None,
         harness=HarnessId.CODEX,
         permission_policy=policy,
     )
@@ -63,6 +64,7 @@ def test_codex_managed_attach_does_not_override_remote_permissions(
         },
     )()
     spec = ResolvedLaunchSpec(
+        codex_runtime=None,
         prompt="",
         user_turn_content=prompt,
         projected_roots=(tmp_path / "sibling",),

@@ -344,7 +344,7 @@ model policy; `tools` comes from the profile plus any `[agents.<name>.tools]` ov
 | `sandbox` | **Partial** for `read-only` and `workspace-write`; **Native** for `danger-full-access` | The native sandbox confines Bash subprocesses, not Edit/Write. `danger-full-access` disables it. Meridian launches register the `meridian` MCP server outside the Bash sandbox. It accepts a fixed set of Meridian commands, not arbitrary shell calls. |
 | `network` | **Native** in an enabled sandbox; **Partial** in the cases below; **Not enforced** under `danger-full-access` | External host filtering uses `strictAllowlist`, `allowedDomains` and `deniedDomains`; denies win, and `**.x` becomes Claude's pair `x` plus `*.x`. A finite allowlist disables local binding and Unix sockets from ordinary user settings unless it contains `localhost` or `127.0.0.1`; either entry enables Claude's coarse switches for all local binding and all Unix sockets, which is **Partial**. On Linux, host localhost is **Partial**: it is reachable only through Claude's proxy, and clients honoring `NO_PROXY` bypass it (`curl --noproxy '' ...` uses it). Strict deny is **Partial** on Linux because processes inside the same sandbox can still connect over its private TCP loopback. In the user settings root selected by `CLAUDE_CONFIG_DIR`, a non-empty `sandbox.network.allowedDomains` or either proxy-port key produces a warning naming the file, because it can widen access beyond Meridian's projection; the permission report and child guardrail compare only Meridian's projected policy. `deniedDomains` there is narrowing and is not modelled; project `.claude/settings*.json` does not widen the launch-local strict allowlist. The Meridian MCP server runs outside the Bash sandbox and has host network access. |
 | `approval` | **Native** without an allowlist or `ask`; **Partial** with one | `auto` uses Claude's `--permission-mode auto`, where a classifier approves or refuses unmatched calls; `confirm` uses `manual`; `never` bypasses prompts. `deny` and `ask` rules hold under `auto`. Claude falls back to `manual` when the model or account does not offer `auto`, and a spawn's report then carries a warning. With an allowlist or `ask`, which stay authoritative instead of being bypassed, a profile that gates a tool through the mode (a plain `deny` or `ask` of Bash, or an unscoped `*: ask`) runs `auto` as `acceptEdits` or `manual`, and `dontAsk` for an allowlist, because the classifier would approve the gated calls. Under `auto`, a confined `sandbox` does not cover Edit/Write outside the working directories and `network: deny` does not cover WebFetch/WebSearch; the classifier decides those. |
-| Platform rules | **Native** sub-agent and built-in-agent denies; **Partial** when built-in agents are enabled | Claude cannot deny generic `Agent` while retaining them. The MCP tool is allowed, and exact and prefix Bash grants cover only reads and completion. A matching native `deny` or `ask` wins over a grant; a Bash rule does not apply to an MCP tool call. The CLI refuses `meridian spawn`, `spawn cancel`, `work path`, and a non-primary's `message` and `inbox`, to a Meridian-launched session whose profile may not spawn. Adding Bash to a whole allowlist also exposes Claude's auto-approved read-only Bash class. |
+| Platform rules | **Native** sub-agent and built-in-agent denies; **Partial** when built-in agents are enabled | Claude cannot deny generic `Agent` while retaining them. The MCP tool is allowed, and exact and prefix Bash grants cover only reads and completion. A matching native `deny` or `ask` wins over a grant; a Bash rule does not apply to an MCP tool call. The CLI checks spawn capability before a child launch. A dry run still checks the caller's sandbox floor. Adding Bash to a whole allowlist also exposes Claude's auto-approved read-only Bash class. |
 
 ### Codex
 
@@ -566,11 +566,12 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   Meridian runtime state, so `meridian message` and `cancel` do not claim a separate delegation
   boundary.
 - **Meridian commands.** In Claude Code, use the `mcp__meridian__meridian` tool for
-  spawn creation and cancellation, `message`, `inbox`, work mutations and `notify`. Use Bash
-  for reads and for `spawn wait`, `spawn done` and `spawn rearm`. In Codex and agy, use the
+  spawn creation and cancellation, sending messages, changing work items and notifying.
+  Use Bash for reads and for `spawn wait`, `spawn done` and `spawn rearm`. In Codex and agy, use the
   `meridian` MCP tool for all supported Meridian commands because their shell sandboxes
   can block Meridian's state access. For example, to wait for p123 in Codex, call the tool
-  with `{"args":["spawn","wait","p123"]}`. Spawn creation detaches by default. In Pi and OpenCode, use the shell.
+  with `{"args":["spawn","wait","p123"]}`. Pass `--bg` on a spawn launch so it detaches even
+  when the project disables automatic detachment. In Pi and OpenCode, use the shell.
 - **Harness user settings.** Claude gets `permissions.allow` entries for the MCP tool
   and the Bash commands above, in `settings.json` under `$CLAUDE_CONFIG_DIR` or
   `~/.claude`. OpenCode V2 still gets `permissions` entries in its user config, except
@@ -585,12 +586,13 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   a call to the MCP tool. Meridian still checks spawn capability and the child policy
   floor, and accepts completion signals only from the spawn or an ancestor in the same
   project.
-- **Spawn capability in the command.** A Meridian-launched session whose record says it may not
-  spawn is refused `meridian spawn` (create, `--continue`, `--fork`, `--dry-run`), `spawn cancel`,
-  `spawn cancel-all`, `spawn message`, `work path` and, unless it is a primary, `message` and
-  `inbox`, on every harness and with or without a sandbox. The profile decides, for a primary too;
-  a primary started with no profile is the person's own session and may. A non-empty `subagents:`
-  list supplies spawn capability and does not restrict which agent the caller selects.
+- **Spawn capability.** Only a session that may spawn can start a child, including with
+  `--continue` or `--fork`. A primary started with no profile is the person's own
+  session and may spawn. A non-empty `subagents:` list supplies spawn capability and
+  does not restrict which agent the caller selects. Sessions that cannot spawn can still
+  preview a launch (`meridian spawn --dry-run`), send messages, list/read/offer inbox
+  messages, cancel spawns, and prepare a work path. Taking or releasing an inbox
+  claim still requires a primary or a session that can spawn.
 - **Child-spawn guardrail.** A spawn from a `read-only` or `workspace-write` caller is refused if
   the child's resolved sandbox is weaker, or its projected network is not contained by the
   caller's. An offline child is contained by every caller; otherwise child allows must stay within

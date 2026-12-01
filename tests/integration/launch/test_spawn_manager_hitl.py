@@ -41,6 +41,7 @@ def _build_config(spawn_id: SpawnId, project_root: Path) -> ConnectionConfig:
 
 def _build_spec() -> ResolvedLaunchSpec:
     return ResolvedLaunchSpec(
+        codex_runtime=None,
         prompt="hello",
     )
 

@@ -21,17 +21,25 @@ tool automatically. Restart running sessions to get it. Pass the words after
 
 If you start plain `claude` or `codex`, run `meridian doctor` from a terminal and follow
 its one-time registration instructions. It gives a Claude command or a Codex
-`config.toml` snippet with the current Meridian executable. In Codex, add the names
+`config.toml` snippet that runs `meridian` from your PATH. In Codex, add the names
 of any additional variables the server needs to `env_vars`, not their values. Do not
 add `MERIDIAN_SECRET_*`. Meridian writes neither registration file.
 
 No state migration is needed. Upgrades leave existing Codex `meridian*.rules` and
 Claude `sandbox.excludedCommands` and Bash allows alone; only new ones are no longer
-added. If you added user-level MCP registration and roll back, remove that registration
+added. To use the tool as the only escape, review `meridian*.rules` in Codex's
+`rules/` directory and the Meridian entries in Claude's `sandbox.excludedCommands`;
+remove the old grants you no longer want. If you added user-level MCP registration
+and roll back, remove that registration
 or point it at an installed build with `harness-mcp stdio`. The previous release still
 writes its own shell grants.
 
-See [platform rules](reference/agent-profile.md#platform-rules).
+The tool also accepts `[]` for help, `task-dir set` / `clear`, plain `doctor`
+(without `--prune`, `--kill-orphans` or `--global`), and `mars list`,
+`mars models list` and `mars check`. A session need not be allowed to spawn
+to send messages, list/read/offer inbox messages, cancel spawns, use `work path`
+or preview a launch with `spawn --dry-run`. See
+[platform rules](reference/agent-profile.md#platform-rules).
 
 ### agy tool waits return before the client times out
 
@@ -44,8 +52,8 @@ require a longer agy timeout. See [waiting for results](spawning.md#read-the-res
 
 A `meridian spawn` launch now returns the spawn ID without waiting for the child.
 Use `meridian spawn wait <id>` to collect the result. Scripts that depend on the child's
-exit code or report on stdout must set `[spawn] auto_bg = false` in `meridian.toml` or set
-`MERIDIAN_SPAWN_AUTO_BG=false` in their environment. An explicit `--bg` still detaches.
+exit code or report on stdout should pass `--no-bg` or set
+`MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment. An explicit `--bg` still detaches.
 See [how to run in the foreground](reference/configuration.md#run-spawns-in-the-foreground).
 
 ## 0.31.0

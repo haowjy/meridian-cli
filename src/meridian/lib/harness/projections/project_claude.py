@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Sequence
 
-from meridian.lib.harness.mcp import claude_stdio_argv
+from meridian.lib.harness.claude_mcp import claude_stdio_argv
 from meridian.lib.harness.projections._guards import (
     check_projection_drift as _check_projection_drift,
 )

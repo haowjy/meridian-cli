@@ -32,10 +32,10 @@ together. A primary runs `wait` in its harness's background execution, so it kee
 and answering you while it blocks. Do not poll with `spawn show` or `session log`; `wait`
 returns when results are ready.
 
-If a script needs the child's exit code, set `[spawn] auto_bg = false` in its project's
-`meridian.toml`, or set `MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment.
-A detached launch reports whether submission succeeded, not whether the child succeeded.
-Pass `--bg` to force detachment even with that setting.
+If a script needs the child's exit code, pass `--no-bg` for that invocation or set
+`MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment. A detached launch reports
+whether submission succeeded, not whether the child succeeded. An agent passes `--bg`
+so the launch detaches even when automatic detachment is off.
 
 Pass `--goal "..."` to state the exit condition the spawn must reach. A goal is a
 checkable end state ("`pytest tests/auth` passes"), not a restatement of the task.

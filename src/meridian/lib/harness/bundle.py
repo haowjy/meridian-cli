@@ -95,8 +95,8 @@ class HarnessProjectionPorts(Generic[SpecT]):
     # Resolves the spec's facts that depend on the launch environment or child cwd once at
     # bind, so every projection and the connection read one value.
     bind_spec: Callable[[SpecT, Mapping[str, str], Path], SpecT] | None = None
-    # Resolves runtime facts that need the full child environment and resolved wait budget.
-    bind_runtime: Callable[[SpecT, Mapping[str, str], float], SpecT] | None = None
+    # Resolves runtime facts that need the final child environment.
+    bind_runtime: Callable[[SpecT, Mapping[str, str]], SpecT] | None = None
     managed_primary: ManagedPrimaryProjectionPorts[SpecT, object] | None = None
 
 
@@ -385,14 +385,13 @@ def bind_launch_runtime(
     spec: SpecT,
     *,
     env: Mapping[str, str],
-    wait_timeout_minutes: float,
 ) -> SpecT:
     """Project runtime facts after all child environment overlays are applied."""
 
     bundle = _require_launch_spec(harness_id, spec)
     if bundle.projections.bind_runtime is None:
         return spec
-    return cast("SpecT", bundle.projections.bind_runtime(spec, env, wait_timeout_minutes))
+    return cast("SpecT", bundle.projections.bind_runtime(spec, env))
 
 
 def project_subprocess_spec(

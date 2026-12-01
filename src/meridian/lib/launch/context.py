@@ -820,8 +820,7 @@ def _project_content_at_bind(
         work_link=work_link,
         paths_in_user_turn=paths_in_user_turn,
         chat_id=chat_id,
-        mode=prompt_policy.meridian_command_mode,
-        tool_note=prompt_policy.meridian_tool_note,
+        policy=prompt_policy,
     )
     refreshed_guidance = replace_capabilities_block(
         composed_content.guidance_blocks,
@@ -958,9 +957,7 @@ def _build_shared_composition(
     inbox_line: str | None = None,
 ) -> tuple[CompositionBlock, ...]:
     prompt_policy = policy.adapter.run_prompt_policy()
-    spawn_usage_contract = build_spawn_usage_contract(
-        kind=kind, mode=prompt_policy.meridian_command_mode
-    )
+    spawn_usage_contract = build_spawn_usage_contract(kind=kind, policy=prompt_policy)
     network = policy.execution_policy.network
     assert network is not None
     profile = policy.profile
@@ -1635,6 +1632,7 @@ def bind_launch_context(
     allow_builtin_agents = (
         isinstance(harness_profile, HarnessProfileConfig) and harness_profile.allow_builtin_agents
     )
+    prompt_policy = harness.run_prompt_policy()
     platform_tool_rules, platform_rules = launch_permission_rules(
         tool_rules=resolved_request.tool_rules,
         profile_tool_rules=profile_tool_rules,
@@ -1644,6 +1642,9 @@ def bind_launch_context(
         has_spawn_capability=prepared.has_spawn_capability,
         native_agent_copy=prepared.native_agent_copy,
         allow_builtin_agents=allow_builtin_agents,
+        tool_available=(
+            prompt_policy.meridian_tool_name is not None and prompt_policy.meridian_wait_in_shell
+        ),
     )
     network = resolved_request.execution_policy.network
     assert network is not None
@@ -1764,6 +1765,7 @@ def bind_launch_context(
         chat_id=launching_chat_id,
         work_link=None if is_primary_launch else bound_work_link,
         task_link=None if is_primary_launch else bound_task_link,
+        shell_env=prompt_policy.meridian_shell_env,
     )
     conversation_intent = resolved_request.session.conversation_intent
     model_override_explicit = (
@@ -1938,9 +1940,7 @@ def bind_launch_context(
             primary_mode=prepared.primary_mode,
         )
     )
-    spec = bind_launch_runtime(
-        harness.id, spec, env=env, wait_timeout_minutes=launch_config.wait_timeout_minutes
-    )
+    spec = bind_launch_runtime(harness.id, spec, env=env)
     environment = ResolvedLaunchEnvironment.build(
         child_context_env=child_context_env,
         plan_env=dict(bindings.plan_overrides),

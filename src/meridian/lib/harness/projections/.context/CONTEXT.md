@@ -17,7 +17,7 @@ apply to a tool call; the CLI still enforces spawn capability and the child poli
 ## User settings
 
 Claude appends the MCP tool allow and per-command shell allows to `settings.json`.
-OpenCode V2 adds allows for `USER_WIDE_COMMANDS` (`launch/permissions.py`), except where
+OpenCode V2 adds allows for the catalog-derived shell grants (`launch/permissions.py`), except where
 the person's list already has a rule for the same resource. `OPENCODE_CONFIG` names
 a file read in addition to the user config, so it is not edited. Pi has no permission file.
 
@@ -101,12 +101,13 @@ runs outside the shell sandbox and uses the same caller boundary as Claude.
 
 All Codex launch surfaces pass one `-c mcp_servers.meridian=…` override. Bind captures
 the final child environment's variable names (not values), because Codex drops all
-but a small default set unless named in `env_vars`. The server timeout is the resolved
-wait timeout plus one minute. The same number goes in the server's argv so the wait
-can yield before the client cuts it off. Bare `harness-mcp stdio` uses Codex's 60-second
-default; the Claude registration passes `stdio claude` to read Claude's timeout
-environment. `tools.meridian.approval_mode="approve"` is required even
-under `approval_policy="never"`: otherwise Codex refuses this unannotated tool.
+but a small default set unless named in `env_vars`. Projection refuses an unbound
+spec or one missing the caller boundary variable, rather than launching an
+unattributed MCP server. Bare `harness-mcp stdio` uses Codex's 300-second default;
+the Claude registration names its client so the server uses Claude's timeout
+environment instead. A tool wait checkpoints before that client's deadline.
+`tools.meridian.approval_mode="approve"` is required even under
+`approval_policy="never"`: otherwise Codex refuses this unannotated tool.
 The server is enabled per launch even if the user disabled their separate copy.
 
 A Codex spawn with no sandbox set still has a floor. Codex then picks the sandbox

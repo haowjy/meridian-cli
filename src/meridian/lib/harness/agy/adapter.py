@@ -230,6 +230,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
                     raise ValueError(f"agy managed spawn refuses {arg} in passthrough extra_args")
         extra_args, fragments = normalize_system_prompt_passthrough_args(run.extra_args)
         return AgyLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.AGY,
             model=str(run.model).strip() if run.model else None,
             agent_name=(run.agent or "").strip() or None,
@@ -241,9 +242,9 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         )
 
     def run_prompt_policy(self) -> RunPromptPolicy:
-        from meridian.lib.harness.agy.guidance import TOOL_NOTE
+        from meridian.lib.harness.agy.guidance import run_prompt_policy
 
-        return RunPromptPolicy(meridian_command_mode="via_tool", meridian_tool_note=TOOL_NOTE)
+        return run_prompt_policy()
 
     def project_content(
         self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None

@@ -146,36 +146,10 @@ class PlatformCommand(BaseModel):
     command: str
     match: CommandMatch
 
-
-SPAWN_PLATFORM_COMMAND = PlatformCommand(command="meridian spawn", match="prefix")
-# `meridian message` reaches control sockets, ssh and the people program, all out of a
-# sandbox's reach; a harness matches the first words, so it needs a grant of its own.
-MESSAGE_PLATFORM_COMMAND = PlatformCommand(command="meridian message", match="prefix")
-# The machine inbox is under `~/.meridian/machine/`, outside every project's runtime root,
-# and `inbox offer` sends as `meridian message` does.
-INBOX_PLATFORM_COMMAND = PlatformCommand(command="meridian inbox", match="prefix")
-# The action grants that the Meridian MCP server may run outside shell confinement.
-OUTSIDE_SANDBOX_COMMANDS: tuple[PlatformCommand, ...] = (
-    SPAWN_PLATFORM_COMMAND,
-    MESSAGE_PLATFORM_COMMAND,
-    INBOX_PLATFORM_COMMAND,
-    *(
-        PlatformCommand(command=f"meridian work {subcommand}", match="prefix")
-        for subcommand in (
-            "start",
-            "switch",
-            "done",
-            "rename",
-            "task-dir",
-            "update",
-            "delete",
-            "reopen",
-            "clear",
-            "path",
+    def matches(self, invoked: str) -> bool:
+        return invoked == self.command or (
+            self.match == "prefix" and invoked.startswith(f"{self.command} ")
         )
-    ),
-    PlatformCommand(command="meridian notify", match="prefix"),
-)
 
 
 class PlatformRule(BaseModel):
@@ -237,17 +211,6 @@ class PermissionPolicy(BaseModel):
     @field_serializer("network")
     def _serialize_network(self, value: NetworkPolicy) -> dict[str, object]:
         return network_policy_to_wire(value)
-
-    @property
-    def has_spawn_capability(self) -> bool:
-        """Whether this policy carries the canonical child-launch command grant."""
-
-        return any(
-            command == SPAWN_PLATFORM_COMMAND
-            for rule in self.platform_rules
-            if rule.kind == "meridian-commands"
-            for command in rule.commands
-        )
 
     @property
     def is_allowlist(self) -> bool:
@@ -331,9 +294,7 @@ def command_in_scope(command: PlatformCommand, pattern: str | None) -> bool:
     Reaches means the rule matches the grant's command, or lies wholly inside it.
     """
 
-    if pattern is None or pattern == command.command:
-        return True
-    if command.match == "prefix" and pattern.startswith(f"{command.command} "):
+    if pattern is None or command.matches(pattern):
         return True
     return re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), command.command) is not None
 
@@ -652,11 +613,7 @@ def build_permission_policy(
 
 __all__ = [
     "CONSTRAINED_SANDBOX_MODES",
-    "INBOX_PLATFORM_COMMAND",
-    "MESSAGE_PLATFORM_COMMAND",
-    "OUTSIDE_SANDBOX_COMMANDS",
     "SANDBOX_MODE_WEAKNESS",
-    "SPAWN_PLATFORM_COMMAND",
     "UNENFORCED_NETWORK",
     "UNENFORCED_POLICY",
     "Allow",

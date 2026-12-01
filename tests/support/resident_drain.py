@@ -311,6 +311,7 @@ async def start_manager(
             resident_poll_seconds=resident_poll_seconds,
         ),
         ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=connection.harness_id.value,
             prompt="hello",
         ),

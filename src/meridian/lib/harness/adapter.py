@@ -152,15 +152,14 @@ class HarnessContract(BaseModel):
     forbidden_child_env_prefixes: tuple[str, ...] = ()
 
 
-type MeridianCommandMode = Literal["shell", "via_tool", "hybrid"]
-
-
 class RunPromptPolicy(BaseModel):
     """Adapter-owned policy for composing one run prompt."""
 
     model_config = ConfigDict(frozen=True)
 
-    meridian_command_mode: MeridianCommandMode = "shell"
+    meridian_tool_name: str | None = None
+    meridian_wait_in_shell: bool = True
+    meridian_shell_env: bool = True
     meridian_tool_note: str | None = None
     child_waiting_line: str | None = None
 

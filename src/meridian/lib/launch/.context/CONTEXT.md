@@ -21,8 +21,8 @@ spawn capability (the profile's; a primary with no profile may) and network poli
 the child environment. Before that, a spawn's bind (not a primary's) refuses a child
 whose sandbox or network is weaker than the boundary it inherited: every spawn launch
 binds (`spawn`, its background worker, `streaming serve`), so this is the one place
-the floor is enforced. The CLI also refuses a session that may not spawn the commands
-the launch rules grant only to one that may. User-config detection contributes warnings,
+the floor is enforced. The CLI checks the catalog's spawn-capability tier after it
+parses the arguments. A dry run keeps the floor check but does not need spawn capability. User-config detection contributes warnings,
 not the child guardrail or permission report. Projected roots are not part of that
 guardrail. Mars owns model and harness selection and policy precedence; its route
 trace is diagnostic, not a retry queue. The network default is resolved after final

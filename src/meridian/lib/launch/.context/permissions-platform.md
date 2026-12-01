@@ -30,40 +30,34 @@ denies reported as unsupported.
 OpenCode receives every Meridian-owned launch setting in `OPENCODE_CONFIG_CONTENT`, including
 the reserved config agent. Meridian does not set `OPENCODE_PERMISSION`.
 
-## `OUTSIDE_SANDBOX_COMMANDS`
+## Command routing and spawn capability
 
-One list, `OUTSIDE_SANDBOX_COMMANDS`, supplies every harness's grants: `meridian spawn`,
-`message`, `inbox`, `notify`, and `meridian work start`, `switch`, `done`, `rename`, `task-dir`,
-`update`, `delete`, `reopen`, `clear` and `path`. Root harness launches and `mars sync`/`check`
-are not on it. Work lifecycle commands change Meridian's work store, not project files;
-notification hooks, like other command hooks, load only from user config. A project can still
-redirect the work store outside Meridian's state directory (known gap, issue #1168).
+`cli/startup/catalog.py` gives each command an agent route and tier. Reads get the
+shell route by default. Shell-routed commands also run through the MCP tool unless they
+require a live terminal, such as `telemetry tail`. Waits and report reads that record
+an observation are shell-routed, but still count as effects for lost machine answers.
+A read parent with write subcommands gets an exact shell grant, not a prefix grant.
+The Mars passthrough admits only the named tool-routed subcommands; unknown or
+mutating Mars commands remain outside the tool. The doctor grant excludes
+`--prune`, `--kill-orphans` and `--global` using the CLI's parsed options.
 
-Claude and Codex register the shared stdio server per launch; agy gets it from Mars.
-The server uses the CLI dispatch grammar, also allows help and reads, and runs calls
-outside shell confinement. Claude keeps per-command Bash allows for reads, waits and
-completion signals, so waits can run in the background. Codex uses the tool for those
-too because a read-only shell cannot write wait observations or completion signals.
-The CLI still checks spawn capability and the caller's floor.
+Claude keeps Bash allows for the shell route so it can wait in the background.
+Codex and agy use the tool for waits and completion signals because their shell cannot
+write the runtime state those calls need. Pi and OpenCode run both routes in the shell.
+Each harness declares its tool name, shell wait support and shell environment in
+`RunPromptPolicy`; guidance uses those facts and the catalog.
 
-## Spawn capability in the command
+A tier grants a command to every launch, primaries and spawners, or spawners only.
+The MCP server does not decide who a caller is. When the CLI resolves the invocation,
+it checks the same descriptor's tier against the launch's recorded spawn capability.
+Messaging, inbox list/read/offer, work-path preparation, cancellation, and spawn
+dry runs do not require spawn capability. Inbox take/release still use the primary
+or spawner tier. Own-child collection and acknowledgment are not gated by spawn
+capability. A primary started with no profile can spawn. An older record without `primary` keeps
+the primary tier; an older record without known spawn capability is not refused.
 
-The MCP tool and a harness's command grants are not tied to an individual profile, so the command decides.
-A Meridian-launched session whose record says it may not spawn is refused `meridian spawn`
-(create, `--continue`, `--fork`, `--dry-run`), `spawn cancel`, `spawn cancel-all`,
-`spawn message`, `work path` and, unless it is a primary, `message` and `inbox`. The profile
-decides, for a primary too; a primary started with no profile is the person's own session and
-may. `spawn done`, `rearm` and the read commands are not checked, nor are `spawn collect` and
-`spawn ack`, which act only on the caller's own children (Claude's spawn-watch hook runs them in
-every interactive session). A session with no record is not refused.
-
-Records written by older builds: one without `primary` is refused only where it has a floor and
-`spawn: false`, and then only for `spawn` and `work path`; it keeps `message` and `inbox`, since
-older builds did not record whether it was a primary. Older builds refused only spawn creation,
-and their launch rules also withheld `work path`. A record without `spawn` is not refused at all.
-
-A non-empty `subagents:` list supplies spawn capability but does not restrict which agent name
-the caller selects. Declared-child enforcement is tracked in issue #742.
+A non-empty `subagents:` list supplies spawn capability but does not restrict which
+agent name the caller selects (issue #742).
 
 ## Child-spawn guardrail
 

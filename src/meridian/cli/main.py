@@ -60,7 +60,6 @@ from meridian.lib.core.caller_boundary import (
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
-from meridian.lib.launch.permissions import needs_spawn_capability
 from meridian.lib.machines.caller import (
     is_machine_call,
     machine_label,
@@ -538,7 +537,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             if (
                 boundary is not None
                 and boundary.refuses_spawning
-                and needs_spawn_capability(invoked, primary=boundary.primary is not False)
+                and descriptor.needs_spawn_capability(
+                    resolution.arguments, primary=boundary.primary is not False
+                )
             ):
                 refuse(descriptor, "refused", spawn_refusal_text(invoked))
 

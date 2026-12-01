@@ -105,6 +105,7 @@ async def test_pi_rpc_connection_redacts_secret_like_cli_args_in_process_spawned
             },
         ),
         ResolvedLaunchSpec(
+            codex_runtime=None,
             native_identity=NativeIdentity(
                 "pi",
                 "create",
@@ -242,6 +243,7 @@ async def test_pi_spawn_manager_startup_diagnostics_report_outcome_and_marker(
             pi_session_role="spawned",
         ),
         ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.PI,
             prompt="hello startup",
         ),
@@ -314,6 +316,7 @@ async def test_pi_spawn_manager_prompt_response_failure_fails_fast_with_reported
             pi_session_role="spawned",
         ),
         ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.PI,
             prompt="hello",
         ),
@@ -371,6 +374,7 @@ async def test_pi_rpc_malformed_line_does_not_satisfy_first_event_watchdog(
             pi_session_role="spawned",
         ),
         ResolvedLaunchSpec(
+            codex_runtime=None,
             harness=HarnessId.PI,
             prompt="hello",
         ),

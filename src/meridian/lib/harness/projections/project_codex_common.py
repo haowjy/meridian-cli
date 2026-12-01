@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from meridian.lib.core.caller_boundary import CALLER_BOUNDARY_ENV
+from meridian.lib.harness.codex_settings import CODEX_MCP_ARGS
 from meridian.lib.harness.codex_tool_hook import hook_config_args
-from meridian.lib.harness.mcp import codex_stdio_argv
 from meridian.lib.harness.projections.native_config import (
     CODEX_CONFIG_AGENTS_PREFIX,
     CODEX_CONFIG_APPROVAL_POLICY_KEY,
@@ -20,6 +21,7 @@ from meridian.lib.harness.projections.native_config import (
 )
 from meridian.lib.harness.projections.permissions_codex import CodexPermissions
 from meridian.lib.launch.launch_types import CodexRuntimeResolution, ResolvedLaunchSpec
+from meridian.lib.platform.python_module import module_argv
 
 # Codex 0.162: disabling v2 falls back to v1, whose tools survive `--disable multi_agent`;
 # only a zero spawn depth removes them. Config overrides, not `--disable`: Codex rejects
@@ -155,8 +157,10 @@ def project_codex_tool_switch_flags(permissions: CodexPermissions) -> tuple[str,
     return tuple(projected)
 
 
-def project_codex_meridian_mcp_args(runtime: CodexRuntimeResolution) -> tuple[str, str]:
-    command, *args = codex_stdio_argv(runtime.mcp_tool_timeout_sec)
+def project_codex_meridian_mcp_args(runtime: CodexRuntimeResolution | None) -> tuple[str, str]:
+    if runtime is None or CALLER_BOUNDARY_ENV not in runtime.mcp_env_vars:
+        raise ValueError("Codex MCP projection requires a bound caller environment.")
+    command, *args = module_argv("meridian", *CODEX_MCP_ARGS)
     server: dict[str, object] = {
         "command": command,
         "args": args,
@@ -164,8 +168,6 @@ def project_codex_meridian_mcp_args(runtime: CodexRuntimeResolution) -> tuple[st
         "env_vars": runtime.mcp_env_vars,
         "tools": {"meridian": {"approval_mode": "approve"}},
     }
-    if runtime.mcp_tool_timeout_sec is not None:
-        server["tool_timeout_sec"] = runtime.mcp_tool_timeout_sec
     return ("-c", f"{CODEX_CONFIG_MERIDIAN_MCP_KEY}={codex_toml_literal(server)}")
 
 

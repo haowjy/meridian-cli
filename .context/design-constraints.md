@@ -73,9 +73,10 @@ Command hooks run in the launcher outside the harness sandbox, so only user conf
 can supply them (`lib/hooks/config.py`); project and local command rows are ignored
 with a warning. Builtin rows remain project-configurable. A user command that calls a
 repository script still trusts that script; moving the row does not sandbox it.
-The Meridian MCP server accepts help, reads, completion signals and the commands in
-`OUTSIDE_SANDBOX_COMMANDS`: spawn, message, inbox, notify and named work-store mutations.
-It uses the same CLI dispatch grammar as the shell; there is no broad `work` grant.
+The Meridian MCP server uses the CLI dispatch grammar and its command catalog to decide
+what can run. The catalog's routes cover reads, completion signals and named actions;
+there is no broad `work` grant. The CLI checks the resolved command's tier and the
+caller's spawn capability before dispatch.
 Root launches and Mars sync/check stay out. Project config can still redirect the work
 store to arbitrary directories ([#1168](https://github.com/haowjy/meridian-cli/issues/1168));
 that hole is unchanged.
