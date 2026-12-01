@@ -421,8 +421,10 @@ The plugin stands down in this process: no duplicate primary row, MCP tools or w
 action and returns no response, the spawn fails with an explanation instead of reporting
 an empty success. Scoped `ask` rules become denies so the model can report the refusal.
 `approval: never` skips permission prompts, but does not bypass deny rules.
-The sandbox confines shell commands only; project and `/tmp` writes remain possible,
-and Meridian write commands cannot reach `~/.meridian` from a sandboxed spawn
+agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project
+and `/tmp` writes remain possible, but Meridian writes under `~/.meridian` fail
+read-only. Spawns have no MCP escape: `--settings` rejects `mcpServers` and agy has
+no per-session MCP configuration flag
 ([tracked limitation](https://github.com/haowjy/meridian-cli/issues/1204)).
 Whole-tool denies need the native agent's tools list; the permission report checks that
 file and warns when it is stale. Platform command grants and built-in-agent denies are
@@ -458,8 +460,12 @@ agents again.
 
 The plugin gives the `agy` session one tool, `meridian`, which takes the arguments after
 `meridian` (`["spawn", "-m", "...", "-p", "..."]`, `["spawn", "wait", "p1"]`). It allows `spawn`,
-`message`, `inbox`, help and read-only commands. It refuses commands that change work, config
-or machines. The first call in a conversation asks you. On the first hook call the session also
+`message`, `inbox`, the granted work lifecycle commands, `notify`, help and read-only
+commands. Config writes, root launches and other ungranted actions are refused.
+The hook tells the model to use `call_mcp_tool` with server `_agy_meridian`, tool
+`meridian`, and an `args` list, even when the lazy tool is absent from its tool list.
+These commands go through the tool on the first attempt, not through a shell or
+`BypassSandbox`. The first call in a conversation asks you. On the first hook call the session also
 gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool;
 its own chat and spawn IDs arrive one message later, so the first prompt lacks them.
 
