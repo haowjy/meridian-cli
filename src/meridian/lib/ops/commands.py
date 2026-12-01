@@ -310,7 +310,7 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
     OpDeclaration(
         extension_id="meridian.spawn",
         command_id="subagents",
-        summary="List the agents to delegate to; `--all` for every installed agent.",
+        summary="List the agents to delegate to and what each runs on; `NAME` shows one agent.",
         handler="meridian.lib.ops.spawn.read:spawn_subagents_sync",
         input_type="meridian.lib.ops.spawn.models:SpawnSubagentsInput",
         output_type="meridian.lib.ops.spawn.models:SpawnSubagentsOutput",

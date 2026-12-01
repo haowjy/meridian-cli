@@ -1,0 +1,100 @@
+# Codex managed primary
+
+`meridian codex` runs Codex through its `app-server` instead of as a black-box TUI. What a user sees is in the Codex section of the [harness notes](../../../../../docs/harnesses.md). This page holds the reasons and the code that implements them.
+
+## Instruction Routing
+
+Codex managed primary uses these channels:
+
+- `baseInstructions`: agent/profile or role instructions
+- `developerInstructions`: Meridian runtime instructions, skills, and reporting guidance
+- `turn/start input`: the visible user turn
+
+That keeps Meridian's system content out of the visible TUI prompt on managed paths.
+
+## Fresh Session Bootstrap
+
+Fresh Codex threads are not immediately attachable after `thread/start`. Codex needs at least one rollout materialized before `codex resume --remote ...` can attach.
+
+Meridian handles that by sending a minimal bootstrap turn, then waiting until:
+
+1. the Codex rollout file contains a matching `session_meta` entry for the project cwd;
+2. the observer receives `turn/completed` for that bootstrap turn.
+
+The bootstrap turn text is `Meridian started (agent: reviewer)` when an agent profile is active, otherwise
+`Meridian started`.
+
+This bootstrap is intentionally small and deterministic. Meridian does **not** temporarily override Codex model/reasoning defaults for the bootstrap turn. The session should preserve Codex's own default or last-used settings.
+
+## Why a fresh start is slower
+
+Fresh `meridian codex` does real managed work before the TUI appears: start `app-server`, connect the observer, create the thread, run the bootstrap turn, attach the TUI. Startup telemetry names each phase so the delay is not mistaken for a hang.
+
+## Attachability Gate
+
+The important condition is:
+
+`thread is attachable by the Codex TUI`
+
+Rollout materialization makes the thread technically resumable. Meridian also waits
+for the bootstrap turn to complete before handing the websocket endpoint to the TUI.
+Attaching during the bootstrap turn can strand the remote TUI in a stale `Working`
+state after the observer connection is displaced, which also prevents normal idle
+Ctrl+C exit behavior.
+
+If Codex exposes an atomic "completed turn handoff" signal, Meridian should prefer it
+over coordinating the rollout and completion signals separately. It should not improve
+startup time by:
+
+- changing bootstrap wording
+- lowering reasoning effort temporarily
+- mutating user-visible Codex defaults
+
+## Failure Behavior
+
+Codex uses the `raise` managed-attach failure policy. If managed startup raises
+`PrimaryAttachError`, Meridian fails loudly instead of falling back to black-box
+Codex. Hidden instruction delivery and managed session tracking are the point of
+the command.
+
+OpenCode uses the `fallback_to_blackbox` policy. On `PrimaryAttachError`, Meridian
+logs a warning, removes managed sidecars, and starts a black-box OpenCode TUI. An
+explicit provider/model selection is applied through the launch config's top-level
+`model`, and Meridian's prompt rides a default config agent in the same config
+(V2's bare TUI runs `--standalone` so it honors that config). Native config files
+are not edited. Dry-run describes serve, inspection, bootstrap and attach stages; it
+does not claim to know native-resolved defaults or an actual message model. Dry-run uses cached model
+resolution without native availability probes; normal launch still validates
+availability. CLI telemetry/cache setup may write local files. Invalid inherited
+OpenCode JSON is rejected, never silently discarded.
+
+Continue preserves native choice. Later injected turns use the last committed
+native agent/model/variant, not the original launch model. Unsubmitted TUI-local
+selection changes are not observable through HTTP, and concurrent TUI submission
+is not atomic with Meridian's read-then-send.
+
+## Cancellation and Process Cleanup
+
+`meridian spawn cancel ID` on a managed primary uses sequenced teardown:
+
+1. **Terminate launcher** — the Meridian launcher/wrapper process tree is terminated first.
+2. **Pause** — a brief pause gives any harness-driven session shutdown time to propagate.
+3. **Terminate backend and TUI** — if the `app-server` or TUI processes are still running after the pause, they are terminated too.
+
+This sequence gives Codex a chance to exit cleanly from the launcher side before Meridian reaches in to terminate the backend directly.
+
+### Session lease preservation
+
+The `app-server` backend for a managed primary is associated with a **session lease**. While the lease is active — meaning a session is still live — the backend scope is skipped during passive spawn cleanup (e.g., the orphan reaper). This prevents Meridian from killing a backend that is still in use.
+
+When the session lease expires, or when `meridian spawn cancel` is called explicitly, the backend scope is reclaimed and the process is terminated.
+
+### Process tree termination
+
+Cleanup terminates full process trees, not just the root PID. If the launcher or backend spawned child processes (tool subprocesses, workers), those are also terminated as part of the same cleanup operation.
+
+## Code
+
+- [codex_ws.py](../connections/codex_ws.py)
+- [primary_attach.py](../../launch/process/primary_attach.py)
+- [runner.py](../../launch/process/runner.py)

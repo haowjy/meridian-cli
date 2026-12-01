@@ -1,0 +1,494 @@
+# Harness notes
+
+Meridian runs agents on five harnesses. Each has a shortcut that launches it as your primary
+session, and each behaves a little differently once it runs:
+
+| Harness | Launch as primary | Meridian runs it |
+|---|---|---|
+| Claude Code | `meridian claude` | yes, also for spawns |
+| Codex CLI | `meridian codex` | yes, also for spawns |
+| OpenCode | `meridian opencode` | yes, also for spawns |
+| Pi | `meridian pi` | yes, also for spawns |
+| Antigravity (`agy`) | `meridian agy` | no: it prints the command and you run it |
+
+Bare `meridian` launches the harness your default model routes to. Which harness a model runs
+on comes from Mars, not from the model's name. To see where a model goes, or to force a harness
+for one launch:
+
+```bash
+meridian mars models resolve sonnet --json    # which harness and model this alias becomes
+meridian spawn -m MODEL --harness claude -p "task"   # force the harness for one spawn
+```
+
+`--dry-run` on any launch prints the command Meridian would run, with the permissions the
+harness will enforce, and starts nothing. Every section below opens with it. To see which
+harness programs a machine has on its `PATH`, run `meridian machine name --json` (this
+machine) or `meridian machine status` (the machines you saved). `meridian doctor` does not
+check harnesses.
+
+On this page: [Claude](#claude), [Codex](#codex), [OpenCode](#opencode), [Pi](#pi),
+[agy](#agy-antigravity).
+
+## Claude
+
+```bash
+meridian claude --dry-run
+meridian claude --continue c123
+```
+
+Install Claude Code from [docs.anthropic.com](https://docs.anthropic.com/en/docs/claude-code),
+and link `.claude` in the project (`meridian mars link .claude`): Meridian runs only the
+harnesses the project links.
+Claude is the harness with the most mature primary session. In a scratch project without Claude
+credentials the dry run stops with `cannot find a model for harness claude ...
+(native_auth_unavailable)`: Meridian only routes to Claude when it can sign in.
+
+### Prompt caching
+
+A harness's prompt cache expires if the session sits idle, and the next turn then pays to
+reprocess the whole conversation. An agent that waits on children is the usual case. This
+section is the reference for how Meridian sets Claude's cache lifetime. The per-harness table of
+cache lifetimes, with what to change for each, is in [notifications.md](notifications.md); the
+`spawn wait` yield that keeps a waiting agent inside its cache is also there.
+
+Three places can set `CLAUDE_CODE_PROMPT_CACHE_TTL`. The first one that applies wins:
+
+1. **Claude's `settings.json` `env` block.** Claude reapplies it after launch, so an entry
+   `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` there overrides everything below. Remove the entry to use
+   Meridian's policy.
+2. **Meridian, for a non-interactive Claude spawn whose agent has `mode: subagent` or that runs
+   no agent profile.** Meridian sets `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`. This is a
+   process-environment override: it replaces the inherited value and any `--env` or `[env]`
+   value. It applies to resumes (`meridian spawn --continue`) too. A spawn resumed from a
+   `mode: primary` agent follows that profile's current `mode`, read again at each launch.
+3. **The session itself.** A spawn of a `mode: primary` agent gets no variable from Meridian. Its
+   TTL is the launching environment plus any `--env` or `[env]` value, or, when none is set,
+   Claude's default: one hour within subscription usage, five minutes otherwise. Interactive
+   primaries keep their own environment and Claude cache settings.
+
+Why five minutes for subagent-mode spawns: Claude treats `claude -p` as a main conversation,
+which on a subscription would otherwise write the more expensive one-hour cache. A subagent-mode
+agent that waits longer than five minutes rebuilds its cache; keep its waits short (see the wait
+yield in [notifications.md](notifications.md)). A `mode: primary` role orchestrates for hours, so
+Meridian leaves its TTL to the session.
+
+To give a spawned primary-mode agent the one-hour cache, set it where Meridian passes
+environment:
+
+```bash
+meridian spawn -a lead --env CLAUDE_CODE_PROMPT_CACHE_TTL=1h -p "..." --bg
+```
+
+```toml
+# meridian.toml, or ~/.meridian/config.toml for every project
+[env]
+CLAUDE_CODE_PROMPT_CACHE_TTL = "1h"
+```
+
+For an interactive primary, set the cache in Claude's own settings, not Meridian's: the
+`promptCacheTtl` setting, or `ENABLE_PROMPT_CACHING_1H=1` in the `env` block of
+`~/.claude/settings.json`. The main-conversation TTL variable needs Claude Code 2.1.242 or later.
+Meridian does not change Claude's subagent TTL (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL`) or turn
+caching on when it is off. See
+[Claude Code's cache controls](https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself).
+(These settings were not run for this page: they take a paid Claude session to observe.)
+
+To confirm a miss, compare the cache-read and cache-creation tokens in
+`meridian spawn show ID --verbose`: a high creation count beside a low read count means the cache
+was rebuilt.
+
+### Claude keeps its own copy of the system prompt
+
+`--system-prompt-snapshot` defaults to `on`. Claude renders the system prompt on a
+conversation's first request and reuses that record on every later request and resume, even when
+a later launch passes different text, until the conversation is compacted. Meridian still writes
+and passes its recomposed prompt, but Claude keeps its own copy.
+
+So an edit to an agent profile, a skill or the launch config does not reach a continued Claude
+conversation until compaction. To apply the edit now, start fresh, or branch with
+`meridian --fork-fresh REF`, which accepts a changed agent, model or skills.
+
+### Messages from other sessions
+
+`meridian message <primary chat or spawn ID> "text"` to a Claude primary goes through Claude
+Code's own cross-session peer lane, so Claude decides whether the message is delivered.
+Meridian can report only that the message was posted. Address a primary by chat ID or spawn
+ID; both survive `--continue`. Add `-C <root>` to reach a primary in another project. A message
+to a spawned `claude -p` session uses Meridian's own control socket and no Claude gate. See
+[messaging.md](messaging.md).
+
+Claude's `crossSessionInbound` setting, in `~/.claude/settings.json` or under `/config`
+("Messages from your other sessions"), picks the policy for messages that arrive from other
+sessions:
+
+| Value | Behavior |
+|---|---|
+| `accept` | Deliver straight to the session's queue. |
+| `hold` | Park messages for review. |
+| `refuse` | Turn peer messages away; a reply that needs a route fails. |
+
+With the setting absent, Claude checks that the sender's permission mode is no looser than the
+receiver's. A message that does not state the sender's mode is held for approval when the
+receiving session bypasses prompts. That includes `permissions.defaultMode: "auto"`. Meridian
+never states a mode, because an agent could then use `meridian message` to steer a bypassed
+session past review. The hold shows as "Held peer message ... not delivered to Claude (1 held)",
+and ends when you approve it or it expires. A headless host has no approval surface, so it
+expires.
+
+To stop the prompt, set `"crossSessionInbound": "accept"` in `~/.claude/settings.json`. It
+applies to every peer message that session receives, not only Meridian's, so a session that
+bypasses prompts then acts on another session's message without review. `"refuse"` is the
+opposite: no peer message arrives, including `meridian message`. A repository or managed
+settings file can tighten the value but cannot loosen it.
+
+### Bundled mods
+
+Interactive Claude primaries load Meridian's Claude Code mods, which ship inside the package,
+with `--plugin-dir`. Spawned (`claude -p`) sessions load only the first.
+
+- **meridian-session-boundary**, always: records the native session and its messaging socket at
+  SessionStart.
+- **meridian-idle**, interactive primaries: the idle push and the cache warning. Meridian's
+  core makes every decision; the mod only reports. See [notifications.md](notifications.md).
+- **meridian-first-turn**, interactive primaries: submits the starting prompt as the first user
+  turn, so it is not on the `claude` command line, where `ps` shows it. The launch keeps the
+  prompt as a positional argument when the mod will not run: it was not found, the passthrough
+  args hold `--bare` or `--safe-mode`, `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE` is set,
+  or Claude is older than 2.1.314.
+- **meridian-spawn-watch**, interactive primaries, on by default: when the lead goes idle it
+  collects results from finished background children, submits them as a new turn, and
+  acknowledges them once that turn starts. Turn it off with
+  `harness.claude.spawn_watch.enabled = false`
+  ([reference/configuration.md](reference/configuration.md)).
+
+## Codex
+
+```bash
+meridian codex --dry-run
+meridian codex --continue c123
+```
+
+Install Codex from [github.com/openai/codex](https://github.com/openai/codex) and link `.codex`
+in the project (`meridian mars link .codex`); an unlinked harness is refused with
+`disabled_target`. In a scratch project without Codex, the dry run stops with `cannot find a model for harness codex ...
+(cli harness codex is not on PATH)`.
+
+`meridian codex` is a managed primary, not a black-box TUI. Meridian:
+
+1. starts Codex's `app-server`,
+2. connects an observer to it,
+3. creates or resumes the Codex thread with the agent's instructions delivered through Codex's
+   hidden instruction channels, so they stay out of the visible prompt,
+4. attaches the real Codex TUI to that server (`codex resume <thread-id> --remote <ws-url>`).
+
+You get a real Codex thread ID, session tracking, idle detection, and `meridian message` into
+the running TUI. The reasons for each step are in the Codex notes beside the harness code
+(`.context/codex-managed-primary.md` in the source tree).
+
+**Startup is slower than plain `codex`.** A fresh launch creates the thread and runs one small
+bootstrap turn before the TUI appears, because Codex cannot attach a TUI to a thread until one
+turn has completed. Meridian prints each phase (`Starting Codex app-server...`, `Connecting
+managed observer...`, `Creating fresh Codex thread...`, `Materializing rollout...`, `Attaching
+Codex TUI...`). A resume skips the bootstrap. Meridian does not change your Codex model or
+reasoning defaults for it.
+
+**A managed attach that fails stops the launch.** `meridian codex` does not fall back to a
+black-box Codex, because the hidden instructions and session tracking are the point of the
+command. Find the failing phase (app-server start, observer connection, bootstrap turn, TUI
+attach):
+
+```bash
+meridian spawn show ID
+meridian session log ID
+```
+
+and read the spawn's `stderr.log` (see [troubleshooting.md](troubleshooting.md#where-a-spawns-files-live)).
+
+**Terminal.** The Codex and OpenCode TUIs attach directly to your terminal; Meridian puts no PTY
+between them. `Ctrl+Z` stops the launcher and the TUI together, and `fg` in the same shell
+resumes both. A TUI killed with `kill -9` cannot restore the terminal, so the screen may keep
+stale content, a hidden cursor or mouse mode. Run `reset` after the shell returns. Normal exit
+needs nothing.
+
+**Workspace roots.** Roots from `[workspace.*]` go to the managed `app-server` as
+`sandbox_workspace_write.writable_roots`, resolved to absolute paths. The attach command does
+not repeat them: Codex rejects `--add-dir` on `resume --remote` because it would override the
+session's permissions. A root that does not exist on disk is skipped and reported as a
+`workspace_missing_root` or `workspace_local_missing_root` finding
+([troubleshooting.md](troubleshooting.md#workspace-findings)).
+
+**Approvals.** Meridian surfaces Codex's approval and user-input requests; it never answers
+them for a primary. The TUI shows the prompt and you answer there, including for a turn that
+`meridian message` injected. A spawned Codex agent has no one to ask, so its requests are
+refused at once and recorded.
+
+**Messages and moving threads.** A message to a Codex primary starts a turn if the session is
+idle, and joins the running turn otherwise. The route serves only the thread Meridian started.
+After you move the TUI to another thread (`/new`, `/fork`, `/resume`), messages are refused, so
+no injected turn runs where you cannot see it. The refusal lasts until relaunch;
+`--continue` and idle detection stay on the first thread.
+
+**Cancelling.** `meridian spawn cancel ID --force` on a managed primary ends the launcher
+first, pauses briefly so Codex can shut down cleanly, then terminates the app-server and TUI and
+their child processes. While a session is live, passive cleanup leaves its app-server alone.
+
+## OpenCode
+
+```bash
+meridian opencode --dry-run
+meridian opencode --continue c123
+```
+
+Install OpenCode from [opencode.ai](https://opencode.ai) and link `.opencode` in the project
+(`meridian mars link .opencode`). Without it on `PATH`, the dry run
+stops with `cannot find a model for harness opencode ... (cli harness opencode is not on PATH)`.
+
+**Versions.** OpenCode 2.x is the supported target. `harness.opencode.version = "auto"` (the
+default) probes `opencode --version`. A 1.x install still works as a frozen fallback: no new
+features, and idle notices are push-only. Pin a version with `harness.opencode.version = "v1"`
+or `"v2"`, or the `MERIDIAN_HARNESS_OPENCODE_VERSION` variable
+([reference/configuration.md](reference/configuration.md)).
+
+Like Codex, a managed OpenCode primary attaches its TUI directly to your terminal (see
+Codex's terminal notes above, including `reset`). Differences from Codex:
+
+- **Attach failure falls back.** If the managed attach fails, Meridian logs a warning, removes
+  its sidecar processes and starts a black-box OpenCode TUI. Your provider and model choice still
+  apply, and Meridian's prompt rides a default agent in the launch config. Without the managed
+  attach, there is no message route: `meridian message` returns the no-route error.
+- **Native config is untouched.** Meridian passes the model, prompt, permissions and workspace
+  grants through the launch config. It rejects invalid inherited OpenCode JSON instead of
+  silently dropping it.
+- **A continue keeps your native choice.** A message injected later runs with the last committed
+  agent, model and variant, not the launch model. On 2.x a message carries text only, so the
+  server uses the session's last model. On 1.x, an agent you switched to in the TUI after the last
+  committed turn is not followed.
+- **Moving sessions.** The message route refuses once the TUI leaves the first session. Creating
+  a new session (`ctrl+x n`) or switching (`ctrl+x l`) sends no event of its own, so a message
+  sent before you type anything there still goes to the first session and reports delivered.
+
+`--dry-run` lists the serve, inspection, bootstrap and attach stages and uses cached model
+resolution without probing OpenCode, so it cannot say which default model a normal launch would
+find. The launch validates availability.
+
+## Pi
+
+```bash
+meridian pi --dry-run
+meridian pi --continue c123
+```
+
+The dry run prints the full command: `pi --append-system-prompt <prompt file> --session-dir
+<dir> --session-id <uuid>` followed by one `-e <path>` per extension, then the `Permissions:`
+block. It needs `pi` on `PATH`, or `MERIDIAN_PI_BINARY` set to it, and `.pi` linked in the project
+(`meridian mars link .pi`); without the link it stops with `explicit_harness_excluded`. It does not probe the
+version; a real launch does.
+
+**Versions.** Meridian does not bundle Pi. It runs `pi --version` and `--help` before a launch,
+and requires a stable Pi from 1.1.0 up to, not including, 2.0. An older, prerelease,
+unrecognized or newer-major version fails before any model work. The version range is the
+managed extensions' peer contract. Spawned runs rely on Pi 1.1's lifecycle events and need that
+runtime.
+
+| Role | Runs as |
+|---|---|
+| Primary | the native Pi TUI; Pi's own extension, skill and context discovery stays on |
+| Spawn | `pi --mode rpc`; native skills, context files and prompt templates stay on; ambient extensions are off unless `harness.pi.load_all_pi_extensions = true` |
+
+### Extensions
+
+Meridian loads its own extensions into Pi with `-e`. The compiled JavaScript ships inside the
+Meridian package, so a launch builds nothing.
+
+- **managed-bash**, when `harness.pi.background_tasks.enabled` is true (default): `bash` and
+  `bash_manage` tools, the `/ps` commands and background task records. Set
+  `harness.pi.disable_managed_bash = true` to turn it off (the older spelling of
+  `background_tasks.enabled = false`).
+- **meridian-spawn-watch**, when `harness.pi.spawn_watch.enabled` is true (default): the
+  `/spawn` commands to see children and wait, and delivery of finished children's results at a
+  tool boundary or when the lead is idle. It never starts a turn on a resumed or reloaded lead
+  before you act.
+- **session-boundary**, always, no toggle: records Pi's own lifecycle so Meridian can verify
+  which session exited. Only a clean `quit` counts; a session switch or reload does not.
+- **meridian-idle**, interactive primaries only: feeds idle notices and the cache warning
+  ([notifications.md](notifications.md)).
+- **meridian-message**, interactive primaries only: serves the primary's control socket from
+  inside Pi, so `meridian message` reaches it. A message becomes a steering user turn; an idle
+  Pi starts a turn. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
+  During a manual `/compact` the extension refuses the message. If the socket cannot be set
+  up, Pi shows a "Meridian messaging is off" notice.
+
+A primary does not stop when a child notification arrives. A spawn finishes when its parent is
+idle, its descendants are done, and every result it owes has been delivered.
+
+### Where Pi keeps sessions
+
+Agent and auth state are in `~/.pi/agent`, or `PI_CODING_AGENT_DIR`. Sessions go where Pi keeps
+them, for primaries and spawns alike: `PI_CODING_AGENT_SESSION_DIR` when set, otherwise
+`<agent dir>/sessions/--<cwd>--/`, so plain `pi -r` lists them. Pi's own `sessionDir` setting is
+not followed, because Meridian passes the store with `--session-dir`. A resume uses the store the
+chat recorded.
+
+### Cache
+
+Interactive Pi primaries default `PI_CACHE_RETENTION=long` when you have not set it; an inherited
+or configured value always wins, and `short` returns Pi's own default. Spawned RPC sessions are
+untouched. The idle extension reads the effective value and Pi's provider to schedule the cache
+warning for `anthropic` and `openai` (OpenAI is scheduled against 30 minutes, which is about how
+long its `24h` retention lasts). Other providers get the push notice only.
+
+### Models
+
+Mars owns aliases and routing. To compare what Meridian offers for Pi with what Pi lists:
+
+```bash
+meridian mars models list --harness pi --all --live
+pi --list-models
+```
+
+A listed model has not proved it can run; only a launch does.
+
+## agy (Antigravity)
+
+```bash
+meridian mars link agy                  # once per project: adds the .agy target
+meridian mars sync                      # installs the plugin and Meridian's skills into .agy
+eval "$(meridian agy -a reviewer)"    # prints the agy command and runs it in your shell
+```
+
+Meridian never starts `agy`. It builds the command the way `meridian claude` builds a launch and
+prints it, and you run it. `meridian mars link agy` needs a project Mars root; in a fresh project,
+`meridian init --link .agy` does both steps (run for this page against 0.30.0: it created the
+`.agy` target, and `meridian mars unlink agy` removed its ten managed files). A 0.30.x Meridian
+bundles a Mars new enough for `meridian agy`.
+
+A dry run prints `agy`, the working directory and the `_MERIDIAN_AGY_*` environment the command
+sets, then `Permissions:`, where most rules read `not projected for agy`. Because no agy model
+list is cached in a new project it can also warn `effort high not sent`.
+
+```bash
+meridian agy -m gemini-3.8-flash --effort high -a coder -p "fix the failing test"
+# sh /home/you/.meridian/agy/launch/3f9c1a7b2d40.sh
+meridian agy --continue c12     # prints the resume; keeps the chat's model, agent and approval
+meridian agy --json             # {argv, command, cwd, env, script, warnings}
+```
+
+A command over about 240 characters or with a newline is written to
+`~/.meridian/agy/launch/<id>.sh` and stdout is `sh <path>`; expect that for most real launches,
+since the work directory, archive and knowledge base each add an `--add-dir`. Scripts older than
+seven days are removed on the next run. Stdout is only the command; hints and warnings go to
+stderr.
+
+What Meridian maps for you:
+
+- **Model and effort** are one choice. Mars folds `--effort` into the model slug (`gemini-3.8-flash`
+  plus `high` is `gemini-3.8-flash-high`). A continue always passes `--model`; `agy` resumes on
+  your default model otherwise.
+- **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`
+  and `--work`'s directory become `--add-dir`, except one that has its own `.agy/` or `.agents/`,
+  which is skipped with a warning.
+- **Approval.** No `--approval` prints no flag. `--approval auto` prints `--mode auto`;
+  `--approval never` and `--yolo` print `--dangerously-skip-permissions`. `--approval confirm` is
+  refused: `agy` has no mode that asks before every edit.
+- **The agent's `deny` and `ask` rules** that `agy` can enforce are merged into one inline
+  `--settings` value. `meridian agy --dry-run` lists what each rule became and what `agy` does
+  not catch (commands run through a wrapper, rules with globs or `..`). They apply only to the
+  command Meridian prints, not to an `agy` you run by hand.
+- **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`, `--sandbox`,
+  `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`. Arguments after `--` go to
+  `agy`. `meridian spawn --harness agy` and `spawn --continue <agy chat>` never route to `agy`.
+  A chat open in another `agy` is refused: close that one first.
+
+### The profile without `--agent`
+
+Since `agy` 1.5.17, a conversation run by a custom agent (`--agent`) is billed at about four
+times the Gemini quota of the default agent. So `meridian agy -a <profile>` prints a command for
+the default agent, and Meridian's plugin hook gives the conversation the profile: on the first
+hook call of a new conversation, a system message headed `# Agent Profile: <profile>` with the
+profile body and one line naming its skills. A resume finds the block and adds nothing; after a
+compaction it is injected again. A conversation that began without a profile, or as a custom
+agent, never gains one.
+
+What you lose: the custom agent's `tools:` list, so a profile's whole-tool denies (`edit: deny`
+on a reviewer) are not enforced; its scoped `deny` and `ask` rules still are, through
+`--settings`. To go back to custom agents, set `[harness.agy] custom_agent = true`, run
+`meridian mars sync`, and launch fresh.
+
+### What the session can do
+
+The plugin gives the `agy` session one tool, `meridian`, which takes the arguments after
+`meridian` (`["spawn", "-m", "...", "-p", "..."]`, `["spawn", "wait", "p1"]`). It allows `spawn`,
+`message`, `inbox`, help and read-only commands. It refuses commands that change work, config
+or machines. The first call in a conversation asks you. On the first hook call the session also
+gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool;
+its own chat and spawn IDs arrive one message later, so the first prompt lacks them.
+
+- **A row in `meridian spawn list --primary`.** The first prompt registers the conversation;
+  children it spawns are its children, and `spawn wait` with no argument works.
+- **Messages.** `meridian message <spawn or chat> "..."` prints `queued`: `agy` cannot take a
+  push, so the message reaches the model at its next model call. The plugin confirms it by finding
+  it in `agy`'s transcript and queues it again if it is missing, up to three sends.
+- **Waking for messages.** An idle session wakes about a second after a message arrives while its
+  watcher runs. The watcher is a background `meridian harness-watch agy` command that the model
+  starts when the plugin's `Stop` hook asks at the end of a turn; the TUI shows it as `1 task(s)`.
+  It is not asked in `agy -p`. If you or the model decline twice, it asks less often.
+- **The one rule Meridian writes into agy's settings.** The watcher runs in `agy`'s terminal
+  sandbox, which hides `~/.meridian`. So `meridian agy` (and the plugin, when a conversation
+  registers) adds `read_file(<home>/.meridian/agy/watch)` to `permissions.allow` in
+  `~/.gemini/antigravity-cli/settings.json`. That folder holds only lock and timestamp files:
+  message text and senders stay outside the sandbox. Every other key in the file is kept, a file
+  Meridian cannot parse is left alone, and the rule is added again if `agy`'s `/config` removes
+  it. `agy` reads the file only at start, so restart an `agy` that began before the rule existed.
+- **Reading.** `meridian session log`, `session search` and `spawn --from <chat>` work on an
+  `agy` chat as on any other. Google does not document the transcript format; entries Meridian
+  does not recognize are skipped and the log says it is incomplete. Native `agy` subagents are
+  not sessions and do not appear in `spawn list`.
+
+After upgrading Meridian, run `meridian mars sync` in each project that uses `agy`, then restart
+its running `agy` sessions: the hook script changed, and until it is rewritten a session can be
+woken in the middle of a turn.
+
+### Limits
+
+- A message to a session whose watcher is not running waits until you type.
+- After you cancel a turn with Esc, `agy` waits for you to type before it acts on a finished
+  background command, so a message sent after Esc waits too. The idle push and cache warning
+  still go out.
+- `agy` often offers the tool only from a conversation's second prompt.
+- `spawn cancel` on an `agy` session is refused ("this session runs in agy; end it there"), and
+  `--fork` refuses an `agy` chat. `meridian --continue <chat>` prints the resume command.
+- A message `agy` never showed its model is not delivered. The sender is told late: the notice
+  goes out when the next `agy` server or primary session starts, in any project.
+- A conversation with no registered row gets an error from the tool, not a command run. Close
+  the other `agy` process holding it, or send another prompt.
+
+Google's terms for Antigravity on a personal sign-in forbid using `agy` as another vendor's
+agent's worker. A Claude or Codex session that sends an `agy` session tasks is using it that
+way. Meridian does not warn or refuse.
+
+### Idle notices and keepwarm
+
+An `agy` session gets the idle push notice and cache warning like other harnesses
+([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,
+so Meridian assumes 30 minutes (`ttl_seconds = 1800`) and warns `warn_minutes` before it ends.
+Set the values for your model:
+
+```toml
+[harness.agy.idle]
+enabled = true        # false turns off the push and the warning
+ttl_seconds = 1800    # your estimate of the model's cache lifetime
+warn_minutes = 3      # warn this long before it ends (overrides [idle] warn_minutes)
+state_reminder = true # at the warning, ask the model to update the work item
+keepwarm = false      # true: keep the cache warm with Meridian messages after the warning
+keepwarm_pings = 3    # at most this many per stretch (the reminder takes the first)
+```
+
+With `keepwarm = true`, up to `keepwarm_pings` messages follow the warning, one lead apart. Each
+costs two model calls on your quota. A ping only goes out when the session can be woken, and the
+run ends when you type or the model replies `stop-waiting`. Unlike Claude's ping, `agy`'s ping
+turn is not read-only, so a model that acts on it runs an ordinary turn. A ping still queued when
+the cache goes cold is dropped. The keys are the `[harness.<harness>.idle]` rows in
+[reference/configuration.md](reference/configuration.md).
+
+State is under `~/.meridian/agy/`; only its `watch/` folder is visible to `agy`'s sandbox.
+Uninstall steps, including removing the settings rule, are in the repository README.

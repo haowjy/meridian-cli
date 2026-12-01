@@ -1,0 +1,61 @@
+{
+ "approval": "",
+ "description": "l",
+ "disallowed-tools": [],
+ "effort": "",
+ "fanout": false,
+ "harness": "",
+ "mode": "primary",
+ "model": "claude-sonnet-5-5",
+ "model-invocable": true,
+ "models": [
+  {
+   "description": null,
+   "effort": null,
+   "harness": null,
+   "model": "claude-sonnet-5-5",
+   "model_id": "claude-sonnet-5-5",
+   "note": null,
+   "prompting": null,
+   "reason": {
+    "code": "excluded_by_caller",
+    "message": "`claude` is excluded (--exclude-harness)"
+   },
+   "role": "default",
+   "runs": false
+  }
+ ],
+ "name": "lead",
+ "native-harnesses": [],
+ "network": "",
+ "root": {
+  "kind": "project",
+  "path": "/proj"
+ },
+ "rules": [],
+ "sandbox": "",
+ "scope": "root",
+ "selected": {
+  "decided_by": {
+   "layer": "profile",
+   "path": "/proj/.mars/agents/lead.md"
+  },
+  "effort": null,
+  "error": "model fallback candidates exhausted for `claude-sonnet-5-5`; `claude` is excluded (--exclude-harness)",
+  "harness": null,
+  "model": "claude-sonnet-5-5",
+  "model_id": "claude-sonnet-5-5",
+  "note": null,
+  "prompting": null
+ },
+ "skills": [],
+ "skills_structured": {
+  "available": [],
+  "load": []
+ },
+ "source_path": "/proj/.mars/agents/lead.md",
+ "subagents": [],
+ "tools": [],
+ "user-invocable": true,
+ "warnings": []
+}

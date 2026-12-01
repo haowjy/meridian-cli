@@ -23,8 +23,8 @@ export default {
   },
   documents: [
     { title: "Design constraints", path: ".context/design-constraints.md" },
-    { title: "Commands", path: "docs/commands.md" },
-    { title: "Configuration", path: "docs/configuration.md" },
+    { title: "Commands", path: "docs/reference/commands.md" },
+    { title: "Configuration", path: "docs/reference/configuration.md" },
   ],
   nav: { machines: "State machines" },
 };

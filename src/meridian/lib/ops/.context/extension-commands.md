@@ -1,4 +1,6 @@
-# Extension Command Authoring
+# Extension commands
+
+How to add an operation to the CLI and MCP surfaces (editing [`commands.py`](../commands.py)). Users run these with `meridian ext`, which [reference/extensions-and-mcp.md](../../../../../docs/reference/extensions-and-mcp.md) covers.
 
 Extension commands are the canonical way to expose one operation through the
 CLI and MCP without duplicating routing logic.
@@ -6,7 +8,7 @@ CLI and MCP without duplicating routing logic.
 ## Architecture
 
 ```text
-OpDeclaration (src/meridian/lib/ops/commands.py)
+OpDeclaration (lib/ops/commands.py)
         │
         ▼
 ExtensionCommandRegistry ──▶ direct CLI routes (cli_group / cli_name)
@@ -14,7 +16,7 @@ ExtensionCommandRegistry ──▶ direct CLI routes (cli_group / cli_name)
         └──▶ MCP: extension_invoke / extension_list_commands
 ```
 
-Both adapters call `dispatch()` (`lib/extensions/dispatcher.py`), which validates
+Both adapters call `dispatch()` ([`dispatcher.py`](../../extensions/dispatcher.py)), which validates
 the arguments against the input model, checks capabilities, and runs the
 handler in a worker thread. A direct CLI route calls the same function itself.
 
@@ -39,7 +41,7 @@ def check_sync(payload: CheckInput) -> CheckOutput:
     return CheckOutput(valid=True)
 ```
 
-Register it with an `OpDeclaration` in `src/meridian/lib/ops/commands.py`. The
+Register it with an `OpDeclaration` in [`commands.py`](../commands.py). The
 declaration names the function and models as `module:attribute` strings, so CLI
 startup does not import the implementation:
 

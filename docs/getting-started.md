@@ -1,184 +1,143 @@
-# Getting Started
+# Get started
 
-## Prerequisites
-
-Meridian is a coordination layer — it needs at least one harness installed to run agents.
-
-| Harness     | Model prefixes                            | Install                                                              |
-| ----------- | ----------------------------------------- | -------------------------------------------------------------------- |
-| Claude Code | `claude-*`, `sonnet*`, `opus*`            | [docs.anthropic.com](https://docs.anthropic.com/en/docs/claude-code) |
-| Codex CLI   | `gpt-*`, `codex*`, `o3*`, `o4*`          | [github.com/openai/codex](https://github.com/openai/codex) |
-| OpenCode    | anything else                             | [opencode.ai](https://opencode.ai) |
-
-**Claude Code** is the most mature primary-session harness. Codex also supports managed primary TUI passthrough, including hidden instruction routing and managed session tracking. See [codex-tui-passthrough.md](codex-tui-passthrough.md).
-
-**Platform**: macOS, Linux, and Linux under WSL. Native Windows is not supported.
-
-## Performance Tip: Keep Prompt Cache Warm
-
-An agent waiting for child spawns can outlive its provider's prompt cache. Its
-next model request then reprocesses the conversation instead of reading it from
-cache, adding input cost and latency.
-
-| Harness | Cache behavior | What to configure |
-| --- | --- | --- |
-| Claude Code primary session | 1 hour within subscription usage; otherwise 5 minutes by default | Set `ENABLE_PROMPT_CACHING_1H=1` in `~/.claude/settings.json` |
-| Meridian-spawned Claude agent, `mode: subagent` or no profile | 5 minutes at launch | Use shorter wait yields when the spawned agent waits for children |
-| Meridian-spawned Claude agent, `mode: primary` | The TTL its session inherits | Nothing; a `1h` session setting applies to it |
-| Codex CLI, signed in | Cache is retained across old-conversation resumes without a cache penalty | No Meridian wait-yield tuning is needed for cache warmth |
-| Codex/API-key usage | Follows the API model and request's prompt-cache policy | Configure caching in the API client; it is independent of Meridian's wait checkpoint |
-
-**For Claude Code users**, create or edit `~/.claude/settings.json`:
-
-```json
-{
-  "env": {
-    "ENABLE_PROMPT_CACHING_1H": "1"
-  }
-}
-```
-
-This opts the primary session into the 1-hour prompt-cache TTL so Meridian's
-default 50-minute `spawn wait` yield interval stays inside the warm window.
-Meridian overrides the main-conversation TTL to five minutes for Claude spawns of
-`mode: subagent` agents and of sessions with no agent profile, to avoid the higher
-one-hour cache-write rate. A `mode: primary` spawn gets no override: its TTL is
-whatever the child environment resolves to, or Claude's default when no variable is
-set. The rationale is that these roles can wait on children longer than five
-minutes, so a short TTL can make them re-cache on a wake.
-See [Claude prompt caching](harness-integration.md#claude-prompt-caching) for
-the settings, their precedence, and the `settings.json` exception.
-
-For a harness whose cache TTL remains shorter than the wait interval, lower
-Meridian's yield interval instead:
-
-```bash
-# One-off adjustment for a single wait
-meridian spawn wait --yield-after-secs 240
-
-# Global override via environment variable
-export MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS=240
-```
-
-
-## Install
+Install Meridian, install some agents, and run one spawn. About ten minutes.
 
 ```bash
 uv tool install meridian-cli
+meridian init --add haowjy/meridian-base --link .claude   # in your repo (one command, see below)
+meridian spawn -a subagent -p "Review src/ for bugs" --dry-run
 ```
 
-If `meridian` is not found after install, run `uv tool update-shell` and restart your shell.
+`uv tool update-shell` and a new shell fix a "meridian: command not found". macOS and Linux
+are supported; Windows is not. Meridian coordinates harnesses; it does not replace them, so
+install at least one.
 
-## Initialize a Project
+## The harnesses
 
-Initialization is optional for running Meridian. To install an agent once for
-yourself, for every bare directory and every project you sync:
+| Harness | Launch a primary | Spawn into it | Notes |
+| --- | --- | --- | --- |
+| Claude Code | `meridian claude` | yes | |
+| Codex CLI | `meridian codex` | yes | |
+| OpenCode | `meridian opencode` | yes | |
+| Pi | `meridian pi` | yes | |
+| Antigravity (`agy`) | `meridian agy` | no | prints the `agy` command and does not run it |
 
-```bash
-meridian mars --user add /path/to/local/package
-meridian mars --user sync
-mkdir scratch && cd scratch
-meridian opencode -a reviewer
-```
+Meridian routes each model to a harness from the Mars model catalog and the harnesses you have
+installed (`meridian mars models list` shows the pairs). `meridian machine name --json`
+shows which of them Meridian finds on this machine's `PATH`. Per-harness behavior is in
+[harnesses.md](harnesses.md).
 
-User packages live at the Mars user level (`~/.mars/`); each project's
-`meridian mars sync` installs them there too. A bare directory stays untouched;
-its runtime and context state use a path-derived `adhoc.*` name under
-`~/.meridian/`.
+## Launch a primary session
 
-Initialize when the project should share identity and history across clones or
-worktrees:
+`meridian` with no arguments starts a primary session in the default harness. `meridian codex`
+(or `claude`, `opencode`, `pi`) picks the harness. Add `-a AGENT` to choose an agent and
+`-m MODEL` to choose a model. The primary session is the one you talk to; it spawns the
+rest.
+
+A bare directory works: Meridian keeps its state under `~/.meridian/` and writes nothing
+into the directory. Run `meridian init` when the project should keep one identity across
+clones and worktrees. It writes `meridian.toml` with a machine-managed `[project] id`.
+
+## Install agents and skills
+
+Agents and skills come in packages that Mars (bundled with Meridian) installs. A package
+is a folder or a git repo with a `mars.toml` that has `[package]` and `schema = 1`.
+
+### For one project
+
+Mars needs a project root before `meridian mars add` works. Bare `meridian init` creates
+`meridian.toml` only, and `meridian mars add` then stops with
+`no project Mars root here; run 'meridian init --link <tool dir>'`. Prepare the project once:
 
 ```bash
 cd your-repo
-meridian init
+meridian init --link .claude      # creates mars.toml and links the harness dir
+meridian mars add haowjy/meridian-base
+meridian mars list                # the installed agents and skills
 ```
 
-This creates `meridian.toml` with a machine-managed `[project] id`. Spawn history,
-locks, caches, and session state live under `~/.meridian/projects/<id>/`; no runtime
-state lives in the repository.
+`--link` names the harness directory the agents appear in (`.claude`, `.codex`,
+`.opencode`, `.pi`). It also decides which harnesses Meridian will run in this project: a
+harness whose directory the project doesn't link is refused (`disabled_target`) even when it
+is installed. Link each directory your team uses with `meridian mars link DIR`, for example
+`meridian mars link .codex`.
+`meridian init --add PACKAGE --link DIR` does the whole sequence in one command, and
+`meridian bootstrap --add PACKAGE --link DIR` also launches a guided first session.
+`meridian mars sync` re-installs from `mars.toml`. `meridian mars upgrade` is the
+only command that moves a package to a newer release.
 
-If the directory already has ad-hoc state, init prints its location but starts the
-committed project clean. Earlier spawns, sessions, and work items are not carried
-over; the old files become eligible for global doctor pruning after 7 days (or
-sooner, if `state.adhoc_retention_days` is lower).
-
-Bare `meridian init` bootstraps Meridian config/runtime only. It does not initialize Mars packages on its own.
-
-## Tool Integration
-
-To initialize Mars and install packages from the top-level command, use `--add`:
-
-```bash
-meridian init --add haowjy/meridian-dev-workflow --link .claude
-```
-
-`meridian init --add ...` initializes Mars when needed, installs packages, and applies requested links.
-
-For first-run onboarding, `bootstrap` can do setup and launch the guided primary session in one command:
-
-```bash
-meridian bootstrap --add haowjy/meridian-dev-workflow --link .claude
-```
-
-Setup flags (`--add`, `--link`) cannot be combined with `--dry-run`.
-
-To expose already-installed package content to a harness tool directory (`.claude/`, `.codex/`, etc.), use the top-level convenience flag:
-
-```bash
-meridian init --link .claude
-```
-
-`meridian init --link` keeps config/bootstrap at the top level and delegates package-link wiring to mars:
-- no `mars.toml` yet: runs `meridian mars init --link .claude`
-- existing mars project: runs `meridian mars link .claude`
-
-You can also call mars directly:
-
-```bash
-meridian mars init --link .claude
-```
-
-After `mars.toml` exists, additional link targets use:
-
-```bash
-meridian mars link .claude
-```
-
-This links the mars-compiled output into the target harness directory so skills are discoverable. Skills are compiled from `.mars/skills/` into the harness-native directory (e.g. `.claude/skills/`).
-
-## Verify Setup
-
-```bash
-meridian config show   # confirm resolved config
-meridian mars models list   # inspect curated harness-model possibilities
-meridian mars models list --live   # inspect current eligibility
-meridian doctor        # check harness connectivity
-```
-
-## Multi-Repo Workspace (optional)
-
-If you work across multiple repos and want agents to access sibling directories, add workspace entries. Projects may commit shared conventions in `meridian.toml`; put machine-specific path overrides and local-only roots in `meridian.local.toml`.
-
-```bash
-meridian workspace init   # creates or updates meridian.local.toml with [workspace] examples
-```
-
-Edit `meridian.local.toml` if your checkout differs from the committed convention or you need an additional local root:
+A local package works the same way, by path. It fails if its `mars.toml` has no
+`schema = 1`:
 
 ```toml
-[workspace.sibling]
-path = "../sibling-repo"
+# my-package/mars.toml
+[package]
+name = "mypkg"
+version = "0.1.0"
+schema = 1
 ```
 
-Existing roots are projected to harness launches automatically — `permissions.additionalDirectories` in a settings file for Claude Code, `--add-dir` for Codex, `OPENCODE_CONFIG_CONTENT` for OpenCode. See [configuration.md](configuration/workspace.md) for full schema.
+```bash
+meridian mars add ../my-package
+```
 
-## Next Steps
+### For yourself, in every directory
 
-- [upgrading.md](upgrading.md) — upgrade to 0.7, repair old chats, and understand rollback limits
-- [commands.md](commands.md) — full CLI reference
-- [configuration.md](configuration.md) — `mars.toml` vs `meridian.toml`, config keys, model routing, environment variables
-- [agent-profiles.md](agent-profiles.md) — agent profile format, `model-policies`, `no-fallback`, and `mode`
-- [codex-tui-passthrough.md](codex-tui-passthrough.md) — managed Codex startup, bootstrap, and attach behavior
-- [hooks.md](hooks.md) — hook events and builtin hooks
-- [plugin-api.md](plugin-api.md) — stable API for hook and plugin authors
+Packages at the Mars user level (`~/.mars/`) work in bare directories and in every project:
+
+```bash
+meridian mars --user add haowjy/meridian-base
+meridian mars --user list
+```
+
+A project installs your user-level items the next time its own `meridian mars sync` runs,
+and an item of the same name from the project's packages wins. `meridian mars --user ...`
+needs Mars 0.41.0 or newer; Meridian checks before it forwards. The user level has no
+`targets`, so it permits every harness. Which root Mars picked shows as `mars_root` and
+`mars_scope` in `meridian config show`, and as `mars_roots.primary` and `mars_roots.scope` in
+`meridian doctor`.
+
+## Run one spawn
+
+Write the task to a file, start the spawn in the background, wait, read the report:
+
+```bash
+meridian spawn -a subagent --prompt-file review-brief.md --bg
+meridian spawn wait p12          # use the ID --bg printed
+```
+
+`--bg` prints a spawn ID such as `p12`. `spawn wait p12` returns when the spawn finishes, with
+its report. (`spawn wait` with no ID is for an agent inside a Meridian session, where it waits
+for the spawns that agent started; at your own terminal it refuses.) The report is what the agent wrote at the end; Meridian stores it with the spawn.
+`meridian spawn show p12` reads it again later, and `meridian session log p12` reads the
+transcript. [spawning.md](spawning.md) covers the rest, including why a file and `--bg`.
+
+To see what a spawn would do without paying for it, add `--dry-run`. It prints the model,
+the harness, the command and the permissions the harness will enforce, and runs nothing:
+
+```bash
+meridian spawn -a subagent -p "Review src/ for bugs" --dry-run
+```
+
+`meridian spawn subagents --all` lists every agent the project has (without `--all` it lists
+what the calling agent may spawn, and at your terminal there is no calling agent, so it prints
+nothing useful). `meridian spawn subagents NAME` shows what one runs on.
+
+## Check the setup
+
+| Command | Shows |
+| --- | --- |
+| `meridian config show` | The resolved config, each value with its source, and the Mars root |
+| `meridian mars models list` | The models Mars knows, per harness; `--live` adds whether each is usable now |
+| `meridian machine name --json` | Which harnesses are on this machine's `PATH` |
+| `meridian machine status` | The same for each saved remote machine (it prints nothing when you have none) |
+| `meridian doctor` | The project, the state directory and stale files. It checks no harness |
+
+## Where to go next
+
+- [spawning.md](spawning.md): delegate work and read the results.
+- [agents.md](agents.md): choose, change and write agents.
+- [work.md](work.md): work items, checkouts and shared context.
+- [reference/commands.md](reference/commands.md) and
+  [reference/configuration.md](reference/configuration.md): every command and key.
+- [troubleshooting.md](troubleshooting.md): when something goes wrong.

@@ -75,7 +75,7 @@ in a launcher process (`launcher`).
 - Kind: service
 - Paths: `src/meridian/cli`, `src/meridian/lib/ops`
 - See: [Code](code.md)
-- Docs: [commands](../commands.md)
+- Docs: [commands](../reference/commands.md)
 
 An agent calls it from inside a harness. The command line starts with `meridian`, which is what
 a harness's sandbox lets out. An agent can't ask what a flag means, so the command's `-h` and

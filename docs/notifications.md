@@ -1,0 +1,260 @@
+# Get notified and keep caches warm
+
+Meridian can push a message to your phone when an agent is waiting on you, warn you before
+its prompt cache goes cold, and keep that cache warm while you are away. Start with the
+check that tells you whether any of it reaches you:
+
+```bash
+meridian notify "test"
+```
+
+`Notification sent via notify (ntfy).` means a backend delivered it. With nothing set up
+you get a warning instead (`smtp_user or email_to is unset; gmail delivery disabled`) or
+a `none` route. `--json` lists one result per route with the `transports` that delivered;
+it exits 0 when something delivered or when every backend is `none`, and 1 when a route
+failed and nothing delivered.
+
+## Push to your phone with ntfy
+
+1. Install the ntfy app and subscribe to a topic name nobody will guess (the topic is the
+   only password on the public server).
+2. Set the topic:
+
+   ```bash
+   meridian config set notify.ntfy_topic my-agents-4821
+   ```
+
+   That writes `[notify] ntfy_topic = "my-agents-4821"` to the project's `meridian.toml`.
+   To get the push from every project, put the same table in `~/.meridian/config.toml`.
+3. Run `meridian notify "test"` again. The message arrives on the phone.
+
+An unset topic disables ntfy with a warning. For a self-hosted server set `ntfy_server`
+too.
+
+## Email through Gmail
+
+Use a Google app password, not the account password: turn on 2-Step Verification, create
+an app password at <https://myaccount.google.com/apppasswords> and save it to a file only
+you can read.
+
+```bash
+install -m 600 /dev/null ~/.meridian/gmail-app-password
+$EDITOR ~/.meridian/gmail-app-password
+```
+
+```toml
+# ~/.meridian/config.toml
+[notify]
+email_backend      = "gmail"
+smtp_user          = "me@gmail.com"      # owns the app password; the default sender
+email_to           = "me@example.com"    # any address
+smtp_password_file = "~/.meridian/gmail-app-password"
+```
+
+`meridian notify "test" --json` should show `"status": "sent", "transports": ["gmail"]`.
+An error that starts `gmail:` with `535` means the app password is wrong or 2-Step
+Verification is off. Meridian refuses a password file readable by the group or others.
+`MERIDIAN_NOTIFY_SMTP_PASSWORD` works when no file is set, but every spawned agent
+inherits it and can write it into a transcript. Not run here: sending real mail.
+
+### `[notify]` keys
+
+| Key | Default | Environment variable | Meaning |
+| --- | --- | --- | --- |
+| `push_backend` | `"ntfy"` | `MERIDIAN_NOTIFY_PUSH_BACKEND` | `ntfy` or `none` |
+| `email_backend` | `"gmail"` | `MERIDIAN_NOTIFY_EMAIL_BACKEND` | `gmail`, `smtp`, `ntfy` or `none` |
+| `include_messages` | `true` | `MERIDIAN_NOTIFY_INCLUDE_MESSAGES` | Put idle excerpts and permission-prompt text in notifications |
+| `ntfy_server` | `"https://ntfy.sh"` | `MERIDIAN_NOTIFY_NTFY_SERVER` | ntfy base URL |
+| `ntfy_topic` | unset | `MERIDIAN_NOTIFY_NTFY_TOPIC` | ntfy topic |
+| `email_to` | unset | `MERIDIAN_NOTIFY_EMAIL_TO` | Recipient |
+| `email_from` | `smtp_user` | `MERIDIAN_NOTIFY_EMAIL_FROM` | Sender |
+| `smtp_user` | unset | `MERIDIAN_NOTIFY_SMTP_USER` | SMTP login |
+| `smtp_host` | `"smtp.gmail.com"` | `MERIDIAN_NOTIFY_SMTP_HOST` | STARTTLS host; `gmail` always uses Gmail's |
+| `smtp_port` | `587` | `MERIDIAN_NOTIFY_SMTP_PORT` | STARTTLS port; `gmail` always uses 587 |
+| `smtp_password_file` | unset | `MERIDIAN_NOTIFY_SMTP_PASSWORD_FILE` | File with the SMTP password, mode `0600` |
+
+Delivery is tried once per backend, and one backend failing doesn't stop the other. Titles
+name the sender: the reason in brackets, the tmux session, then the agent and harness,
+as in `[idle] a2: tech-lead (claude)`; the other reasons are `[cache warning]` and
+`[permission]`. A notification from a spawned agent names its nearest primary ancestor and
+adds the child to the body. Idle and warning titles end with the cache time left
+(`48 min until cold`, or `est. 18 min until cold` for an estimate). Excerpts of the last
+turns leave the machine through ntfy or email, so set `include_messages = false` to omit
+them; permission notices then read `Permission prompt waiting`.
+
+## Send one yourself
+
+`meridian notify "<title>" ["<body>"]` fires `notify.manual`. An agent uses it to say what
+it needs decided. `--no-email` keeps it off email, `--priority 1..5` sets the level, and
+`--attach PATH` (repeatable) sends a file: email attaches all of them, ntfy sends each as
+its own lower-priority message. A missing path fails with exit 2 before anything is sent.
+
+## Turn notices on or off
+
+Every notice is a hook event, and Meridian supplies a `notify` route for each
+(`meridian hooks list` shows them with source `default`). To change one, add a row in any
+config layer; [hooks](hooks.md) has the row format.
+
+| Event | Sent when |
+| --- | --- |
+| `notify.your_turn` | An agent has waited on you long enough (the idle push) |
+| `notify.cache_expiring` | The prompt cache is about to go cold |
+| `notify.needs_permission` | Claude's permission prompt is still unanswered (Claude only) |
+| `notify.manual` | `meridian notify` |
+
+```toml
+# No "your turn" push
+[[hooks]]
+builtin = "notify"
+event   = "notify.your_turn"
+enabled = false
+
+# Cache warnings go only to ntfy, at top priority
+[[hooks]]
+builtin = "notify"
+event   = "notify.cache_expiring"
+options = { channels = ["ntfy"], priority = 5 }
+```
+
+`meridian hooks list` then shows `notify  notify.your_turn  builtin  user  disabled`, and the
+default row for that event is gone. Run `hooks check` to catch a typo.
+
+- **Leave `name` off, or write `name = "notify"`, to replace the default.** A row with another
+  name is an extra route beside it, and a recipient on the same backend gets two pushes.
+- `channels` takes `"push"` (your `push_backend`), `"email"` (your `email_backend`) or a
+  backend name (`ntfy`, `smtp`, `gmail`, `none`). An unknown option or channel is a config
+  error. The idle push, the permission notice and `--no-email` never use email, and the
+  cache warning follows `[idle] warn_email`.
+- `MERIDIAN_HOOKS_ENABLED=false` turns off every notification.
+- A `command` row in user config on a `notify.*` event is an extra channel. It gets the
+  `notification` object (`title`, `body`, `priority`, `email`, `label`, `attachments`) on
+  stdin and `MERIDIAN_NOTIFICATION_TITLE`, `_BODY` and `_PRIORITY` in its environment, so a
+  desktop or Slack channel is one row and a script:
+
+  ```toml
+  # ~/.meridian/config.toml
+  [[hooks]]
+  name    = "desktop"
+  command = "notify-send \"$MERIDIAN_NOTIFICATION_TITLE\" \"$MERIDIAN_NOTIFICATION_BODY\""
+  event   = "notify.manual"
+  ```
+
+If some hook rows are invalid, notification emission drops and names only those rows and
+sends through the rest; `meridian hooks check` exits non-zero and names all of them.
+
+## When the idle notices fire
+
+Idle handling runs in an interactive primary session and sends two notices independently:
+the waiting push, and a cache-expiry warning. Meridian doesn't compact idle sessions;
+harnesses that compact themselves keep doing so. Each stage fires at most once between your
+prompts, and sending a prompt, or reopening the session through Meridian, closes the stretch.
+
+After a wait of two minutes or more since your last prompt, the push comes 60 seconds after
+the turn ends; after a quick or unknown-length turn, 10 minutes. The warning comes
+`warn_minutes` before the cache TTL runs out; a push that would land after the warning is
+dropped, and an unknown TTL gives only the push. The push also waits for work the turn left
+running: subagents, workflows, and a foreground `meridian spawn` or `spawn wait` hold it until
+they end, while detached (`--bg`) spawns and other background shells only delay it to
+`quick_turn_push_seconds`.
+
+| `[idle]` key | Default | Environment variable | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | `true` | `MERIDIAN_IDLE_ENABLED` | Idle handling on or off |
+| `push_seconds` | `60` | `MERIDIAN_IDLE_PUSH_SECONDS` | Delay of the push after a long wait |
+| `long_turn_seconds` | `120` | `MERIDIAN_IDLE_LONG_TURN_SECONDS` | Wait that counts as long; `0` uses `push_seconds` after every turn |
+| `quick_turn_push_seconds` | `600` | `MERIDIAN_IDLE_QUICK_TURN_PUSH_SECONDS` | Delay after a quick or unknown-length turn |
+| `warn_minutes` | `10` | `MERIDIAN_IDLE_WARN_MINUTES` | Minutes before expiry to warn; `1` or less sends no prompt |
+| `warn_email` | `true` | `MERIDIAN_IDLE_WARN_EMAIL` | Let the warning reach email |
+| `late_fire_tolerance_seconds` | `120` | `MERIDIAN_IDLE_LATE_FIRE_TOLERANCE_SECONDS` | Skip a timer that fires this late |
+| `keepwarm` | `false` | `MERIDIAN_IDLE_KEEPWARM` | Start an interactive primary with keepwarm on |
+| `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
+| `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state in its work item |
+
+Per harness, six keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
+`agy`): `enabled`, `ttl_seconds`, `warn_minutes`, `keepwarm`, `keepwarm_pings` and
+`state_reminder`. The others (`push_seconds`, `long_turn_seconds`, `quick_turn_push_seconds`,
+`warn_email`, `late_fire_tolerance_seconds`) exist only globally, and a per-harness
+`config set` of one is refused as an unknown key. Their variables end in
+`_<H>`, such as `MERIDIAN_HARNESS_IDLE_TTL_SECONDS_CODEX`. Environment beats files, a
+per-harness value beats a global one at the same level, and within files local beats
+project beats user. A harness with a model in the same file needs the table form:
+
+```toml
+[harness.claude]
+model = "claude-sonnet-5-5"
+
+[harness.claude.idle]
+keepwarm = true
+```
+
+`meridian idle status` lists open idle stretches.
+
+| Harness | Push and warning |
+| --- | --- |
+| Claude | Against the TTL sensed from the transcript (one hour or five minutes); all three notices |
+| Codex | Fixed 1800-second TTL |
+| OpenCode | 2.x `openai`: estimated 30-minute TTL. Other providers, and 1.x: push only |
+| Pi | `anthropic`, `openai-codex`, `openai` (long retention). Other providers: push only. Meridian sets `PI_CACHE_RETENTION=long` for interactive primaries unless you do |
+| agy | Built-in 1800-second window; change `[harness.agy.idle] ttl_seconds` and `warn_minutes` |
+
+The OpenAI estimates are per provider, assume GPT-5.6 or later, and need `ttl_seconds` set
+for an older model. To get the same notices in a Claude TUI Meridian didn't start:
+`CLAUDE_CODE_PLUGIN_DIRS="$(meridian idle mod-path)" claude`.
+
+### Keepwarm and the state reminder
+
+With `keepwarm = true` the idle mod sends up to `keepwarm_pings` short prompts after the
+warning, so the cache stays warm while you are away. Claude and agy do this today; other
+harnesses accept the keys and ignore them. On a one-hour Anthropic cache one ping keeps it
+warm about 50 minutes longer and costs about a twentieth of rebuilding it, so more than
+about 19 pings costs more than a cold cache. Inside a session, `/keepwarm on|off` changes it
+until `/clear`, a restart or a resume; the model can't change it. A ping the model answers
+with exactly `stop-waiting` ends that stretch's pings, and so does a compaction.
+
+`state_reminder` makes the warning ask the model to bring its work item up to date (status,
+decisions with reasons, open questions, promises, where it stopped), so a resume days later
+starts from current records. It is sent once per stretch, only when the session has a work
+item and its prompt box is empty. Its turn may write files. With keepwarm off it costs one
+extra turn on a cache you were about to lose: set `state_reminder = false` to avoid it.
+
+## Keep the cache warm while agents wait
+
+An agent waiting for spawns can outlive its provider's prompt cache. Its next request then
+re-reads the whole conversation at full price. Meridian's `spawn wait` returns control
+every 3000 seconds by default for Claude and Codex (`harness.claude.wait_yield_seconds`,
+`harness.codex.wait_yield_seconds`). When the cache lives
+shorter than that, lower the yield or lengthen the cache:
+
+| Harness | Cache lifetime | What to do |
+| --- | --- | --- |
+| Claude Code primary | 1 hour within subscription usage, otherwise 5 minutes | Add `"env": {"ENABLE_PROMPT_CACHING_1H": "1"}` to `~/.claude/settings.json` |
+| Spawned Claude agent, `mode: subagent` or no profile | 5 minutes, set at launch | Lower the wait yield below five minutes. A `settings.json` `env` entry for the TTL overrides Meridian's choice: remove or raise it |
+| Spawned Claude agent, `mode: primary` | The child environment's, or Claude's default | `meridian mars agents show <agent>` shows the mode; set `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` in `[env]` or `--env` for one hour |
+| Codex, signed in | Kept across resumes | Nothing |
+| Codex with an API key | The API model's policy | Configure caching in the API client |
+| OpenCode | Depends on the provider | Check the provider's cache policy |
+
+[Harness notes](harnesses.md) covers the Claude cache settings and their precedence.
+
+Lower the yield for one wait, or for every wait of a harness in a project:
+
+```bash
+meridian spawn wait p12 --yield-after-secs 240
+meridian config set harness.claude.wait_yield_seconds 240
+```
+
+`config show` then lists `harness.claude.wait_yield_seconds: 240.0 [source: file]`. Claude and
+Codex have a built-in 3000 of their own, and a harness's value wins over the general one, so
+`spawn.default_wait_yield_seconds` (or `MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS`) only changes the
+harnesses without a value, OpenCode and Pi. Setting it alone does nothing for a Claude or Codex
+agent. An explicit
+`--timeout` on `spawn wait` is minutes and disables yielding. A wait yield returns control
+to the waiting agent even if its children still run, so it should wait again. A configured yield
+below `spawn.min_wait_yield_seconds` (30) is raised to it.
+
+If long spawns still feel expensive, check `meridian spawn show --verbose`: a high
+cache-creation count beside a low cache-read count means the cache was rebuilt. The wait
+checkpoint is an operational bound, not a promise about provider retention. Symptoms and
+fixes for notifications that don't arrive are in [troubleshooting](troubleshooting.md).
+
+Reference: [config keys](reference/configuration.md), [commands](reference/commands.md).

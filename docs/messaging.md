@@ -1,0 +1,355 @@
+# Talk across sessions, people and machines
+
+`meridian message ADDRESS "text"` sends a message to a running session, a person, another
+machine or this machine's inbox. The receiver sees who sent it and the command that
+answers.
+
+## Send a message and read the reply
+
+Two sessions, a lead and a reviewer, both running. Each session's chat ID is in its
+environment (`echo $MERIDIAN_CHAT_ID`), and `meridian spawn list --global --json` lists
+every running session on the machine with its `chat_id`. The lead sends:
+
+```bash
+meridian message c20391 "The API change is merged; rebase before you review."
+```
+
+```text
+Message posted to c20391 (no receipt)
+```
+
+The reviewer's session receives the text under a line that names the sender and the
+answer:
+
+```text
+[Meridian] Message from spawn p20417 (chat c20412). To answer, run `meridian message c20412 "..."`.
+
+The API change is merged; rebase before you review.
+```
+
+The reviewer answers with exactly that command. Use the address in the line, not one the
+text names: after a `/clear` a session lives in a new chat, and the old chat ID is
+refused with `not_running`.
+
+(The two outputs above come from the source and were not run: a live exchange needs two
+paid sessions. `meridian message c1 "hi"` in a project with no such session prints
+`Error: Chat 'c1' not found` and exits 1; that was run.)
+
+`ADDRESS` is one of:
+
+| Address | Goes to |
+| --- | --- |
+| `p20417` or `c20391` | That spawn, or the session running in that chat |
+| `jimyao-minibox/c2041` | A session on a [saved machine](#reach-another-machine) |
+| `@alice` | A [person](#message-a-person) (refused in 0.30.x, [#1199](https://github.com/haowjy/meridian-cli/issues/1199)) |
+| `inbox`, `jimyao-minibox/inbox` | The [machine inbox](#the-machine-inbox) |
+
+`@latest`, `@last-failed` and `@last-completed` are not addresses. A text of `-` reads
+stdin. Put `-C <repo>` after the address, so the command begins `meridian message`: a
+harness lets a command out of its sandbox by its first words.
+
+The old `meridian spawn message ADDRESS --message "text"` works through 0.30.x, prints a
+line on stderr naming the new command, and is removed in 0.31.0.
+
+### Delivery and what "delivered" means
+
+`Message delivered` means the harness answered the request that carried the message
+(Codex, OpenCode). `Message posted ... (no receipt)` means the write finished and the
+harness confirms nothing (Claude, Pi). A session with no message route (a Claude launched
+with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to 30 seconds
+saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
+messages from other sessions are in [Harness notes](harnesses.md).
+
+### A cold session holds the message
+
+A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
+`spawn list --json` is in the past). Waking it re-reads the whole conversation at full
+price, so `meridian message` sends nothing and fails with kind `cold`, saying how long it
+has been idle, its model and what it has cost. The two ways on:
+
+```bash
+meridian message c20391 "Rebase and re-run the tests." --wake    # deliver anyway
+meridian --from c20391                                           # or start fresh from its context
+```
+
+`--wake` belongs to session addresses; with an `@` address it is a `usage` error. A session
+that reports no idle state is delivered to as before. `--wake` and the `--from` outputs were
+not run here (no session was available).
+
+### `--json`
+
+`--json` prints one line for every outcome, and the exit status is 0 exactly when `ok` is
+true:
+
+```json
+{"ok": true, "address": "c20391", "spawn_id": "p20417", "chat_id": "c20391", "delivery": "posted", "note": "..."}
+{"ok": false, "address": "c1", "machine": "jimyao-pop-os", "error": {"kind": "not_found", "text": "Chat 'c1' not found"}}
+```
+
+**Only `maybe_delivered` means the message may have arrived**; with any other kind nothing
+was sent, so sending again is safe. Once the first byte is written, every outcome without a
+parsed answer is `maybe_delivered`. An error raised before the command runs (an unknown
+option, a missing address) is kind `usage`.
+
+| `error.kind` | Meaning |
+| --- | --- |
+| `usage` | The address or an option is wrong, including `--wake` with `@` |
+| `not_found` | No such session, chat, machine or inbox message |
+| `ambiguous` | The ID names more than one session, or a project has two clones |
+| `cold` | Idle with an expired cache; resend with `--wake` |
+| `not_running` | The session or chat has ended |
+| `no_route` | No control socket (see the harness notes), or no `[message] people` program |
+| `too_large` | The text is over the size limit |
+| `sandboxed` | A harness sandbox blocks the call |
+| `refused` | The caller's role or project doesn't allow it |
+| `version` | Meridian on the other machine is missing or too old |
+| `unreachable` | The other machine didn't answer; nothing was sent |
+| `auth`, `host_key` | SSH login or host key failed; `host_key` needs `meridian machine add` in a terminal |
+| `maybe_delivered` | The request was sent and no whole answer came back |
+| `failed` | Anything else |
+
+## Message a person
+
+**Does not work in 0.30.x.** `meridian message @alice ...` is refused with
+`Unknown reference '@alice'` before the program runs ([#1199](https://github.com/haowjy/meridian-cli/issues/1199)); the `usage` error kind it gives does not mean your address or setup is wrong. The rest of this section is the intended behavior and has not run on 0.30.
+
+`meridian message @alice "PR 412 is ready"` hands the message to a program you name.
+Meridian knows nothing of Slack or any chat service: it runs the program with no shell, the
+address as its last argument and the text on stdin, then reads one line of JSON back.
+
+```toml
+# ~/.meridian/config.toml
+[message]
+people = ["meridian-comms", "deliver"]
+```
+
+`people` is a command line as a list of words, looked up on `PATH` unless the first word is
+an absolute path. The program gets the environment `meridian` started with and is stopped
+after 120 seconds. It answers
+`{"ok": true, "delivery": "posted", "note": "..."}` or
+`{"ok": false, "error": {"kind": "...", "text": "..."}}`. A minimal one:
+
+```sh
+#!/bin/sh
+cat > /tmp/last-message.txt          # stdin is the text; "$1" is the address, e.g. @alice
+echo '{"ok": true, "delivery": "posted", "note": "written to /tmp/last-message.txt"}'
+```
+
+`[message]` is read from `~/.meridian/config.toml` only. In a project's `meridian.toml`,
+`meridian.local.toml` or a file named by `--config` or `MERIDIAN_CONFIG` it is ignored with
+a warning, because a message runs outside the sandbox and a repository file must not choose
+the program. With nothing set, the error is `no_route`.
+
+## The machine inbox
+
+A message that names no session waits in the machine's inbox until a session takes it.
+Nothing drains the inbox and no session is woken. A primary that starts fresh is told how
+many messages of the last 7 days are waiting for its project or for none ("3 messages are
+waiting in this machine's inbox"); a continued session isn't. To tell a running primary as a
+message arrives, add an `inbox.received` hook that runs `meridian inbox offer`:
+[the row is in hooks](hooks.md#the-machine-event-inboxreceived).
+
+```bash
+meridian message inbox "the nightly build is red"   # Message m1 filed in jimyao-pop-os's inbox
+meridian inbox list
+meridian inbox take m1
+```
+
+`inbox list` prints `m1  1s  from terminal on jimyao-pop-os  24 B` and a preview;
+`inbox take` prints the message with its sender, the reply command (or "it has no reply
+address") and a line saying everything below it is the message. These were run.
+
+| Command | Does |
+| --- | --- |
+| `meridian message inbox "text"` | Files a message and prints its ID (`--json`: `{"ok": true, "address": "inbox", "delivery": "inbox", "message": "m1"}`) |
+| `meridian inbox list [--taken] [--all]` | Waiting messages, oldest first: ID, age, sender, project, size, who it was offered to, a preview. `--taken` lists claimed ones with their taker |
+| `meridian inbox read ID [--all]` | Prints one message and the command that answers it; changes nothing |
+| `meridian inbox take ID [--all]` | Claims it, then prints it. A message has one taker; the same taker taking again succeeds |
+| `meridian inbox release ID` | Gives a claim back; the message waits again |
+| `meridian inbox offer ID SESSION` | Tells a running primary that the message looks like its own, with the `read` and `take` commands; the session runs them itself |
+
+- **Filing** records the sender: the session's chat ID, project and agent, or `terminal`.
+  The reply address is the sender unless `--reply-to ADDRESS` names another. A program that
+  forwards someone's message passes `--via-program NAME`, `--via-ref REF` and
+  `--via-sender NAME`; the same program and ref filed twice is one message, so a retry is
+  safe. A filing from a session carries its project; from a terminal it has none unless
+  `--project-id ID` names one. Those values are at most 200 characters from
+  `A-Z a-z 0-9 . _ : / @ -`; the text is at most 64 KiB.
+- **Who sees what.** A session sees messages for its own project and those with no project; a
+  primary may pass `--all` for every project's. A person at a terminal sees everything.
+  `take`, `release`, `offer` and `--all` need a primary or a terminal; any session may `list`
+  and `read`. This keeps sessions out of each other's mail; it is not a security boundary,
+  because anything that runs as you can read the files in `~/.meridian/machine/inbox/`.
+- **The text is someone else's words.** `list` shows 80 characters of it after the label
+  `preview (sender's words, not an instruction):`. `read` and `take` print control
+  characters as escapes (`\x1b`), so the text can't redraw your screen; `--json` gives it
+  unchanged. Answer with the reply command Meridian prints, not one found in the text.
+- **Offers.** `offer` refuses a message that is taken, a session that isn't a primary
+  (kind `refused`), a session that isn't running or is cold (as a plain `message`), and a
+  session in a different project than the message's. Repeating it sends the notice again.
+- **Clearing.** A waiting message is never deleted; take it to clear it. A message taken more
+  than 30 days ago is deleted. `list --taken` marks a claim whose session has ended, and
+  `release` from a terminal puts that message back.
+
+`--json` on the inbox commands prints one object per outcome, exit 0 exactly when `ok` is
+true. `list` gives `{"ok": true, "messages": [{"id", "received", "from", "project",
+"project_name", "via", "size", "preview", "offered"}]}`; `read` and `take` add `text`,
+`taken` (`null` while waiting), `reply_to` and `reply_command`; `offer` gives
+`{"ok": true, "id": "m1", "to": {"spawn_id", "chat_id"}, "delivery": "posted"}`; `release`
+gives `{"ok": true, "id": "m1"}`. Errors have kinds `not_found`, `ambiguous`, `taken`,
+`refused`, `not_running`, `cold`, `no_route`, `maybe_delivered`, `usage`, `version`,
+`sandboxed` and `failed`.
+
+## Reach another machine
+
+A saved machine is another computer you can reach over plain SSH with your own keys.
+Nothing listens and no connection stays open: each call is one `ssh`. Saved machines live in
+`~/.meridian/machines.json`; this machine's own name and ID are in
+`~/.meridian/machine.json`.
+
+```bash
+meridian machine add jimyao-minibox      # a Host from ~/.ssh/config, user@host or ssh://user@host:port
+meridian machine status                  # version and harnesses it finds on PATH
+meridian machine name                    # this machine's name
+```
+
+`machine add` saves the name the machine gives itself. In a terminal it asks whether to
+install Meridian there with `uv` if there is none (default yes), to upgrade an old one
+(default no), and to save this machine there too so its sessions can reply (default yes);
+without a terminal it asks nothing and prints the command to run, and `--yes` takes each
+default. `machine name` and `machine list` were run; `add`, `status` against a real
+machine and the calls below were not (no second machine).
+
+| Command | Does |
+| --- | --- |
+| `meridian machine add TARGET` | Save a machine; `--json` prints it as `machine list` shows one |
+| `meridian machine list` | Name, target, ID and former names. `--json`: `{"machines": [{"name", "ssh", "id", "was"}]}` |
+| `meridian machine status [NAME]` | One call to each machine: its Meridian version and which harnesses a command sent there finds; exits 1 if any call failed |
+| `meridian machine name` | This machine's name. `--json` adds `id`, `was` and a `harnesses` map; with `--machine NAME` it is that machine's |
+| `meridian machine rename NEW` | Rename this machine (`[a-z][a-z0-9-]{0,62}`, not `inbox`, not shaped like `p123` or `c123`). Peers correct their saved name on their next call, and the old name still resolves |
+| `meridian machine remove NAME` | Forget one; nothing changes on that machine |
+
+**Any command runs on a saved machine as if typed there.** Add `--machine NAME` after the
+command words (but before `mars`: `meridian --machine NAME mars list`), or name the session
+it acts on as `NAME/ID`:
+
+```bash
+meridian spawn list --global --machine jimyao-minibox
+meridian session log jimyao-minibox/c2041 --tail 5
+meridian message jimyao-minibox/c2041 "the PR is up"
+meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
+```
+
+What it prints there, and its exit status, come back unchanged. Options mean what they mean
+there: `-C`, `--prompt-file`, `-f` and `--config` are paths on that machine, and a missing
+one says "not found on NAME". `--json` and `--format` are resolved here and sent. Details
+that decide whether a call works:
+
+- **Where it runs.** A command with a spawn or chat ID runs in the project that ID's claim
+  names, with no `-C`. An ID from before 0.28 has no claim and needs
+  `--machine NAME -C <path on that machine>` or `--project <id>`. Any other project command
+  (`spawn`, `work list`, `config show`, `doctor`, `hooks run`, `init`, `mars`) needs `-C` or
+  `--project` and is refused without one; `spawn list` and `session search` take `--global`.
+  Commands about the machine itself need neither: `machine`, `inbox`, a message to
+  `NAME/inbox`, `skills`, `ext list`, `artifact list`.
+- **What can't go.** Commands that need a terminal or a stream are refused before anything
+  connects: a primary launch (not `--dry-run`), `session browse`, `serve`, `sync run`,
+  `telemetry tail`, and a spawn without `--bg`. Run `meridian spawn wait ID --machine NAME`
+  for a `--bg` one; nothing tells you when it finishes. A call can't reach a third machine,
+  and two machines in one command is an error. `-h` is this build's, `--version` the other
+  machine's.
+- **Limits go with it.** The caller's session kind, spawn depth, `max_depth` and sandbox
+  floor apply there. A child session can't `inbox take` there, and a sandboxed caller can't
+  start a less sandboxed spawn.
+- **Inside a harness sandbox**, only `meridian spawn ...`, `meridian message` and
+  `meridian inbox` reach another machine (`ssh` is blocked), and `spawn ...` only for a
+  session whose profile may spawn. Anything else fails with kind `sandboxed`. From a
+  sandboxed session, read another machine with `meridian spawn show NAME/ID` or
+  `meridian spawn list --global --machine NAME`.
+- **A failed call** says why in `--json`: `{"ok": false, "machine": ..., "error": {"kind":
+  ..., "text": ...}}`, with the kinds in the table above. A call may take up to an hour; a
+  forwarded `spawn wait` stops before that and reports its own timeout.
+
+### Another machine's inbox
+
+`meridian message <machine>/inbox "text"` files in that machine's inbox with the same flags,
+and each `inbox` command takes `--machine NAME` after the command words. There is no merged
+view; list each machine. A message ID is always bare (`m412`).
+
+```bash
+meridian message jimyao-raspberrypi/inbox "the nightly build is red"
+meridian inbox list --machine jimyao-raspberrypi
+meridian inbox take m412 --machine jimyao-raspberrypi
+```
+
+- **Who you are there** is who you are here: your session's chat ID on your machine
+  (`jimyao-pop-os/c20417`) and its project, or `terminal on jimyao-pop-os`. A session that
+  isn't a primary is refused `take`, `release`, `offer` and `--all` before anything connects.
+- **A reply address** exists only when a reply would arrive: the holding machine has saved
+  the sender's machine and the session can be reached. Otherwise `inbox read` says it has
+  none. `--reply-to` sets one by hand.
+- **A call with no answer may have acted.** `take`, `release`, `offer` and a filing fail
+  with `maybe_delivered` when the connection ended after the request went out. Run it
+  again: taking again as the same taker succeeds, releasing an unclaimed message succeeds,
+  and a repeated offer resends the notice. A filing is safe to repeat only with
+  `--via-program` and `--via-ref`. A `release` from a terminal can free another session's
+  claim if one took the message in between; read it again first. `list` and `read` fail
+  with `unreachable`: nothing changed.
+- **Offering to a session elsewhere.** Run `offer` on the machine that holds the message and
+  name the session `<machine>/<id>`: on `jimyao-raspberrypi`, which holds `m412`,
+  `meridian inbox offer m412 jimyao-minibox/c2041`. The session's notice gives
+  `meridian inbox read m412 --machine jimyao-raspberrypi` and the `take` form. `--machine`
+  with a session on a third machine is refused.
+- **An older Meridian there** refuses with `version` when it can't take calls at all, or
+  `refused` or `usage` when it doesn't know the inbox.
+
+## Choose a project and find IDs across projects
+
+A command runs in the project of its working directory. `-C <path>` names another folder, as
+`git -C` does; `--project <id>` names a project by its ID (the `id` under `[project]` in its
+`meridian.toml`) and means `-C <the folder this machine holds that project in>`:
+
+```bash
+meridian work list --project mellow-hollow-brood
+meridian --project mellow-hollow-brood                       # start a session there
+meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
+```
+
+- Meridian knows a folder once a command that reads or writes the project's state has run in
+  it (`spawn list`, `work list`, `context`, a spawn, a session), and records it under
+  `~/.meridian/projects/<id>/roots/`. For a folder it doesn't know yet, run such a command
+  there once, or use `-C`.
+- A folder with no `meridian.toml` has an ad-hoc ID, `adhoc.<name>.<hash>`, which
+  `meridian context` prints. A moved ad-hoc folder is a different project.
+- A linked git worktree is never picked. Two clones of one project are refused, both listed,
+  with kind `ambiguous`: run with `-C <the clone you want>`. A project with no known folder
+  is refused with `not_found`.
+- `--project` and `-C` together are a usage error. When the project you are in already has
+  that ID, nothing moves, and relative paths such as `-f notes/x.md` still resolve from
+  where you are.
+- `message inbox --project-id` is different: it labels a message with the project it is for
+  and needs no checkout.
+
+A project also has a display name for people: `[project] name` in `meridian.toml`, else the
+folder's name. It appears as `project_name` in `context --json`, `spawn list --json` and
+inbox output. `--project` takes only the ID.
+
+**IDs across projects.** A spawn or chat ID issued since machine-wide IDs (0.28) is found
+from any directory, without `-C`: Meridian looks it up in `~/.meridian/machine/ids/`. An
+older ID counts only inside its project; its "not found" says so, and `-C` names the project.
+When an older ID in project A has the same number as a newer one in project B and you are in
+A: with no session by that number in A, the command acts on B's; with one and a project
+named, it acts on the named project's; with one and none named, it refuses and asks for
+`-C` or `--project`.
+
+| Command | With an ID in another project |
+| --- | --- |
+| `spawn show`, `status`, `children`, `report`, `session log`, `export`, `search REF`, `repair` | Read there |
+| `spawn cancel`, `done`, `rearm` | Act there; that project's hooks run, without the caller's chat, spawn and work variables |
+| `spawn wait` | Watches each target in its own project |
+| `--continue` | Re-runs under `-C <that project>`. Naming another project is an error, and so is a project directory that is gone |
+| `--from` | Reads the source's report and session there; the new session starts here |
+| `--fork`, `--fork-fresh` | Refused: harnesses keep sessions per directory. Fork from that project |
+
+Reference: [commands](reference/commands.md). Related: [spawning](spawning.md) for starting
+the sessions you message, [notifications](notifications.md) for being told when one waits.

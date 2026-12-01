@@ -7,6 +7,7 @@ from pydantic import (
     field_validator,
 )
 
+from meridian.docs_location import doc_ref
 from meridian.lib.config.catalog import file_alias
 from meridian.lib.config.harness_models import HarnessConfig, HarnessProfileConfig
 from meridian.lib.config.history_models import HistoryConfig
@@ -348,7 +349,7 @@ class NotifyConfig(ConfigModel):
             return normalize_channel_name(value)
         except ValueError as exc:
             raise ValueError(
-                f"{exc} See docs/upgrading.md#notifications-are-hook-events."
+                f"{exc} See {doc_ref('upgrading.md', 'Notifications are hook events')}."
             ) from None
 
     @field_validator("smtp_port")

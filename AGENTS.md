@@ -45,7 +45,8 @@ as it is.
 - State lives under `~/.meridian/` as files; SQLite may index them but is never the only
   copy. A project's repo-local `.meridian/` is never created.
 - Linux and macOS are supported; Windows isn't planned. Existing Windows branches may
-  stay, untested; add no new ones. Resolve home with `get_user_home()`.
+  stay, untested; add no new ones. Resolve the OS home with `get_home_path()`;
+  `get_user_home()` is Meridian's state directory (`~/.meridian`), not the OS home.
 - Core operations work without git.
 - Comments only for what the code can't show and a wrong edit would break silently;
   no decision IDs.
@@ -88,6 +89,15 @@ Each area's `AGENTS.md` holds the rules that guard it; read it before changing t
 area. `meridian mars sync` rewrites `.claude/`, `.codex/`, `.opencode/` and
 `.pi/`: change agents and skills at their source in `../prompts/<package>`
 (`../prompts/AGENTS.md`).
+
+## Docs
+
+**User docs teach the task.** Each page under `docs/` (outside `docs/atlas/` and
+`docs/releasing.md`) shows how to do what a reader came to do, with a working example, and says
+why they would do it that way. A reference row listing a key is not enough on its own. A change
+in behavior updates the doc that teaches it, in the same change. `-h` footers and warnings point
+at a page and heading; `meridian.dev.lints` fails when a heading they name is renamed. The wheel
+leaves out `docs/atlas/` and `docs/releasing.md` (`pyproject.toml`).
 
 ## Merging and Releasing
 
