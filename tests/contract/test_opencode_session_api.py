@@ -97,7 +97,6 @@ async def test_create_session_uses_spec_model_not_connection_config(tmp_path) ->
 
     session_id = await connection._create_session(
         ResolvedLaunchSpec(
-            codex_runtime=None,
             prompt="hello",
             model="openai/spec-model",
         )
@@ -114,7 +113,6 @@ async def test_create_session_omits_model_fields_when_launch_spec_model_is_none(
 
     await connection._create_session(
         ResolvedLaunchSpec(
-            codex_runtime=None,
             prompt="hello",
         )
     )
@@ -130,7 +128,6 @@ async def test_create_session_forwards_agent_and_skills_from_opencode_launch_spe
 
     await connection._create_session(
         ResolvedLaunchSpec(
-            codex_runtime=None,
             prompt="hello",
             model="openai/gpt-5.3-codex",
             agent_name="worker",
@@ -147,7 +144,6 @@ async def test_create_session_forwards_agent_and_skills_from_opencode_launch_spe
 async def test_create_session_raises_when_continue_fork_requested() -> None:
     connection = _TestableOpenCodeConnection(responses=[])
     spec = ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
         model="openai/gpt-5.3-codex",
         continue_session_id="sess-parent",
@@ -171,7 +167,6 @@ async def test_session_creation_does_not_replay_when_projected_payload_hangs(
     create_task = asyncio.create_task(
         connection._create_session_with_retry(
             ResolvedLaunchSpec(
-                codex_runtime=None,
                 model="openai/gpt-5.5",
                 agent_name="prober",
             ),
@@ -206,7 +201,6 @@ async def test_create_session_with_retry_fresh_retries_then_succeeds(
         ],
     )
     spec = ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
         model="openai/gpt-5.3-codex",
     )
@@ -229,7 +223,6 @@ async def test_create_session_with_retry_resume_retries_404_then_succeeds() -> N
         ],
     )
     spec = ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
         continue_session_id="sess-parent",
     )
@@ -244,7 +237,6 @@ async def test_create_session_with_retry_resume_retries_404_then_succeeds() -> N
 async def test_v1_resume_with_explicit_model_fails_loudly() -> None:
     connection = _TestableOpenCodeConnection(responses=[])
     spec = ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
         model="openai/gpt-5.3-codex",
         continue_session_id="sess-parent",
@@ -262,7 +254,6 @@ async def test_v1_resume_without_model_still_verifies_and_resumes() -> None:
         get_responses=[(200, {"id": "sess-parent"}, "")],
     )
     spec = ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
         continue_session_id="sess-parent",
     )
@@ -274,7 +265,6 @@ async def test_v1_resume_without_model_still_verifies_and_resumes() -> None:
 @pytest.mark.asyncio
 async def test_create_session_uses_native_nested_model_and_never_drops_it():
     spec = ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
         model="openai/gpt-test",
     )
@@ -296,7 +286,6 @@ async def test_rejected_or_uncertain_session_creation_never_replays_empty_payloa
         with pytest.raises((RuntimeError, ConnectionResetError)):
             await connection._create_session_with_retry(
                 ResolvedLaunchSpec(
-                    codex_runtime=None,
                     model="openai/selected",
                 ),
                 timeout_seconds=1,
@@ -355,7 +344,6 @@ def test_launch_config_binds_compiled_permissions_to_reserved_agent(version: str
     }
     permissions, report = compile_opencode_permissions(
         ResolvedLaunchSpec(
-            codex_runtime=None,
             opencode_version=cast("OpenCodeVersion", version),
             permission_policy=PermissionPolicy(
                 rules=(

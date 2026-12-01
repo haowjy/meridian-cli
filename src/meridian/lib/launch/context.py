@@ -1642,7 +1642,8 @@ def bind_launch_context(
         has_spawn_capability=prepared.has_spawn_capability,
         native_agent_copy=prepared.native_agent_copy,
         allow_builtin_agents=allow_builtin_agents,
-        tool_available=(
+        shell_routes=prompt_policy.meridian_wait_in_shell,
+        split_shell_and_tool_routes=(
             prompt_policy.meridian_tool_name is not None and prompt_policy.meridian_wait_in_shell
         ),
     )

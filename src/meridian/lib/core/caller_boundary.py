@@ -303,7 +303,10 @@ class CallerBoundaryCheck:
         caller = CallerBoundary.from_env_value(raw_boundary)
         # Before the sandbox check: leaving the sandbox wouldn't help this caller.
         if not dry_run and caller.refuses_spawning:
-            raise ValueError(spawn_refusal_text("meridian spawn"))
+            raise ValueError(
+                "`meridian spawn` refused: this session's agent profile may not spawn. "
+                "Use `meridian spawn --dry-run` to preview a launch without starting it."
+            )
         if not dry_run and caller.pid_namespace:
             namespace = sandbox_identity()
             if namespace is not None and namespace != caller.pid_namespace:

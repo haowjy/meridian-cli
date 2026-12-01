@@ -492,7 +492,6 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             # projector); V2 applies it via ``POST /api/session/{id}/model``.
             normalized_model = None
         return ResolvedLaunchSpec(
-            codex_runtime=None,
             harness=HarnessId.OPENCODE,
             model=normalized_model,
             effort=run.effort,

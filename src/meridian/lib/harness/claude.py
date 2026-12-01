@@ -537,7 +537,6 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             if load_launch_config(run.control_root).harness.claude.spawn_watch.enabled:
                 plugin_names += (_SPAWN_WATCH_PLUGIN,)
         return ResolvedLaunchSpec(
-            codex_runtime=None,
             harness=HarnessId.CLAUDE,
             model=str(run.model).strip() if run.model else None,
             effort=normalized_effort,

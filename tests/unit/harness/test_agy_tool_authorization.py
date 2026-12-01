@@ -35,8 +35,12 @@ def test_tool_refuses_ungranted_actions(path: tuple[str, ...]) -> None:
         for args in ([*flags, *path], [*path, *flags], [*flags, "--", *path]):
             if not args:
                 continue  # An empty tool request is help, not a root launch.
-            with pytest.raises(ToolError):
+            try:
                 prepare_command(args, tool_timeout_seconds=180)
+            except ToolError:
+                continue
+            # A group with no default handler may implicitly show help.
+            assert resolve_invocation(args).kind == "help", args
         for help_flag in ("-h", "--help", "--version", "-v"):
             for args in (
                 [*flags, help_flag, *path],
@@ -58,7 +62,7 @@ def test_tool_refuses_ungranted_actions(path: tuple[str, ...]) -> None:
 
 def test_claude_bash_and_tool_share_reads_but_not_escaping_actions() -> None:
     for args in (
-        ["spawn", "log", "p1"],
+        ["session", "log", "p1"],
         ["spawn", "context", "p1"],
         ["spawn", "show", "p1"],
         ["inbox", "list"],
@@ -72,6 +76,7 @@ def test_claude_bash_and_tool_share_reads_but_not_escaping_actions() -> None:
     for args, path_length in (
         (["spawn", "-p", "task"], 1),
         (["spawn", "cancel", "p1"], 2),
+        (["spawn", "log", "p1"], 2),
         (["work", "task-dir", "/tmp"], 2),
     ):
         assert prepare_command(args, tool_timeout_seconds=180) == args

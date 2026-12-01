@@ -170,7 +170,6 @@ def _spec(
         ),
     )
     return ResolvedLaunchSpec(
-        codex_runtime=None,
         opencode_version=cast("OpenCodeVersion", version),
         interactive=interactive,
         permission_policy=PermissionPolicy(

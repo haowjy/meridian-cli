@@ -27,7 +27,7 @@ def test_prompt_cache_ttl_override_follows_agent_lifetime(
     expected_ttl: str | None,
 ) -> None:
     env = ClaudeAdapter().project_launch_env(
-        spec=ResolvedLaunchSpec(interactive=interactive, codex_runtime=None),
+        spec=ResolvedLaunchSpec(interactive=interactive),
         system_prompt_path=Path("/launch/system-prompt.md"),
         env={},
         primary_mode=primary_mode,

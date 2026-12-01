@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import cache
 
 from meridian.cli.startup.catalog import COMMAND_CATALOG
-from meridian.lib.core.permission_policy import PlatformCommand, PlatformRule
+from meridian.lib.core.permission_policy import PlatformCommand, PlatformRule, ReportLine
 from meridian.lib.core.tools import (
     PLATFORM_ORIGIN,
     ToolRule,
@@ -16,7 +16,11 @@ from meridian.lib.core.tools import (
 
 @cache
 def shell_commands(
-    *, primary: bool, spawner: bool, tool_available: bool = False
+    *,
+    primary: bool,
+    spawner: bool,
+    split_shell_and_tool_routes: bool = False,
+    include_help: bool = True,
 ) -> tuple[PlatformCommand, ...]:
     """Project the catalog into native shell grants without opening a read group's writes."""
 
@@ -32,22 +36,20 @@ def shell_commands(
     for descriptor in descriptors:
         path = descriptor.command_path
         command = " ".join(("meridian", *path))
-        granted = descriptor.grant_for(primary=primary, spawner=spawner)
-        limited_to = descriptor.spawn_capability_unless
-        if not granted and limited_to is None:
+        if not descriptor.grant_for(primary=primary, spawner=spawner):
             continue
-        if descriptor.route == "tool" and tool_available:
+        if descriptor.route == "tool" and split_shell_and_tool_routes:
             help_paths.add(path)
             continue
-        if not granted and limited_to is not None:
-            # The CLI checks the parsed option too: a spelling alone never grants a launch.
-            command += f" --{limited_to.replace('_', '-')}"
-            match = "prefix"
-        elif descriptor.tool_excluded_options or (path in groups and limited_to is None):
-            match = "exact"
-        else:
-            match = "prefix"
+        match = (
+            "exact"
+            if descriptor.tool_excluded_options or (path in groups and descriptor.route != "tool")
+            else "prefix"
+        )
         commands.append(PlatformCommand(command=command, match=match))
+
+    if not include_help:
+        return tuple(commands)
 
     for path in sorted(help_paths):
         for flag in ("-h", "--help"):
@@ -58,6 +60,25 @@ def shell_commands(
         PlatformCommand(command=f"meridian {flag}", match="exact") for flag in ("-v", "--version")
     )
     return tuple(commands)
+
+
+def meridian_tool_report(*, note: str) -> ReportLine:
+    commands = [
+        f"meridian {' '.join(descriptor.command_path)}"
+        + (
+            " (without "
+            + ", ".join(
+                f"--{key.rstrip('_').replace('_', '-')}" for key in descriptor.tool_excluded_options
+            )
+            + ")"
+            if descriptor.tool_excluded_options
+            else ""
+        )
+        for descriptor in COMMAND_CATALOG.all_descriptors()
+        if descriptor.tool_allowed
+    ]
+    admitted = ", ".join(("help and version", *commands))
+    return ReportLine(f"platform: Meridian MCP admission ({admitted})", "platform", note)
 
 
 def _native_subagent_capabilities(
@@ -100,7 +121,8 @@ def launch_permission_rules(
     has_spawn_capability: bool,
     native_agent_copy: bool,
     allow_builtin_agents: bool,
-    tool_available: bool = False,
+    shell_routes: bool,
+    split_shell_and_tool_routes: bool,
 ) -> tuple[tuple[ToolRule, ...], tuple[PlatformRule, ...]]:
     """Select platform denies and the catalog's command grants for a launch."""
 
@@ -120,11 +142,14 @@ def launch_permission_rules(
     rules: list[PlatformRule] = []
     if not allow_builtin_agents:
         rules.append(PlatformRule(kind="builtin-agents"))
-    commands = shell_commands(
-        primary=primary, spawner=has_spawn_capability, tool_available=tool_available
-    )
-    rules.append(PlatformRule(kind="meridian-commands", commands=commands))
+    if shell_routes:
+        commands = shell_commands(
+            primary=primary,
+            spawner=has_spawn_capability,
+            split_shell_and_tool_routes=split_shell_and_tool_routes,
+        )
+        rules.append(PlatformRule(kind="meridian-commands", commands=commands))
     return denies, tuple(rules)
 
 
-__all__ = ["launch_permission_rules", "shell_commands"]
+__all__ = ["launch_permission_rules", "meridian_tool_report", "shell_commands"]

@@ -160,7 +160,7 @@ class ResolvedLaunchSpec(BaseModel):
     report_output_path: str | None = None
     base_instructions: str | None = None
     developer_instructions: str | None = None
-    codex_runtime: CodexRuntimeResolution | None
+    codex_runtime: CodexRuntimeResolution | None = None
 
     skills: tuple[str, ...] = ()
     # Using Any for reference_items to avoid circular import with ReferenceItem.

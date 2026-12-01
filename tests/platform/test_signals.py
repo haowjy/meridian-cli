@@ -152,7 +152,6 @@ async def test_streaming_runner_signal_cancel_invokes_send_cancel_once(
             child_env={},
         ),
         spec=ResolvedLaunchSpec(
-            codex_runtime=None,
             prompt="hello",
         ),
         runtime_root=runtime_root,

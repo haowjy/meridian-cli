@@ -17,6 +17,7 @@ apply to a tool call; the CLI still enforces spawn capability and the child poli
 ## User settings
 
 Claude appends the MCP tool allow and per-command shell allows to `settings.json`.
+Standalone help grants are launch-local; a command prefix already covers its own help.
 OpenCode V2 adds allows for the catalog-derived shell grants (`launch/permissions.py`), except where
 the person's list already has a rule for the same resource. `OPENCODE_CONFIG` names
 a file read in addition to the user config, so it is not edited. Pi has no permission file.

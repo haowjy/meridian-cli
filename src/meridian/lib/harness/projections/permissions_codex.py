@@ -42,6 +42,7 @@ from meridian.lib.harness.projections.tool_extension_policy import (
     extension_rules,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.launch.permissions import meridian_tool_report
 
 _APPROVAL_POLICY_BY_MODE: dict[ApprovalMode, str | None] = {
     "default": None,
@@ -394,15 +395,11 @@ def _codex_report(
                     "-c features.multi_agent_v2=false -c agents.max_depth=0",
                 )
             )
-        elif platform.kind == "meridian-commands":
-            lines.append(
-                ReportLine(
-                    platform_element(platform),
-                    "platform",
-                    "the `meridian` MCP tool runs outside the shell sandbox, with the "
-                    "launch's spawn capability and child policy floor still enforced",
-                )
-            )
+    lines.append(
+        meridian_tool_report(
+            note="the tool runs outside the shell sandbox; caller limits still apply"
+        )
+    )
     if permissions.sandbox_mode is not None:
         lines.append(
             ReportLine(

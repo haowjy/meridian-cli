@@ -43,13 +43,16 @@ mutating Mars commands remain outside the tool. The doctor grant excludes
 
 Claude keeps Bash allows for the shell route so it can wait in the background.
 Codex and agy use the tool for waits and completion signals because their shell cannot
-write the runtime state those calls need. Pi and OpenCode run both routes in the shell.
+write the runtime state those calls need. Their permission reports list tool admission,
+not shell grants. Pi and OpenCode run both routes in the shell.
 Each harness declares its tool name, shell wait support and shell environment in
 `RunPromptPolicy`; guidance uses those facts and the catalog.
 
 A tier grants a command to every launch, primaries and spawners, or spawners only.
 The MCP server does not decide who a caller is. When the CLI resolves the invocation,
 it checks the same descriptor's tier against the launch's recorded spawn capability.
+The child launch boundary refuses real launches by non-spawners, even though the
+catalog grants the `spawn` route to everyone so they can request a preview.
 Messaging, inbox list/read/offer, work-path preparation, cancellation, and spawn
 dry runs do not require spawn capability. Inbox take/release still use the primary
 or spawner tier. Own-child collection and acknowledgment are not gated by spawn

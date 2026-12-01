@@ -55,7 +55,6 @@ def _build_config(
 
 def _build_spec() -> ResolvedLaunchSpec:
     return ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
     )
 

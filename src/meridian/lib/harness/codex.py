@@ -419,7 +419,6 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None
         return ResolvedLaunchSpec(
-            codex_runtime=None,
             harness=HarnessId.CODEX,
             model=str(run.model).strip() if run.model else None,
             effort=run.effort,

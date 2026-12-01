@@ -114,7 +114,7 @@ def test_run_primary_attach_preserves_startup_failure_cause(
             control_root=tmp_path,
             task_cwd=tmp_path,
             env={},
-            spec=ResolvedLaunchSpec(codex_runtime=None),
+            spec=ResolvedLaunchSpec(),
             process_launcher=lambda **_kwargs: (1, None),
         )
 
@@ -225,7 +225,6 @@ def test_opencode_streaming_logs_effort_warning_without_failure(
     caplog.set_level("DEBUG")
     payload = project_opencode_spec_to_session_payload(
         ResolvedLaunchSpec(
-            codex_runtime=None,
             model="google/gemini-2.5-pro",
             effort="medium",
         )

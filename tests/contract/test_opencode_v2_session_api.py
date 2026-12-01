@@ -70,7 +70,6 @@ def _spec(
     *, model: str | None = None, continue_session_id: str | None = None
 ) -> ResolvedLaunchSpec:
     return ResolvedLaunchSpec(
-        codex_runtime=None,
         prompt="hello",
         model=model,
         continue_session_id=continue_session_id,

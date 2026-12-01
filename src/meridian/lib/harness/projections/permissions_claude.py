@@ -277,10 +277,12 @@ def _command_natives(commands: tuple[PlatformCommand, ...]) -> tuple[str, ...]:
     )
 
 
-_SHELL_COMMANDS = shell_commands(primary=True, spawner=True, tool_available=True)
+_USER_SHELL_COMMANDS = shell_commands(
+    primary=True, spawner=True, split_shell_and_tool_routes=True, include_help=False
+)
 CLAUDE_USER_ALLOWS: tuple[str, ...] = (
     MERIDIAN_MCP_TOOL,
-    *_command_natives(_SHELL_COMMANDS),
+    *_command_natives(_USER_SHELL_COMMANDS),
 )
 _CLAUDE_USER_ALLOW_SET = frozenset(CLAUDE_USER_ALLOWS)
 

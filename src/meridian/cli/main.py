@@ -537,9 +537,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             if (
                 boundary is not None
                 and boundary.refuses_spawning
-                and descriptor.needs_spawn_capability(
-                    resolution.arguments, primary=boundary.primary is not False
-                )
+                and descriptor.needs_spawn_capability(primary=boundary.primary is not False)
             ):
                 refuse(descriptor, "refused", spawn_refusal_text(invoked))
 

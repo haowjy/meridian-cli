@@ -416,7 +416,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             extra_entrypoints = resolve_extra_pi_extension_entrypoints(extra_roots)
         entrypoints = meridian_entrypoints + extra_entrypoints
         return ResolvedLaunchSpec(
-            codex_runtime=None,
             harness=HarnessId.PI,
             model=str(run.model).strip() if run.model else None,
             effort=run.effort,

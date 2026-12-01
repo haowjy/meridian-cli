@@ -39,7 +39,6 @@ _COMPLETION_GRANT = PlatformCommand(command="meridian spawn done", match="prefix
 
 
 def _spec(**values: object) -> ResolvedLaunchSpec:
-    values.setdefault("codex_runtime", None)
     values.setdefault("settings_file_path", "/launch/claude-settings.json")
     return ResolvedLaunchSpec.model_validate(values)
 

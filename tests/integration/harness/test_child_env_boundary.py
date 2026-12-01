@@ -125,7 +125,6 @@ async def test_claude_probe_and_main_process_share_sanitized_bound_environment(
             child_env=child_env,
         ),
         ResolvedLaunchSpec(
-            codex_runtime=None,
             harness=HarnessId.CLAUDE,
             settings_file_path=launch_paths(runtime_root, spawn_id).claude_settings.as_posix(),
             prompt="hello",

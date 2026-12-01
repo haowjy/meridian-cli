@@ -157,11 +157,9 @@ class PlatformRule(BaseModel):
 
     Ordinary agent/task denies are ``ToolRule`` values named by Mars. ``builtin-agents``
     controls harness mechanisms that cannot be expressed as such a rule. The
-    ``meridian-commands`` carries the shell commands Meridian itself makes available under
-    any profile rule: completion signals, read operations, and child launch commands when
-    the profile can spawn. A harness that decides them itself (Pi, Codex, OpenCode) allows
-    them before it reads a rule; Claude checks its denies and asks first. A harness spells exact and
-    prefix matches in its own syntax.
+    ``meridian-commands`` carries Meridian's shell grants. Pi and OpenCode apply them before
+    profile rules; Claude checks denies and asks first. A harness spells exact and prefix
+    matches in its own syntax. The MCP server admits commands separately.
     """
 
     model_config = ConfigDict(frozen=True)
