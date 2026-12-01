@@ -1,0 +1,4 @@
+- 0.32: remove the deprecated inert `HarnessProfileConfig.model` field, its
+  `harness_profile_model` registration/default, string shorthand normalization and
+  `MERIDIAN_HARNESS_MODEL_<H>` aliases. Through 0.31 they load unchanged and warn once;
+  launch model selection stays with `-m`, the agent's `models` list and Mars aliases.

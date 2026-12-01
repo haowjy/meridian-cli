@@ -18,6 +18,14 @@ the shell is confined, but the project and `/tmp` remain writable.
 See [agy](harnesses.md#agy-antigravity).
 
 
+### Remove per-harness `model` keys
+
+`[harness.<harness>] model` never selected a launch model. In 0.31 it still loads and
+does nothing, but warns once per command; it is removed in 0.32. Set the model with
+`-m`, the agent's `models` list or a Mars alias instead. The old string shorthand
+and `MERIDIAN_HARNESS_MODEL_<H>` environment aliases warn too.
+Plain `meridian agy` with no profile or `-m` uses agy's own default model.
+
 ### Mars 0.43.2 is required
 
 Meridian requires `mars-agents==0.43.2`, which ships Mars's docs as package files and fixes

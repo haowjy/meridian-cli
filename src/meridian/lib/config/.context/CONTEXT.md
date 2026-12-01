@@ -9,3 +9,8 @@ routing follows Mars-installed agents rather than project config.
 
 KB `mars/model-resolution.md` ("Policies and fallback") explains how routing
 and per-launch policy layer over project config.
+
+`HarnessProfileConfig.model` is retained only for 0.31 compatibility. It has no launch
+reader. Explicit file values, string shorthand and registered env aliases warn through
+`config_deprecated_keys` and `warn_config` at file/env load; defaults and internal
+snapshot validation do not. Do not add it to model selection.

@@ -16,8 +16,7 @@ resident_poll_seconds = 20
 [spawn]
 deny_headless_harnesses = ["codex"]
 
-[harness.claude]                     # a model is a key of the table, not `claude = "..."`
-model = "claude-opus-4-6"
+[harness.claude]
 wait_yield_seconds = 1800
 
 [harness.claude.spawn_watch]
@@ -149,7 +148,7 @@ it overrides the file.
 | `spawn.default_wait_yield_seconds` | float | 3000 | Default yield interval of `spawn wait` | `MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS` |
 | `spawn.min_wait_yield_seconds` | float | 30 | Floor for the yield interval | `MERIDIAN_MIN_WAIT_YIELD_SECONDS` |
 | `spawn.deny_headless_harnesses` | list | `[]` | Harnesses `meridian spawn` may not launch; see [below](#deny-headless-spawn-harnesses) | |
-| `harness.claude`, `harness.codex`, `harness.opencode` | str | Claude and Codex: unset; OpenCode: `opencode-go/kimi-k2.6` | The default **model** for that harness (a table key `model` in the same file), not a route | `MERIDIAN_HARNESS_MODEL_<H>` |
+| `harness.<harness>.model` | str | — | Deprecated and ignored through 0.31; removed in 0.32. Set the model with `-m`, the agent's `models` list or a Mars alias | `MERIDIAN_HARNESS_MODEL_<H>` (deprecated) |
 | `harness.<h>.wait_yield_seconds` | float | Claude, Codex: 3000; others: the spawn default | Wait yield for a caller on that harness (`claude`, `codex`, `opencode`, `pi`) | `MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_<H>` |
 | `harness.opencode.version` | `auto`\|`v1`\|`v2` | `auto` | OpenCode backend version | `MERIDIAN_HARNESS_OPENCODE_VERSION` |
 | `harness.agy.custom_agent` | bool | `true` | Run the profile as an agy custom agent (`--agent`); turn off if custom-agent billing changes, and the plugin delivers it instead. Takes effect at the next `meridian mars sync` and fresh `meridian agy` launch | `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |

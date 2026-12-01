@@ -30,9 +30,14 @@ class HarnessIdleConfig(ConfigModel):
 
 
 class HarnessProfileConfig(ConfigModel):
-    """Per-harness model and wait-yield settings."""
+    """Per-harness wait-yield settings and the deprecated, inert model key."""
 
     model_config = ConfigDict(frozen=True, extra="ignore", strict=True)
+
+    config_deprecated_keys: ClassVar[dict[str, str]] = {
+        "model": "this key has never selected a launch model; set the model with `-m`, "
+        "the agent's `models` list or a Mars alias; removed in 0.32",
+    }
 
     model: str = ""
     wait_yield_seconds: float | None = None
@@ -270,7 +275,7 @@ else:
 
 
 class HarnessConfig(ConfigModel):
-    """Default model and wait-yield configuration for each harness adapter."""
+    """Wait-yield and idle configuration for each harness adapter."""
 
     model_config = ConfigDict(frozen=True, extra="ignore", strict=True)
 
