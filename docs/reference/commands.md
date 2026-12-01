@@ -487,7 +487,7 @@ own CLI reference is the `cli/commands.md` page in the docs folder `meridian mar
 
 Mars also has `adopt`, `override`, `rename`, `resolve`, `outdated`, `why`, `cache`, `version`,
 `provide`, `build`, `validate` and `export`. Every `meridian mars` command that syncs passes
-Meridian's own skill bundle to Mars, so harnesses Meridian doesn't launch (`.agy`) receive
+Meridian's own skill bundle to Mars, so plugin-hosted harnesses (`.agy`) receive
 Meridian's skills.
 
 ## Extensions and the MCP server

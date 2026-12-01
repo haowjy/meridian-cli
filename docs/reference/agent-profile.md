@@ -42,7 +42,7 @@ You summarize documents. Be concise. Return only the summary.
 | `models` | list | none | The models the agent runs on: the first is the default, later entries are backups, and an entry with `no-fallback: true` runs only when a caller asks with `-m`. See [`models`](#models) |
 | `model` | str | none | The older spelling of the first entry of `models`: an alias or concrete ID. A profile that sets `models` sets no `model` |
 | `model-policies` | list | `[]` | Per-model override rules. With `models`, only glob rules belong here. See [`model-policies`](#model-policies) |
-| `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (Meridian never launches `agy`) |
+| `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (`agy` runs without a Meridian runner, so it cannot be a spawn) |
 | `mode` | str | `subagent` | `primary` or `subagent`; see [`mode`](#mode) |
 | `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
 | `subagents` | list[str] | `[]` | The agents this one may delegate to. A non-empty list makes the agent spawn-capable: it is told to run `meridian spawn subagents` first, and that command lists these names. The list is advisory; `meridian spawn -a NAME` launches any installed agent |
@@ -374,7 +374,7 @@ model policy; `tools` comes from the profile plus any `[agents.<name>.tools]` ov
 | `approval` | **Not enforced** | This does not affect tool-level `ask`, which the extension enforces separately. |
 | Platform rules | **Native** | Pi has no native sub-agent or built-in-agent tools, so those denies already hold. When a policy could restrict the shell, the extension grants exact and prefix Meridian commands. |
 
-agy: Meridian prints the command and does not launch it. Its MCP tool matches the shared command
+agy: Meridian execs `agy` in place without a runner; the plugin holds the session. Its MCP tool matches the shared command
 list; see [harnesses.md](../harnesses.md).
 
 ### Capability names

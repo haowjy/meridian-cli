@@ -142,7 +142,7 @@ Process code (runners, `primary_attach`, `primary_hold`, streaming serve and dis
 connections) asks `get_process_ports`, which raises `KeyError` for `agy`; code that builds a
 launch asks `get_launch_ports`. `AgyAdapter` extends `AgyReader` (`agy/transcript.py`), so the
 registry's adapter serves `session log`, search, capture and `--from` like any other harness;
-`registry.ids()` and `contracts()` list only harnesses Meridian may exec. Readers of a stored
+`registry.ids()` and `contracts()` list only runner-owned harnesses. Readers of a stored
 key go through `get_reader`, never `get_subprocess_harness`. An `agy` chat records no native
 store: its layout names it (`plugin_hosted.native_store`, used by `NativeKeyFields.complete()`),
 so the chat record is unchanged and older builds read it as before. Caveat: that store is

@@ -63,7 +63,7 @@ def decide_reentry(
     if not has_harness_session:
         return Blocked("no harness session recorded; cannot resume or fork")
     if is_plugin_hosted(harness):
-        # Resuming prints the command; a chat whose plugin still holds it is open in a
+        # Resuming execs the plugin-held command; a chat whose plugin still holds it is open in a
         # terminal, and a fork of it would be a conversation Meridian cannot create.
         if live:
             return Blocked(f"open in {harness} already; close it there, then resume")

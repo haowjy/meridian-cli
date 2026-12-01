@@ -357,7 +357,8 @@ meridian agy -a reviewer                # starts agy in your terminal
 ```
 
 Meridian starts `agy` in your terminal by replacing itself with the prepared command.
-Its plugin registers and holds the session; no Meridian runner owns it. `meridian mars link agy` needs a project Mars root; in a fresh project,
+Its plugin registers and holds the session; no Meridian runner owns it. It needs a terminal on
+stdin and stdout and refuses without one (`--dry-run` works anywhere). `meridian mars link agy` needs a project Mars root; in a fresh project,
 `meridian init --link .agy` does both steps (run for this page against 0.30.0: it created the
 `.agy` target, and `meridian mars unlink agy` removed its ten managed files). A 0.30.x Meridian
 bundles a Mars new enough for `meridian agy`.

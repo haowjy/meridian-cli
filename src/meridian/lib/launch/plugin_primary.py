@@ -6,11 +6,19 @@ uses the resolved harness instead: these primaries exec without a runner-owned r
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 
+from meridian.lib.core.overrides import RUNTIME_OVERRIDE_ENV_VARS
+from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import PluginPrimaryPorts
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.launch.constants import BLOCKED_CHILD_ENV_VARS
+from meridian.lib.launch.env import inherit_child_env
 
 
 def is_plugin_primary_launch(
@@ -61,4 +69,46 @@ def refuse_unreachable_options(
         )
 
 
-__all__ = ["is_plugin_primary_launch", "refuse_unreachable_options"]
+def require_terminal(harness: str) -> None:
+    """Refuse before exec when the harness's TUI has no terminal to draw on."""
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError(
+            f"`meridian {harness}` needs a terminal: {harness} is an interactive session and "
+            "fails without one. For headless work use `meridian spawn -a <agent>`."
+        )
+
+
+def exec_plugin_primary(
+    harness: HarnessId, command: Sequence[str], *, cwd: Path, overlay: Mapping[str, str]
+) -> None:
+    """Replace this process with the harness's command.
+
+    The environment is the one every runner launch gives its child, plus the adapter's
+    overlay: ``MERIDIAN_SECRET_*``, the caller's session variables and a machine call's
+    marker stay behind, and no descriptor beyond stdio (a machine call's carried-text file)
+    reaches the harness.
+    """
+
+    adapter = get_default_harness_registry().get_subprocess_harness(harness)
+    env = inherit_child_env(
+        os.environ,
+        overlay,
+        blocked=(
+            BLOCKED_CHILD_ENV_VARS | adapter.blocked_child_env_vars() | RUNTIME_OVERRIDE_ENV_VARS
+        ),
+    )
+    for fd in (int(name) for name in os.listdir("/dev/fd")):
+        if fd > 2:
+            with suppress(OSError):  # the listing's own descriptor is already closed
+                os.set_inheritable(fd, False)
+    os.chdir(cwd)
+    os.execvpe(command[0], list(command), env)
+
+
+__all__ = [
+    "exec_plugin_primary",
+    "is_plugin_primary_launch",
+    "refuse_unreachable_options",
+    "require_terminal",
+]

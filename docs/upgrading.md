@@ -9,7 +9,9 @@ One section per Meridian release, newest first. Each topic under a release says 
 Run `meridian agy ...` directly instead of `eval "$(meridian agy ...)"`. Meridian execs
 the prepared command; the plugin still registers and holds the conversation.
 `--continue` resumes the same way, and `--machine` uses the bridged terminal.
-No launch script is written for terminal exec. agy spawns remain unavailable.
+No launch script is written for terminal exec. agy runs with Meridian's child environment
+(no `MERIDIAN_SECRET_*`, no caller session variables), and `meridian agy` refuses when
+stdin or stdout is not a terminal; agy spawns remain unavailable.
 
 `eval "$(meridian agy ...)"` no longer works: `meridian agy` always execs agy,
 including when stdout is captured or `--json` is supplied. Run it directly.

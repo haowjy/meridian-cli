@@ -350,15 +350,17 @@ def _reopen(
     target = spawn_store.get_spawn(runtime_root, str(owner)) if owner is not None else None
     if target is None:
         return None
-    target, _ = resolve_continue_target(
-        runtime_root,
-        target,
-        named_by_spawn_ref=named_spawn_id == target.id,
-        chat_id=chat_id,
-        parent_id=None,
-        kind="primary",
-    )
+    # Both refusals end in CLI advice ("; use meridian message ... or --fork ..."), which the
+    # agy model cannot act on: keep the cause.
     try:
+        target, _ = resolve_continue_target(
+            runtime_root,
+            target,
+            named_by_spawn_ref=named_spawn_id == target.id,
+            chat_id=chat_id,
+            parent_id=None,
+            kind="primary",
+        )
         hold = begin_continue(
             project_root=project_root,
             runtime_root=runtime_root,
@@ -369,8 +371,6 @@ def _reopen(
             dry_run=False,
         )
     except ValueError as exc:
-        # Its text ends in CLI advice ("; use meridian message ... or --fork ..."), which the
-        # agy model cannot act on: keep the cause.
         raise ValueError(str(exc).partition("; ")[0]) from exc
     return None if hold is None else _Reopen(chat_id, hold)
 

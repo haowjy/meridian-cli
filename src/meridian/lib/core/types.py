@@ -44,7 +44,7 @@ def launched_harnesses() -> tuple[HarnessId, ...]:
 
 
 def harness_names_text() -> str:
-    """Every harness id Meridian may exec as ``a, b, or c``, for help text."""
+    """Every runner-owned harness id as ``a, b, or c``, for help text."""
 
     names = [harness.value for harness in launched_harnesses()]
     return f"{', '.join(names[:-1])}, or {names[-1]}"

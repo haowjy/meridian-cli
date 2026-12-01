@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import sys
 from collections.abc import Generator
@@ -38,7 +37,11 @@ from meridian.lib.launch.continue_replay import (
     reject_continue_policy_overrides,
 )
 from meridian.lib.launch.fork import require_replayed_agent
-from meridian.lib.launch.plugin_primary import refuse_unreachable_options
+from meridian.lib.launch.plugin_primary import (
+    exec_plugin_primary,
+    refuse_unreachable_options,
+    require_terminal,
+)
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
@@ -648,6 +651,7 @@ def run_primary_launch(
 
         if not report_only:
             assert launch_result.command_cwd is not None
+            require_terminal(str(launch_result.plugin_hosted_harness))
             note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
             warnings = (
                 tuple(item for item in (continue_warning, launch_result.warning, note) if item)
@@ -661,8 +665,12 @@ def run_primary_launch(
                 env[plugin_ports.continue_row_env] = continue_source.id
             for warning in warnings:
                 print(f"warning: {warning}", file=sys.stderr)
-            os.chdir(launch_result.command_cwd)
-            os.execvpe(launch_result.command[0], launch_result.command, {**os.environ, **env})
+            exec_plugin_primary(
+                launch_result.plugin_hosted_harness,
+                launch_result.command,
+                cwd=Path(launch_result.command_cwd),
+                overlay=env,
+            )
 
     continue_chat_id = launch_result.continue_chat_id
     row = None
