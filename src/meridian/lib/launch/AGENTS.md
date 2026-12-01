@@ -30,6 +30,7 @@ for a real launch.
   Preserve inherited ignored signals, including SIGHUP under `nohup`.
 
 [Context](.context/CONTEXT.md) covers continuation, prompt caching, directories,
-workspace projection and skills. [Process](process/AGENTS.md) covers primary execution;
+workspace projection and skills; [permissions and platform grants](.context/permissions-platform.md)
+covers the launch bundle, outside-sandbox commands and the child-spawn guardrail. [Process](process/AGENTS.md) covers primary execution;
 [state](../state/AGENTS.md) covers launch locks. Related layers: [spawn policy](../ops/spawn/AGENTS.md)
 and [harness mechanisms](../harness/AGENTS.md).

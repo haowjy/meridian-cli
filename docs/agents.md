@@ -1,0 +1,299 @@
+# Choose, change and write agents
+
+An agent is a markdown profile: a model list, skills, tool limits and a system prompt. This page
+shows how to see which agents you have, run one on a different model, change which models it
+uses, write a new one, make one the default for `meridian`, and limit what it can do. Every
+command below was run against Meridian 0.30.0 with Mars 0.42.1.
+
+```bash
+meridian spawn subagents                  # the agents you can delegate to
+meridian spawn subagents reviewer         # what one runs on, and the other models it can use
+meridian spawn -a reviewer -m opus -p "Review the diff on this branch" --bg
+```
+
+## See your agents and pick a model for one run
+
+`meridian spawn subagents` lists the agents a lead can hand work to, one line each:
+
+```
+- coder [codex → sonnet · claude · high]: Implementation tasks for backend, frontend, CLI and infrastructure.
+- product-manager [opus · claude] (primary): Dev workflow entry point. Owns intent capture, scope sizing and plan review.
+- reviewer [sonnet · claude]: Reviews a change for correctness and regressions; reports findings, edits nothing.
+```
+
+The bracket is what a spawn started now would run on: model alias, harness and effort.
+`codex → sonnet` means the default `codex` can't run on this machine (no installed harness
+offers it) and its backup `sonnet` replaces it. `can't run` means no model on the list can.
+`(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
+one only when nobody will steer it.
+
+Called from a session that has an agent, the command lists the agents in that agent's
+[`subagents`](reference/agent-profile.md#frontmatter-fields) list. Called from a plain shell it
+lists nothing and points at `--all`, which lists every installed agent, including
+`model-invocable: false` ones. The list is advice: `meridian spawn -a NAME` launches any
+installed agent.
+
+Name one agent to see its whole list of models:
+
+```
+$ meridian spawn subagents coder
+coder runs on sonnet (claude-sonnet-5-5) · claude · high, in place of its default codex   [.mars/agents/coder.md]
+Change it for one spawn with -m:
+  codex   default           can't run: no installed, permitted harness offers `codex`
+  sonnet  backup      high
+  opus    on request  high  Hard design calls
+```
+
+The path in brackets is the file that decided the list: the installed profile, or a `mars.toml`
+overlay when you changed it. Each other entry is a **backup** (tried in order when the entries
+before it can't run) or **on request** (it runs only when a caller asks, with the note saying when
+asking is worth it). Pass `-m` to run one spawn on any of them:
+
+```bash
+meridian spawn -a coder -m opus -p "Design the retry layer" --dry-run
+```
+
+`--dry-run` prints the resolved model, harness and command without starting a session (it still
+needs `-p` or `--prompt-file`). A model you name with `-m` is the one that runs; it is never
+swapped for a backup. `-m` is the way to try a model once. To change what an agent uses every
+time, edit its list as below.
+
+## Change an agent's models
+
+Don't edit `.mars/agents/`: `meridian mars sync` rebuilds it. Write an `[agents.NAME]` table in
+Mars config instead, and it survives package updates. The three files, lowest first:
+`~/.mars/config.toml` (every project you open), `mars.toml` (this project, committed) and
+`mars.local.toml` (this project, your machine only). Each edits the list the one below produced.
+Every file with a `models` line carries the version floor:
+
+```toml
+[settings]
+min_mars_version = "0.42.0"
+```
+
+**Move the default.** `model` replaces the agent's default; the old default is not kept as a
+backup.
+
+```toml
+[agents.reviewer]
+model = "sonnet"
+```
+
+**Add a model that runs only on request, with a note.** `"..."` stands for the package's list, so
+the agent keeps following the package when it changes its list. A line without `"..."` replaces
+the list.
+
+```toml
+[agents.reviewer]
+models = [
+  "...",
+  { model = "opus", no-fallback = true, when = "Rare full step-back review" },
+]
+```
+
+`meridian spawn subagents reviewer` then shows:
+
+```
+  sonnet  default
+  haiku   backup
+  opus    on request    Rare full step-back review
+```
+
+A plain name after `"..."` is a backup, tried last. `no-fallback = true` makes the entry
+on-request: it is never the default and never a fallback. `when` is what a lead agent reads to
+decide whether to ask for it. A note that holds for a model wherever it runs (a quota, a privacy
+rule) goes on the alias instead: `[models.opus]` with `note = "Team quota: at most 3 at once"`.
+
+**Let the CLI write it.** These commands write the same lines and keep the file's comments:
+
+```bash
+meridian mars agents set reviewer --models 'haiku,...'     # default first; "..." is the package's list
+meridian mars agents set reviewer --models 'haiku,...' --user-config   # in ~/.mars/config.toml
+meridian mars models alias fable claude-fable-5-2 --harness claude \
+  --note "Escalation only; slow and costly." --for reviewer
+```
+
+`agents set` takes plain names, so edit the file for a `when` or `no-fallback`. `models alias
+--for reviewer` adds the alias to the agent's list as on-request (`--backup` or `--first` place it
+elsewhere).
+
+**The alias trap.** Any `[models.NAME]` table in a project replaces *all* of Mars's built-in
+aliases (`opus`, `sonnet`, `haiku`, `codex`, `gpt`, `gemini`). An agent whose default is one of
+them can then no longer run. With a package whose `reviewer` lists `sonnet`, `haiku` and `opus`,
+adding only
+
+```toml
+[models.fable]
+harness = "claude"
+model = "claude-fable-5-2"
+```
+
+gives `meridian spawn subagents reviewer`:
+
+```
+reviewer can't run: model fallback candidates exhausted for `sonnet`; no alias or model named `sonnet` exists. ...
+  sonnet  default       can't run: no alias or model named `sonnet` exists. ...
+```
+
+and `meridian mars models aliases` lists only `fable`. `meridian mars models alias` writes such a
+table, so it does the same. Name a model that already has an alias (`meridian mars models
+aliases` lists them), or define your own `[models.*]` only when you also define every alias your
+agents use.
+
+Backups, replacing the list, keeping a model to one harness and the full merge rules are in
+Mars's `config/choosing-models.md`, in the docs folder `meridian mars -h` prints. The overlay's
+other fields (`effort`, `sandbox`, `approval`, `network`, `tools`) are in the
+[overlay reference](reference/agent-profile.md#overlays-agentsname).
+
+## Write an agent
+
+An agent in `.mars-src/agents/` belongs to your project. `meridian mars sync` installs it into
+`.mars/agents/`, where Meridian reads it. Start a project with `meridian mars init` if it has no
+`mars.toml` (it writes only that file), then create the profile:
+
+```markdown
+---
+name: reviewer
+description: Reviews a change for correctness and regressions; reports findings, edits nothing.
+models:
+  - sonnet
+  - haiku
+skills:
+  - sessions__meridian
+tools:
+  edit: deny
+  write: deny
+sandbox: read-only
+network: deny
+---
+
+You review changes. Report findings with severity. Do not edit files.
+```
+
+Save it as `.mars-src/agents/reviewer.md`, then install and check it:
+
+```bash
+meridian mars sync
+meridian spawn subagents reviewer
+```
+
+```
+reviewer runs on sonnet (claude-sonnet-5-5) · claude   [.mars/agents/reviewer.md]
+Change it for one spawn with -m:
+  sonnet  default
+  haiku   backup
+```
+
+The `description` is what `spawn subagents` shows a lead, so write it as the sentence that tells
+the lead when to pick this agent. The body below the frontmatter is the agent's system prompt.
+Commit `.mars-src/` and `mars.toml`; `.mars/` is build output.
+
+The fields you will use most:
+
+- **`models`**: the default first, then backups. An entry can be a mapping:
+  `{model: opus, no-fallback: true, effort: high, when: "Hard design calls"}`. On-request entries
+  carry `no-fallback: true` and a `when`. (`model:` is the older spelling of a one-model list.)
+- **`subagents`**: the agents this one may delegate to. A non-empty list makes the agent
+  spawn-capable and tells it to run `meridian spawn subagents` before delegating. Write it on a
+  lead: `subagents: [coder, reviewer]`.
+- **`skills`**: skills loaded into the system prompt. Use `load:` for what the agent needs on
+  every turn and `available:` for skills it may load itself.
+- **`tools`**, **`sandbox`**, **`network`**, **`approval`**: limits, see
+  [below](#limit-what-an-agent-can-do).
+- **`mode: primary`** marks a lead; the default is `subagent`.
+
+`meridian skills prompt-authoring__meridian` has Meridian's guidance on writing the prompt body.
+Every field is in the [field table](reference/agent-profile.md#frontmatter-fields). Mars's
+project-items page (`project-items.md` in the same docs folder) covers the rest of your own
+items: skills, MCP servers and hooks, `adopt` for a file that already sits in `.claude/`, and how
+an item of yours replaces a package's item of the same name.
+
+### The bundled skills
+
+Meridian's own guidance ships inside the binary. `meridian skills list` shows it:
+
+| Skill | Use it when |
+|---|---|
+| `work__meridian` | an effort needs a shared work item or an owned lifecycle across sessions |
+| `messaging__meridian` | another running session needs a short coordination message |
+| `notify__meridian` | a human decision, blocker or finished task needs attention |
+| `handoff__meridian` | a brief must launch a new interactive Meridian lead |
+| `escalation__meridian` | a delegated agent is refused access or needs a wider boundary |
+| `sessions__meridian` | what the human chose must be recovered from past sessions |
+| `md-validation__meridian` | checking Markdown links or Mermaid diagrams |
+| `prompt-authoring__meridian` | writing agent profiles or skills |
+
+Name one in `skills: load` to give an agent its full text on every turn, or pass
+`--skills work__meridian` on one spawn. An agent that does not load one still sees its trigger
+line and reads it with `meridian skills NAME`. In a package (not in `.mars-src/`), a profile that
+names a bundled skill needs `uses-providers = ["meridian"]` under `[package]`, or `meridian mars
+check` fails with `skill-ref.provider`. The load rules and the lead-only skills are in
+[Skills](reference/agent-profile.md#skills).
+
+## Make an agent the default for `meridian`
+
+Without a default, `meridian` starts the harness with no profile. Name one in `meridian.toml`:
+
+```toml
+[primary]
+agent = "product-manager"
+```
+
+`meridian config set primary.agent product-manager` writes the same line. `meridian --dry-run`
+then shows `--agent product-manager` in the command. `-a ""` clears it for one launch, and
+`meridian -a NAME` picks another. `primary.model`, `primary.harness` and `primary.effort` set the
+rest of the primary's defaults; see [configuration.md](reference/configuration.md).
+
+## Limit what an agent can do
+
+Run `meridian spawn -a NAME --dry-run -p x` to see what this harness enforces. Its `Permissions:`
+block lists each rule with the native flag Meridian used, and marks every gap `partial` or
+`unsupported`. The same lines are `permission_report` in `--json`. For the `reviewer` above on
+Claude:
+
+```
+Permissions:
+  [native] tools: edit = deny -> --disallowedTools Edit,Write,NotebookEdit
+  [native] tools: write = deny -> --disallowedTools Write
+  [platform] platform: tools agent = deny -> --disallowedTools Agent,SendMessage,ListAgents
+  ...
+  [partial] sandbox: read-only -> ... confines Bash subprocesses only, not Edit/Write; ...
+  [partial] network: deny -> ... processes in the same sandbox can still connect over its private TCP loopback, so deny is partial on Linux; ...
+```
+
+Read it before you rely on a profile. The four fields do different jobs and do not stand in for
+each other:
+
+| Field | Limits | Example |
+|---|---|---|
+| `tools` | which tool calls the model may make | `edit: deny`, `'bash(git push *)': ask` |
+| `sandbox` | what a call that runs may touch on disk | `read-only`, `workspace-write` |
+| `network` | whether shell commands may connect | `deny`, or `allowlist` with `network-allow: [github.com]` |
+| `approval` | when the harness stops to ask | `default`, `confirm`, `auto`, `never` |
+
+`edit: deny` removes the edit tools, but an allowed shell can still write with redirection; use
+`sandbox` to confine the filesystem, and where the report says the sandbox is partial, deny every
+tool that can write too. To allow only one command, write an allowlist: `'*': deny` beside
+`'bash(rg *)': allow`. The strictest matching rule wins on every harness. A profile's rules
+guard a cooperative agent against mistakes; they are not a boundary against an agent trying to
+break out.
+
+To change a package's agent for your project without editing it, put the same keys in an
+overlay:
+
+```toml
+[agents.coder.tools]
+"bash(git push *)" = "ask"
+```
+
+What each harness does with each field is in
+[Permissions by harness](reference/agent-profile.md#permissions-by-harness), and the
+project-wide `[settings.tools]` rules are in
+[Project-wide tool rules](reference/agent-profile.md#project-wide-tool-rules).
+
+## Where next
+
+- [spawning.md](spawning.md) covers delegating a task to an agent and reading its result.
+- [reference/agent-profile.md](reference/agent-profile.md) holds every profile field, the
+  permission matrix and the overlay fields.
+- [troubleshooting.md](troubleshooting.md) covers an agent that "can't run".

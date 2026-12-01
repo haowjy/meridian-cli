@@ -1,0 +1,742 @@
+# Agent profile fields and permissions
+
+Reference for the frontmatter of an agent profile, what each harness enforces of its permission
+fields, and the `[agents.NAME]` overlay that changes a profile without editing it. To choose a
+model, change one or write an agent, start at [agents.md](../agents.md).
+
+Meridian reads profiles from `.mars/agents/*.md`, which `meridian mars sync` compiles from Mars
+packages and your own `.mars-src/agents/`. Never edit that directory; change the source or use an
+overlay. `meridian mars list` shows the installed agents and skills (`--json` for scripts).
+
+Mars looks a name up in the project's `.mars/agents/` (a sync fills it from the project's packages
+and your user-level ones), or outside a project in the Mars user level's store, then among the
+profiles built into Meridian. A package or project agent with a built-in profile's name replaces
+it. The one built-in profile is `inbox-router`, which the
+[meridian-comms](https://github.com/haowjy/meridian-comms) router starts to decide where an inbox
+message goes. It cannot spawn and is not offered to other agents (`model-invocable: false`):
+`meridian spawn subagents --all` lists it with scope `provided`. Its model, harness and effort are
+set in [`[inbox.router]`](configuration.md).
+
+A profile is a markdown file. The frontmatter sets routing and policy; the body is the agent's
+system prompt, which replaces Claude's default system prompt when passed through `--agent`. On
+`agy` the body reaches the session as a system message the plugin's hook injects, with a line
+naming the profile's skills.
+
+```markdown
+---
+name: summarizer
+description: Summarizes documents concisely.
+models:
+  - haiku
+---
+
+You summarize documents. Be concise. Return only the summary.
+```
+
+## Frontmatter fields
+
+| Field | Type | Default | Purpose |
+|---|---|---|---|
+| `name` | str | filename stem | Profile identifier used with `-a NAME` |
+| `description` | str | `""` | One-line description shown in `mars list` and `spawn subagents` |
+| `models` | list | none | The models the agent runs on: the first is the default, later entries are backups, and an entry with `no-fallback: true` runs only when a caller asks with `-m`. See [`models`](#models) |
+| `model` | str | none | The older spelling of the first entry of `models`: an alias or concrete ID. A profile that sets `models` sets no `model` |
+| `model-policies` | list | `[]` | Per-model override rules. With `models`, only glob rules belong here. See [`model-policies`](#model-policies) |
+| `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (Meridian never launches `agy`) |
+| `mode` | str | `subagent` | `primary` or `subagent`; see [`mode`](#mode) |
+| `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
+| `subagents` | list[str] | `[]` | The agents this one may delegate to. A non-empty list makes the agent spawn-capable: it is told to run `meridian spawn subagents` first, and that command lists these names. The list is advisory; `meridian spawn -a NAME` launches any installed agent |
+| `skills` | list[str] or `{load, available}` | `[]` | Skills loaded into the system prompt; the mapping form also lists skills the agent may load itself. See [Skills](#skills) |
+| `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)` or `mcp(server/tool)`. See [Permissions by harness](#permissions-by-harness) |
+| `sandbox` | str | none | `default`, `read-only`, `workspace-write` or `danger-full-access` |
+| `network` | str | sandbox-derived | `allow`, `deny` or `allowlist`: whether shell commands may open connections. Unset denies under `read-only` and `workspace-write`, allows under `danger-full-access`, and leaves an unset or `default` sandbox harness-native. Built-in web tools stay under `tools: web` |
+| `network-allow` | list[str] | `[]` | Hosts permitted by `network: allowlist`. Plain lists add across policy layers |
+| `network-deny` | list[str] | `[]` | Hosts denied under `allow` or `allowlist`. Plain lists add and denies win |
+| `effort` | str | none | `auto` (send none), `none` (reasoning off), `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Mars moves it to a level the model and harness take; see [Effort by harness](#effort-by-harness) |
+| `approval` | str | none | When the harness stops to ask: `default`, `confirm`, `auto` or `never`. Schema v1 rejects `yolo` in an overlay or installed profile (`meridian mars migrate` rewrites authored profiles); Meridian's `--approval yolo`, `--yolo` and `MERIDIAN_APPROVAL=yolo` still mean `never` |
+| `requires-mars` | str | none | A version range such as `>=0.42.0` for a package's profile. A package that uses `models` sets `>=0.42.0`; `mars check` says so |
+| `harness-overrides` | map | `{}` | Config for the resolved harness, plus Meridian's own `meridian-cli` block; see [Harness-native passthrough](#harness-native-passthrough) and [Meridian settings](#meridian-settings) |
+
+`timeout` is not a profile field. Set the runtime ceiling in minutes with `--timeout`,
+`MERIDIAN_TIMEOUT` or `primary.timeout` in `meridian.toml`.
+
+### `mode`
+
+```yaml
+mode: primary    # top-level orchestrators, primary sessions
+mode: subagent   # spawned workers (default)
+```
+
+`meridian spawn subagents` tags primary-mode agents `(primary)`. A root launch (the session you
+steer) receives the lead-only bundled skill triggers whatever its profile's mode, and so does a
+primary-mode profile launched as a spawn. On Claude, a primary-mode spawn gets no five-minute TTL
+override from Meridian: its cache lifetime comes from the session's environment or Claude's own
+default, because these roles can wait on children longer than the spawn default. See Claude prompt
+caching in [harnesses.md](../harnesses.md).
+
+### `models`
+
+```yaml
+models:
+  - opus
+  - {model: sol, effort: high, when: "Proving invariants, brute-forcing edge cases"}
+  - {model: fable, no-fallback: true, when: "Rare full step-back review"}
+```
+
+An entry is a model name (an alias, else a model ID, as `-m` takes it) or a mapping with `model`
+and any of `when`, `no-fallback`, `effort`, `sandbox`, `approval` and `network`. The settings
+apply when that model runs. `when` is a one-line guide for whoever picks a model;
+`meridian spawn subagents NAME` shows it. `mars check` reports as errors a `model` or concrete
+`model-policies` rule beside `models`, an empty `models`, a model listed twice, and `no-fallback`
+on the first entry.
+
+Mars reads `model` and the concrete `model-policies` rules as the same list: `model` is the first
+entry and each rule that is not a glob is a following entry. `models` is the form to write.
+
+### `model-policies`
+
+Rules that apply when the resolved model matches a selector. Use them when one profile should
+behave differently under different models, for example higher effort for a weaker one.
+
+```yaml
+model-policies:
+  - match: {model-glob: "anthropic/*"}
+    override: {sandbox: workspace-write}
+  - match: {alias: sonnet}
+    override: {effort: high}
+```
+
+| Selector | Matches on | Example |
+|---|---|---|
+| `model` | Exact canonical model ID | `model: anthropic/claude-sonnet-4-5` |
+| `alias` | Exact alias used to select the model | `alias: sonnet` |
+| `model-glob` | Glob against the canonical model ID | `model-glob: "openai/*"` |
+
+Matching is first-match-wins by list order, with no specificity ranking. An `override:` sets only
+`sandbox`, `network`, `approval` and `effort`; Mars fails to load a `mars.toml` rule with any
+other key, and `meridian mars migrate` deletes `harness`, `autocompact` and `autocompact_pct` from
+authored profile rules. Set compaction on the model alias ([Compaction](#compaction-by-harness))
+and `harness` on the profile or the alias. A `model-glob` rule is override-only: it never becomes
+a backup. `harness-overrides.meridian-cli.resident-rearm-budget` is a profile-level default, not
+an override.
+
+### Harness availability fallback
+
+When a spawn names an agent and the default model cannot run (no alias of that name, or no
+installed, permitted harness offers it), Meridian takes the next entry of `models` that can run,
+instead of failing:
+
+1. Start from the agent's `models` list as merged with any [overlay](#overlays-agentsname).
+2. Skip entries with `no-fallback: true`; they run only when a caller names them.
+3. Take the first remaining entry whose alias exists and whose harness is installed and permitted
+   (`[spawn] deny_headless_harnesses` and `targets` rule harnesses out).
+4. If none qualifies, fail with an error that names each model and why it can't run.
+
+A profile on a machine with only Codex installed therefore runs a `[sonnet, codex]` list on
+`codex`. `meridian spawn subagents NAME` shows the result before you spawn: `neon → terra` in the
+list view means the default `neon` can't run and `terra` replaces it. A model you name with `-m`
+is the one that runs; it is not replaced by a backup.
+
+## Compaction by harness
+
+A profile has no compaction field. Mars takes `autocompact` (an absolute token value) and
+`autocompact_pct` (a percentage) from the model alias, in `[models.<alias>]`. The primary session
+also reads `primary.autocompact` and `primary.autocompact_pct` from `meridian.toml`, and
+`--autocompact` / `--autocompact-pct` override both. The two are separate controls. An alias that
+sets its own value wins over `primary.autocompact`.
+
+| Harness | `autocompact` | `autocompact_pct` |
+|---|---|---|
+| **Claude** | `--autocompact <tokens>` for values from 100000 through 1000000 | `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=<percent>` |
+| **Codex** | `-c model_auto_compact_token_limit=<tokens>` | `-c model_post_turn_compact_threshold_percent=<percent>` |
+| **OpenCode**, **Pi** | Not applied | Not applied |
+
+Claude applies the percentage to its autocompact window, so both fields can be set together. A
+Claude token value outside 100000-1000000 is not passed to the CLI. `--dry-run` reports every
+applied value and every unsupported value or harness.
+
+## Effort by harness
+
+`effort` comes from `--effort`, `MERIDIAN_EFFORT`, the profile or an overlay, a matching
+`model-policies` rule, `primary.effort` in `meridian.toml`, or the alias's `default_effort`
+([precedence](#precedence)). The levels run `none < minimal < low < medium < high < xhigh < max`;
+`none` means reasoning off, and `auto` sends no effort and overrides the lower layers.
+
+Mars reads each model's levels from models.dev and the harness's own list. A level that is not on
+both moves to the nearest one that is, a tie goes up, and a move never lands on `none` unless
+`none` was asked. `meridian spawn --dry-run` and the launch print a warning when the level came
+from `--effort` or `MERIDIAN_EFFORT`, for example ``effort `max` → `high`: `o3` takes low, medium,
+high``. A level from a profile, an alias's `default_effort`, `primary.effort` or a stored spawn
+moves without a warning; the resolved level shows in the dry-run command and `--json`. A model
+that does not reason gets no effort.
+
+| Harness | `none` | `minimal` through `max` |
+|---|---|---|
+| **Claude** | Claude Code cannot turn thinking off, so Mars moves `none` to `low` | `--effort <level>` |
+| **Codex** | `-c model_reasoning_effort="none"` on a model that takes it | `-c model_reasoning_effort="<level>"` |
+| **Pi** | `--thinking off` | `--thinking <level>` |
+| **OpenCode** | Not applied | Not applied, except the legacy V1 `run` fallback, which gets `--variant <level>` |
+
+## Skills
+
+`skills:` takes a flat list or a mapping. A flat list means every skill is loaded; a name in both
+`load` and `available` counts as loaded.
+
+```yaml
+skills:
+  load: [work__meridian, sessions__meridian]
+  available: [md-validation__meridian]
+```
+
+| How the agent gets the skill | What reaches the agent |
+|---|---|
+| `load` (or the flat list) | The skill's full text, in the system prompt after the profile body, when the conversation starts |
+| `--skills NAME` on `meridian spawn` or `meridian` | Same as `load`, for that launch |
+| `available` | The skill's name under `# Available Skills`, grouped by `metadata.type`. The agent loads it through the harness's own skill mechanism, such as Claude Code's Skill tool |
+
+Each loaded skill is headed `# Skill: /<name>` with a line saying its text is already loaded and
+where its resource files are, so an agent body can name `/solo-dev` although the skill is not in
+the harness's skill list. That is the default, `experimental.skill_delivery = "inline"`; `named`
+instead delivers one line per skill with its `SKILL.md` path
+([experimental skill delivery](configuration.md)).
+
+A loaded skill ignores the skill's own `model-invocable`: `false` keeps it out of the harness's
+skill list, and a loaded skill still arrives in full, so `model-invocable: false` plus `load`
+gives one agent a skill no other agent sees. An `available` skill with `model-invocable: false` is
+named in the listing but the harness won't load it.
+
+An exact `--continue` recomposes the system prompt from the launch snapshot, so edits to a profile
+or skill apply on the next fresh launch, not mid-conversation. `--fork` keeps that identity too,
+except the experimental skill delivery mode, which every fork takes from the current setting;
+`--fork-fresh` is the branching form that picks up edits. Claude's default
+`--system-prompt-snapshot on` keeps the prompt it recorded until the conversation compacts.
+
+**Bundled skills.** Meridian's own guidance ships with the binary, and a launch reads it in
+place. Every launch gets a compact `# Meridian skills` trigger list; the agent reads a skill with
+`meridian skills NAME [RESOURCE-PATH]`, and `meridian skills list` shows the catalog. The bundled
+skills are `escalation__meridian`, `handoff__meridian`, `md-validation__meridian`,
+`messaging__meridian`, `notify__meridian`, `prompt-authoring__meridian`, `sessions__meridian`
+and `work__meridian`. Handoff, notification, messaging, work-item, escalation and
+prompt-authoring guidance carries `metadata.mode: primary`: its trigger appears in a root launch
+whatever its profile's mode, and in a spawn only when the profile declares `mode: primary`.
+Session mining and Markdown validation show to every profile. The `__meridian` suffix is Mars's
+`name__source` spelling and stays stable across profiles. A profile that needs one on every turn
+puts the suffixed name in `skills.load` (or passes `--skills`); it does not belong in
+`skills.available`, because Mars does not project provided skills into harness-native skill
+directories. A package that names one in its profiles sets `uses-providers = ["meridian"]` under
+`[package]`, or `mars check` fails with `skill-ref.provider`. Skill authoring, variants and
+`metadata.type` are in Mars's `config/skill-compilation.md`, in the docs folder `meridian mars -h`
+prints.
+
+## Harness-native passthrough
+
+Mars selects `harness-overrides.<resolved-harness>` and passes the block to Meridian without
+interpreting it. The block is applied as written and can change anything in Codex's config,
+including providers and MCP server commands, so installing a package that carries harness
+overrides is installing code you trust. Codex flattens nested mappings to dotted config keys and
+emits TOML-compatible scalar, array and inline-table values as `-c` overrides. Network access is
+not one of them: a profile that sets `sandbox_workspace_write.network_access` fails to launch; use
+the profile's `network` field.
+
+Meridian-owned Codex settings win: native entries that collide with its model, effort, sandbox,
+approval, network, writable-root, tool-switch, agent, feature or notification config are skipped.
+Meridian does not synthesize Codex MCP config, so `mcp_servers.*` entries pass through. A key
+segment containing `.`, `=`, whitespace or quotes cannot be addressed by Codex's `-c` syntax and
+is reported as unsupported and ignored. `--dry-run` shows each applied or skipped key, for example
+`[native] native_config: some_key = true -> -c some_key=true`. Claude and Pi do not apply native
+config; their report lists the key names as `[unsupported] native_config: ... -> not applied for
+<Harness>`. OpenCode applies only `permission`: its denies and asks join the profile's tool rules
+and the strictest match wins; its allows are ignored, and an `ask` or `deny` under `*` raises
+every rule. A key named `native-config` inside the selected block is a literal root key and is
+flattened like any other.
+
+### Meridian settings
+
+`harness-overrides.meridian-cli` is not a harness. Mars keeps the block in
+`.mars/agents/<name>.md`, never lowers it into a harness file and never selects it for a launch;
+Meridian reads it from the installed profile.
+
+| Key | Type | Default | Purpose |
+|---|---|---|---|
+| `resident-rearm-budget` | int | none | Maximum `spawn rearm` grants; omitted means unlimited |
+| `capabilities` | map | none | Meridian runtime capabilities. `spawn: false` withholds spawning even when `subagents:` is non-empty |
+
+```yaml
+harness-overrides:
+  meridian-cli:
+    resident-rearm-budget: 3
+    capabilities:
+      spawn: false
+```
+
+## Permissions by harness
+
+A profile has four separate permission fields:
+
+- `tools` says which tool calls the model may make. `allow` runs a matching call without asking,
+  `deny` blocks it, `ask` requires human approval where the harness supports it.
+- `sandbox` limits what a call that does run may touch on disk.
+- `network` decides whether shell commands may connect to the public internet, host services or
+  local sockets. `allowlist` permits only `network-allow` hosts, less any `network-deny` hosts;
+  `allow` can also carry denies. It does not decide built-in web tools; use `tools: web`.
+- `approval` supplies the harness's fallback prompt behavior for calls that `tools` does not
+  decide. It does not widen an allowlist or turn an explicit `ask` into `allow`.
+
+These fields keep a cooperative agent inside its job: a reviewer that can't edit files, or a
+worker that can't write outside the project by mistake. They are not a security boundary against
+an agent trying to break out. `meridian spawn` has to run outside the harness sandbox to start
+children, and it loads things a sandboxed agent can change, such as project hooks, a project
+`.venv` or `PYTHONPATH`. An agent that plants code there gets it run unsandboxed the next time
+`meridian spawn` runs. Don't rely on these fields to contain an untrusted agent or project.
+
+The fields are not substitutes for one another. `edit: deny` removes edit tools, but an allowed
+shell can still write with redirection. Use a sandbox for filesystem confinement; where a table
+says the sandbox is partial or not enforced, also restrict every tool that can write.
+
+```yaml
+tools:
+  'bash(rg *)': allow     # scoped key: pre-approves matching shell commands
+  'bash(git push *)': ask
+  edit: deny
+sandbox: read-only
+network: deny
+approval: never
+```
+
+An allowlist can name exact hosts and IP addresses, `*.x` for subdomains only, and `**.x` for the
+apex plus subdomains:
+
+```yaml
+network: allowlist
+network-allow: [github.com, "*.github.com", "**.pypi.org", 127.0.0.1]
+network-deny: [uploads.example]
+```
+
+Mars lowercases, sorts and deduplicates these sets. Plain lists add across user, project, local,
+profile, overlay and launch CLI layers; a `{replace: [...]}` value clears lower entries where that
+surface permits replacement. Denies win. An empty allowlist becomes `deny`. The host grammar,
+precedence and replacement rules are in Mars's `config/agent-profiles.md` (the `network` field)
+and `config/mars-toml.md` (adding to or replacing a permission list). If Mars predates the
+bundle's `network_source` field, Meridian refuses the launch and asks you to upgrade; it names the
+selected executable because Meridian's bundled Mars wins over `PATH`, and never falls back to a
+harness network default.
+
+A *spawn* is a headless agent launched with `meridian spawn`; a *primary* is the interactive
+session started with `meridian`. Supported rules bind both. A profile limits the model, not the
+human operating a primary: an OpenCode user can switch to another agent or choose "always allow"
+in the TUI.
+
+The tables below use **Native** when the harness carries the requested meaning, **Partial** when
+only some of it reaches the harness, and **Not enforced** when it has no carrier. A specific rule
+can still be unsupported because Mars has no native name for that capability. Run
+`meridian spawn -a NAME --dry-run`: its `Permissions:` section is the per-launch report, with
+each gap and the native flag or setting used (`permission_report` in `--json`). The same limits
+apply when `approval` or `sandbox` comes from a CLI flag, an environment variable, an
+[overlay](#overlays-agentsname) or Meridian config; `network` can also come from an overlay or a
+model policy; `tools` comes from the profile plus any `[agents.<name>.tools]` overlay.
+
+### Claude
+
+| Field | Status | How |
+|---|---|---|
+| `tools` | **Native**, with caveats | Plain and scoped `allow`/`deny`/`ask` use native permissions; a whole-policy allowlist also limits `--tools`. Claude checks file paths only through `Edit(path)` and `Read(path)`, so scoped `write`/`edit`/`notebook` rules become `Edit(path)` and scoped `read`/`glob`/`grep` rules become `Read(path)`: a scoped deny also refuses Claude's other file edits (or reads) at that path, and `--tools` still lists the tool itself (`Write`, `Grep`). A spawn's plain `bash: deny` under `approval: default` or `confirm` is **Partial**: Meridian carries it in Claude's `manual` mode so the platform grants can run, and that mode still auto-approves Read/Grep/Glob and Bash calls it classifies as read-only. Only a whole-policy `*: deny` allowlist uses `dontAsk`. |
+| `sandbox` | **Partial** for `read-only` and `workspace-write`; **Native** for `danger-full-access` | The native sandbox confines Bash subprocesses, not Edit/Write. `danger-full-access` disables it. Standalone `meridian message ...` and `meridian inbox ...` commands of a primary or a spawn-capable launch, and a spawn-capable launch's `meridian spawn ...`, run fully outside the sandbox. Work lifecycle and notify calls are excluded on every launch. Meridian's entries in Claude's user settings exclude the full shared command list in every Claude session, whatever the profile. |
+| `network` | **Native** in an enabled sandbox; **Partial** in the cases below; **Not enforced** under `danger-full-access` | External host filtering uses `strictAllowlist`, `allowedDomains` and `deniedDomains`; denies win, and `**.x` becomes Claude's pair `x` plus `*.x`. A finite allowlist disables local binding and Unix sockets from ordinary user settings unless it contains `localhost` or `127.0.0.1`; either entry enables Claude's coarse switches for all local binding and all Unix sockets, which is **Partial**. On Linux, host localhost is **Partial**: it is reachable only through Claude's proxy, and clients honoring `NO_PROXY` bypass it (`curl --noproxy '' ...` uses it). Strict deny is **Partial** on Linux because processes inside the same sandbox can still connect over its private TCP loopback. In the user settings root selected by `CLAUDE_CONFIG_DIR`, a non-empty `sandbox.network.allowedDomains` or either proxy-port key produces a warning naming the file, because it can widen access beyond Meridian's projection; the permission report and child guardrail compare only Meridian's projected policy. `deniedDomains` there is narrowing and is not modelled; project `.claude/settings*.json` does not widen the launch-local strict allowlist. An excluded `meridian spawn ...` command runs outside the sandbox and can connect. |
+| `approval` | **Native** without an allowlist or `ask`; **Partial** with one | `auto` uses Claude's `--permission-mode auto`, where a classifier approves or refuses unmatched calls; `confirm` uses `manual`; `never` bypasses prompts. `deny` and `ask` rules hold under `auto`. Claude falls back to `manual` when the model or account does not offer `auto`, and a spawn's report then carries a warning. With an allowlist or `ask`, which stay authoritative instead of being bypassed, a profile that gates a tool through the mode (a plain `deny` or `ask` of Bash, or an unscoped `*: ask`) runs `auto` as `acceptEdits` or `manual`, and `dontAsk` for an allowlist, because the classifier would approve the gated calls. Under `auto`, a confined `sandbox` does not cover Edit/Write outside the working directories and `network: deny` does not cover WebFetch/WebSearch; the classifier decides those. |
+| Platform rules | **Native** sub-agent and built-in-agent denies; **Partial** when built-in agents are enabled | Claude cannot deny generic `Agent` while retaining them. Exact and prefix Meridian-command grants are native unless a profile `deny` or `ask` matching the command blocks them, since Claude checks denies and asks first. The same grants (every command any launch may be given) are also `permissions.allow` entries in Claude's user settings, which reach every Claude session. The CLI refuses `meridian spawn`, `spawn cancel`, `work path`, and a non-primary's `message` and `inbox`, to a Meridian-launched session whose profile may not spawn. Adding Bash to a whole allowlist also exposes Claude's auto-approved read-only Bash class. |
+
+### Codex
+
+| Field | Status | How |
+|---|---|---|
+| `tools` | **Partial** | Exact unscoped `web`, `web_search` and `image` allow/deny rules use native switches; a `bash` allow needs none, since Codex's shell is on by default. A whole-policy allowlist turns off web search and image viewing, and so does an `ask` of either (Codex cannot ask, so the stricter result is off). Meridian installs a `PreToolUse` hook on the app-server whenever any shell rule could refuse a command: a `bash` or `*` deny, or an `ask`, scoped or not. A rule Mars reports as covered by a stricter one is not carried; the stricter one is. The hook is **Partial**: it splits a command on `;`, `&&`, `\|\|`, `\|`, `&` and newlines and wildcard-matches each segment, as Pi does. An allowlist (`*: deny`, or any rule that denies unmatched shell commands) needs every segment to match an allow or a Meridian command grant and refuses `$`, backticks, redirection and other shell syntax, so it binds file reads too: allow the read commands the agent needs. It guards against accidents and is not a sandbox: wrapped, full-path or compound forms it does not see (`/usr/bin/uname -a`, `sh -c 'uname -a'`, `sudo git reset --hard`, `bash -c`, substitutions, subshells, scripts, interpreters, `git -C <dir> reset --hard`) get past a deny. The hook cannot ask, so an `ask` is a deny. An agent that can replace the Python interpreter turns the hook off, and `apply_patch` and MCP calls never reach it. A Codex without `hooks/list`, or one that does not list the hook as trusted and intact, refuses the launch. Scoped rules on other capabilities, and every other capability, are **Not enforced**. |
+| `sandbox` | **Native** for every explicit non-default mode | An unset value is omitted and Codex chooses (`workspace-write` in a trusted project, `read-only` otherwise, unless the user's Codex config sets one). A spawn holds its children to a `read-only`, offline floor; a primary has none. Before every launch Meridian writes one rules file per command in the shared escaping list under `$CODEX_HOME/rules/`, including work lifecycle and notify. Each runs its commands outside the sandbox for every Codex session that uses that home. |
+| `network` | **Native** under `workspace-write` without hosts; **Partial** with hosts; **Not enforced** under `danger-full-access` | `allow` without denies sets `network_access=true`; `deny` or an empty allowlist sets `false`. Host sets use Codex's network proxy and one inline domain map: finite allows are `"host"="allow"`; `allow` plus denies adds `"*"="allow"`; denies are `"host"="deny"`. Any `allow` entry under `features.network_proxy.domains` in the child-selected `$CODEX_HOME/config.toml`, or in `.codex/config.toml` in the child cwd or an ancestor, produces a warning because it can widen access beyond Meridian's projection; a boolean `features.network_proxy` declares no domains and does not warn. Domain `deny` entries there are narrowing and not modelled. Host-map cases are **Partial** because Codex always leaves local services reachable. `read-only` stays offline in Meridian's projection and reports any `allow` or non-empty allowlist **Not enforced**. The user-wide Meridian rules run matching commands outside constrained modes with network access. |
+| `approval` | **Native** for `auto` and `never`; **Partial** for `confirm` | `auto` is `approval_policy=on-request` plus `approvals_reviewer=auto_review`, set on every launch so `~/.codex/config.toml` does not decide it; `never` is `never`. A reviewer-approved request can escape the sandbox. Meridian does not use `--approve-for-me`: it refuses `--sandbox`. `confirm` is `on-request` with `approvals_reviewer=user` because Codex has no stricter mode: the user is asked, and a spawn refuses every request. Meridian sets the reviewer on every launch that can escalate, so neither `~/.codex/config.toml` nor a forked thread decides it. |
+| Platform rules | **Partial** | Meridian disables Codex's built-in multi-agent feature; `[harness.codex] allow_builtin_agents = true` removes that rule. The user-wide rules files grant the `meridian spawn`, `meridian message` and `meridian inbox` prefixes to every Codex session; the command decides what a session may do with them (its spawn capability, its floor, and whose spawns `done` and `rearm` may touch). Other exact or prefix Meridian commands and the task-list deny are not projected. |
+
+### OpenCode
+
+| Field | Status | How |
+|---|---|---|
+| `tools` | **Native** on the selected `meridian-<profile>` config agent in V1 and V2, for spawns and primaries | Scoped rules and allowlists work. **Partial** in V2 where distinct `write` and `patch` meanings collapse onto `edit`; the strictest conflicting effect wins. |
+| `sandbox` | **Not enforced** | |
+| `network` | **Not enforced** except `allow` without denies | `allow` without denies is already satisfied because shell network is unrestricted; `allowlist`, deny exceptions and `deny` are not enforced. |
+| `approval` | **Native** unless a `*` tool rule in the profile already decides unmatched calls | `confirm` asks in a primary and denies in a headless spawn; `auto` and `never` allow unmatched calls without prompting. An `ask` or `deny` under `*` in `harness-overrides.opencode.permission` raises the result; its `*: allow` is ignored. `default` leaves OpenCode's behavior, except an otherwise unrestricted spawn keeps Meridian's allow-all fallback. |
+| Platform rules | **Native** sub-agent denies and exact/prefix Meridian-command grants | Meridian-command grants are decided before profile rules. |
+
+### Pi
+
+| Field | Status | How |
+|---|---|---|
+| `tools` | **Native** for mapped tools | Plain rules use `--tools`/`--exclude-tools`; scoped rules, allowlists and `ask` use Meridian's `meridian-permissions` Pi extension, which checks each simple command of a Bash call. A `*: deny` allowlist, a `bash: deny`/`ask` beside scoped Bash rules, or a scoped Bash `ask` also refuses shell syntax the extension cannot split (expansion, redirection, loops, here-docs). Scoped Bash denies are **Partial** when Bash allows unmatched commands (`bash: allow` or `*: allow`): a command the extension cannot split runs unchecked. |
+| `sandbox` | **Not enforced** | |
+| `network` | **Not enforced** except `allow` without denies | Same as OpenCode. |
+| `approval` | **Not enforced** | This does not affect tool-level `ask`, which the extension enforces separately. |
+| Platform rules | **Native** | Pi has no native sub-agent or built-in-agent tools, so those denies already hold. When a policy could restrict the shell, the extension grants exact and prefix Meridian commands. |
+
+agy: Meridian prints the command and does not launch it. Its MCP tool matches the shared command
+list; see [harnesses.md](../harnesses.md).
+
+### Capability names
+
+A `tools` rule names a capability, not a harness tool. Mars translates each capability into the
+harness's own tool names when it compiles the profile.
+
+| Capability | Covers |
+|---|---|
+| `bash` | shell commands; scope with a command prefix, `bash(git log *)` |
+| `read` | reading a file |
+| `write` | creating or overwriting a file |
+| `edit` | changing a file (on Claude and Pi this also covers writing) |
+| `notebook` | editing a Jupyter notebook |
+| `glob` | finding files by name |
+| `grep` | searching file contents |
+| `image` | viewing an image file |
+| `web` | `web_search` and `web_fetch` together |
+| `web_search` | searching the web |
+| `web_fetch` | fetching a URL |
+| `agent` | starting or messaging sub-agents |
+| `task` | the task list (todo tools) |
+| `skill` | loading a skill on demand; scope with a skill name, `skill(init)` |
+| `ask_user` | asking the human a question |
+| `plan_mode` | entering or leaving plan mode |
+| `workflow`, `cron`, `notifications`, `worktree`, `lsp`, `monitor`, `send_user_file`, `schedule_wakeup`, `remote_trigger`, `tool_search` | Claude-specific tools of the same names (`tool_search` also exists on Codex, `lsp` on OpenCode) |
+| `*` | every tool no other rule names; `'*': deny` makes the profile an allowlist |
+| `mcp(server)`, `mcp(server/tool)` | MCP tools |
+
+The harness name each capability becomes, and which harnesses lack a tool for it, is in the tool
+name projection table of Mars's `config/agent-compilation.md`. A capability a harness lacks shows
+in `--dry-run`: a deny of a tool it does not have is already met, and a rule Mars cannot name
+there is reported `unsupported`.
+
+### Allowlists and scoped rules
+
+- A map containing `'*': deny` is a whole-policy allowlist: only the tools it allows exist. The
+  list form `tools: [read, grep]` was removed in schema v1; `meridian mars migrate` rewrites it to
+  `read: allow` and `grep: allow`, which restricts nothing.
+- **The strictest matching rule wins, on every harness:** `deny`, then `ask`, then `allow`,
+  however narrow a key is. A scoped allow such as `'bash(rg *)': allow` pre-approves the calls it
+  matches and restricts nothing; `bash: deny` beside it turns Bash off. To allow only `rg`, write
+  `'*': deny` beside the allow (on Claude also `skill: allow`), or deny what you mean to block by
+  scoped key:
+
+  ```yaml
+  tools:
+    '*': deny
+    'bash(rg *)': allow     # Bash runs only rg; every other tool is off
+  ```
+
+- The same holds across overlapping capabilities. `edit` covers writes, so `edit: deny` with
+  `write: allow` denies writes. `web` covers `web_search` and `web_fetch` the same way. A scoped
+  `'write(src/*)': allow` pre-approves writes under `src/` and does not confine the rest;
+  `write: deny` beside it denies `src/` too. To confine writes, use `sandbox`.
+- `approval: never` means "do not prompt"; it does not mean "ignore `tools`."
+- On a Claude spawn under `approval: default` or `confirm`, a plain `bash: deny` is not emitted
+  as `--disallowedTools Bash`, which would also block the spawn's `meridian spawn done`/`rearm`
+  grants. The `manual` permission mode refuses the other Bash calls instead, but Claude still
+  runs calls it classifies as read-only, such as `cat` or `ls`; the dry run marks the rule
+  `partial`. Under `auto` or `never` the deny is native and those grants are blocked (also
+  reported).
+- Mars normalizes a Bash prefix ending in `:*` to a space before the wildcard: `bash(git push:*)`
+  becomes `bash(git push *)`. Write the space form. Colons in non-Bash patterns stay literal.
+- MCP rules use `mcp(server)`, `mcp(server/tool)`, `mcp(server/*)`, `mcp(*/tool)` or `mcp(*/*)`.
+  `*` is the only wildcard, names are case-sensitive, and bare `mcp` is invalid. Mars supplies
+  each harness's native spelling; do not write `mcp__...` or `Mcp(...)` wire names.
+- MCP rules grant or deny tools; they do not register servers. Package `mcp/<name>/mcp.toml`
+  definitions are installed into harness config by `meridian mars sync`.
+
+### Project-wide tool rules
+
+`[settings.tools]` in `mars.toml`, `mars.local.toml` or the user config adds `deny`, `ask` or
+`allow` rules for every agent in the project and for a launch with no agent. `'*'` fails the
+load.
+
+```toml
+[settings.tools]
+"bash(pkill -f *)" = "deny"
+```
+
+- **They restrict and never widen.** A project-wide rule goes through the same strictest-wins
+  precedence as the agent's own. A project-wide `allow` never gives an agent a tool its `'*'` rule
+  closes, and a project-wide `ask` on an allowlist agent asks only where the agent allows.
+- **A covered rule stays listed.** An agent allow or ask that a stricter rule covers is kept in
+  the rules with a note naming that rule, and has no effect. `meridian spawn --dry-run` shows it
+  in the `Permissions:` block.
+- **The permission report names project rules** as `project: tools <key> = deny`.
+- **Exempting one agent.** An entry in `[agents.<name>.tools]` with the same key replaces the
+  project-wide rule for that agent, and `allow` also pre-approves the call:
+
+  | `[settings.tools]` | `[agents.prober.tools]` | `prober` |
+  |---|---|---|
+  | `"bash(pkill -f *)" = "deny"` | `"bash(pkill -f *)" = "allow"` | may run it, with no prompt |
+  | `bash = "deny"` | `bash = "allow"` | has Bash; project-wide scoped Bash denies still hold |
+
+  Only the exact key is replaced: `bash = "allow"` does not lift `"bash(pkill -f *)" = "deny"`.
+- **Package rules.** A package's `[package.tools]` in its `mars.toml` acts as if each entry were
+  in the `tools:` map of every agent the package ships; the agent's own key wins. Values are
+  `allow`, `deny` or `ask`. Set `requires-mars = ">=0.30.0"`, since an older Mars ignores it with
+  a warning.
+- **Claude.** A project-wide plain deny is enforced as `--disallowedTools <Tool>`, so the tool is
+  never available. Under `approval: default` or `confirm` the dry run marks the rule `partial`,
+  as for a profile's `bash: deny`. Under `approval: never` the tool is removed, so the spawn's own
+  `meridian spawn done` grant is blocked and the report says so.
+- **Continued and forked sessions.** `--continue` and `--fork` need a working Mars and pick up the
+  project-wide rules in force now: a deny added after the session started holds, one you removed
+  is gone, and an allow it covered works again. Your `[agents.<name>.tools]` exemptions still
+  apply. The agent's own rules stay as the session started. When the agent no longer resolves, a
+  continue prints a warning and applies the project-wide rules alone, and a fork fails. A Mars
+  before 0.30.0 does not accept `--agent-tool-rules`, so a continue or fork stops and names the
+  Mars it needs.
+- **Older Mars.** A Mars before 0.29.0 ignores `[settings.tools]` and the overlay tool keys
+  without a word; only `mars validate` checks `min_mars_version`.
+
+### Your own settings stay in force
+
+Meridian does not strip a harness's own configuration to make a profile stricter. Claude reads
+your user, project and local settings files as it always does, so their `permissions.allow`
+entries run even under an allowlist; `--dry-run` lists them on a `[partial] source:` line. Claude
+user network settings and Codex user or ancestor-project proxy-domain allows can also widen
+access beyond Meridian's projection; dry runs and launches name those files in warnings, and the
+permission report and child-spawn guardrail still compare only Meridian's projected policy. Under
+OpenCode, a headless spawn with `approval: default` and no rule naming an OpenCode tool gets an
+allow-all fallback; once the profile names a tool, OpenCode's defaults and your config decide the
+rest.
+
+### `ask` and headless spawns
+
+A primary can put a human in the loop: Claude, OpenCode and Pi present a native prompt for a
+mapped `ask` rule. Codex cannot ask: its hook refuses an `ask` of shell commands and its web and
+image switches turn off.
+
+A spawn has no human to answer, so a supported `ask` is refused immediately and never routed to
+the parent agent. Claude disables permission prompts, OpenCode lowers the rule to native `deny`,
+and Pi's extension blocks it with Meridian's headless reason. Refusals the harness reports are
+recorded in `permission_requests.jsonl` and shown by `meridian spawn show`. OpenCode supplies its
+own denial text, and a tool removed from its catalog produces no attempted-call event to journal.
+Runtime approval requests caused by Codex or OpenCode's approval mode are also refused and
+journaled in spawns. In a managed Codex primary they are recorded and remain pending for a
+controller; the Codex TUI itself cannot answer them.
+
+## Platform rules
+
+Meridian adds launch rules independently of the profile so delegation stays observable. The
+dry-run report marks them `platform`.
+
+- Native sub-agent tools (`agent`) are denied on every launch unless the project's Mars config
+  makes native agent copies the delegation mechanism for that harness. No profile rule opts out.
+- Spawns also deny task-list tools (`task`) unless the profile has an explicit unscoped
+  `task: allow` or `task: ask`. A `'*': allow` does not count.
+- A platform deny overrides the profile's rules for its capability, scoped allows such as
+  `agent(coder): allow` included.
+- Claude and Codex built-in agents are denied unless the matching
+  `[harness.<id>] allow_builtin_agents = true` applies.
+
+Meridian also adds the permissions its control plane needs; profile authors do not declare them.
+
+- **State roots.** A sandboxed launch can reach its task checkout, the active work and KB roots,
+  the project's runtime state and the bounded temporary directory used for control sockets. The
+  launcher pre-creates the project's lifetime lock, which child commands open read-only; the
+  shared `.locks` directory is not writable from the sandbox. Codex's `read-only` sandbox can only
+  read the projected roots. Claude `read-only` and every `workspace-write` launch can write
+  Meridian runtime state, so `meridian message` and `cancel` do not claim a separate delegation
+  boundary.
+- **Meridian commands.** Every launch gets completion and read-command grants, and `work start`,
+  `switch`, `done`, `rename`, `task-dir`, `update`, `delete`, `reopen`, `clear` and `notify`. A
+  primary session, whatever its profile, and a launch whose profile can spawn also get
+  `meridian message` and `meridian inbox`; only a launch whose profile can spawn gets the
+  `meridian spawn ...` launch commands and `meridian work path`. Those commands run outside a
+  sandbox. Completion (`spawn done` / `rearm`) is control-plane liveness and a profile cannot
+  restrict it; it writes only the spawn's runtime state, and a spawn accepts it only from itself
+  or from a spawn or session above it, in the same project. Pi, Codex and OpenCode decide these
+  grants before any profile rule, so no profile rule restricts them; the report marks a deny or
+  ask that reaches a grant `partial` and names the grants that still run. Claude checks every deny
+  and ask before any allow, so there a profile `deny` or `ask` that matches a grant still wins,
+  and the report marks the grant `partial`. Each grant is exact or prefix-matched in the target
+  harness's syntax; `--dry-run` prints the exact list.
+- **Harness user settings.** So that a session Meridian didn't start can run Meridian's commands
+  without asking, every launch adds allows for all of them to the harness's user settings, if
+  they are missing. It only adds: it never removes or reorders an entry, keeps the rest of the
+  file byte for byte, and leaves a file it cannot parse (JSON with comments and trailing commas
+  is accepted) unchanged, with a warning at every launch's bind, so `--bg` and `--dry-run` show
+  it. A launch carries its own grants and never depends on that file. Claude:
+  `permissions.allow` and `sandbox.excludedCommands` in `settings.json` in the config root
+  (`$CLAUDE_CONFIG_DIR`, else `~/.claude`). OpenCode V2: allow rules appended to `permissions` in
+  the user config (`opencode.jsonc` if it exists, else `opencode.json`, in `$OPENCODE_CONFIG_DIR`,
+  else `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`), except where the person's list
+  already has a rule for that exact resource. Pi has no permission file and gets nothing. No path
+  under `~/.meridian` is granted: the commands need none.
+- **Commands outside the sandbox.** `meridian spawn`, `message`, `inbox`, `notify` and the `work`
+  lifecycle commands run wholly outside the sandbox, with host filesystem and network access. The
+  CLI still checks spawn capability and the caller's floor. Run such a command on its own, not
+  behind `cd`, pipes or an environment assignment.
+- **Spawn capability in the command.** A Meridian-launched session whose record says it may not
+  spawn is refused `meridian spawn` (create, `--continue`, `--fork`, `--dry-run`), `spawn cancel`,
+  `spawn cancel-all`, `spawn message`, `work path` and, unless it is a primary, `message` and
+  `inbox`, on every harness and with or without a sandbox. The profile decides, for a primary too;
+  a primary started with no profile is the person's own session and may. A non-empty `subagents:`
+  list supplies spawn capability and does not restrict which agent the caller selects.
+- **Child-spawn guardrail.** A spawn from a `read-only` or `workspace-write` caller is refused if
+  the child's resolved sandbox is weaker, or its projected network is not contained by the
+  caller's. An offline child is contained by every caller; otherwise child allows must stay within
+  caller allows and child denies must preserve caller denies. A Codex spawn with `sandbox` unset
+  counts as `read-only` and offline for its children. OpenCode and Pi enforce neither sandbox nor
+  network, so they count as `danger-full-access` and online; a child that a sandboxed caller is
+  refused because of its harness gets a refusal naming it, and `--harness claude` or
+  `--harness codex` (or a model that routes there) keeps such a child. Harness-native passthrough
+  arguments after `--` are refused because they can override the resolved sandbox. A network
+  refusal says to narrow the child's allowed hosts, preserve the caller's denied hosts or widen
+  the caller policy. The floor guards against CLI escalation; it does not confine an agent that
+  writes files, so treat the files a sandboxed agent can change (project hooks, `.venv`, shell
+  startup files) as trusted input.
+- **Compound shell calls.** Run `meridian spawn` as a standalone shell call, without `cd ... &&`,
+  pipes, command substitution or a leading environment assignment. A child launch attempted from
+  a different sandbox identity stops with an error rather than starting a child that dies with
+  the sandboxed shell.
+
+The mechanics of the outside-sandbox list, rules files, spawn-capability records and guardrail
+are in `src/meridian/lib/launch/.context/permissions-platform.md`.
+
+## Overlays: `[agents.NAME]`
+
+An overlay changes an agent's runtime policy for one project or for you, without editing the
+installed profile. It lives in Mars config, lowest layer first: `~/.mars/config.toml` (every
+project), `mars.toml` (this project, committed), `mars.local.toml` (this project, your machine).
+Legacy `[agents]` sections in `meridian.toml` or `meridian.local.toml` are unsupported and fail
+with migration guidance.
+
+```toml
+[settings]
+min_mars_version = "0.42.0"
+
+[agents.tech-lead]
+model = "sonnet"
+effort = "medium"
+approval = "auto"
+
+[[agents.tech-lead.model-policies]]
+match = { model-glob = "gpt*" }
+override = { effort = "medium", sandbox = "workspace-write" }
+```
+
+**Supported fields.** `model`, `models`, `harness`, `effort`, `approval` (`default`, `confirm`,
+`auto`, `never`), `sandbox` (`default`, `read-only`, `workspace-write`, `danger-full-access`),
+`network` (`allow`, `deny`, `allowlist`) and `tools`. Mars checks these when it loads
+`mars.toml`, so a bad value (for example `approval = "yolo"`) fails every `meridian mars` command
+and launch. Compaction is not an overlay field: set `autocompact` and `autocompact_pct` on
+`[models.<alias>]`. A `model-policies` override sets only `effort`, `sandbox`, `approval` and
+`network`. `timeout` is not supported; it resolves through CLI, environment, profile and
+Meridian config.
+
+**Tool rules.** A `[agents.<name>.tools]` table merges into the profile's tool policy. The form
+is a map of tool key to `allow`, `deny` or `ask`; an entry replaces the same key in the profile,
+in `[settings.tools]` and in the package's `[package.tools]`, for that agent only. Rules with
+different keys follow strictest-wins:
+
+```toml
+[agents.coder.tools]
+"bash(git push *)" = "ask"
+"bash(pkill -f *)" = "allow"   # exempts coder from a project-wide deny of this key
+```
+
+The `allowed` and `disallowed` lists still work but are deprecated: write the map form. The lists
+add rules to the profile's; `{ replace = [...] }` clears the profile's lower rules of that
+action, never a project-wide rule or a map entry. A table may mix map entries and lists. Two
+spellings of one key in one table (`Bash` beside `bash`) fail the load, and so does a
+string-valued key that is not a tool name. The merged rules reach both native agent files and the
+launch bundle, so Meridian launches with them. A list-valued `tools` key under `[agents.<name>]`
+is a parse error.
+
+**Model-policy rules in an overlay** use the same `match`, `override` and fallback semantics as
+profile [`model-policies`](#model-policies), and are prepended before the profile's rules to form
+one ordered list. The first match wins; a duplicate match is valid and the earlier rule wins.
+
+**Three states.** `model-policies` absent in the overlay inherits the profile's. An empty array
+prepends nothing, so only the profile's rules apply. A non-empty array prepends its rules before
+the profile's (rules are not merged by match key).
+
+### Precedence
+
+Per field, strongest first:
+
+1. CLI flags (`-m`, `--effort`, ...)
+2. Environment variables (`MERIDIAN_MODEL`, `MERIDIAN_EFFORT`, ...)
+3. Overlay scalar fields (`[agents.<name>]` `effort`, `approval`, `sandbox`, `network`)
+4. The matched model-policy rule (overlay and profile rules combined, first match wins)
+5. Profile defaults
+6. Config-level defaults
+7. Alias defaults
+
+Effort follows this order inside Mars, not in Meridian: Meridian sends `--effort` and
+`MERIDIAN_EFFORT` as `--effort`, and `primary.effort` from `meridian.toml` as `--config-effort`,
+which sits above the alias's `default_effort`. Mars then moves the result to a level the model and
+harness take. Meridian prints the move only when the level came from `--effort` or
+`MERIDIAN_EFFORT`. Between files, `config.toml < mars.toml < mars.local.toml < CLI`.
+
+### Observability
+
+- `meridian spawn --dry-run` reflects overlay-aware routing and shows where each value came from.
+- `meridian spawn subagents NAME` shows the merged `models` list.
+- `meridian mars agents show NAME` shows the agent's merged metadata.
+- `meridian mars export --json` shows the compiled package and materialization plan.
+- `meridian mars models aliases --json` shows static aliases; `meridian mars models catalog
+  --json` shows raw model metadata; `meridian mars models list` is a curated human view, and
+  `resolve ALIAS` resolves one alias.
+
+## Example profiles
+
+Each profile below was built into a package (`schema = 1`, `requires-mars = ">=0.42.0"`,
+`uses-providers = ["meridian"]`) and passed `meridian mars check`.
+
+```markdown
+---
+name: coder
+description: Implementation tasks for backend, frontend, CLI and infrastructure.
+mode: subagent
+models:
+  - {model: codex, effort: medium}
+  - {model: sonnet, effort: high}
+  - {model: opus, no-fallback: true, effort: high, when: "Hard design calls"}
+model-policies:
+  - match: {model-glob: "anthropic/*"}
+    override: {sandbox: workspace-write}
+skills:
+  load: [work__meridian]
+  available: [sessions__meridian]
+tools:
+  bash: allow
+  'bash(git push *)': ask
+---
+
+You implement features. Keep changes small and run the tests before you report.
+```
+
+```markdown
+---
+name: reviewer
+description: Reviews changes for correctness and regressions; reports findings, edits nothing.
+models: [sonnet, haiku]
+tools:
+  edit: deny
+  write: deny
+sandbox: read-only
+network: allowlist
+network-allow: [github.com, "*.github.com"]
+approval: never
+---
+
+Read-only review agent.
+```
+
+```markdown
+---
+name: product-manager
+description: Dev workflow entry point. Owns intent capture, scope sizing and plan review.
+mode: primary
+models:
+  - opus
+subagents: [coder, reviewer]
+---
+
+You are the dev workflow entry point. Capture requirements, size scope and review plans.
+```
