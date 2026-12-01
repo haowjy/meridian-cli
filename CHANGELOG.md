@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-01
+
+### Fixed
+- Interactive agy sessions now learn to run Meridian work, spawn, message and notification commands through the MCP tool instead of failing in the shell sandbox first.
+
 ## [0.31.0] - 2026-12-01
 
 ### Upgrade notes
