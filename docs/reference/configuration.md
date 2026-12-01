@@ -372,8 +372,8 @@ skill in a workspace root is not loaded into a Meridian-launched session (checke
 2.1.322); your own passthrough `--add-dir` still loads skills.
 
 `config show` prints `workspace.status` (`none`, `present`, `invalid`), `workspace.sources`,
-`workspace.roots.count`, `.projected`, `.skipped` and `workspace.applicability.<harness>`; `--verbose`
-or `--json` add each root's `name`, `source` (`committed`, `local`, `merged`), `declared_path`,
+`workspace.roots.count`, `.projected`, `.skipped` and `workspace.applicability.<harness>`; `--json`
+(`workspace.roots_detail`) adds each root's `name`, `source` (`committed`, `local`, `merged`), `declared_path`,
 `resolved_path` and `status` (`projected`, or `skipped (path not found)`). Findings render as
 `warning:` lines.
 

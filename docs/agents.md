@@ -3,54 +3,59 @@
 An agent is a markdown profile: a model list, skills, tool limits and a system prompt. This page
 shows how to see which agents you have, run one on a different model, change which models it
 uses, write a new one, make one the default for `meridian`, and limit what it can do. Every
-command below was run against Meridian 0.30.0 with Mars 0.42.1.
+command below was run against Meridian 0.30.1 with Mars 0.42.1, in the project
+[getting started](getting-started.md) builds (`meridian-base`), from a plain terminal.
 
 ```bash
-meridian spawn subagents                  # the agents you can delegate to
-meridian spawn subagents reviewer         # what one runs on, and the other models it can use
-meridian spawn -a reviewer -m opus -p "Review the diff on this branch" --bg
+meridian spawn subagents --all            # every agent the project has
+meridian spawn subagents explorer         # what one runs on, and the other models it can use
+meridian spawn -a explorer -m opus -p "Review the diff on this branch" --bg
 ```
 
 ## See your agents and pick a model for one run
 
-`meridian spawn subagents` lists the agents a lead can hand work to, one line each:
+`meridian spawn subagents --all` lists every agent the project has, one line each (the lines
+below are shortened; `meridian-base` gives `cold-reader`, `explorer`, `kb-lead`, `kb-maintainer`,
+`session-miner` and `subagent`):
 
 ```
-- coder [codex → sonnet · claude · high]: Implementation tasks for backend, frontend, CLI and infrastructure.
-- product-manager [opus · claude] (primary): Dev workflow entry point. Owns intent capture, scope sizing and plan review.
-- reviewer [sonnet · claude]: Reviews a change for correctness and regressions; reports findings, edits nothing.
+- explorer [luna → haiku · claude · medium]: Spawn to find what bears on a question in an area of files and history too large to search yourself; ...
+- kb-lead [opus · claude · medium]: Spawn when a change settles, after its review fixes land, ...
+- subagent [luna → sonnet · claude · medium]: Spawn for a bounded task no specialist agent fits. Pass the full task and the context it needs.
 ```
 
 The bracket is what a spawn started now would run on: model alias, harness and effort.
-`codex → sonnet` means the default `codex` can't run on this machine (no installed harness
-offers it) and its backup `sonnet` replaces it. `can't run` means no model on the list can.
+`luna → haiku` means the default `luna` can't run in this project (it routes to a harness the
+project doesn't link or that isn't installed) and its backup `haiku` replaces it. `can't run` means no model on the list can.
 `(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
 one only when nobody will steer it.
 
-Called from a session that has an agent, the command lists the agents in that agent's
-[`subagents`](reference/agent-profile.md#frontmatter-fields) list. Called from a plain shell it
-lists nothing and points at `--all`, which lists every installed agent, including
-`model-invocable: false` ones. The list is advice: `meridian spawn -a NAME` launches any
+Without `--all`, called from a session that has an agent, the command lists the agents in that
+agent's [`subagents`](reference/agent-profile.md#frontmatter-fields) list. Called from a plain
+shell there is no calling agent: it prints `No calling agent to filter by` and points at `--all`,
+which lists every installed agent, including `model-invocable: false` ones. The list is advice: `meridian spawn -a NAME` launches any
 installed agent.
 
 Name one agent to see its whole list of models:
 
 ```
-$ meridian spawn subagents coder
-coder runs on sonnet (claude-sonnet-5-5) · claude · high, in place of its default codex   [.mars/agents/coder.md]
+$ meridian spawn subagents explorer
+explorer runs on haiku (claude-haiku-5-5) · claude · medium, in place of its default luna   [.mars/agents/explorer.md]
 Change it for one spawn with -m:
-  codex   default           can't run: no installed, permitted harness offers `codex`
-  sonnet  backup      high
-  opus    on request  high  Hard design calls
+  luna      default          can't run: `codex` is not a target of this project
+  deepseek  backup           can't run: no installed, permitted harness offers `deepseek`
+  hydrogen  backup           can't run: no installed, permitted harness offers `hydrogen`
+  haiku     backup   medium  Summaries, classification, notes and light parallel subagents.
 ```
 
-The path in brackets is the file that decided the list: the installed profile, or a `mars.toml`
-overlay when you changed it. Each other entry is a **backup** (tried in order when the entries
+The path in brackets is the file that decided the list: the installed profile, or `mars.toml`
+when an overlay replaced the list or set `model` (an overlay that only appends with `"..."`
+leaves the profile's path). Each other entry is a **backup** (tried in order when the entries
 before it can't run) or **on request** (it runs only when a caller asks, with the note saying when
 asking is worth it). Pass `-m` to run one spawn on any of them:
 
 ```bash
-meridian spawn -a coder -m opus -p "Design the retry layer" --dry-run
+meridian spawn -a explorer -m sonnet -p "Map the retry layer" --dry-run
 ```
 
 `--dry-run` prints the resolved model, harness and command without starting a session (it still
@@ -75,7 +80,7 @@ min_mars_version = "0.42.0"
 backup.
 
 ```toml
-[agents.reviewer]
+[agents.explorer]
 model = "sonnet"
 ```
 
@@ -84,19 +89,18 @@ the agent keeps following the package when it changes its list. A line without `
 the list.
 
 ```toml
-[agents.reviewer]
+[agents.explorer]
 models = [
   "...",
   { model = "opus", no-fallback = true, when = "Rare full step-back review" },
 ]
 ```
 
-`meridian spawn subagents reviewer` then shows:
+`meridian spawn subagents explorer` then shows, after the profile's own entries:
 
 ```
-  sonnet  default
-  haiku   backup
-  opus    on request    Rare full step-back review
+  haiku     backup      medium  Summaries, classification, notes and light parallel subagents.
+  opus      on request  medium  Rare full step-back review
 ```
 
 A plain name after `"..."` is a backup, tried last. `no-fallback = true` makes the entry
@@ -107,18 +111,18 @@ rule) goes on the alias instead: `[models.opus]` with `note = "Team quota: at mo
 **Let the CLI write it.** These commands write the same lines and keep the file's comments:
 
 ```bash
-meridian mars agents set reviewer --models 'haiku,...'     # default first; "..." is the package's list
-meridian mars agents set reviewer --models 'haiku,...' --user-config   # in ~/.mars/config.toml
+meridian mars agents set explorer --models 'haiku,...'     # default first; "..." is the package's list
+meridian mars agents set explorer --models 'haiku,...' --user-config   # in ~/.mars/config.toml
 meridian mars models alias fable claude-fable-5-2 --harness claude \
-  --note "Escalation only; slow and costly." --for reviewer
+  --note "Escalation only; slow and costly." --for explorer
 ```
 
 `agents set` takes plain names, so edit the file for a `when` or `no-fallback`. `models alias
---for reviewer` adds the alias to the agent's list as on-request (`--backup` or `--first` place it
+--for explorer` adds the alias to the agent's list as on-request (`--backup` or `--first` place it
 elsewhere).
 
-**The alias trap.** Any `[models.NAME]` table in a project replaces *all* of Mars's built-in
-aliases (`opus`, `sonnet`, `haiku`, `codex`, `gpt`, `gemini`). An agent whose default is one of
+**The alias trap.** In a project whose packages define no aliases (`meridian-base` does, so you
+won't see it there), any `[models.NAME]` table replaces *all* of Mars's built-in aliases (`opus`, `sonnet`, `haiku`, `codex`, `gpt`, `gemini`). An agent whose default is one of
 them can then no longer run. With a package whose `reviewer` lists `sonnet`, `haiku` and `opus`,
 adding only
 
@@ -241,8 +245,10 @@ agent = "product-manager"
 
 `meridian config set primary.agent product-manager` writes the same line. `meridian --dry-run`
 then shows `--agent product-manager` in the command. `-a ""` clears it for one launch, and
-`meridian -a NAME` picks another. `primary.model`, `primary.harness` and `primary.effort` set the
-rest of the primary's defaults; see [configuration.md](reference/configuration.md).
+`meridian -a NAME` picks another. Meridian no longer reads `primary.model` or `primary.harness` (it warns
+`Ignoring 'primary.model' ... delete it`). The primary's model comes from the agent's `models`
+list or an `[agents.NAME]` overlay ([above](#change-an-agents-models)), and `-m` sets it for one
+launch. `primary.effort` and the other keys are in [configuration.md](reference/configuration.md).
 
 ## Limit what an agent can do
 

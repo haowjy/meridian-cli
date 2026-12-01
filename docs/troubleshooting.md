@@ -29,7 +29,7 @@ Sections: [a spawn failed or crashed](#a-spawn-failed-or-crashed) |
 [the wrong `meridian` in a harness](#the-wrong-meridian-runs-inside-a-harness) |
 [no harness](#a-harness-is-not-found) | [wrong harness](#a-model-goes-to-the-wrong-harness) |
 [config ignored](#config-not-taking-effect) | [a hook does not run](#a-hook-does-not-run) |
-[held chat](#continue-refuses-the-chat-is-held) |
+[held chat](#--continue-refuses-the-chat-is-held) |
 [moved project](#a-moved-project-or-a-missing-transcript) | [unbound chat](#a-chat-is-unbound) |
 [workspace findings](#workspace-findings) | [stale state](#stale-state-in-meridian) |
 [files](#where-a-spawns-files-live) | [index](#the-history-index-wont-build).
@@ -125,6 +125,24 @@ On a machine with no Codex or OpenCode, a launch says `cli harness codex is not 
 the harness (links are in [harnesses.md](harnesses.md)), then run the command again. A Claude
 launch can also say `native_auth_unavailable`: Claude is installed but not signed in. `agy` is not
 in the `harnesses` list because Meridian never runs it.
+
+Installed is not enough: Meridian runs only the harnesses whose directory the project links. A
+harness that is installed but not linked fails with `explicit_harness_excluded` or
+`disabled_target` (`harness pi is not permitted by configured targets`), or `spawn subagents NAME`
+says "`codex` is not a target of this project". Link it, then retry:
+
+```bash
+meridian mars link .codex       # .claude, .codex, .opencode or .pi
+```
+
+### `model_candidates_exhausted`
+
+A spawn that fails with `cannot find a model for harness claude ... no linked harness eligible for
+this model` and `Error: model_candidates_exhausted` found no harness that can run the model. The
+usual causes are a harness that is not signed in (Claude: `native_auth_unavailable`), one that is
+not on `PATH`, and one the project does not link (above). Each model line in the error says which.
+`meridian mars models list --live --json` gives the `reason` for each model and harness pair, and
+`meridian spawn subagents NAME` shows what one agent resolves to.
 
 ## A model goes to the wrong harness
 
