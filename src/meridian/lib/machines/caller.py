@@ -45,7 +45,6 @@ CALLER_FIELDS: Final = frozenset(
         "work",
         "here_project",
         "task_outside_main",
-        "ssh",
         "v",
     }
 )
@@ -110,7 +109,6 @@ class MachineCaller:
     project_id: str | None = None
     here_project: str | None = None
     task_outside_main: bool = False
-    ssh: str | None = None
     kind: SpawnKind | None = None
     """The session's kind (``primary``, ``child``, ``streaming``) from its record there;
     ``None`` for a session with no record, which is not a primary."""
@@ -133,8 +131,6 @@ class MachineCaller:
             fields["here_project"] = self.here_project
         if self.task_outside_main:
             fields["task_outside_main"] = True
-        if self.ssh is not None:
-            fields["ssh"] = self.ssh
         if self.inside_call:
             fields["inside_call"] = True
         if self.work is not None:
@@ -355,12 +351,6 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
             return None
         if "project_root" in fields and caller_path(_text(fields, "project_root")) is None:
             return None
-    ssh = fields.get("ssh")
-    if ssh is not None:
-        from meridian.lib.state.saved_machines import ssh_target_problem
-
-        if not isinstance(ssh, str) or ssh_target_problem(ssh) is not None:
-            return None
     carried_fd = fields.get("carried_fd")
     if carried_fd is not None and (type(carried_fd) is not int or carried_fd < 3):
         return None
@@ -379,7 +369,6 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         project_id=project_id,
         here_project=here_project,
         task_outside_main=fields.get("task_outside_main") is True,
-        ssh=ssh,
         kind=cast("SpawnKind | None", kind),
         limits=limits,
         _received=dict(fields) if version == 2 else None,

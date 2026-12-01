@@ -9,7 +9,7 @@ session, and each behaves a little differently once it runs:
 | Codex CLI | `meridian codex` | yes, also for spawns |
 | OpenCode | `meridian opencode` | yes, also for spawns |
 | Pi | `meridian pi` | yes, also for spawns |
-| Antigravity (`agy`) | `meridian agy` | no: it prints the command and you run it |
+| Antigravity (`agy`) | `meridian agy` | interactive only; its plugin holds the session |
 
 Bare `meridian` launches the harness your default model routes to. Which harness a model runs
 on comes from Mars, not from the model's name. To see where a model goes, or to force a harness
@@ -353,11 +353,12 @@ A listed model has not proved it can run; only a launch does.
 ```bash
 meridian mars link agy                  # once per project: adds the .agy target
 meridian mars sync                      # installs the plugin and Meridian's skills into .agy
-eval "$(meridian agy -a reviewer)"    # prints the agy command and runs it in your shell
+meridian agy -a reviewer                # starts agy in your terminal
 ```
 
-Meridian never starts `agy`. It builds the command the way `meridian claude` builds a launch and
-prints it, and you run it. `meridian mars link agy` needs a project Mars root; in a fresh project,
+Meridian starts `agy` in your terminal by replacing itself with the prepared command.
+Its plugin registers and holds the session; no Meridian runner owns it. It needs a terminal on
+stdin and stdout and refuses without one (`--dry-run` works anywhere). `meridian mars link agy` needs a project Mars root; in a fresh project,
 `meridian init --link .agy` does both steps (run for this page against 0.30.0: it created the
 `.agy` target, and `meridian mars unlink agy` removed its ten managed files). A 0.30.x Meridian
 bundles a Mars new enough for `meridian agy`.
@@ -368,16 +369,13 @@ list is cached in a new project it can also warn `effort high not sent`.
 
 ```bash
 meridian agy -m gemini-3.8-flash --effort high -a coder -p "fix the failing test"
-# sh /home/you/.meridian/agy/launch/3f9c1a7b2d40.sh
-meridian agy --continue c12     # prints the resume; keeps the chat's model, agent and approval
-meridian agy --json             # {argv, command, cwd, env, script, warnings}
+meridian agy --continue c12     # starts the resume; keeps the chat's model, agent and approval
+meridian agy --dry-run          # preview argv, cwd, env and permissions
 ```
 
-A command over about 240 characters or with a newline is written to
-`~/.meridian/agy/launch/<id>.sh` and stdout is `sh <path>`; expect that for most real launches,
-since the work directory, archive and knowledge base each add an `--add-dir`. Scripts older than
-seven days are removed on the next run. Stdout is only the command; hints and warnings go to
-stderr.
+Run `meridian agy` directly. It always execs agy, even with `--json` or captured
+stdout; `eval "$(meridian agy ...)"` no longer works. No launch script is written.
+`--dry-run` remains a preview. On `--machine`, agy execs inside the bridged terminal.
 
 What Meridian maps for you:
 
@@ -387,14 +385,16 @@ What Meridian maps for you:
 - **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`
   and `--work`'s directory become `--add-dir`, except one that has its own `.agy/` or `.agents/`,
   which is skipped with a warning.
-- **Approval.** No `--approval` prints no flag. `--approval auto` prints `--mode auto`;
-  `--approval never` and `--yolo` print `--dangerously-skip-permissions`. `--approval confirm` is
+- **Approval.** No `--approval` adds no flag. `--approval auto` adds `--mode auto`;
+  `--approval never` and `--yolo` add `--dangerously-skip-permissions`. `--approval confirm` is
   refused: `agy` has no mode that asks before every edit.
 - **The agent's `deny` and `ask` rules** that `agy` can enforce are merged into one inline
   `--settings` value. `meridian agy --dry-run` lists what each rule became and what `agy` does
   not catch (commands run through a wrapper, rules with globs or `..`). They apply only to the
-  command Meridian prints, not to an `agy` you run by hand.
-- **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`, `--sandbox`,
+  launch Meridian prepares, not to an `agy` you run by hand.
+- **Sandbox.** `--sandbox workspace-write` or `--sandbox read-only` passes `--sandbox`.
+  It confines shell commands, but the project and `/tmp` stay writable; file tools are unverified.
+- **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`,
   `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`. Arguments after `--` go to
   `agy`. `meridian spawn --harness agy` and `spawn --continue <agy chat>` never route to `agy`.
   A chat open in another `agy` is refused: close that one first.
@@ -458,7 +458,7 @@ woken in the middle of a turn.
   still go out.
 - `agy` often offers the tool only from a conversation's second prompt.
 - `spawn cancel` on an `agy` session is refused ("this session runs in agy; end it there"), and
-  `--fork` refuses an `agy` chat. `meridian --continue <chat>` prints the resume command.
+  `--fork` refuses an `agy` chat. `meridian --continue <chat>` starts the resume.
 - A message `agy` never showed its model is not delivered. The sender is told late: the notice
   goes out when the next `agy` server or primary session starts, in any project.
 - A conversation with no registered row gets an error from the tool, not a command run. Close

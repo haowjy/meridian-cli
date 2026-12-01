@@ -31,7 +31,7 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | --- | --- |
 | `meridian` | Launch the primary agent session with startup context, including the installed agent catalog |
 | `meridian claude`, `codex`, `opencode`, `pi` | Launch the primary on that harness |
-| `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Build an Antigravity launch the way `meridian claude` does and print the `agy` command (Meridian does not run `agy`); writes nothing. `meridian agy --continue c12` prints the resume |
+| `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Start Antigravity in your terminal; its plugin registers the session. `meridian agy --continue c12` resumes it. Always execs, even with captured stdout or `--json`; use `--dry-run` for a preview |
 | `meridian --continue REF` | Resume a prior primary session from a chat (`c123`), spawn (`p123`) or raw harness session ID. Bare `--continue` opens `session browse` |
 | `meridian --fork [REF]` | New primary session forked from `REF`, keeping its agent, model and skills |
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |
@@ -487,7 +487,7 @@ own CLI reference is the `cli/commands.md` page in the docs folder `meridian mar
 
 Mars also has `adopt`, `override`, `rename`, `resolve`, `outdated`, `why`, `cache`, `version`,
 `provide`, `build`, `validate` and `export`. Every `meridian mars` command that syncs passes
-Meridian's own skill bundle to Mars, so harnesses Meridian doesn't launch (`.agy`) receive
+Meridian's own skill bundle to Mars, so plugin-hosted harnesses (`.agy`) receive
 Meridian's skills.
 
 ## Extensions and the MCP server

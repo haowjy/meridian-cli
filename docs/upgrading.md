@@ -4,6 +4,31 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 ## 0.31.0
 
+### `meridian agy` starts agy in your terminal
+
+Run `meridian agy ...` directly instead of `eval "$(meridian agy ...)"`. Meridian execs
+the prepared command; the plugin still registers and holds the conversation.
+`--continue` resumes the same way, and `--machine` uses the bridged terminal.
+No launch script is written for terminal exec. agy runs with Meridian's child environment
+(no `MERIDIAN_SECRET_*`, no caller session variables), and `meridian agy` refuses when
+stdin or stdout is not a terminal; agy spawns remain unavailable.
+
+`eval "$(meridian agy ...)"` no longer works: `meridian agy` always execs agy,
+including when stdout is captured or `--json` is supplied. Run it directly.
+`--dry-run` remains a preview. `--sandbox workspace-write` and `--sandbox read-only`
+now pass agy's `--sandbox`; the shell is confined, but the project and `/tmp` remain writable.
+See [agy](harnesses.md#agy-antigravity).
+
+
+### Remove per-harness `model` keys
+
+Delete `model` from every `[harness.<harness>]` table. It never selected a launch
+model and is now an unknown key, ignored with the ordinary config warning.
+The string shorthand and `MERIDIAN_HARNESS_MODEL_<H>` aliases are removed too.
+Set models with `-m`, the agent's `models` list or a Mars alias.
+Plain `meridian agy` with no profile or `-m` uses agy's own default model.
+`[harness.agy] custom_agent` and plugin profile delivery when it is false are unchanged.
+
 ### Mars 0.43.2 is required
 
 Meridian requires `mars-agents==0.43.2`, which ships Mars's docs as package files and fixes

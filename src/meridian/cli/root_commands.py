@@ -25,7 +25,6 @@ from meridian.cli.output import (
 from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.utils import parse_csv_list
 from meridian.lib.core.types import harness_choices_text
-from meridian.lib.harness.printed import PrintedLaunch, eval_hint
 from meridian.lib.machines.caller import carried_reference_files, read_parameter_text
 
 if TYPE_CHECKING:
@@ -409,38 +408,25 @@ def root(
                 skills=tuple(parsed_skills),
                 goal=goal,
                 launch_anyway=launch_anyway,
-                print_only=options.prints_launch,
+                plugin_primary=options.plugin_primary,
             )
 
         output = launch_or_offer_relocate(
             launch,
             interactive=(
                 not dry_run
-                and not options.prints_launch
+                and not options.plugin_primary
                 and not options.no_input
                 and sys.stdin.isatty()
                 and sys.stderr.isatty()
             ),
         )
-        if output.printed is not None:
-            _emit_printed(output.printed)
-        else:
-            if output.warning:
-                current_output_sink().warning(output.warning)
-            emit(output)
+        if output.warning:
+            current_output_sink().warning(output.warning)
+        emit(output)
         if output.shell_status != 0:
             # The invocation's ExitStack still flushes the sink on the way out.
             raise SystemExit(output.shell_status)
-
-
-def _emit_printed(printed: PrintedLaunch) -> None:
-    """The command on stdout; the hint and warnings on stderr, whatever stdout is."""
-
-    sink = current_output_sink()
-    emit(printed)
-    sink.status(f"hint: {eval_hint(printed.argv[0])}")
-    for warning in printed.warnings:
-        sink.warning(warning)
 
 
 @app.command(name="serve")

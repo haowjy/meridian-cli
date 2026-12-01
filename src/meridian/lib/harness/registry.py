@@ -83,7 +83,7 @@ class HarnessRegistry(BaseModel):
         return self.get(harness_id).contract
 
     def contracts(self) -> dict[HarnessId, HarnessContract]:
-        """The contracts of the harnesses Meridian may exec."""
+        """The contracts of the harnesses a Meridian runner can own."""
         return {
             harness_id: adapter.contract
             for harness_id, adapter in self._adapters.items()
@@ -91,7 +91,7 @@ class HarnessRegistry(BaseModel):
         }
 
     def programs(self) -> dict[HarnessId, str]:
-        """The program each harness Meridian may exec starts, by the name ``PATH`` finds."""
+        """The program each runner-owned harness starts, by the name ``PATH`` finds."""
         programs: dict[HarnessId, str] = {}
         for harness_id in self.ids():
             command: object = getattr(self._adapters[harness_id], "PRIMARY_BASE_COMMAND", ())
@@ -100,7 +100,7 @@ class HarnessRegistry(BaseModel):
         return programs
 
     def ids(self) -> tuple[HarnessId, ...]:
-        """The harnesses Meridian may exec."""
+        """The harnesses a Meridian runner can own."""
         return tuple(sorted(h for h in self._adapters if h.launched_by_meridian))
 
 

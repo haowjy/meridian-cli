@@ -71,7 +71,7 @@ def test_session_reentry_rechecks_live_lease(tmp_path: Path) -> None:
     assert resolve_session_reentry(project_root.as_posix(), chat_id) == Resume(chat_id)
 
 
-def test_agy_chat_resolves_for_a_printed_continue(tmp_path: Path) -> None:
+def test_agy_chat_resolves_for_a_plugin_held_continue(tmp_path: Path) -> None:
     project_root, runtime_root = _project_roots(tmp_path)
     chat_id = session_store.start_session(
         runtime_root,

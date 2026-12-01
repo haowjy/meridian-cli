@@ -19,11 +19,9 @@ from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.refs import parse_ref
-from meridian.lib.core.types import HarnessId
 from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.bundle import get_launch_ports
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
-from meridian.lib.harness.printed import PrintedLaunch, print_launch
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch import LaunchRequest, SessionMode, launch_primary
 from meridian.lib.launch.composition import PromptDocument
@@ -39,7 +37,11 @@ from meridian.lib.launch.continue_replay import (
     reject_continue_policy_overrides,
 )
 from meridian.lib.launch.fork import require_replayed_agent
-from meridian.lib.launch.print_only import may_not_exec, refuse_unreachable_options
+from meridian.lib.launch.plugin_primary import (
+    exec_plugin_primary,
+    refuse_unreachable_options,
+    require_terminal,
+)
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
@@ -83,13 +85,10 @@ class PrimaryLaunchOutput(BaseModel):
     resume_command: str | None = None
     warning: str | None = None
     terminal_surface_mode: str | None = None
-    # A dry run of a harness Meridian prints the command for: where the command runs and
-    # what it sets.
+    # A plugin-held primary's dry-run directory and environment overlay.
     command_cwd: str | None = None
     command_env: dict[str, str] = Field(default_factory=dict)
     launcher_diagnostics_path: Path | None = None
-    # Set instead of the fields above when the harness's command is printed, not run.
-    printed: PrintedLaunch | None = None
 
     @computed_field
     @property
@@ -254,17 +253,16 @@ def run_primary_launch(
     supplemental_prompt_documents: tuple[PromptDocument, ...] = (),
     include_bootstrap_documents: bool = False,
     launch_anyway: bool = False,
-    print_only: bool = False,
+    plugin_primary: bool = False,
 ) -> PrimaryLaunchOutput:
     """``launch_anyway`` skips the moved-directory gate: the user chose to let the
     harness's own TUI recover a directory relocate could not repair.
 
-    ``print_only``: startup's decision (``launch_prints``) that this launch builds the
-    command of a harness Meridian may not exec and prints it. The launch runs as a dry run,
-    which writes nothing, and the output carries ``printed`` instead of a report.
+    ``plugin_primary`` is startup's read-only preparation hint. The resolved harness
+    decides whether a runner owns the launch or its plugin registers it after exec.
     """
     report_only = dry_run
-    dry_run = dry_run or print_only
+    dry_run = dry_run or plugin_primary
     if continue_ref is not None and model is not None:
         print(f"warning: {MODEL_OVERRIDE_WARNING}", file=sys.stderr)
         if not model.strip():
@@ -300,14 +298,14 @@ def run_primary_launch(
 
     project_root = project_root.resolve() if project_root is not None else Path.cwd().resolve()
     if (
-        print_only
+        plugin_primary
         and work.strip()
         and not work_item_exists(
             resolve_project_paths(project_root).root_dir, slugify(work.strip())
         )
     ):
         raise ValueError(
-            f"Work item '{work.strip()}' does not exist, and a printed launch creates "
+            f"Work item '{work.strip()}' does not exist, and a plugin-held launch creates "
             "nothing: run `meridian work start` first."
         )
     harness_registry = get_default_harness_registry()
@@ -542,58 +540,6 @@ def run_primary_launch(
     )
     resolved_goal = normalize_goal(goal) or normalize_goal(source_goal)
 
-    launch_harness = (
-        continue_harness
-        if (resume_target is not None or selected_fork_target is not None)
-        else harness
-    )
-    if may_not_exec(launch_harness) and not print_only:
-        raise ValueError(
-            f"Meridian does not run {launch_harness}"
-            + (
-                f", so it cannot fork its chat {selected_fork_target}: "
-                f"`{command_for_reader(f'meridian --continue {selected_fork_target}')}` "
-                "prints the command that resumes it."
-                if selected_fork_target is not None
-                else (
-                    f": `{command_for_reader(f'meridian {launch_harness} ...')}` "
-                    "prints the command to run."
-                )
-            )
-        )
-
-    printed_ports = None
-    if print_only:
-        assert launch_harness is not None
-        printed_ports = get_launch_ports(HarnessId(launch_harness)).printed
-        if printed_ports is None:
-            raise ValueError(
-                f"`{command_for_reader(f'meridian {harness}')}` "
-                "prints a command and cannot launch the "
-                f"{launch_harness} chat it resumes or forks."
-            )
-        refuse_unreachable_options(
-            launch_harness,
-            {
-                "--fork": fork_ref is not None,
-                "--fork-fresh": fork_fresh_ref is not None,
-                "--from": from_ref is not None,
-                "-f": bool(reference_files),
-                "--skills": bool(skills),
-                "--goal": goal is not None,
-                "--sandbox": sandbox is not None,
-                "--network": network is not None,
-                "--network-allow": bool(network_allow),
-                "--network-deny": bool(network_deny),
-                "--autocompact": autocompact is not None,
-                "--autocompact-pct": autocompact_pct is not None,
-                "--timeout": timeout is not None,
-                "--approval confirm": resolved_approval == "confirm",
-            },
-            passthrough,
-            printed_ports,
-        )
-
     hold: ContinueHold | None = None
     if continue_source is not None:
         # The continue keeps the spawn's ID: hold its launch lock from here until the runner
@@ -678,25 +624,53 @@ def run_primary_launch(
             harness_registry=harness_registry,
         )
 
-    if print_only and not report_only:
-        assert launch_result.command_cwd is not None
-        assert printed_ports is not None
-        note = printed_ports.workspace_note if work.strip() or normalized_task_dir else None
-        prepared = printed_ports.before_print()
-        return PrimaryLaunchOutput(
-            message="Launch printed.",
-            exit_code=0,
-            printed=print_launch(
-                argv=launch_result.command,
-                cwd=launch_result.command_cwd,
-                env=launch_result.command_env,
-                warnings=(
-                    *(item for item in (continue_warning, launch_result.warning, note) if item),
-                    *prepared,
-                ),
-                script_dir=printed_ports.script_dir(),
-            ),
+    if launch_result.plugin_hosted_harness is not None:
+        plugin_ports = get_launch_ports(launch_result.plugin_hosted_harness).plugin_primary
+        assert plugin_ports is not None
+        refuse_unreachable_options(
+            str(launch_result.plugin_hosted_harness),
+            {
+                "--fork": fork_ref is not None,
+                "--fork-fresh": fork_fresh_ref is not None,
+                "--from": from_ref is not None,
+                "-f": bool(reference_files),
+                "--skills": bool(skills),
+                "--goal": goal is not None,
+                "--sandbox": sandbox is not None,
+                "--network": network is not None,
+                "--network-allow": bool(network_allow),
+                "--network-deny": bool(network_deny),
+                "--autocompact": autocompact is not None,
+                "--autocompact-pct": autocompact_pct is not None,
+                "--timeout": timeout is not None,
+                "--approval confirm": resolved_approval == "confirm",
+            },
+            passthrough,
+            plugin_ports,
         )
+
+        if not report_only:
+            assert launch_result.command_cwd is not None
+            require_terminal(str(launch_result.plugin_hosted_harness))
+            note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
+            warnings = (
+                tuple(item for item in (continue_warning, launch_result.warning, note) if item)
+                + plugin_ports.before_exec()
+            )
+            env = dict(launch_result.command_env)
+            if continue_source is not None and parse_ref(normalized_continue_ref).kind in {
+                "spawn",
+                "selector",
+            }:
+                env[plugin_ports.continue_row_env] = continue_source.id
+            for warning in warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+            exec_plugin_primary(
+                launch_result.plugin_hosted_harness,
+                launch_result.command,
+                cwd=Path(launch_result.command_cwd),
+                overlay=env,
+            )
 
     continue_chat_id = launch_result.continue_chat_id
     row = None

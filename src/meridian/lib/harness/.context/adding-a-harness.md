@@ -57,9 +57,9 @@ harness's own module, `adapter_base` or `legacy_native_stores` from there. `lega
 older builds wrote chats for; a new harness never joins it. Do not add another harness-name list or
 `== "claude"` branch outside `lib/harness/`; give the adapter a capability instead.
 
-A harness the person starts themselves, like Antigravity, is the exception: Meridian never
-runs it, so it gets a `HarnessId` member with `launched_by_meridian` false, an adapter with
-launch ports only (including registered `PrintedLaunchPorts`), no process ports, and its name in
+A harness whose plugin holds the session, like Antigravity, is the exception: Meridian only
+execs it in place with no runner, so it gets a `HarnessId` member with `launched_by_meridian` false, an adapter with
+launch ports only (including registered `PluginPrimaryPorts`), no process ports, and its name in
 `PLUGIN_HOSTED` (`lib/core/types.py`), which `lib/harness/plugin_hosted.py` dispatches on. Its plugin calls `meridian` commands, and rows it
 holds are told apart by `is_plugin_hosted`; see [`lib/harness/AGENTS.md`](../AGENTS.md)
 and the agy section of the [harness notes](../../../../../docs/harnesses.md).

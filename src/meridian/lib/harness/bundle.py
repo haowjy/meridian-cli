@@ -123,23 +123,23 @@ def _no_event_sinks(launch: LaunchPaths) -> tuple[Callable[[RawHarnessEvent], No
 
 
 @dataclass(frozen=True)
-class PrintedLaunchPorts:
-    """What printing the launch of a harness Meridian may not exec needs.
+class PluginPrimaryPorts:
+    """Preparation for a plugin-held primary.
 
     Registered exactly for the plugin-hosted harnesses (``is_plugin_hosted``).
     """
 
-    # Option -> why a printed command cannot honour it. Keys are CLI flags (``--fork``) and
+    # Option -> why a plugin-held session cannot honour it. Keys are CLI flags (``--fork``) and
     # the person's passthrough flags (``refused_passthrough``).
     refused_options: Mapping[str, str]
     refused_passthrough: Mapping[str, str]
     # Said when ``--work`` or ``--task-dir`` only adds directories to the session.
     workspace_note: str
-    # Where a command too long for a shell line spills.
-    script_dir: Callable[[], Path]
-    # Readies the machine for the command, once per printed launch, just before it prints
+    # Readies the machine for the command, once per launch, before exec
     # (never for ``--dry-run``); returns warnings to print with it.
-    before_print: Callable[[], tuple[str, ...]]
+    before_exec: Callable[[], tuple[str, ...]]
+    # Explicitly named row the plugin may move when reopening a conversation.
+    continue_row_env: str
 
 
 @dataclass(frozen=True)
@@ -154,7 +154,7 @@ class LaunchPorts(Generic[SpecT]):
     spec_cls: type[SpecT]
     projections: HarnessProjectionPorts[SpecT]
     semantics: HarnessSemantics
-    printed: PrintedLaunchPorts | None = None
+    plugin_primary: PluginPrimaryPorts | None = None
 
 
 @dataclass(frozen=True)
@@ -192,13 +192,13 @@ def register_harness(launch: LaunchPorts[Any], process: ProcessPorts[Any] | None
             f"existing adapter={existing}, incoming adapter={incoming}"
         )
     hosted = is_plugin_hosted(harness_id.value)
-    if hosted != (launch.printed is not None):
+    if hosted != (launch.plugin_primary is not None):
         raise ValueError(
             f"harness {harness_id} "
             + (
-                "is hosted by its plugin and must register printed-launch ports"
+                "is hosted by its plugin and must register plugin-primary ports"
                 if hosted
-                else "is run by Meridian and must register no printed-launch ports"
+                else "is run by Meridian and must register no plugin-primary ports"
             )
         )
     if hosted == (process is not None):
@@ -467,8 +467,8 @@ __all__ = [
     "HarnessProjectionPorts",
     "LaunchPorts",
     "ManagedPrimaryProjectionPorts",
+    "PluginPrimaryPorts",
     "PrimaryMessageRoute",
-    "PrintedLaunchPorts",
     "ProcessPorts",
     "bind_launch_spec",
     "get_connection_cls",

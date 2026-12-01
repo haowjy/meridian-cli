@@ -263,10 +263,10 @@ def _runs_from_project_environment() -> bool:
     return active is not None and Path(active).resolve() == Path(sys.prefix).resolve()
 
 
-def _launch_prints(
+def _is_plugin_primary_launch(
     argv: Sequence[str], *, harness: str | None, command_path: tuple[str, ...] | None
 ) -> bool:
-    """Startup's one decision that a primary launch prints its command (``launch_prints``).
+    """Startup's read-only hint for a plugin-held primary, before routing.
 
     Called inside the invocation scope: ``--continue`` resolves its chat read-only against
     the project root.
@@ -280,9 +280,9 @@ def _launch_prints(
     if harness is None and continue_ref is None:
         return False
     from meridian.cli.utils import resolve_cli_project_root
-    from meridian.lib.launch.print_only import launch_prints
+    from meridian.lib.launch.plugin_primary import is_plugin_primary_launch
 
-    return launch_prints(
+    return is_plugin_primary_launch(
         harness=harness,
         continue_ref=continue_ref,
         project_root=resolve_cli_project_root() if continue_ref is not None else Path.cwd(),
@@ -629,7 +629,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     # Install options early so resolve_cli_project_root() sees project_root
     # from -C / --directory during bootstrap resolution.
     bootstrap_project_root = None
-    prints_launch = False
+    plugin_primary = False
     with (
         invocation_scope(options),
         project_named_scope(options.project_named),
@@ -638,13 +638,13 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         ),
     ):
         if not bootstrap_skipped:
-            # A printed launch writes nothing, so startup treats it like a dry run.
-            prints_launch = _launch_prints(
+            # A plugin-held primary needs no runner state; prepare startup read-only.
+            plugin_primary = _is_plugin_primary_launch(
                 cleaned_args,
                 harness=options.harness,
                 command_path=descriptor.command_path if descriptor is not None else None,
             )
-            if prints_launch:
+            if plugin_primary:
                 launch_dry_run = True
                 bootstrap_plan = BootstrapPlan(StateRequirement.PROJECT_READ)
             bootstrap_project_root = maybe_bootstrap_runtime_state(
@@ -688,7 +688,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 "project_root": project_root,
                 "sink": active_sink,
                 "caller": caller,
-                "prints_launch": prints_launch,
+                "plugin_primary": plugin_primary,
             }
         )
         with ExitStack() as invocation_stack:

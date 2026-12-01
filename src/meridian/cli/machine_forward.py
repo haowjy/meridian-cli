@@ -15,7 +15,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import UnionType
 from typing import (
@@ -236,7 +236,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         except KeyboardInterrupt:
             raise SystemExit(130) from None
     try:
-        caller = replace(_caller_block(parsed), ssh=target.ssh)
+        caller = _caller_block(parsed)
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
     except ValueError as exc:  # config (`max_depth`) or an unset `--work current`

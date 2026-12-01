@@ -26,9 +26,10 @@ AGENT_ENV = "_MERIDIAN_AGY_AGENT"
 DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
-# The approvals the printed command can set (the non-default ``ApprovalMode`` values); the
+CONTINUE_ENV = "_MERIDIAN_AGY_CONTINUE"
+# The approvals the launch command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
-PRINTED_APPROVALS = frozenset({"auto", "never", "yolo"})
+PLUGIN_APPROVALS = frozenset({"auto", "never", "yolo"})
 CONVERSATION_ID_KEY = "antigravity.google/conversation_id"
 ROOT_CONVERSATION_ID_KEY = "antigravity.google/root_conversation_id"
 
@@ -53,12 +54,6 @@ def user_settings_path() -> Path:
 
 def agy_root() -> Path:
     return get_user_home() / "agy"
-
-
-def launch_script_dir() -> Path:
-    """Where a printed command too long for a shell line spills (``lib/harness/printed.py``)."""
-
-    return agy_root() / "launch"
 
 
 def process_birth(pid: int) -> str | None:
@@ -316,9 +311,10 @@ def is_safe_id(value: object) -> bool:
 __all__ = [
     "AGENT_ENV",
     "APPROVAL_ENV",
+    "CONTINUE_ENV",
     "CONVERSATION_ID_KEY",
     "DELIVER_PROFILE_ENV",
-    "PRINTED_APPROVALS",
+    "PLUGIN_APPROVALS",
     "PROJECT_ENV",
     "ROOT_CONVERSATION_ID_KEY",
     "agy_root",
@@ -332,7 +328,6 @@ __all__ = [
     "inbox_stamp_path",
     "inflight_path",
     "is_safe_id",
-    "launch_script_dir",
     "legacy_busy_path",
     "legacy_watch_lock_path",
     "named_process_dir",

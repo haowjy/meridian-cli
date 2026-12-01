@@ -236,7 +236,12 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     project_root = resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
     runtime_root = resolve_runtime_root(project_root)
     service = build_spawn_application_service_from_roots(project_root, runtime_root)
-    resumed = _reopen(project_root, runtime_root, conversation)
+    resumed = _reopen(
+        project_root,
+        runtime_root,
+        conversation,
+        named_spawn_id=request.get("continue_spawn_id"),
+    )
     row = PrimaryRow(
         spawn_id=(
             spawn_store.reserve_launch(runtime_root).spawn_id
@@ -319,10 +324,16 @@ def _run_loop(main: Coroutine[Any, Any, None]) -> None:
         loop.close()
 
 
-def _reopen(project_root: Path, runtime_root: Path, conversation: str) -> _Reopen | None:
+def _reopen(
+    project_root: Path,
+    runtime_root: Path,
+    conversation: str,
+    *,
+    named_spawn_id: str | None = None,
+) -> _Reopen | None:
     """The chat this conversation already belongs to, and the hold to reopen its row with."""
 
-    from meridian.lib.launch.continue_launch import begin_continue
+    from meridian.lib.launch.continue_launch import begin_continue, resolve_continue_target
     from meridian.lib.state import session_store, spawn_store
     from meridian.lib.state.session_identity import chat_owner_spawn
 
@@ -339,7 +350,17 @@ def _reopen(project_root: Path, runtime_root: Path, conversation: str) -> _Reope
     target = spawn_store.get_spawn(runtime_root, str(owner)) if owner is not None else None
     if target is None:
         return None
+    # Both refusals end in CLI advice ("; use meridian message ... or --fork ..."), which the
+    # agy model cannot act on: keep the cause.
     try:
+        target, _ = resolve_continue_target(
+            runtime_root,
+            target,
+            named_by_spawn_ref=named_spawn_id == target.id,
+            chat_id=chat_id,
+            parent_id=None,
+            kind="primary",
+        )
         hold = begin_continue(
             project_root=project_root,
             runtime_root=runtime_root,
@@ -350,8 +371,6 @@ def _reopen(project_root: Path, runtime_root: Path, conversation: str) -> _Reope
             dry_run=False,
         )
     except ValueError as exc:
-        # Its text ends in CLI advice ("; use meridian message ... or --fork ..."), which the
-        # agy model cannot act on: keep the cause.
         raise ValueError(str(exc).partition("; ")[0]) from exc
     return None if hold is None else _Reopen(chat_id, hold)
 

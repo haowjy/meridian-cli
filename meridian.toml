@@ -16,14 +16,9 @@
 # Max minutes to wait on run completion operations (float minutes).
 # wait_minutes = 120.0
 
-# -- Harness default models ------------------------------------------------
-[harness]
-# Default model for Claude harness (str model id).
-# claude = ""  # empty = harness picks its own default model
-# Default model for Codex harness (str model id).
-# codex = ""  # empty = harness picks its own default model
-# Default model for OpenCode harness (str model id).
-# opencode = "opencode-go/kimi-k2.6"  # default for OpenCode harness
+# -- Harness settings ------------------------------------------------------
+# Choose models with -m, an agent's models list or a Mars alias.
+# Per-harness model keys have been removed; they never selected launch models.
 
 # [harness.pi]
 # Disable Meridian's Pi managed bash/background-tasks extension (bool).

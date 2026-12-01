@@ -124,7 +124,8 @@ meridian machine status         # the same for each machine you saved with `mach
 On a machine with no Codex or OpenCode, a launch says `cli harness codex is not on PATH`. Install
 the harness (links are in [harnesses.md](harnesses.md)), then run the command again. A Claude
 launch can also say `native_auth_unavailable`: Claude is installed but not signed in. `agy` is not
-in the `harnesses` list because Meridian never runs it.
+in the `harnesses` list while agy has no headless process ports. Interactive
+`meridian agy` still starts agy directly.
 
 Installed is not enough: Meridian runs only the harnesses whose directory the project links. A
 harness that is installed but not linked fails with `explicit_harness_excluded` or
@@ -163,8 +164,8 @@ and `harness_candidates` lists what it tried. Force a harness for one spawn with
 meridian spawn -m MODEL --harness claude -p "task"
 ```
 
-`harness.claude = "..."` in `meridian.toml` sets the default **model** of the Claude harness. It
-does not route a model family to a harness.
+Per-harness `model` keys and their string shorthand were removed: they never selected a
+launch model. Use `-m`, an agent's `models` list or a Mars alias instead.
 
 ## Config not taking effect
 

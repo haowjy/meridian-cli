@@ -1,9 +1,8 @@
 """The one entry for harnesses whose plugin hosts their sessions (``agy``).
 
-The person starts the session and the harness's plugin (hook and MCP server) writes its
-row, so Meridian runs no runner for it: nothing to cancel, repair or import. Whether
-Meridian may exec the harness is the same fact: ``HarnessId.launched_by_meridian`` is false
-exactly for these, and their launch is printed (``PrintedLaunchPorts``).
+Meridian execs interactive sessions directly, or the person starts them by hand.
+The harness's plugin writes and holds each row; no Meridian runner owns the session.
+Spawns still exclude these harnesses until they have process ports.
 
 Their package holds what runs inside the person's session: ``commands.run_command(argv)``
 for ``meridian harness-hook|harness-mcp|harness-watch <harness> ...``, and

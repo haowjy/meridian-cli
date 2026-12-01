@@ -77,32 +77,27 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
 
 ## `agy/` is hosted by its plugin
 
-Meridian never runs Antigravity. `core/types.PLUGIN_HOSTED` is the one list of such harnesses;
-`HarnessId.launched_by_meridian` derives from it. Because Meridian may not exec it, a launch that
-names it **prints** the command (`meridian agy`, `--harness agy`, `--continue <agy chat>`);
-shortcut names, `--harness` help and streaming serve ask this. The harness's plugin writes the session's row and no Meridian runner exists, so
-readers of stored rows ask it, never `== "agy"`. It makes `spawn cancel` refuse (a server
-holds every conversation of one `agy` process, and nothing Meridian may signal stops
-`agy`), keeps `spawn` off the harness (`_excluded_harnesses_for_surface` adds it to Mars's
-caller exclusions), words a busy chat as "open in agy" (no fork or message advice), makes
-`decide_reentry` offer a resume only when the chat is not open, and keeps `session repair`,
-the diag orphan capture and legacy import away from it.
+Meridian execs interactive Antigravity; its plugin owns the row, not a Meridian runner.
+`core/types.PLUGIN_HOSTED` lists these harnesses. Spawns remain excluded from them until
+process ports exist. Row readers still use `is_plugin_hosted` for cancel, busy wording,
+repair and import; no Meridian process may signal the person's TUI.
 
-A printed launch is decided once, at startup (`launch_prints` in `lib/launch/print_only.py`:
-the pinned harness, or the harness of the chat `--continue` resolves read-only), and
-`GlobalOptions.prints_launch` carries it: startup treats it like `--dry-run` (read-only
-bootstrap, no background repairs, autosync or telemetry maintenance), and `run_primary_launch`
-runs it as a dry run and returns `PrimaryLaunchOutput.printed` (`printed.py`). Mars may name a
-harness Meridian may not exec only for a pin (`bundle_adapter._parse_harness_id`); any other
-launch naming one is an error. Everything the command needs reaches it through the adapter:
-`project_launch_env` is the printed environment overlay (`_MERIDIAN_AGY_AGENT`, `_MERIDIAN_AGY_PROJECT`, approval,
-and `_MERIDIAN_AGY_DELIVER_PROFILE`), `project_content` drops the profile and Meridian's guidance (the
-hook delivers both), and workspace roots come
-from `SpawnParams.workspace_roots` (the spec's `AgyLaunchSpec.workspace_roots`: projected roots
-minus Meridian's runtime, temp and socket roots and the control root). What printing needs of a
-harness (options it cannot honour and why, the `--work`/`--task-dir` note, where scripts spill)
-is its `LaunchPorts.printed` (`PrintedLaunchPorts`), required exactly for plugin-hosted harnesses;
-`print_only` and the CLI ask the ports and name no harness. A root holding `.agy/`
+Startup recognizes pinned and continued plugin-held launches read-only
+(`is_plugin_primary_launch`, `GlobalOptions.plugin_primary`): no repairs, autosync or maintenance.
+Execution instead checks the resolved harness after routing. `launch_primary` returns
+the prepared command without starting a runner or reserving a row; `run_primary_launch`
+validates options and execs in its directory with the adapter's environment overlay.
+The plugin registers the conversation, including new conversations from `/clear`.
+
+`meridian agy` always execs, including with captured stdout or `--json`;
+`--dry-run` stays a preview. `PluginPrimaryPorts` owns unsupported options, the
+workspace note, watcher setup and the explicit continue-row environment handle.
+`project_launch_env` carries the project, agent, profile-delivery and approval handles.
+An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
+copies it to the request and `holds._reopen` checks `resolve_continue_target` before
+acquiring a hold. Without that exact row handle a chat may not change kind or caller.
+
+A root holding `.agy/`
 or `.agents/` is not added (a warning says so). The hook copies the overlay into the request
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
@@ -147,7 +142,7 @@ Process code (runners, `primary_attach`, `primary_hold`, streaming serve and dis
 connections) asks `get_process_ports`, which raises `KeyError` for `agy`; code that builds a
 launch asks `get_launch_ports`. `AgyAdapter` extends `AgyReader` (`agy/transcript.py`), so the
 registry's adapter serves `session log`, search, capture and `--from` like any other harness;
-`registry.ids()` and `contracts()` list only harnesses Meridian may exec. Readers of a stored
+`registry.ids()` and `contracts()` list only runner-owned harnesses. Readers of a stored
 key go through `get_reader`, never `get_subprocess_harness`. An `agy` chat records no native
 store: its layout names it (`plugin_hosted.native_store`, used by `NativeKeyFields.complete()`),
 so the chat record is unchanged and older builds read it as before. Caveat: that store is
@@ -224,8 +219,8 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   `--settings` rule would not reach one, registration comes after agy's own start-up writes
   to the file, and `/config` rewrites the file. agy reads the file only at start (probed on
   1.5.20), so a rule the hook adds applies from the next start, and `meridian agy` adds it
-  too, before it prints (`PrintedLaunchPorts.before_print`, which runs once per printed
-  command and never for `--dry-run`). A file that doesn't parse is left alone and logged
+  too, before it execs (`PluginPrimaryPorts.before_exec`, which runs once per
+  launch and never for `--dry-run`). A file that doesn't parse is left alone and logged
   (the hook) or warned about (`meridian agy`). A watcher that cannot open its lock says
   which of the causes it can see (no `watch/`: the rule was missing when agy started; no
   process folder; no lock) and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
