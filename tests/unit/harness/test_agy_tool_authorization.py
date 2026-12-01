@@ -6,7 +6,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import resolve_invocation
 from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
-from meridian.lib.mcp.server import check_command
+from meridian.lib.mcp.server import prepare_command
 
 
 def _shared_grant(path: tuple[str, ...]) -> bool:
@@ -43,7 +43,7 @@ def test_tool_refuses_ungranted_actions(path: tuple[str, ...]) -> None:
     for flags in global_flags:
         for args in ([*flags, *path], [*path, *flags], [*flags, "--", *path]):
             with pytest.raises(ToolError):
-                check_command(args)
+                prepare_command(args, tool_timeout_seconds=180)
         for help_flag in ("-h", "--help", "--version", "-v"):
             for args in (
                 [*flags, help_flag, *path],
@@ -53,10 +53,10 @@ def test_tool_refuses_ungranted_actions(path: tuple[str, ...]) -> None:
             ):
                 if path == ("mars",) and args[len(flags)] == "mars":
                     with pytest.raises(ToolError):
-                        check_command(args)
+                        prepare_command(args, tool_timeout_seconds=180)
                     continue
                 try:
-                    check_command(args)
+                    prepare_command(args, tool_timeout_seconds=180)
                 except ToolError:
                     continue
                 # Help/version may pass, never an action disguised by those flags.

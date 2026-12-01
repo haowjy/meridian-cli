@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import Sequence
 
+from meridian.lib.harness.mcp import claude_stdio_argv
 from meridian.lib.harness.projections._guards import (
     check_projection_drift as _check_projection_drift,
 )
@@ -11,7 +12,6 @@ from meridian.lib.harness.projections._prompt_arg import check_prompt_argument
 from meridian.lib.harness.projections.compaction import project_claude_autocompact_args
 from meridian.lib.harness.projections.permissions_claude import compile_claude_permissions
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
-from meridian.lib.platform.python_module import module_argv
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +177,7 @@ def project_claude_spec_to_cli_args(
     )
 
     command.extend(passthrough_tail)
-    executable, *args = module_argv("meridian", "harness-mcp", "stdio")
+    executable, *args = claude_stdio_argv()
     command.extend(
         (
             "--mcp-config",

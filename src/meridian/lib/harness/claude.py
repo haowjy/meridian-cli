@@ -74,6 +74,7 @@ from meridian.lib.harness.connections.claude_ws import ClaudeConnection
 from meridian.lib.harness.extractors.claude import CLAUDE_EXTRACTOR
 from meridian.lib.harness.launch_types import SessionSeed
 from meridian.lib.harness.legacy_native_stores import claude_session_evidence
+from meridian.lib.harness.mcp import claude_stdio_argv
 from meridian.lib.harness.model_observation import iter_json_objects, nested_str
 from meridian.lib.harness.projections.network_claude import (
     effective_claude_policy,
@@ -112,7 +113,6 @@ from meridian.lib.launch.launch_types import (
     TerminalSurfaceMode,
 )
 from meridian.lib.platform import get_home_path
-from meridian.lib.platform.python_module import module_argv
 from meridian.lib.state.native_identity import (
     LaunchIntent,
     NativeIdentity,
@@ -580,7 +580,7 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         servers = json_object(state.get("mcpServers")) or {}
         if json_object(servers.get("meridian")) is not None:
             return None
-        command = shlex.join(module_argv("meridian", "harness-mcp", "stdio"))
+        command = shlex.join(claude_stdio_argv())
         return (
             f"To use the Meridian tool in hand-started Claude Code sessions, register it once:\n"
             f"  claude mcp add --transport stdio -s user meridian -- {command}"

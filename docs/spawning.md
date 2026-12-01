@@ -75,6 +75,12 @@ way and exits 1. A dry run exits 0.
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
 | `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts |
 
+When you call `{"args":["spawn","wait","p12"]}` through the Meridian MCP tool,
+the wait may return a **Still pending** checkpoint before your harness's tool
+timeout. Re-run the wait with the same ID to collect the result. This cap also
+applies if you ask for a longer `--yield-after-secs` or `--timeout`; a shorter
+explicit `--timeout` still fails as it does in a shell. Shell waits are unchanged.
+
 `spawn wait` takes `--metadata` for model, cost, tokens and duration inline; `spawn show`,
 `status` and `wait` take `--verbose` for internals. `--format json` is for scripts. Fields of the JSON output (`idle`, `activity`,
 `run_boundary`, `failure_pointer`) are in [reference/commands.md](reference/commands.md).

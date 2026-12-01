@@ -30,7 +30,7 @@ TOOL_DESCRIPTION = (
 _OUTPUT_LIMIT = 256 * 1024
 
 
-def check_command(args: list[str]) -> None:
+def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str]:
     try:
         invocation = resolve_invocation(args)
     except InvocationResolutionError as exc:
@@ -50,6 +50,13 @@ def check_command(args: list[str]) -> None:
             f"Nothing ran: this tool only allows {_ALLOWED_COMMANDS} outside the harness sandbox. "
             "Ask the person running this session to run other commands; do not bypass the sandbox."
         )
+    if invocation.kind == "command" and invocation.command_path == ("spawn", "wait"):
+        # Leave time for subprocess startup, checkpoint rendering and transport.
+        budget = tool_timeout_seconds - min(15.0, tool_timeout_seconds / 2)
+        # Carry the budget with argv so waits forwarded to another machine keep it.
+        end = args.index("--") if "--" in args else len(args)
+        return [*args[:end], f"--tool-wait-budget-secs={budget}", *args[end:]]
+    return args
 
 
 def _clip(data: bytes) -> str:
@@ -98,12 +105,12 @@ async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path | N
     return format_result(_clip(out), _clip(err), process.returncode or 0)
 
 
-def build_stdio_server() -> FastMCP[Any]:
+def build_stdio_server(*, tool_timeout_seconds: float) -> FastMCP[Any]:
     server = FastMCP("meridian")
 
     async def meridian(args: list[str]) -> str:
-        check_command(args)
-        return await run_meridian(args, env=os.environ)
+        command = prepare_command(args, tool_timeout_seconds=tool_timeout_seconds)
+        return await run_meridian(command, env=os.environ)
 
     server.add_tool(meridian, name="meridian", description=TOOL_DESCRIPTION)
     return server
@@ -124,6 +131,6 @@ def serve_stdio(server: FastMCP[Any]) -> None:
     asyncio.run(serve())
 
 
-def run_stdio_server() -> None:
+def run_stdio_server(*, tool_timeout_seconds: float) -> None:
     configure_logging()
-    serve_stdio(build_stdio_server())
+    serve_stdio(build_stdio_server(tool_timeout_seconds=tool_timeout_seconds))

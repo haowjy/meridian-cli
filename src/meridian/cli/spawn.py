@@ -1213,7 +1213,7 @@ def _spawn_wait(
         float | None,
         Parameter(
             name="--timeout",
-            help="Hard timeout in minutes. Overrides checkpoint behavior.",
+            help="Hard timeout in minutes. Overrides the wait yield; MCP waits can return early.",
         ),
     ] = None,
     yield_after_secs: Annotated[
@@ -1268,6 +1268,7 @@ def _spawn_wait(
             ),
         ),
     ] = True,
+    tool_wait_budget_secs: Annotated[float | None, Parameter(show=False)] = None,
 ) -> None:
     output_format = get_global_options().output.format
     include_report_body = full if full is not None else output_format != "json"
@@ -1278,6 +1279,7 @@ def _spawn_wait(
                 timeout=timeout,
                 yield_after_secs=yield_after_secs,
                 timeout_explicit=timeout is not None,
+                tool_wait_budget_secs=tool_wait_budget_secs,
                 fail_fast=fail_fast,
                 verbose=verbose,
                 quiet=quiet,

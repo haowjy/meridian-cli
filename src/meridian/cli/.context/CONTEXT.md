@@ -38,6 +38,8 @@ is a `mars_env` argument the caller computes, so `mars_launch` never imports the
 `meridian harness-mcp stdio` also enters through the fast path. It serves one tool using
 the inherited session identity; stdout belongs to MCP. `meridian harness-mcp agy` enters
 through the plugin-hosted dispatch because it still owns interactive rows.
+The tool passes its wait budget along as an internal argument, not an environment
+override: a machine-forwarded wait needs the same cap after crossing the CLI boundary.
 
 The passthrough runs Mars in the working directory and lets Mars choose the root.
 It adds `--root` only as the walk-up start when Meridian's project is one the

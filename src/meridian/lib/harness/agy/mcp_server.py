@@ -30,13 +30,14 @@ from meridian.lib.harness.agy.state import (
 )
 from meridian.lib.mcp.server import (
     TOOL_DESCRIPTION,
-    check_command,
+    prepare_command,
     run_meridian,
     run_stdio_server,
     serve_stdio,
 )
 
 _ADOPT_POLL_SECONDS = 1.0
+_TOOL_TIMEOUT_SECONDS = 180.0
 
 
 def _request_meta(ctx: Context[Any, Any, Any]) -> dict[str, Any]:
@@ -68,7 +69,7 @@ def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
     server = FastMCP("meridian", lifespan=lifespan)
 
     async def meridian(args: list[str], ctx: Context[Any, Any, Any]) -> str:
-        check_command(args)
+        command = prepare_command(args, tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS)
         # No row, no run: a command without the session's identity would start children
         # with no parent and a session nobody can message, and say nothing.
         root = root_conversation(_request_meta(ctx))
@@ -84,7 +85,7 @@ def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
             row = await asyncio.to_thread(holds.row_for, root)
         except HoldError as exc:
             raise ToolError(str(exc)) from None
-        return await run_meridian(args, env=call_env(row), cwd=row.cwd)
+        return await run_meridian(command, env=call_env(row), cwd=row.cwd)
 
     server.add_tool(meridian, name="meridian", description=TOOL_DESCRIPTION)
     return server
@@ -94,7 +95,7 @@ def run_server() -> None:
     """Serve until ``agy`` closes stdin; then end this process's rows before SIGKILL arrives."""
 
     if os.environ.get(RUNNER_ENV):
-        run_stdio_server()
+        run_stdio_server(tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS)
         return
     configure_logging()
     proc_dir = process_dir(os.getppid())

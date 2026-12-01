@@ -15,9 +15,9 @@ tool automatically. Restart running sessions to get it. Pass the words after
   `spawn done` and `spawn rearm` in Bash. Run `spawn wait` in background Bash if you
   need to keep working while it waits.
 - **Codex:** use the tool for all Meridian commands, including waits and completion
-  signals. Spawns detach by default. A wait tool call blocks the turn, so launch
-  your spawns first and wait when you need a result. Codex cuts off a tool call at your configured wait timeout plus one
-  minute, even if you pass a longer `spawn wait --timeout`.
+  signals. A wait tool call blocks the turn, so launch your spawns first and wait
+  when you need a result. If the wait would run past Codex's tool timeout, Meridian
+  returns a checkpoint early. Re-run the wait to collect the result.
 
 If you start plain `claude` or `codex`, run `meridian doctor` from a terminal and follow
 its one-time registration instructions. It gives a Claude command or a Codex
@@ -32,6 +32,13 @@ or point it at an installed build with `harness-mcp stdio`. The previous release
 writes its own shell grants.
 
 See [platform rules](reference/agent-profile.md#platform-rules).
+
+### agy tool waits return before the client times out
+
+When `["spawn", "wait", "p12"]` runs through the Meridian tool, a long wait now returns
+a checkpoint after about 2 minutes and 45 seconds. The child keeps running; re-run
+the wait after the checkpoint. This works with already-synced plugins and does not
+require a longer agy timeout. See [waiting for results](spawning.md#read-the-result).
 
 ### Spawns detach by default
 

@@ -102,7 +102,10 @@ runs outside the shell sandbox and uses the same caller boundary as Claude.
 All Codex launch surfaces pass one `-c mcp_servers.meridian=…` override. Bind captures
 the final child environment's variable names (not values), because Codex drops all
 but a small default set unless named in `env_vars`. The server timeout is the resolved
-wait timeout plus one minute. `tools.meridian.approval_mode="approve"` is required even
+wait timeout plus one minute. The same number goes in the server's argv so the wait
+can yield before the client cuts it off. Bare `harness-mcp stdio` uses Codex's 60-second
+default; the Claude registration passes `stdio claude` to read Claude's timeout
+environment. `tools.meridian.approval_mode="approve"` is required even
 under `approval_policy="never"`: otherwise Codex refuses this unannotated tool.
 The server is enabled per launch even if the user disabled their separate copy.
 

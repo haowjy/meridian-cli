@@ -243,9 +243,11 @@ meridian config set harness.claude.wait_yield_seconds 240
 `config show` then lists `harness.claude.wait_yield_seconds: 240.0 [source: file]`. Claude and
 Codex have a built-in 3000 of their own, and a harness's value wins over the general one, so
 `spawn.default_wait_yield_seconds` (or `MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS`) only changes the
-harnesses without a value, OpenCode and Pi. Setting it alone does nothing for a Claude or Codex
+harnesses without a value, OpenCode, Pi and agy. Setting it alone does nothing for a Claude or Codex
 agent. An explicit
-`--timeout` on `spawn wait` is minutes and disables yielding. A wait yield returns control
+`--timeout` on `spawn wait` is in minutes and disables the configured yield. An MCP call
+can still [return a checkpoint early](spawning.md#read-the-result) to beat the client
+deadline. A wait yield returns control
 to the waiting agent even if its children still run, so it should wait again. A configured yield
 below `spawn.min_wait_yield_seconds` (30) is raised to it.
 

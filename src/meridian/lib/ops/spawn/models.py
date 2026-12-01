@@ -1703,6 +1703,7 @@ class SpawnWaitInput(BaseModel):
     timeout: float | None = None
     yield_after_secs: float | None = None
     timeout_explicit: bool = False
+    tool_wait_budget_secs: float | None = None
     poll_interval_secs: float | None = None
     fail_fast: bool = False
     verbose: bool = False
