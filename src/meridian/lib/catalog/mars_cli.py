@@ -9,10 +9,8 @@ prints says which root it used (``MarsRoot``).
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import cache
 from pathlib import Path
 from typing import Literal, cast
 
@@ -23,7 +21,6 @@ from meridian import __version__
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform import get_home_path
-from meridian.lib.state.user_paths import get_user_home
 
 # 0.41.0 added the user level: Mars chooses the root, takes ``--user`` and
 # ``mars sync --provided-root``, and reports ``agent_not_found`` and ``agent_renamed``.
@@ -164,69 +161,9 @@ def provided_sync_args() -> tuple[str, str]:
     return ("--provided-root", f"meridian@{__version__}={provided_dir().as_posix()}")
 
 
-_MIGRATE_SCRIPT_URL = (
-    "https://raw.githubusercontent.com/haowjy/meridian-cli/main/scripts/migrate-to-dot-mars.py"
-)
-_UPGRADING_URL = (
-    "https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md"
-    "#mars-chooses-the-root-meridianmars-retires"
-)
-
-
-@cache
-def legacy_user_root() -> Path | None:
-    """``~/.meridian/mars``, Meridian's user root before the Mars user level, when it exists.
-
-    Lookups still pass it as ``--fallback-root`` for one minor release. Mars ignores a fallback
-    with no ``mars.toml`` and warns about a lock it cannot load, so Meridian only checks that the
-    folder exists; it never opens, writes or deletes it.
-    """
-
-    root = get_user_home() / "mars"
-    return root if root.is_dir() else None
-
-
-def legacy_user_root_message(root: Path) -> str:
-    return (
-        f"{root.as_posix()} is Meridian's old user Mars root; this release still reads it, the "
-        "next minor release does not. Move it to your Mars user level with the migration "
-        f"script: uv run {_MIGRATE_SCRIPT_URL} shows what it would move; add --apply to move "
-        f"it. See {_UPGRADING_URL}"
-    )
-
-
-# Set once this run has warned about ``~/.meridian/mars``.
-_legacy_user_root_told = False
-
-
-def mark_legacy_user_root_reported() -> None:
-    """A command that reports the legacy root itself (``doctor``): lookups in this run don't."""
-
-    global _legacy_user_root_told
-    _legacy_user_root_told = True
-
-
-def warn_legacy_user_root() -> Path | None:
-    """``legacy_user_root``, warning once per run while it exists."""
-
-    global _legacy_user_root_told
-    legacy = legacy_user_root()
-    if legacy is not None and not _legacy_user_root_told:
-        _legacy_user_root_told = True
-        print(f"warning: {legacy_user_root_message(legacy)}", file=sys.stderr)
-    return legacy
-
-
 def mars_content_args() -> tuple[str, ...]:
-    """The content layers after the root Mars chose, for a by-name agent or skill lookup.
-
-    The legacy ``~/.meridian/mars`` while it exists, warning once per run, then this build's bundle
-    directory, which answers only a name no installed agent or skill claims.
-    """
-
-    legacy = warn_legacy_user_root()
-    fallback = () if legacy is None else ("--fallback-root", legacy.as_posix())
-    return (*fallback, "--provided-root", provided_dir().as_posix())
+    """This build's bundle, after the layers Mars chose."""
+    return ("--provided-root", provided_dir().as_posix())
 
 
 __all__ = [
@@ -238,13 +175,9 @@ __all__ = [
     "MarsLocation",
     "MarsRoot",
     "is_project_not_found",
-    "legacy_user_root",
-    "legacy_user_root_message",
-    "mark_legacy_user_root_reported",
     "mars_content_args",
     "mars_location",
     "parse_mars_root",
     "provided_dir",
     "provided_sync_args",
-    "warn_legacy_user_root",
 ]

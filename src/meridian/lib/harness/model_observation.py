@@ -113,6 +113,7 @@ def observe_session_model(
     *,
     project_root: str | None,
     best_effort: bool = False,
+    observed_model_token: str | None = None,
 ) -> str | None:
     """Record the native session's last executed model; return it, or ``None`` if unreadable.
 
@@ -122,7 +123,7 @@ def observe_session_model(
     authority lock is contended.
     """
 
-    token = read_last_executed_model(
+    token = observed_model_token or read_last_executed_model(
         key.harness,
         key.session_id,
         context=NativeModelReadContext(

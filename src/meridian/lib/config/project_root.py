@@ -19,13 +19,9 @@ class ProjectRootResolution(BaseModel):
 
 
 def has_project_marker(root: Path) -> bool:
-    """Return whether a root is committed by a marker other than the user Mars root."""
-
-    from meridian.lib.state.user_paths import get_user_home
+    """Return whether a root is committed by a Meridian or Mars marker."""
 
     resolved_root = root.expanduser().resolve()
-    if resolved_root == (get_user_home() / "mars").expanduser().resolve():
-        return False
     return (resolved_root / "meridian.toml").is_file() or (resolved_root / "mars.toml").is_file()
 
 
@@ -150,9 +146,5 @@ def resolve_user_config_path(user_config: Path | None) -> Path | None:
         return None
 
     if not resolved.is_file():
-        from meridian.lib.machines.caller import on_this_machine
-
-        raise FileNotFoundError(
-            f"User Meridian config file not found{on_this_machine()}: '{resolved.as_posix()}'."
-        )
+        raise FileNotFoundError(f"User Meridian config file not found: '{resolved.as_posix()}'.")
     return resolved

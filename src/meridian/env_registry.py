@@ -204,7 +204,8 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "MERIDIAN_HARNESS_AGY_CUSTOM_AGENT",
         EnvTier.PUBLIC,
         EnvSubtype.CONFIG_INPUT,
-        "Run a printed `meridian agy` launch's profile as an agy custom agent (`--agent`).",
+        "Run a `meridian agy` launch's profile as an agy custom agent (`--agent`); "
+        "on by default. Turn off if custom-agent billing changes.",
         child=True,
     ),
     _public_config("MERIDIAN_HARNESS_MODEL_CLAUDE", "Claude harness model mapping."),
@@ -310,25 +311,33 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "unset when that file can't be read or created.",
     ),
     _internal_handle(
+        "_MERIDIAN_AGY_RUNNER", "Runner-owned agy spawn; disables the plugin.", child=False
+    ),
+    _internal_handle(
         "_MERIDIAN_AGY_AGENT",
-        "Agent a printed `meridian agy` command names; the agy hook records it on the row.",
+        "Agent a `meridian agy` launch names; the agy hook records it on the row.",
         child=False,
     ),
     _internal_handle(
         "_MERIDIAN_AGY_DELIVER_PROFILE",
-        "Set by a printed `meridian agy` command that runs agy's default agent: the agy hook "
+        "Set by a `meridian agy` launch that runs agy's default agent: the agy hook "
         "injects the profile `_MERIDIAN_AGY_AGENT` names into a fresh conversation.",
         child=False,
     ),
     _internal_handle(
         "_MERIDIAN_AGY_PROJECT",
-        "Directory a printed `meridian agy` command launches from (the control root); the agy "
+        "Directory a `meridian agy` launch launches from (the control root); the agy "
         "hook records it because agy's payload names only its sorted workspace paths.",
         child=False,
     ),
     _internal_handle(
         "_MERIDIAN_AGY_APPROVAL",
-        "Approval a printed `meridian agy` command names; the agy hook records it on the row.",
+        "Approval a `meridian agy` launch names; the agy hook records it on the row.",
+        child=False,
+    ),
+    _internal_handle(
+        "_MERIDIAN_AGY_CONTINUE",
+        "Row explicitly named by a meridian agy --continue launch; only that row may move.",
         child=False,
     ),
     _public_handle("MERIDIAN_SESSION_ROLE", "Meridian launch role: primary or spawn."),
@@ -597,6 +606,19 @@ def session_free_env(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in environ.items() if not _is_session_env_name(name)}
 
 
+def env_for_child(environ: Mapping[str, str]) -> dict[str, str]:
+    """Drop non-child session/transport handles; keep configuration and unrelated keys.
+
+    A detached worker still needs its caller's limits. Harness launch applies its own
+    blocked keys and binds fresh session handles after this common inheritance step.
+    """
+
+    blocked = {
+        item.name for item in ENV_VARS if not item.child and item.subtype != EnvSubtype.CONFIG_INPUT
+    }
+    return {name: value for name, value in environ.items() if name.upper() not in blocked}
+
+
 def is_allowed_child_env_name(name: str) -> bool:
     """Return whether the registry permits bind-time child injection of *name*."""
 
@@ -617,6 +639,7 @@ __all__ = [
     "EnvTier",
     "EnvVar",
     "caller_limits",
+    "env_for_child",
     "env_toward_project",
     "has_session_env",
     "is_allowed_child_env_name",

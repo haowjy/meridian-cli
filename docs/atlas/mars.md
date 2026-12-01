@@ -75,8 +75,8 @@ package's manifest says what it holds: agents, skills, hooks, MCP servers, boots
 ## provided
 
 The Mars package Meridian ships inside its own install, `src/meridian/mars/`: Meridian's skills
-for every harness, and the hooks and MCP server for agy, the one harness Meridian doesn't
-launch. Nothing copies or registers it: Mars reads it in place. Every passthrough command that
+for every harness, and the hooks and MCP server that hold interactive agy sessions.
+Runner-owned agy spawns disable those plugin components. Nothing copies or registers it: Mars reads it in place. Every passthrough command that
 syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
 `--provided-root meridian@<version>=<dir>`, so `.agy` gets Meridian's skills. Agent and skill
 lookups and the launch bundle pass the directory as `--provided-root` too, where it answers only
@@ -84,7 +84,7 @@ a name no installed agent or skill claims. `meridian skills` reads the skills fr
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`
-- Drift: Meridian 0.29.0 also tells each passthrough command that syncs which harnesses' agents Meridian delivers itself (`MERIDIAN_DELIVERS_AGENTS=agy` unless agy's custom-agent setting is on), so Mars writes no `.agy/agents/`.
+- Drift: Each passthrough command that syncs tells Mars which harnesses' agents Meridian delivers itself. With agy's custom-agent setting off, `MERIDIAN_DELIVERS_AGENTS=agy` suppresses `.agy/agents/`; by default the setting is on and Mars writes those files.
 
 ## sync
 
@@ -145,8 +145,7 @@ Meridian's side, which runs `mars`: the catalog (`mars agents show`, `mars agent
 `mars models`, `mars models resolve`) and the launch (`mars build launch-bundle`), listing agents
 once per launch. It runs Mars in the working directory and lets Mars choose the root. It passes
 `--root` only as where Mars's walk-up starts, when Meridian's project is one the working
-directory is not inside (an agent in a worktree), and `--fallback-root ~/.meridian/mars` only
-while that legacy folder exists. `lib/catalog/mars_cli.py` holds where Mars runs and what a
+directory is not inside (an agent in a worktree). `lib/catalog/mars_cli.py` holds where Mars runs and what a
 lookup or sync adds. `lib/mars_launch.py` finds the binary (its own install environment, then
 `PATH`) and builds the environment every Mars command runs with (`mars_env()`:
 `MERIDIAN_MANAGED`, `MERIDIAN_VERSION`). `meridian mars ...` passes any command straight

@@ -29,16 +29,6 @@ the store `root` names (`BootstrapRegistry`), since Mars reports no path for the
 init` reports content from `mars list --json` and runs `mars init`, a no-op on an existing
 project, instead of checking for `mars.toml` itself.
 
-`~/.meridian/mars` (`legacy_user_root`) is the one exception for one minor release: while the
-folder exists, lookups pass it as `--fallback-root` and warn once per process, a `meridian mars
---user` command warns the same (it addresses only `~/.mars`, so the old items would look gone),
-and doctor reports it as `legacy_user_mars_root`, both with `legacy_user_root_message`, which names the
-migration script (`scripts/migrate-to-dot-mars.py`, run by `uv` from its URL on `main`).
-Meridian doesn't read the folder: Mars ignores a fallback with no `mars.toml` and turns an
-unloadable lock into a warning. Moving it is the script's job, not Meridian's, so the product
-carries no move steps; the script is not in the wheel and nothing imports it. A file or broken
-symlink in its place is not a folder and is ignored. Removal is in `TODO`.
-
 ## Models
 
 Meridian defines no builtin model aliases. Mars resolution fails loudly when
@@ -65,8 +55,7 @@ the file Mars chose (`parse_agent_profile` on the bundle's `agent_source_path`, 
 `mars agents show` through `ops/mars.py` where no bundle is built). A second lookup could
 pick a different file than the one that runs. Mars reads profile skills when building the
 launch bundle for the same reason. Every by-name call to Mars sends `mars_content_args`
-(`mars_cli.py`): the legacy `~/.meridian/mars` as `--fallback-root` while it exists, then
-this build's bundle directory as `--provided-root`. A missing agent is `MarsAgentNotFoundError` on every path (spawn,
+(`mars_cli.py`): this build's bundle directory as `--provided-root`. A missing agent is `MarsAgentNotFoundError` on every path (spawn,
 `--fork`, configured default) and carries Mars's message; Meridian adds only a hint that
 holds for every layer. Meridian never words its own guess at which layer was searched.
 
@@ -91,8 +80,8 @@ sync's host layer, for `.agy`.
   or `agent_emission = "never"`.
 - `MERIDIAN_VERSION` carries Meridian's version.
 - `MERIDIAN_DELIVERS_AGENTS` names harnesses whose profiles Meridian's plugin delivers itself.
-  Meridian never launches `agy`, so managed mode alone would still have Mars write
-  `.agy/agents/`; while agy's `custom_agent` setting is off (the default) the value is `agy`,
+  agy's native `--agent` needs `.agy/agents/`, so managed mode keeps those files by
+  default. When agy's `custom_agent` setting is off the value is `agy`,
   and Mars writes no agy agent files and removes the ones it wrote. Only commands that write get
   it (`delivers_agents` is passed by them), so a malformed Meridian config never breaks
   `meridian mars models` and the other read-only commands. A Mars older than the variable

@@ -28,18 +28,28 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
     says to update it there before what it said, with its kind kept: that build may not know
     the read. A read added in a release must be one an older build refuses without acting."""
 
-    from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
+    from meridian.cli.startup.catalog import COMMAND_CATALOG
+    from meridian.lib.machines.call import (
+        READ_LIMIT_SECONDS,
+        Buffered,
+        MachineRequest,
+        call_machine,
+    )
+    from meridian.lib.machines.caller import machine_label
 
+    descriptor = COMMAND_CATALOG.classify(argv)
+    if descriptor is None or descriptor.effect != "none":
+        raise ValueError("ask_machine accepts only commands that change nothing")
     result = call_machine(
         target.ssh,
-        [*argv, "--format", "json"],
-        None,
-        READ_LIMIT_SECONDS,
-        target.id,
-        caller=build_machine_caller(bare=True),
+        MachineRequest(
+            [*argv, "--format", "json"], build_machine_caller(bare=True), in_process_read=True
+        ),
+        Buffered.for_seconds(READ_LIMIT_SECONDS),
+        expect_id=target.id,
         label=target.name,
     )
-    failure = call_failure(result, target.name, READ_LIMIT_SECONDS, effect="none", repeat=None)
+    failure = call_failure(result, target.name, effect="none", repeat=None)
     if failure is not None:
         raise MachineError(*failure)
     assert isinstance(result, Answered)
@@ -49,9 +59,11 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
         if kind != "not_found" and _release(result.version) < _release(__version__):
             raise MachineError(
                 kind,
-                f"{target.name} runs Meridian {result.version}, this machine {__version__}: "
-                f"update it there (`uv tool install --upgrade meridian-cli`). {command} said: "
-                f"{text[:300]}",
+                (
+                    f"{target.name} runs Meridian {result.version}, {machine_label()} {__version__}"
+                    f": update it there (`uv tool install --upgrade meridian-cli`). {command}"
+                    f" said: {text[:300]}"
+                ),
             )
         raise MachineError(kind, f"{command} failed: {text[:300]}")
     try:
@@ -74,10 +86,10 @@ def _release(version: str) -> tuple[int, ...]:
 def call_failure(
     result: NotSent | Unanswered | Answered,
     name: str,
-    limit: int,
     *,
     effect: Literal["none", "acts"],
     repeat: str | None,
+    session_ref: str | None = None,
 ) -> tuple[str, str] | None:
     """Why a call gave no whole answer, as a kind and a text; ``None`` when the command ran
     there and all it printed came back. *effect* and *repeat* are the command's descriptor's:
@@ -86,26 +98,26 @@ def call_failure(
     def unanswered(why: str) -> tuple[str, str]:
         if effect == "none":
             return "unreachable", why
+        ref = result.session_ref if isinstance(result, Unanswered) else None
+        ref = ref or session_ref or "<id>"
         return (
             "maybe_delivered",
-            f"{why}. It may have run on {name}. {repeat or 'Check there before running it again.'}",
+            f"{why.rstrip('.')}. It may have run on {name}. "
+            f"{repeat or 'Check there before running it again.'} "
+            f"What ran there may still be running until {name} notices. "
+            f"`meridian spawn list --machine {name}` shows it; "
+            f"`meridian --continue {name}/{ref}` resumes a session, "
+            f"`meridian spawn cancel {name}/{ref}` stops one.",
         )
 
     match result:
         case NotSent(kind, text):
             return kind, text
         case Unanswered(text):
-            return unanswered(f"{name} did not answer: {text}")
+            if result.too_large and effect == "none":
+                return "too_large", text
+            return unanswered(text)
         case Answered():
-            if result.truncated and effect == "none":
-                return (
-                    "too_large",
-                    "the answer is over the size limit: narrow the read (`--tail`, `--limit`)",
-                )
-            if result.truncated:
-                return unanswered(f"the answer from {name} is over the size limit")
-            if result.timed_out:
-                return unanswered(f"timed out after {limit} s on {name}")
             return None
 
 

@@ -63,19 +63,14 @@ class RefNotFound(ValueError):
         # Where the claim says the ID lives, when the row is no longer there (reclaimed or
         # pruned): a reader that can recover rows from history looks in this root.
         self.claimed_root = claimed_root
-        self._missing = (
+        missing = (
             f"No spawn matches '{ref}'"
             if kind == "selector"
             else f"{_KIND_LABEL[kind]} '{ref}' not found"
         )
         # What else the ID may name, and how to name that (``locate.unclaimed_hint``).
-        self._hint = "" if hint is None else f". {hint}"
-        super().__init__(self._missing + self._hint)
-
-    def text_on(self, where: str) -> str:
-        """The message with *where* (`` on M``, or empty) after what was not found."""
-
-        return f"{self._missing}{where}{self._hint}"
+        hint_text = "" if hint is None else f". {hint}"
+        super().__init__(missing + hint_text)
 
 
 _PROJECT_NAMED: ContextVar[bool] = ContextVar("meridian_project_named", default=False)

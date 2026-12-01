@@ -117,9 +117,9 @@ def _load(path: Path) -> dict[str, object]:
 
 def _damaged(path: Path, why: str) -> MachineIdentityError:
     return MachineIdentityError(
-        f"{path} {why}. Fix it by hand: Meridian never rewrites it. Removing it gives this "
-        "machine a new ID, and every machine that saved this one then refuses it until it "
-        "removes and adds this machine again."
+        f"{path} {why}. Fix it by hand: Meridian never rewrites it. "
+        "Removing it creates a new identity. Peers that saved the previous ID will refuse "
+        "calls until they remove and add the SSH target again."
     )
 
 

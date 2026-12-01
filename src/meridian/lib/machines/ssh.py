@@ -16,6 +16,7 @@ from typing import IO, Final
 
 from meridian.lib.core.caller_boundary import SANDBOX_BLOCKED_SENTENCE, inside_launcher_sandbox
 from meridian.lib.machines.results import NotSent
+from meridian.lib.platform.launch_gate import LaunchGate
 
 # herdr's set, plus -T and LogLevel=ERROR: -T overrides a user's `RequestTTY force`, and
 # LogLevel=ERROR overrides `LogLevel QUIET`, which would hide whether a sign-in or a host key
@@ -90,22 +91,68 @@ class SshUnavailable(OSError):
     """``ssh`` itself can't be started."""
 
 
-class SshProcess:
+class RawSshProcess:
+    """An SSH child whose fds belong to the handshake and its attachment, not readers."""
+
     def __init__(self, target: str, remote_words: tuple[str, ...]) -> None:
+        self._gate = LaunchGate()
         try:
+            launch = self._gate.spawn_kwargs(
+                ["ssh", *BACKGROUND_OPTIONS, "--", target, *remote_words], os.environ
+            )
             self._process = subprocess.Popen(
-                ["ssh", *BACKGROUND_OPTIONS, "--", target, *remote_words],
+                **launch,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                bufsize=0,
             )
+            self._gate.adopt(self._process.pid)
+            self._gate.open()
         except FileNotFoundError as exc:
+            self._gate.close()
             raise SshUnavailable(
                 "`ssh` is not installed or not on PATH; Meridian reaches other machines through it"
             ) from exc
+        except BaseException:
+            self._gate.close()
+            raise
+        assert self._process.stdin is not None
         assert self._process.stdout is not None and self._process.stderr is not None
+        self.stdin = self._process.stdin
+        self.stdout = self._process.stdout
+        self.stderr = self._process.stderr
+
+    def poll(self) -> int | None:
+        status = self._process.poll()
+        if status is not None:
+            self._gate.stop()
+        return status
+
+    def wait(self, timeout: float | None = None) -> int:
+        status = self._process.wait(timeout=timeout)
+        self._gate.stop()
+        return status
+
+    def close_stdin(self) -> None:
+        with suppress(OSError):
+            self.stdin.close()
+
+    def reap(self) -> None:
+        if self._process.poll() is None:
+            self._process.kill()
+        self.wait()
+        for stream in (self.stdin, self.stdout, self.stderr):
+            stream.close()
+
+
+class SshProcess(RawSshProcess):
+    """Buffered discovery/script calls; v3 attachments own their raw fds instead."""
+
+    def __init__(self, target: str, remote_words: tuple[str, ...]) -> None:
+        super().__init__(target, remote_words)
         self._lines: queue.Queue[object] = queue.Queue()
-        stdout, stderr = self._process.stdout, self._process.stderr
+        stdout, stderr = self.stdout, self.stderr
         threading.Thread(target=self._read_lines, args=(stdout,), daemon=True).start()
         self._stderr = CappedReader(stderr, _STDERR_CAP)
 
@@ -164,10 +211,10 @@ class SshProcess:
 
         self.close_stdin()
         try:
-            status = self._process.wait(timeout=grace)
+            status = self.wait(timeout=grace)
         except subprocess.TimeoutExpired:
             self._process.kill()
-            status = self._process.wait()
+            status = self.wait()
         return SshExit(status, self._stderr.collect(2.0).decode("utf-8", "replace"))
 
     def kill(self) -> SshExit:
@@ -177,7 +224,7 @@ class SshProcess:
     def reap(self) -> None:
         """Stop and collect the ``ssh`` this started if it is still running."""
 
-        if self._process.poll() is None:
+        if self.poll() is None:
             self.kill()
 
 
@@ -188,6 +235,8 @@ def not_connected(exited: SshExit, label: str, target: str) -> NotSent:
     inside its session's sandbox, which is then what blocked ``ssh``. *label* is the machine's
     name (or the target, before it has one)."""
 
+    from meridian.lib.machines.caller import machine_label
+
     last_line = exited.last_line or "ssh exited 255"
     sandbox = inside_launcher_sandbox()
     if sandbox is True:
@@ -197,9 +246,10 @@ def not_connected(exited: SshExit, label: str, target: str) -> NotSent:
     if changed or "host key verification failed" in stderr:
         kind = "host_key"
         text = (
-            f"background calls accept only known host keys. If {label} is new to this machine, "
-            f"run `meridian machine add {target}` in a terminal. If its key changed, fix "
-            f"~/.ssh/known_hosts yourself; Meridian never does. ({last_line})"
+            f"background calls accept only known host keys. If {label} is new "
+            f"to {machine_label()}, run `meridian machine add {target}` in a "
+            f"terminal. If its key changed, fix ~/.ssh/known_hosts yourself; "
+            f"Meridian never does. ({last_line})"
         )
     elif "permission denied" in stderr:
         kind = "auth"
@@ -220,6 +270,7 @@ __all__ = [
     "BACKGROUND_OPTIONS",
     "TIMED_OUT",
     "CappedReader",
+    "RawSshProcess",
     "SshExit",
     "SshProcess",
     "SshUnavailable",

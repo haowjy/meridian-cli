@@ -8,6 +8,7 @@ from meridian.lib.core.context_ref import ContextRef
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport
+from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
@@ -59,6 +60,7 @@ class LaunchRequest(BaseModel):
     supplemental_prompt_documents: tuple[PromptDocument, ...] = ()
     context_refs: tuple[ContextRef, ...] = ()  # resolved once by the caller; see SpawnRequest
     reference_files: tuple[str, ...] = ()
+    reference_copies: dict[str, dict[str, str]] = Field(default_factory=dict)
     prompt: str | None = None
     skills: tuple[str, ...] = ()
     goal: str | None = None
@@ -89,8 +91,9 @@ class LaunchResult(BaseModel):
     terminal_surface_mode: str | None = None
     turn_observed: bool | None = None
     launcher_diagnostics_path: Path | None = None
-    # A dry run's command runs from here, with these variables added to the caller's: what a
-    # harness Meridian prints rather than runs needs to be told.
+    # Plugin-held primaries return prepared exec inputs without entering a runner.
+    # Dry runs expose the same directory and environment overlay.
+    plugin_hosted_harness: HarnessId | None = None
     command_cwd: Path | None = None
     command_env: dict[str, str] = Field(default_factory=dict)
 

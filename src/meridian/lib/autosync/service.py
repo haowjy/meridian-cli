@@ -392,9 +392,13 @@ def uninstall_service() -> ServiceResult:
     """Stop and remove the service and write `service.off`, which keeps launches from
     installing it again."""
 
+    from meridian.lib.machines.caller import machine_label
+
     off = service_off_path()
     off.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(off, "autosync is off on this machine; `meridian sync service install`\n")
+    atomic_write_text(
+        off, f"autosync is off on {machine_label()}; `meridian sync service install`\n"
+    )
     mgr = current_manager()
     if mgr is None:
         return ServiceResult(action="skipped", reason="no user service manager")

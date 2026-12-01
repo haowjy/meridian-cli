@@ -8,7 +8,7 @@ import structlog
 from meridian.lib.core.context_ref import ContextRef, resolved_context_ref_value
 from meridian.lib.core.logging import warn_once
 from meridian.lib.launch.cwd import LaunchDirectoryContext, TaskCwdResolution, resolve_task_cwd
-from meridian.lib.launch.reference import validate_reference_paths
+from meridian.lib.launch.reference import reference_context_roots, resolve_reference_source
 from meridian.lib.state import work_store
 from meridian.lib.state.paths import resolve_kb_dir
 
@@ -24,12 +24,17 @@ class LaunchInputResolution:
     task_cwd_resolution: TaskCwdResolution
     directory_context: LaunchDirectoryContext
     reference_files: tuple[Path, ...]
+    reference_copies: dict[str, dict[str, str]]
+    context_refs: tuple[ContextRef, ...]
+    warnings: tuple[str, ...] = ()
 
     @property
-    def request_updates(self) -> dict[str, str | None | tuple[str, ...]]:
+    def request_updates(self) -> dict[str, object]:
         return {
+            "context_refs": self.context_refs,
             "work_id_hint": self.effective_work_id,
             "reference_files": tuple(path.as_posix() for path in self.reference_files),
+            "reference_copies": self.reference_copies,
             "authority_root": self.directory_context.authority_root.as_posix(),
             "task_cwd": self.directory_context.logical_task_cwd.as_posix(),
             "reference_anchor": self.directory_context.reference_anchor.as_posix(),
@@ -52,6 +57,7 @@ def resolve_launch_inputs(
     project_state_dir: Path,
     context_refs: tuple[ContextRef, ...],
     reference_files: tuple[str, ...],
+    reference_copies: dict[str, dict[str, str]] | None = None,
     explicit_task_dir: str | Path | None = None,
     explicit_work_id: str | None = None,
     inherited_task_dir: str | Path | None = None,
@@ -63,10 +69,37 @@ def resolve_launch_inputs(
     normalized_explicit_work_id = (explicit_work_id or "").strip() or None
     normalized_ambient_work_id = (ambient_work_id or "").strip() or None
     context_work_id = None
+    warnings: list[str] = []
+    joined_ref: ContextRef | None = None
+    from meridian.lib.machines.caller import machine_call_caller
+    from meridian.lib.ops.work_join import join_work
+
+    caller = machine_call_caller()
     if (
         inherit_context_work
         and normalized_explicit_work_id is None
         and normalized_ambient_work_id is None
+        and caller is not None
+        and caller.work is not None
+    ):
+        entry = caller.work
+        context_work_id, warning = join_work(
+            entry.work,
+            entry.project,
+            entry.root,
+            entry.commit,
+            project_root=resolved_authority_root,
+            machine=caller.machine,
+            failure=entry.failure,
+        )
+        if warning:
+            warnings.append(warning)
+    if (
+        inherit_context_work
+        and normalized_explicit_work_id is None
+        and normalized_ambient_work_id is None
+        and context_work_id is None
+        and not (caller is not None and caller.work is not None)
     ):
         # The one place a `--from` source's item is taken or skipped. The new session can
         # attach only to an item in this project: one a rename or delete since removed, one
@@ -74,6 +107,24 @@ def resolve_launch_inputs(
         for ref in context_refs:
             candidate = (ref.work_id or "").strip()
             if not candidate:
+                continue
+            if ref.machine:
+                joined, warning = join_work(
+                    candidate,
+                    ref.project_id,
+                    ref.work_root,
+                    ref.work_commit,
+                    project_root=resolved_authority_root,
+                    machine=ref.machine,
+                    failure=ref.work_failure,
+                    synced=ref.work_synced,
+                )
+                if warning:
+                    warnings.append(warning)
+                if joined:
+                    joined_ref = ref
+                    context_work_id = joined
+                    break
                 continue
             if work_store.work_item_exists(project_state_dir, candidate):
                 context_work_id = candidate
@@ -106,18 +157,45 @@ def resolve_launch_inputs(
         authority_root=resolved_authority_root,
         task_cwd_resolution=task_cwd_resolution,
     )
-    validated_reference_files = validate_reference_paths(
-        reference_files,
-        reference_anchor=directory_context.reference_anchor,
-        kb_dir=resolve_kb_dir(resolved_authority_root),
+    roots = (
+        reference_context_roots(resolved_authority_root, include_work=context_work_id is not None)
+        if reference_copies
+        else {}
     )
+    kb_dir = resolve_kb_dir(resolved_authority_root)
+    validated_reference_files: list[Path] = []
+    used_copies: dict[str, dict[str, str]] = {}
+    for raw in reference_files:
+        entry = (reference_copies or {}).get(raw)
+        if (
+            entry is not None
+            and entry.get("context") == "work"
+            and (not context_work_id or Path(entry["path"]).parts[:1] != (context_work_id,))
+        ):
+            entry = {key: value for key, value in entry.items() if key not in {"context", "path"}}
+        resolved, copy = resolve_reference_source(
+            raw,
+            reference_anchor=directory_context.reference_anchor,
+            kb_dir=kb_dir,
+            reference_copies={raw: entry} if entry is not None else {},
+            context_roots=roots,
+        )
+        validated_reference_files.append(resolved)
+        if copy is not None:
+            used_copies[str(resolved)] = {key: copy[key] for key in ("text", "machine", "receiver")}
 
     return LaunchInputResolution(
         effective_work_id=effective_work_id,
         context_work_id=context_work_id,
         task_cwd_resolution=task_cwd_resolution,
         directory_context=directory_context,
-        reference_files=validated_reference_files,
+        reference_files=tuple(validated_reference_files),
+        reference_copies=used_copies,
+        context_refs=tuple(
+            ref.model_copy(update={"work_here": ref is joined_ref}) if ref.machine else ref
+            for ref in context_refs
+        ),
+        warnings=tuple(warnings),
     )
 
 

@@ -16,7 +16,13 @@ from meridian import __version__
 from meridian.cli.machine_back import offer_way_back
 from meridian.cli.machine_forward import fail
 from meridian.cli.machine_prompt import AddError, ask, is_terminal, say
-from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine, missing_text
+from meridian.lib.machines.call import (
+    READ_LIMIT_SECONDS,
+    Buffered,
+    MachineRequest,
+    call_machine,
+    missing_text,
+)
 from meridian.lib.machines.caller import build_machine_caller
 from meridian.lib.machines.discover import Discovery, discover, write_cache
 from meridian.lib.machines.resolve import MachineError, this_machine
@@ -152,11 +158,9 @@ class _Ready:
 def _read_ready(target: str, path: str) -> _Ready:
     result = call_machine(
         target,
-        ["machine", "name"],
-        None,
-        READ_LIMIT_SECONDS,
+        MachineRequest(["machine", "name"], build_machine_caller(bare=True)),
+        Buffered.for_seconds(READ_LIMIT_SECONDS),
         binary=path,
-        caller=build_machine_caller(bare=True),
     )
     if isinstance(result, NotSent):
         raise AddError(result.text)
@@ -169,10 +173,13 @@ def _save(ready: _Ready, target: str, here: MachineIdentity) -> str:
     """Step 7: one edit, decided against the list as it is under the lock. Returns what to say;
     raises ``AddError`` for the rows that stop."""
 
+    from meridian.lib.machines.caller import machine_label
+
     if ready.id == here.id:
-        raise AddError("that target is this machine")
+        raise AddError(f"that target is {machine_label()}")
 
     def edit(entries: list[SavedMachine], raw: list[object]) -> str:
+
         same_id = next((e for e in entries if e.id == ready.id), None)
         if same_id is not None:
             if same_id.ssh != target:
@@ -197,15 +204,15 @@ def _save(ready: _Ready, target: str, here: MachineIdentity) -> str:
             )
         named = next((e for e in entries if e.name == ready.name), None)
         if named is not None or ready.name == here.name:
-            holder = named.ssh if named is not None else "this machine"
+            holder = named.ssh if named is not None else machine_label()
             raise _name_taken(ready.name, holder, target)
         former = [e.name for e in entries if ready.name in e.was]
         add_machine(raw, SavedMachine(ready.name, target, ready.id))
         text = f"Saved `{ready.name}` ({target})."
         if former:
             text += (
-                f" `{ready.name}` was a former name of `{former[0]}`: an old reference written "
-                "with it now means this machine."
+                f" `{ready.name}` was a former name of `{former[0]}`: an old "
+                f"reference written with it now means {machine_label()}."
             )
         return text
 

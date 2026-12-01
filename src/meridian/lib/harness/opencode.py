@@ -117,6 +117,7 @@ from meridian.lib.harness.semantics import (
 from meridian.lib.harness.user_settings import ListEntries, UserSettings
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
+    ContentProjectionContext,
     ProjectedContent,
     ProjectionChannels,
     build_reference_routing,
@@ -520,7 +521,9 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             harness_id=HarnessId.OPENCODE.value,
         )
 
-    def project_content(self, content: ComposedLaunchContent) -> ProjectedContent:
+    def project_content(
+        self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None
+    ) -> ProjectedContent:
         system_prompt = render_system_instruction_blocks(content)
         reference_routing = build_reference_routing(content.reference_items)
         task_context = render_task_context(

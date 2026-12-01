@@ -177,12 +177,9 @@ Per harness, six keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `o
 `config set` of one is refused as an unknown key. Their variables end in
 `_<H>`, such as `MERIDIAN_HARNESS_IDLE_TTL_SECONDS_CODEX`. Environment beats files, a
 per-harness value beats a global one at the same level, and within files local beats
-project beats user. A harness with a model in the same file needs the table form:
+project beats user. Set per-harness idle options in the nested table:
 
 ```toml
-[harness.claude]
-model = "claude-sonnet-5-5"
-
 [harness.claude.idle]
 keepwarm = true
 ```

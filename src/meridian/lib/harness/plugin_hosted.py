@@ -1,9 +1,8 @@
 """The one entry for harnesses whose plugin hosts their sessions (``agy``).
 
-The person starts the session and the harness's plugin (hook and MCP server) writes its
-row, so Meridian runs no runner for it: nothing to cancel, repair or import. Whether
-Meridian may exec the harness is the same fact: ``HarnessId.launched_by_meridian`` is false
-exactly for these, and their launch is printed (``PrintedLaunchPorts``).
+Meridian execs interactive sessions directly, or the person starts them by hand.
+The harness's plugin writes and holds each row; no Meridian runner owns the session.
+Headless spawns have a runner and use process ports instead.
 
 Their package holds what runs inside the person's session: ``commands.run_command(argv)``
 for ``meridian harness-hook|harness-mcp|harness-watch <harness> ...``, and
@@ -27,6 +26,8 @@ from meridian.lib.core.types import PLUGIN_HOSTED
 
 if TYPE_CHECKING:
     from meridian.lib.config.models import MeridianConfig
+    from meridian.lib.state.session_store import SessionRecord
+    from meridian.lib.state.spawn_store import SpawnRecord
 
 _COMMANDS = ("harness-hook", "harness-mcp", "harness-watch")
 _PACKAGES = {name: f"meridian.lib.harness.{name}" for name in PLUGIN_HOSTED}
@@ -39,6 +40,11 @@ def is_plugin_hosted(name: str | None) -> bool:
     """
 
     return name in PLUGIN_HOSTED
+
+
+def holds_row(row: SpawnRecord | SessionRecord) -> bool:
+    """Whether this row belongs to the interactive plugin rather than a runner."""
+    return row.kind == "primary" and is_plugin_hosted(row.harness)
 
 
 def run_command(argv: Sequence[str]) -> int | None:

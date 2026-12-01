@@ -105,8 +105,6 @@ class ConfigShowOutput(BaseModel):
     mars: MarsRoot | None
     mars_root: str | None
     mars_scope: Literal["project", "user"] | None
-    # Deprecated: whether lookups still read ~/.meridian/mars. Goes in the next minor release.
-    mars_fallback: Literal["active", "n/a"]
     # Why Mars could not say which root it uses: no binary, or Mars's own error.
     mars_error: str | None = None
     runtime_root: str | None = None
@@ -130,7 +128,6 @@ class ConfigShowOutput(BaseModel):
         lines.append(f"project_identity_source: {self.project_identity_source}")
         lines.append(f"mars_root: {self.mars_root or '(unknown: Mars did not answer)'}")
         lines.append(f"mars_scope: {self.mars_scope or '(unknown: Mars did not answer)'}")
-        lines.append(f"mars_fallback: {self.mars_fallback}")
         if self.runtime_root is not None:
             lines.append(f"runtime_root: {self.runtime_root}")
         if self.runtime_root_source is not None:
@@ -338,14 +335,8 @@ def _scaffold_template() -> str:
             "# Harnesses blocked from headless `meridian spawn`. Empty allows every harness.",
             '# deny_headless_harnesses = ["claude"]',
             "",
-            "# -- Harness default models -------------------------------------------------",
-            "[harness]",
-            "# Default model for the Claude harness; empty = harness picks its own.",
-            f"# claude.model = {_toml_literal(cast('str', defaults['harness.claude']))}",
-            "# Default model for the Codex harness; empty = harness picks its own.",
-            f"# codex.model = {_toml_literal(cast('str', defaults['harness.codex']))}",
-            "# Default model for the OpenCode harness.",
-            f"# opencode.model = {_toml_literal(cast('str', defaults['harness.opencode']))}",
+            "# Models: use -m, an agent's models list or a Mars alias.",
+            "# Per-harness model keys have been removed; they never selected launch models.",
             "",
             "# -- Primary agent defaults -------------------------------------------------",
             "[primary]",
@@ -608,7 +599,6 @@ def config_show_sync(payload: ConfigShowInput) -> ConfigShowOutput:
         mars=mars.root,
         mars_root=mars.root.path.as_posix() if mars.root is not None else None,
         mars_scope=mars.root.kind if mars.root is not None else None,
-        mars_fallback=mars.fallback_label,
         mars_error=mars.error,
         runtime_root=(
             surface.authority.runtime_root.as_posix()

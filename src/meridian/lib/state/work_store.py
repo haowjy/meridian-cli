@@ -97,6 +97,8 @@ class PathHere:
 def path_here(item: WorkItem, field: PathField) -> PathHere:
     """The one answer to "what is *item*'s *field* on this machine"."""
 
+    from meridian.lib.machines.caller import machine_label
+
     path, owner = item.recorded(field)
     if path is None or owner is None:
         return PathHere(path)
@@ -104,18 +106,22 @@ def path_here(item: WorkItem, field: PathField) -> PathHere:
         return PathHere(elsewhere="not confirmed by its machine record (recorded path differs)")
     here = machine_identity_or_none()
     if here is None:
-        return PathHere(elsewhere="not confirmed here (this machine's identity is unavailable)")
+        return PathHere(
+            elsewhere=f"not confirmed here ({machine_label()}'s identity is unavailable)"
+        )
     if owner.id == here.id:
         return PathHere(path)
     name = _machine_name(owner.id, owner.name)
     if name == here.name:
         # A removed machine.json gives this machine a new ID under its old name.
-        return PathHere(elsewhere="recorded by an earlier identity of this machine")
+        return PathHere(elsewhere=f"recorded by an earlier identity of {machine_label()}")
     return PathHere(elsewhere=f"on {name}")
 
 
 def task_dir_here(item: WorkItem) -> TaskDirHere:
     """*item*'s task folder here: ``path_here``, and a folder on this machine."""
+
+    from meridian.lib.machines.caller import machine_label
 
     recorded = path_here(item, "task_dir")
     if recorded.elsewhere is not None:
@@ -127,7 +133,9 @@ def task_dir_here(item: WorkItem) -> TaskDirHere:
     # Resolving a path that is not here would rewrite it through this machine's
     # symlinks (`/home` is `/System/Volumes/Data/home` on macOS).
     if not path.is_dir():
-        return TaskDirHere(item.name, not_here=f"{recorded.path}, not a folder on this machine")
+        return TaskDirHere(
+            item.name, not_here=f"{recorded.path}, not a folder on {machine_label()}"
+        )
     return TaskDirHere(item.name, path.resolve())
 
 

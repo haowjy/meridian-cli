@@ -123,23 +123,23 @@ def _no_event_sinks(launch: LaunchPaths) -> tuple[Callable[[RawHarnessEvent], No
 
 
 @dataclass(frozen=True)
-class PrintedLaunchPorts:
-    """What printing the launch of a harness Meridian may not exec needs.
+class PluginPrimaryPorts:
+    """Preparation for a plugin-held primary.
 
     Registered exactly for the plugin-hosted harnesses (``is_plugin_hosted``).
     """
 
-    # Option -> why a printed command cannot honour it. Keys are CLI flags (``--fork``) and
+    # Option -> why a plugin-held session cannot honour it. Keys are CLI flags (``--fork``) and
     # the person's passthrough flags (``refused_passthrough``).
     refused_options: Mapping[str, str]
     refused_passthrough: Mapping[str, str]
     # Said when ``--work`` or ``--task-dir`` only adds directories to the session.
     workspace_note: str
-    # Where a command too long for a shell line spills.
-    script_dir: Callable[[], Path]
-    # Readies the machine for the command, once per printed launch, just before it prints
+    # Readies the machine for the command, once per launch, before exec
     # (never for ``--dry-run``); returns warnings to print with it.
-    before_print: Callable[[], tuple[str, ...]]
+    before_exec: Callable[[], tuple[str, ...]]
+    # Explicitly named row the plugin may move when reopening a conversation.
+    continue_row_env: str
 
 
 @dataclass(frozen=True)
@@ -154,7 +154,7 @@ class LaunchPorts(Generic[SpecT]):
     spec_cls: type[SpecT]
     projections: HarnessProjectionPorts[SpecT]
     semantics: HarnessSemantics
-    printed: PrintedLaunchPorts | None = None
+    plugin_primary: PluginPrimaryPorts | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +162,7 @@ class ProcessPorts(Generic[SpecT]):
     """What running one harness's process needs: extractor, connections, idle sensors,
     primary message route and event sinks.
 
-    A harness whose plugin hosts its sessions has none: no runner of Meridian's runs it.
+    Plugin-held interactive ownership does not preclude runner-owned headless spawns.
     """
 
     extractor: HarnessExtractor[SpecT]
@@ -179,7 +179,7 @@ _PROCESS: dict[HarnessId, ProcessPorts[Any]] = {}
 
 
 def register_harness(launch: LaunchPorts[Any], process: ProcessPorts[Any] | None = None) -> None:
-    """Register one harness; ``process`` is given exactly when its plugin does not host it."""
+    """Register launch ports and, when supported, runner process ports."""
 
     # Adapter modules call this at import time. Keep this explicit side effect
     # listed in HARNESS_EXTENSION_TOUCHPOINTS for new harness onboarding.
@@ -192,25 +192,15 @@ def register_harness(launch: LaunchPorts[Any], process: ProcessPorts[Any] | None
             f"existing adapter={existing}, incoming adapter={incoming}"
         )
     hosted = is_plugin_hosted(harness_id.value)
-    if hosted != (launch.printed is not None):
+    if hosted != (launch.plugin_primary is not None):
         raise ValueError(
             f"harness {harness_id} "
             + (
-                "is hosted by its plugin and must register printed-launch ports"
+                "is hosted by its plugin and must register plugin-primary ports"
                 if hosted
-                else "is run by Meridian and must register no printed-launch ports"
+                else "is run by Meridian and must register no plugin-primary ports"
             )
         )
-    if hosted == (process is not None):
-        raise ValueError(
-            f"harness {harness_id} "
-            + (
-                "is hosted by its plugin and must register no process ports"
-                if hosted
-                else "must register process ports: Meridian runs it"
-            )
-        )
-
     raw_semantics: object = launch.semantics
     if not isinstance(raw_semantics, HarnessSemantics):  # pyright: ignore[reportUnnecessaryIsInstance]  # Runtime registration validates dynamically constructed ports.
         raise TypeError(f"harness {harness_id} is missing a valid HarnessSemantics port")
@@ -467,8 +457,8 @@ __all__ = [
     "HarnessProjectionPorts",
     "LaunchPorts",
     "ManagedPrimaryProjectionPorts",
+    "PluginPrimaryPorts",
     "PrimaryMessageRoute",
-    "PrintedLaunchPorts",
     "ProcessPorts",
     "bind_launch_spec",
     "get_connection_cls",

@@ -8,6 +8,7 @@ from pathlib import Path
 from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.spawn.reaper import reconcile_active_spawn
 from meridian.lib.state import spawn_store
+from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.state.spawn.model import LaunchMode, SpawnRecord
 from tests.support.launch_paths import launch_paths
@@ -39,21 +40,23 @@ def _create_spawn(
         if status in {"succeeded", "failed", "cancelled", "timed_out"}
         else status
     )
-    created_spawn_id = spawn_store.start_spawn(
-        runtime_root,
-        spawn_id=spawn_id,
-        chat_id="c1",
-        model="gpt-5.4",
-        agent="tester",
-        harness=harness,
-        kind=kind,
-        prompt="hello",
-        worker_pid=worker_pid,
-        launch_mode=launch_mode,
-        status=initial_status,
-        runner_pid=runner_pid,
-        started_at=started_at,
-    ).spawn_id
+    with LaunchSlot() as launch:
+        created_spawn_id = spawn_store.start_spawn(
+            runtime_root,
+            spawn_id=spawn_id,
+            chat_id="c1",
+            model="gpt-5.4",
+            agent="tester",
+            harness=harness,
+            kind=kind,
+            prompt="hello",
+            worker_pid=worker_pid,
+            launch_mode=launch_mode,
+            status=initial_status,
+            runner_pid=runner_pid,
+            started_at=started_at,
+            launch_lock=launch,
+        ).spawn_id
     if status in {"succeeded", "failed", "cancelled", "timed_out"}:
         spawn_store.finalize_spawn(
             runtime_root,

@@ -1,6 +1,142 @@
 # Upgrade notes
 
-One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The bundled Mars is 0.42.1.
+One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The next release requires Mars 0.44.0.
+
+## 0.31.0
+
+### `meridian agy` starts agy in your terminal
+
+Run `meridian agy ...` directly instead of `eval "$(meridian agy ...)"`. Meridian execs
+the prepared command; the plugin still registers and holds the conversation.
+`--continue` resumes the same way, and `--machine` uses the bridged terminal.
+No launch script is written for terminal exec. agy runs with Meridian's child environment
+(no `MERIDIAN_SECRET_*`, no caller session variables), and `meridian agy` refuses when
+stdin or stdout is not a terminal. Use `meridian spawn` for headless work.
+
+`eval "$(meridian agy ...)"` no longer works: `meridian agy` always execs agy,
+including when stdout is captured or `--json` is supplied. Run it directly.
+`--dry-run` remains a preview. `--sandbox workspace-write` and `--sandbox read-only`
+now pass agy's `--sandbox`; the shell is confined, but the project and `/tmp` remain writable.
+See [agy](harnesses.md#agy-antigravity).
+
+
+agy primaries follow the same startup path regardless of whether you choose `meridian agy`,
+`--harness agy` or an unpinned model route: autosync, repairs, telemetry and explicit work
+materialization run as for other primaries. The plugin still owns the row and does not
+attach it to the work item. The expired `tool_rules_set_aside` field is removed from
+primary-launch output.
+
+### Remove per-harness `model` keys
+
+Delete `model` from every `[harness.<harness>]` table. It never selected a launch
+model and is now an unknown key, ignored with the ordinary config warning.
+The string shorthand and `MERIDIAN_HARNESS_MODEL_<H>` aliases are removed too.
+Set models with `-m`, the agent's `models` list or a Mars alias.
+Plain `meridian agy` with no profile or `-m` uses agy's own default model.
+`[harness.agy] custom_agent` and plugin profile delivery when it is false are unchanged.
+
+### agy supports headless spawns
+
+`meridian spawn -m neon -p "reply OK"` now routes to agy. Mars 0.44.0 adds agy last in
+its default harness order; existing routes to earlier harnesses keep their preference.
+Projects without a `targets` key need no `.agy/` plugin. To exclude agy, set
+`spawn.deny_headless_harnesses = ["agy"]`; it is no longer excluded implicitly.
+
+Run `meridian mars sync` in projects with an agy plugin to update its cheap hook guard.
+An older guard still stands down through Python. Runner-owned spawns use stdin messages,
+not the plugin, and can be resumed with agy's own CLI without Meridian.
+Rows and native conversations keep the existing formats; no migration is needed.
+Older Meridian builds read them but cannot launch or continue agy spawns.
+See [headless spawns](harnesses.md#headless-spawns).
+
+### Mars 0.44.0 is required
+
+Meridian requires `mars-agents==0.44.0`, which enables agy routing and keeps Mars's
+installed docs and model-probe cache fixes. `meridian mars -h` points to those docs.
+
+### agy profiles use custom agents by default
+
+Run `meridian mars sync` after upgrading so `.agy/agents/` is written again. Fresh
+`meridian agy -a <profile>` launches use `--agent <profile>`. Set `[harness.agy]
+custom_agent = false` and sync to keep the plugin-delivered behavior if custom-agent
+billing changes. Existing conversations keep their delivery mode when continued.
+See [the profile without `--agent`](harnesses.md#the-profile-without---agent).
+
+### Deprecated surfaces removed in 0.31
+
+These removals complete the deprecations carried through 0.29:
+
+- Use `meridian message ADDRESS "text"`, not `meridian spawn message`. The old
+  spelling now gets the ordinary unknown-subcommand error.
+- Delete `model` and `harness` from `[primary]`. They were already ignored;
+  they now receive the ordinary unknown-config-key warning, regardless of value.
+  Model and harness selection through agents and CLI flags is unchanged.
+- Before upgrading, run `uvx --from meridian-cli==0.29.15 meridian doctor`
+  in each project that needs repair; doctor repairs only the current project.
+  Finish or cancel old active launches there. This build no longer upgrades v2
+  spawn rows or dogfood boundary fields. Unrepaired rows stay on disk and are
+  skipped by listings with a line naming the 0.29 repair; a direct read refuses
+  the row with the same remedy. Doctor also reports their count and remedy.
+  Neither 0.29 nor 0.31 upgrades obsolete rows inside archives.
+  Rows without launch locks remain readable as stored; missing locks never
+  authorize finalization from PID evidence.
+  If you already tried 0.31 before repairing in 0.29, run
+  `meridian session index rebuild --metadata-only` after upgrading again so discovery
+  includes the repaired rows. The empty historical `harness_session_ids` arrays are
+  no longer read.
+- Automatic native-session import, late binding and old Pi recovery have been
+  removed. Run 0.29 on untouched projects before upgrading to import their native
+  bindings. Existing bindings are unchanged; `meridian session repair` remains
+  available for explicit binding of an unbound chat.
+- Move packages from `~/.meridian/mars` to the Mars user level before upgrading,
+  using the [migration script](#mars-chooses-the-root-meridianmars-retires).
+  Meridian no longer reads that directory, passes `--fallback-root`, or reports
+  `legacy_user_mars_root`. The directory is left untouched. Read the `mars` object
+  in JSON instead of `mars_fallback` (`config show` and `context`), `mars_user_root`
+  (`context`) or `mars_roots` (`doctor`); those deprecated fields are gone.
+
+The disposable history projection rebuilds in its own version-15 namespace, so a
+cached 0.29 projection cannot hide an obsolete row behind an upgraded copy. Authority
+files and older builds' index namespaces are untouched. Rollback to 0.29.13 was checked
+on a scratch copy; it can still read the supported and old rows there.
+
+No authoritative on-disk migration is performed by these removals. The earlier notes below describe
+behavior in their named releases, not compatibility still offered by 0.31.
+
+### Machine calls in 0.31
+
+Update saved machines to Meridian 0.31 before calling them from a 0.31 caller. The caller
+checks request-version support before sending any request bytes and refuses 0.29 and 0.30.x
+machines with `kind: version`: a 0.31 caller needs request v3 on the receiving machine.
+0.29 and 0.30.x callers use request v2 and can still call a 0.31 machine until 0.32.
+Request v1 is no longer accepted. No saved machines, session records or harness transcripts
+change; rolling back restores the older call protocol without a state migration.
+
+Foreground commands now stream output, without an hour limit or an output cap. A dropped
+connection cancels a foreground spawn once the machine notices; use `--bg` and `spawn wait`
+for work that must survive a drop. After a silent network loss, use `spawn list --machine M`
+and `spawn cancel M/<id>` if it is still running; `--continue M/<id>` resumes a stopped
+session. A command whose own exit status is 255 now returns 254 to keep SSH failures distinct.
+
+### Caller-authored files
+
+`--prompt-file` and `spawn rearm --reason-file` now read files on the calling machine.
+Beside a remote `-C` or `--project`, use absolute paths for them. `--prompt-var KEY=@file`
+is refused when forwarding: put the text in the prompt file instead. Other paths still
+name places on the receiving machine.
+
+Absolute `-f` references prefer the receiving machine's own file, then its corresponding
+kb or named-context file, then a labelled copy sent from the caller. Relative `-f` values
+are looked up only there. No named transport files are created. Work-context lookup
+uses the receiving machine's joined item only after the join is proved and only for paths
+inside that item. Without a join, it falls back to the labelled copy.
+
+No migration or setup is needed. Spawn requests may now contain `reference_copies` beside
+`reference_files`, so background recomposition can use the copied text without the
+transport descriptor. Requests without it keep working. An older build ignores that
+field and cannot reconstruct a reference that exists only in the copy: finish those
+background spawns before rolling back. Stored prompts and native harness sessions remain
+readable; rollback does not remove them.
 
 ## 0.30.0
 

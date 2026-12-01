@@ -365,6 +365,7 @@ class SpawnActionOutput(BaseModel):
                 wire["harness_id"] = self.harness_id
         if self.warning is not None:
             wire["warning"] = self.warning
+            wire["warnings"] = self.warning.splitlines()
         if self.exit_code is not None:
             wire["exit_code"] = self.exit_code
         if self.context_from_resolved:
@@ -470,6 +471,7 @@ class SpawnActionOutput(BaseModel):
             wire.update(self._background_wait_fields(self.spawn_id))
         if self.warning is not None:
             wire["warning"] = self.warning
+            wire["warnings"] = self.warning.splitlines()
         if self._has_distinct_task_cwd() and self.task_cwd is not None:
             wire["task_cwd"] = self.task_cwd
             if self.task_cwd_source is not None:

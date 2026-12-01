@@ -278,4 +278,4 @@ def summarize_composition_warnings(
     parts = [warning.message.strip() for warning in warnings if warning.message.strip()]
     if not parts:
         return None
-    return "; ".join(parts)
+    return "\n".join(parts)

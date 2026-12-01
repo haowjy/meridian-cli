@@ -168,7 +168,7 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
         for text in _messages(run_hook("SessionStart", pid, older))
     )
 
-    # A profile block before a compaction comes back, even without the printed command's env.
+    # A profile block before a compaction comes back, even without the launch command's env.
     monkeypatch.delenv("_MERIDIAN_AGY_AGENT")
     monkeypatch.delenv("_MERIDIAN_AGY_DELIVER_PROFILE")
     transcript.write_text(
@@ -557,7 +557,7 @@ def test_reopened_hold_releases_its_launch_slot_when_the_hold_fails(
     slot = Slot()
     spawn = SimpleNamespace(id="p1")
     reopened = holds._Reopen("c1", SimpleNamespace(slot=slot, spawn=spawn))  # pyright: ignore[reportArgumentType]
-    monkeypatch.setattr(holds, "_reopen", lambda *_: reopened)
+    monkeypatch.setattr(holds, "_reopen", lambda *_, **__: reopened)
 
     def fail(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("hold failed")

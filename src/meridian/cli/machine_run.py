@@ -1,59 +1,61 @@
-"""``meridian machine run``: the receiving end of a call from another machine.
-
-Three lines go over the SSH channel: this side prints ``meridian-ready``, reads one request
-line, runs the command as a child ``meridian`` process and prints ``meridian-result``. Any
-command runs, as if typed here; the child's ``_MERIDIAN_MACHINE_CALL`` keeps it from calling
-a third machine. The caller's limits (its spawn depth and caller boundary) are the child's
-variables, so it may do here what its caller may do there and no more. It refuses to run in
-a Meridian session, where the request would be a local process's word. The child gets the
-request's ``stdin`` as its own, because this process's stdin is the channel.
-"""
+"""Receive v3, accept before starting a child, then leave its bytes to SSH."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
-from contextlib import suppress
+import time
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
-from typing import Final
+from typing import IO, Final
+
+import psutil
 
 from meridian import __version__
 from meridian.env_registry import ENV_VAR_BY_NAME, has_session_env
 from meridian.lib.machines.call import (
     ACCEPTED_REQUEST_VERSIONS,
-    CALL_LIMIT_SECONDS,
+    ANSWER_MARKER,
+    HANGUP_GRACE_SECONDS,
     READY_MARKER,
-    RESULT_MARKER,
+    RequestRefusal,
+    WireRequest,
 )
 from meridian.lib.machines.caller import (
     MACHINE_CALL_ENV,
     MachineCaller,
     is_machine_call,
-    parse_machine_caller,
 )
 from meridian.lib.machines.discover import CHECK_WORD
-from meridian.lib.machines.ssh import CappedReader
 from meridian.lib.machines.typed_path import recorded_path
+from meridian.lib.platform import get_home_path, termios, tty
 from meridian.lib.platform.python_module import installed_executable, module_argv, scripts_dir
 from meridian.lib.state.machine_identity import read_or_create_machine_identity
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.streaming.control_socket import MAX_REQUEST_BYTES
-from meridian.lib.utils.json_shapes import json_list, json_object
+from meridian.lib.utils.json_shapes import json_object
 
-STDOUT_CAP: Final = 8 * 1024 * 1024
-STDERR_CAP: Final = 16 * 1024
-_PIPE_WAIT_SECONDS: Final = 2.0
 _KEPT_ENV: Final = ("HOME", "PATH", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR", "MERIDIAN_HOME")
-_REQUEST_HEADROOM: Final = 64 * 1024  # argv, caller and the line break around the text
 
 
 def _emit(marker: bytes, document: dict[str, object]) -> None:
-    sys.stdout.buffer.write(marker + json.dumps(document, separators=(",", ":")).encode() + b"\n")
-    sys.stdout.buffer.flush()
+    try:
+        sys.stdout.buffer.write(
+            marker + json.dumps(document, separators=(",", ":")).encode() + b"\n"
+        )
+        sys.stdout.buffer.flush()
+    except OSError as exc:
+        if exc.errno == errno.EIO:
+            raise SystemExit(129) from exc
+        raise
 
 
 def _meridian_only_dir() -> Path:
@@ -87,7 +89,7 @@ def _limits(raw: object) -> dict[str, str] | str:
     command would run with less bound than its caller has."""
 
     if raw is None:
-        return {}  # version 1
+        return {}
     fields = json_object(raw)
     if fields is None:
         return "its `limits` is not an object"
@@ -104,7 +106,7 @@ def _limits(raw: object) -> dict[str, str] | str:
 
 
 def _child_env(
-    caller: MachineCaller, version: int, limits: dict[str, str]
+    caller: MachineCaller, limits: dict[str, str], version: int = 3
 ) -> tuple[dict[str, str], str]:
     """The child's environment, and a warning for the caller when ``PATH`` had to fall back."""
 
@@ -131,90 +133,240 @@ def _child_env(
     return env, warning
 
 
-def _run_child(
+def _read_exact(fd: int, size: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = os.read(fd, min(65536, size - len(data)))
+        if not chunk:
+            raise RequestRefusal("the request ended before its declared length")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _child_signals() -> None:
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(number, signal.SIG_DFL)
+
+
+def start_child(
     argv: list[str],
-    stdin: str | None,
-    limit: int,
-    caller: MachineCaller,
-    version: int,
-    limits: dict[str, str],
-) -> dict[str, object]:
-    env, warning = _child_env(caller, version, limits)
-    child = subprocess.Popen(
+    env: dict[str, str],
+    *,
+    stdin: int | IO[bytes] | None,
+    stdout: int | IO[bytes] | None,
+    stderr: int | IO[bytes] | None,
+    extra_fds: tuple[int, ...] = (),
+) -> subprocess.Popen[bytes]:
+    """The one v3 child-start seam: attachments choose wiring, not a second launch path."""
+
+    return subprocess.Popen(
         module_argv("meridian", *argv),
-        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         env=env,
-        # Its own process group, so stopping it stops what it started too: the group of the
-        # child this process started, never a process it didn't.
-        start_new_session=True,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        pass_fds=extra_fds,
+        process_group=0,
+        preexec_fn=_child_signals,
     )
-    assert child.stdout is not None and child.stderr is not None
-    out, err = CappedReader(child.stdout, STDOUT_CAP), CappedReader(child.stderr, STDERR_CAP)
-    if stdin is not None:
-        threading.Thread(target=_feed, args=(child, stdin), daemon=True).start()
-    threading.Thread(target=_stop_when_caller_leaves, args=(child,), daemon=True).start()
-    timed_out = False
+
+
+def _child_exited(pid: int, *, resume_stopped: bool = False) -> bool:
+    # Keep the PID reserved until every group signal is sent. Darwin lacks waitid.
+    if sys.platform == "darwin":
+        status = psutil.Process(pid).status()
+        exited, stopped = status == psutil.STATUS_ZOMBIE, status == psutil.STATUS_STOPPED
+    else:
+        events = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        if resume_stopped:
+            events |= os.WSTOPPED
+        event = os.waitid(os.P_PID, pid, events)
+        stopped = event is not None and event.si_code == os.CLD_STOPPED
+        exited = event is not None and not stopped
+    if resume_stopped and stopped:
+        with suppress(ProcessLookupError):
+            os.killpg(pid, signal.SIGCONT)
+    return exited
+
+
+def _hangup_group(child: subprocess.Popen[bytes]) -> None:
+    # No wait/poll until escalation: even an exited group leader must remain unreaped so
+    # its PID cannot be reused while we still signal its descendants.
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGHUP)
+        os.killpg(child.pid, signal.SIGCONT)
+    deadline = time.monotonic() + HANGUP_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        if _child_exited(child.pid):
+            break
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGKILL)
+
+
+@contextmanager
+def _hangup_watch(*, terminal: bool) -> Generator[Callable[[], bool]]:
+    # kqueue observes EOF without reading the child's input; Darwin poll ignores ttys.
+    if terminal and sys.platform == "darwin":
+        queue = select.kqueue()
+        try:
+            queue.control(
+                [select.kevent(1, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD)], 0, 0
+            )
+            yield lambda: any(event.flags & select.KQ_EV_EOF for event in queue.control(None, 1, 0))
+        finally:
+            queue.close()
+    else:
+        poller = select.poll()
+        poller.register(1, select.POLLHUP | select.POLLERR)
+        yield lambda: bool(poller.poll(0))
+
+
+def _wait_child(child: subprocess.Popen[bytes], hung: Callable[[], bool], *, terminal: bool) -> int:
+    with _hangup_watch(terminal=terminal) as disconnected:
+        while True:
+            if hung() or disconnected():
+                _hangup_group(child)
+                break
+            if _child_exited(child.pid, resume_stopped=terminal):
+                break
+            time.sleep(0.05)
+    status = child.wait()
+    return 128 - status if status < 0 else 254 if status == 255 else status
+
+
+def _text_input(fd: int, text: str) -> None:
     try:
-        child.wait(timeout=limit)
-    except subprocess.TimeoutExpired:
-        # Only the process this one started, through its handle: nothing recorded, no PID guessed.
-        timed_out = True
-        _stop(child)
-        child.wait()
-    return {
-        "exit": child.returncode,
-        "stdout": out.collect(_PIPE_WAIT_SECONDS).decode("utf-8", "replace"),
-        "stderr": warning + err.collect(_PIPE_WAIT_SECONDS).decode("utf-8", "replace"),
-        "timed_out": timed_out,
-        "truncated": out.truncated,
-    }
+        data = memoryview(text.encode("utf-8"))
+        while data:
+            data = data[os.write(fd, data) :]
+    except BrokenPipeError:
+        pass
+    finally:
+        os.close(fd)
 
 
-def _stop(child: subprocess.Popen[bytes]) -> None:
-    """Kill the child's process group while the child is unreaped, so its pid is still ours."""
-
-    if child.poll() is None:
-        with suppress(ProcessLookupError, PermissionError):
-            os.killpg(child.pid, signal.SIGKILL)
-
-
-def _feed(child: subprocess.Popen[bytes], text: str) -> None:
-    assert child.stdin is not None
+def _set_foreground(group: int) -> None:
+    previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
     try:
-        child.stdin.write(text.encode("utf-8"))
-        child.stdin.close()
-    except OSError:
-        pass
+        os.tcsetpgrp(0, group)
+    finally:
+        signal.signal(signal.SIGTTOU, previous)
 
 
-def _stop_when_caller_leaves(child: subprocess.Popen[bytes]) -> None:
-    """Without a terminal, ending the caller's ``ssh`` leaves this process running: EOF on the
-    channel is the only sign the caller is gone."""
+@contextmanager
+def _foreground_terminal() -> Generator[bool]:
+    terminal = os.isatty(0)
+    if not terminal:
+        yield False
+        return
+    group = os.tcgetpgrp(0)
+    try:
+        yield True
+    finally:
+        with suppress(OSError):
+            _set_foreground(group)
 
-    while os.read(0, 65536):
-        pass
-    _stop(child)
+
+def _terminal_env(term: dict[str, str], env: dict[str, str]) -> None:
+    env.update(term)
+    try:
+        found = (
+            subprocess.run(
+                ["infocmp", term["TERM"]],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).returncode
+            == 0
+        )
+    except FileNotFoundError:
+        found = False
+    if not found:
+        env["TERM"] = "xterm-256color"
 
 
 def run_machine_call(*, check: bool) -> None:
-    # The far side of a call runs this over SSH, with no session variables. Anywhere else,
-    # the request on stdin is a local process's word: who is calling, and with what limits.
-    # Not a security boundary: a process can drop these variables.
     if is_machine_call():
         raise ValueError(
-            "`meridian machine run` answers a call from another machine, and this command is "
-            "one: a call from another machine can't reach a third"
+            "`meridian machine run` answers a call from another machine: "
+            "a call from another machine can't reach a third"
         )
     if has_session_env(os.environ):
         raise ValueError(
-            "`meridian machine run` answers a call from another machine over SSH, and this runs "
-            "in a Meridian session: send the command with `meridian --machine <name> ...`"
+            "`meridian machine run` answers a call from another machine over SSH, and this "
+            "runs in a Meridian session: send the command with `meridian --machine <name> ...`"
         )
     if check:
         print(CHECK_WORD)
         return
+    with ExitStack() as stack:
+        attrs = termios.tcgetattr(0) if os.isatty(0) else None
+        try:
+            try:
+                if attrs is not None:
+                    tty.setraw(0, termios.TCSANOW)
+                request, env, warning = _receive()
+                try:
+                    carried = stack.enter_context(tempfile.TemporaryFile())
+                    carried.write(json.dumps(request.carried, ensure_ascii=False).encode("utf-8"))
+                    carried.flush()
+                except OSError as exc:
+                    raise RequestRefusal(f"cannot prepare carried text: {exc}") from exc
+                env[MACHINE_CALL_ENV] = request.caller.for_child(3, carried_fd=carried.fileno())
+            finally:
+                if attrs is not None:
+                    with suppress(OSError, termios.error):
+                        termios.tcsetattr(0, termios.TCSANOW, attrs)
+        except RequestRefusal as exc:
+            _emit(ANSWER_MARKER, {"ok": False, "kind": exc.kind, "text": str(exc)})
+            return
+        hung = False
+
+        def hangup(_n: int, _f: object) -> None:
+            nonlocal hung
+            hung = True
+
+        previous = signal.signal(signal.SIGHUP, hangup)
+        read_fd, write_fd = os.pipe() if request.stdin.source == "text" else (None, None)
+        try:
+            _emit(ANSWER_MARKER, {"ok": True, "warnings": [warning] if warning else []})
+            with _foreground_terminal() as terminal:
+                if hung:
+                    raise SystemExit(129)
+                child = start_child(
+                    request.argv,
+                    env,
+                    stdin=read_fd
+                    if read_fd is not None
+                    else 0
+                    if request.stdin.source in ("pass", "terminal")
+                    else subprocess.DEVNULL,
+                    stdout=None,
+                    stderr=None,
+                    extra_fds=(carried.fileno(),),
+                )
+                if terminal:
+                    _set_foreground(child.pid)
+                    # It may have read before tcsetpgrp and stopped on SIGTTIN.
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGCONT)
+                if read_fd is not None and write_fd is not None:
+                    os.close(read_fd)
+                    threading.Thread(
+                        target=_text_input, args=(write_fd, request.stdin.text or ""), daemon=True
+                    ).start()
+                status = _wait_child(child, lambda: hung, terminal=terminal)
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+        raise SystemExit(status)
+
+
+__all__ = ["run_machine_call"]
+
+
+def _receive() -> tuple[WireRequest, dict[str, str], str]:
     identity = read_or_create_machine_identity()
     sys.stdout.buffer.write(b"\n")
     _emit(
@@ -224,73 +376,42 @@ def run_machine_call(*, check: bool) -> None:
             "id": identity.id,
             "version": __version__,
             "v": list(ACCEPTED_REQUEST_VERSIONS),
+            "home": str(get_home_path()),
         },
     )
-    line = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + _REQUEST_HEADROOM)
+    first = os.read(0, 1)
+    if first == b"{":
+        from meridian.cli.machine_run_v2 import run_v2
+
+        run_v2(first)
+        raise SystemExit(0)
+    if first != b"\0":
+        raise RequestRefusal("the request is not one this build reads (versions 2, 3)", "version")
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(number, signal.SIG_IGN)
+    size = int.from_bytes(first + _read_exact(0, 7), "big")
+    if size > MAX_REQUEST_BYTES:
+        raise RequestRefusal("the request is over the size limit", "too_large")
     try:
-        request = json_object(json.loads(line.decode("utf-8")))
-    except ValueError:
-        request = None
-    parsed = _parse_request(request) if request is not None else None
-    if request is None or parsed is None:
-        too_big = len(line) >= MAX_REQUEST_BYTES + _REQUEST_HEADROOM and not line.endswith(b"\n")
-        _emit(
-            RESULT_MARKER,
-            _refused(
-                "the request is over the size limit"
-                if too_big
-                else "the request is not one this build reads (versions "
-                f"{', '.join(map(str, ACCEPTED_REQUEST_VERSIONS))})"
-            ),
-        )
-        return
-    argv, stdin, limit, version = parsed
-    caller = json_object(request.get("caller"))
-    parsed_caller = parse_machine_caller(caller)
-    if caller is None or parsed_caller is None:
-        _emit(RESULT_MARKER, _refused("the request names no usable caller"))
-        return
-    limits = _limits(parsed_caller.limits)
+        request = WireRequest.decode(json.loads(_read_exact(0, size).decode("utf-8")))
+    except (ValueError, UnicodeError) as exc:
+        if isinstance(exc, RequestRefusal):
+            raise
+        raise RequestRefusal("the request is not UTF-8 JSON") from exc
+    limits = _limits(request.caller.limits)
     if isinstance(limits, str):
-        _emit(RESULT_MARKER, _refused(f"the request's caller can't be bounded here: {limits}"))
-        return
-    if parsed_caller.machine_id == identity.id:
-        # Two machines with one identity file (a cloned home, a restored backup): the caller's
-        # sessions would pass for this machine's own.
-        _emit(
-            RESULT_MARKER,
-            _refused(
-                f"the calling machine has the ID of {identity.name}, the machine it called: one "
-                "of the two is a copy. Remove `machine.json` from the copy's Meridian home so "
-                "it gets its own ID"
-            ),
+        raise RequestRefusal(f"the request's caller can't be bounded here: {limits}")
+    if request.caller.machine_id == identity.id:
+        raise RequestRefusal(
+            f"the calling machine has the ID of {identity.name}, the machine it called: one "
+            "of the two is a copy. Remove `machine.json` from the copy's Meridian home "
+            "so it gets its own ID"
         )
-        return
-    _emit(RESULT_MARKER, _run_child(argv, stdin, limit, parsed_caller, version, limits))
-
-
-def _parse_request(request: dict[str, object]) -> tuple[list[str], str | None, int, int] | None:
-    argv, stdin, limit = request.get("argv"), request.get("stdin"), request.get("limit")
-    version = request.get("v")
-    arguments = json_list(argv)
-    if (
-        not isinstance(version, int)
-        or isinstance(version, bool)
-        or version not in ACCEPTED_REQUEST_VERSIONS
-        or arguments is None
-        or not arguments
-        or not all(isinstance(item, str) for item in arguments)
-        or not (stdin is None or isinstance(stdin, str))
-        or not isinstance(limit, int)
-        or isinstance(limit, bool)
-        or not 0 < limit <= CALL_LIMIT_SECONDS
-    ):
-        return None
-    return [str(item) for item in arguments], stdin, limit, version
-
-
-def _refused(text: str) -> dict[str, object]:
-    return {"exit": 2, "stdout": "", "stderr": "", "refused": text}
-
-
-__all__ = ["run_machine_call"]
+    env, warning = _child_env(request.caller, limits)
+    if (request.stdin.source == "terminal") != os.isatty(0):
+        raise RequestRefusal(
+            "terminal stdin requires an SSH terminal, and stream stdin requires pipes"
+        )
+    if request.term is not None:
+        _terminal_env(request.term, env)
+    return request, env, warning

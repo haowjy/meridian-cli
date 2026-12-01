@@ -22,14 +22,16 @@ from pathlib import Path
 from typing import Any
 
 from meridian.lib.harness.agy import guidance, inbox
+from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.commands import HOOK_EVENTS
 from meridian.lib.harness.agy.context import Segment, read_segment, scan_since
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
-    DELIVER_PROFILE_ENV,
-    PRINTED_APPROVALS,
+    CONTINUE_ENV,
+    PLUGIN_APPROVALS,
     PROJECT_ENV,
+    RUNNER_ENV,
     agy_root,
     ask_backoff_path,
     asked_path,
@@ -64,6 +66,8 @@ def inject_reply(texts: list[str]) -> str:
 def run_hook(event: str, agy_pid: int, payload_text: str) -> str | None:
     """Return the JSON reply for ``agy``, or None for no opinion. Never raises."""
 
+    if os.environ.get(RUNNER_ENV):
+        return None
     try:
         return _handle(event, agy_pid, json.loads(payload_text))
     except Exception:
@@ -246,7 +250,8 @@ def _guidance(
     texts: list[str] = []
     if registered or recheck:
         try:
-            if (profile := _profile(cwd, segment)) is not None:
+            fallback = billing_fallback(segment=segment)
+            if fallback is not None and (profile := fallback.profile(cwd, segment)) is not None:
                 texts.append(profile)
         except Exception:
             _log_error("profile")
@@ -267,45 +272,21 @@ def _guidance(
     return texts
 
 
-def _profile(cwd: Path, segment: Segment) -> str | None:
-    """The profile block the context lacks, or None.
-
-    A conversation whose transcript holds a profile block got its profile from the hook and
-    keeps getting it: after a compaction it is injected again, by the name the transcript
-    holds, even from an ``agy --conversation`` run without Meridian. Otherwise only a fresh
-    conversation (the model has not answered) of a printed command that asks for it gets one:
-    the flag is set for the whole ``agy`` process, and an older conversation opened in it,
-    one that ran as a custom agent included, must not gain a profile it never had.
-    """
-
-    if segment.held_profile:
-        return None
-    name = segment.profile
-    if name is None and not segment.answered and os.environ.get(DELIVER_PROFILE_ENV):
-        name = os.environ.get(AGENT_ENV) or None
-    if name is None or not is_safe_id(name):
-        return None
-    block = guidance.profile_block(cwd, name)
-    if block is None:
-        _log_error(f"profile {name!r}: no installed profile has that name")
-    return block
-
-
 def _register(
     proc_dir: Path, conversation: str, payload: dict[str, Any], segment: Segment
 ) -> dict[str, Any]:
     """Write this conversation's request file: its marker, and what the server will adopt."""
 
     approval = os.environ.get(APPROVAL_ENV) or None
-    if approval is not None and approval not in PRINTED_APPROVALS:
-        _log_error(f"ignored {APPROVAL_ENV}={approval!r}: not an approval Meridian prints")
+    if approval is not None and approval not in PLUGIN_APPROVALS:
+        _log_error(f"ignored {APPROVAL_ENV}={approval!r}: not an approval Meridian can set")
         approval = None
     request: dict[str, Any] = {
         "conversation_id": conversation,
         "role": "subagent" if _is_subagent(proc_dir, conversation, payload) else "primary",
         # The project: the profile and the row are resolved from it. agy's ``cwd`` is the
         # first of its sorted workspace paths, usually an ``--add-dir`` context root, so it is
-        # not used. The printed command's handle names the launch directory; without it (a
+        # not used. The launch command's handle names the launch directory; without it (a
         # plain ``agy``), the directory holding the plugin: agy runs a plugin's hooks from the
         # plugin's root, the ``.agy/`` Mars syncs into the project.
         "cwd": os.environ.get(PROJECT_ENV) or str(Path.cwd().parent),
@@ -314,11 +295,12 @@ def _register(
         "model": payload.get("modelName"),
         # The profile the hook gave the conversation, which keeps it whatever the process
         # asks: the next ``meridian agy --continue`` replays it. Otherwise what ``meridian
-        # agy`` printed into the command's environment, if the person ran it.
+        # agy`` set in the command's environment, if the person ran it.
         "agent": (segment.profile if is_safe_id(segment.profile) else None)
         or os.environ.get(AGENT_ENV)
         or None,
         "approval": approval,
+        "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "registered_at": time.time(),
     }
     write_private_json(request_path(proc_dir, conversation), request)
@@ -348,7 +330,7 @@ def _is_subagent(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> 
     ``subagents/<child>.json`` before the child's first hook (probe-native-hooks-3). This
     reads ``agy``'s undocumented store. A miss makes a subagent look like a short-lived
     primary, and, in a process whose command asked for the profile, gives it the parent's
-    profile (``_profile``): nothing cheaper says a conversation is a subagent.
+    profile (``billing_fallback``): nothing cheaper says a conversation is a subagent.
     """
 
     artifact_dir = payload.get("artifactDirectoryPath")  # <store>/brain/<conversation>

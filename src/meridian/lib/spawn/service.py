@@ -24,7 +24,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.adapter import BootstrapMode
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
+from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform.signals import signal_to_exit_code
@@ -58,7 +58,6 @@ from meridian.lib.state.spawn.model import (
     CancelIntent,
     SpawnOrigin,
     SpawnRecord,
-    TerminalFacts,
 )
 from meridian.lib.state.spawn.repository import (
     Applied,
@@ -72,14 +71,11 @@ from meridian.lib.state.spawn_status import (
     Claimed,
     Finished,
     Live,
-    Lockless,
     Running,
     Settled,
     claim_dead_launch,
     derive,
-    legacy_runner_alive,
     overlay_derived,
-    poll_launch,
     read_cancel_intent,
     wait_until,
 )
@@ -270,7 +266,7 @@ class SpawnApplicationService:
         if self.is_terminal(row.status):
             self._cleanup_orphan_managed_primary(spawn_id, row)
             return _cancel_outcome_from_record(str(spawn_id), row, already_terminal=True)
-        if is_plugin_hosted(row.harness):
+        if holds_row(row):
             # Its server holds every conversation of one agy process, and no signal
             # Meridian may send stops agy itself, so force does not lift this.
             raise RuntimeError(f"this session runs in {row.harness}; end it there")
@@ -392,26 +388,6 @@ class SpawnApplicationService:
         )
         if isinstance(ended, SpawnRecord):
             return ended
-        if isinstance(ended, Lockless) and not legacy_runner_alive(row):
-            # A row from before launch locks: its runner is gone when its PID is.
-            await asyncio.to_thread(sweep, row)
-            derived = derive(self._runtime_root, row)
-            terminal = cast("TerminalFacts", derived.terminal)
-            outcome = await self.complete_spawn(
-                spawn_id,
-                cast("TerminalSpawnStatus", derived.status),
-                terminal.exit_code,
-                origin=terminal.origin,
-                error=terminal.error,
-                expected_n=row.launch_number,
-                finished_at=terminal.finished_at,
-            )
-            snapshot = outcome.snapshot
-            if snapshot is None or snapshot.launch_number == row.launch_number:
-                return snapshot
-            # A continue converted the row and started the next launch during the sweep:
-            # the finish was declined, and this launch's outcome is in its archive.
-            return poll_launch(self._runtime_root, row.id, row.launch_number).row
         return None
 
     async def cancel_descendants(self, root_id: SpawnId | str) -> set[str]:
@@ -468,7 +444,7 @@ class SpawnApplicationService:
         before_finalize: Callable[[SpawnRecord], None] | None = None,
         scopes_torn_down: bool = False,
         expected_n: int | None = None,
-    ) -> SpawnRecord | Live | Lockless:
+    ) -> SpawnRecord | Live:
         """Claim and persist one dead lock-backed launch."""
 
         claimed = await asyncio.to_thread(

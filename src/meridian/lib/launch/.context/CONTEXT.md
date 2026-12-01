@@ -3,8 +3,18 @@
 ## Composition and identity
 
 Preparation resolves policy and composes content; binding supplies per-run values
-and may run for preview. Materialization writes only for real launches. Overlapping
+and may run for preview. Spawn preparation keeps composed content unprojected; bind
+projects it after the adapter resolves native profile delivery. Projection runs even
+without a capabilities block. Adapter content channels are refreshed without replacing
+bound runtime facts or paths. Materialization writes only for real launches. Overlapping
 finalizers cover partial setup and pre-run failure, relying on idempotent completion.
+
+`env_registry.env_for_child` is the common inheritance boundary for harnesses and detached
+workers. A worker keeps its caller boundary and limits; harness binding uses
+`inherit_child_env` to apply harness-specific blocks before replacing that boundary.
+It keeps configuration inputs, but drops session and transport handles the environment
+registry marks `child=False`. Bind supplies the new session's handles; a harness started
+by a machine call is a local session, not another forwarded command.
 
 Bind replaces the inherited caller boundary with the new process's sandbox,
 spawn capability (the profile's; a primary with no profile may) and network policy in
@@ -22,6 +32,21 @@ Identity is assigned before exec and validated after teardown, before attributio
 An initial owned observation conflicting with the assignment or fork source fails the
 attempt; later IDs are diagnostic. Only a verified exit chat replaces the entry chat
 for spawn references and resume hints.
+
+## Plugin-held primary exec
+
+After routing, `launch_primary` returns the prepared command and overlay for a
+plugin-hosted primary instead of entering `run_harness_process`. It reserves no row.
+The CLI validates unsupported options, runs the watcher's settings grant, drains
+telemetry, changes directory and execs. Startup is shared with runner-owned primaries;
+only the resolved harness decides who owns the session. Explicit `--work` is
+materialized through the ordinary primary path, though the plugin-held row is not
+attached to that item.
+
+The plugin's reopen calls `resolve_continue_target` before `begin_continue`, just like
+a launcher. Only an explicit row reference may change kind or caller. An agy launch
+carries the resolved explicitly named row to the plugin in `_MERIDIAN_AGY_CONTINUE`;
+a hand-started `agy --conversation` carries none, so it cannot silently move a spawn.
 
 ## Pre-exec session
 

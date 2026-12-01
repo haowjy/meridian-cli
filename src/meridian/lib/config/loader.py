@@ -5,6 +5,7 @@ from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from meridian.docs_location import doc_ref
 from meridian.lib.config.catalog import build_option_catalog
 from meridian.lib.config.dynamic_sections import (
     DYNAMIC_SECTION_DESCRIPTORS,
@@ -134,12 +135,28 @@ def _section_model(section: str) -> type[ConfigModel] | None:
     return _nested_model_type(field.annotation)
 
 
+def _without_scalar_harness_keys(raw: dict[str, object], *, path: Path) -> dict[str, object]:
+    """Skip ``[harness] <name> = "..."``, the removed per-harness model string.
+
+    A harness's settings are a table, so a scalar is never a setting; erroring would stop
+    every command until the file is hand-edited.
+    """
+
+    kept: dict[str, object] = {}
+    for name, value in raw.items():
+        if is_json_object(value):
+            kept[name] = value
+        else:
+            warn_config(f"Ignoring unknown Meridian config key 'harness.{name}' in '{path}'.")
+    return kept
+
+
 def _legacy_agents_section_error(*, path: Path) -> ValueError:
     message = (
         f"Legacy section '[{_LEGACY_AGENTS_SECTION}]' is not supported in '{path}'. "
         "[agents] in meridian.toml is no longer supported. Agent overlays moved to mars.toml: "
-        "define [agents.<name>] under mars.toml or mars.local.toml. See docs/configuration.md "
-        "for the new schema."
+        "define [agents.<name>] under mars.toml or mars.local.toml. See "
+        f"{doc_ref('agents.md', "Change an agent's models")} for the new schema."
     )
     return ValueError(message)
 
@@ -188,6 +205,8 @@ def _normalize_toml_payload_values(
 
         section_model = _section_model(key)
         if section_model is not None:
+            if key == "harness" and is_json_object(raw_value):
+                raw_value = _without_scalar_harness_keys(raw_value, path=path)
             warn_unknown_model_keys(raw_value, model=section_model, source=key, file=path)
             normalized[key] = raw_value
             continue

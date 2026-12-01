@@ -129,6 +129,7 @@ class SpawnRequest(BaseModel):
     # ``--from`` refs, resolved once at the request boundary (cli or spawn prepare).
     context_refs: tuple[ContextRef, ...] = ()
     reference_files: tuple[str, ...] = ()
+    reference_copies: dict[str, dict[str, str]] = Field(default_factory=dict)
     template_vars: dict[str, str] = Field(default_factory=_empty_template_vars)
 
     work_id_hint: str | None = None

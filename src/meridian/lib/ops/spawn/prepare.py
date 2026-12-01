@@ -143,11 +143,15 @@ def build_create_payload(
         )
         # The one place a spawn's ``--from`` is resolved; launch only carries the refs.
         context_refs = tuple(resolve_context_ref(project_root, ref) for ref in payload.context_from)
+        from meridian.lib.machines.caller import carried_reference_files
+
+        copies = carried_reference_files()
         launch_resolution = resolve_launch_inputs(
             authority_root=project_root,
             project_state_dir=project_state_dir,
             context_refs=context_refs,
             reference_files=tuple(str(path) for path in payload.files),
+            reference_copies={path: copies[path] for path in payload.files if path in copies},
             explicit_task_dir=payload.task_dir,
             explicit_work_id=explicit_work_id,
             inherited_task_dir=inherited_for_child,
@@ -182,8 +186,9 @@ def build_create_payload(
                     ),
                 }
             ),
-            context_refs=context_refs,
+            context_refs=launch_resolution.context_refs,
             reference_files=tuple(path.as_posix() for path in launch_resolution.reference_files),
+            reference_copies=launch_resolution.reference_copies,
             template_vars=parsed_template_vars,
             goal=payload.goal,
             work_id_hint=resolved_work_id_hint,
@@ -193,6 +198,7 @@ def build_create_payload(
                 for warning in (
                     preflight_warning.strip() if preflight_warning is not None else None,
                     launch_resolution.task_cwd_resolution.warning,
+                    *launch_resolution.warnings,
                 )
                 if warning
             )

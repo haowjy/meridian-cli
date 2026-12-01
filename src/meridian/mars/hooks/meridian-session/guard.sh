@@ -1,3 +1,4 @@
+[ -z "$_MERIDIAN_AGY_RUNNER" ] || exit 0
 # Run by agy's `sh -c` handler as: sh guard.sh <event> <agy pid>.
 # On every PreInvocation, before anything else: creates
 # watch/<pid>-<birth>/busy/<conversation> (a turn is running; the Stop hook removes it).

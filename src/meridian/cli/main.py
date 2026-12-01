@@ -64,7 +64,6 @@ from meridian.lib.launch.permissions import needs_spawn_capability
 from meridian.lib.machines.caller import (
     is_machine_call,
     machine_label,
-    on_this_machine,
     project_needed_text,
 )
 from meridian.lib.state.caller import caller_spawn_id
@@ -147,13 +146,30 @@ def _run_in_named_project(
     In a command another machine sent with no ``-C`` or ``--project``, the current directory
     is that machine's home, which is no project the caller named. A form whose descriptor needs a
     project (``needs_project``) runs in the project its ``Target`` references name by their
-    claims, or is refused: run there, a read would answer for the home directory as if it were
-    the caller's project, and a write would make a project of it.
+    claims, else in the one checkout of the caller's project held here. Without either it
+    is refused: a read would otherwise answer for home as if it were the caller's project,
+    and a write would make a project of it.
     """
 
     from meridian.cli.project_reentry import continue_ref, reenter_owner_project
     from meridian.cli.utils import resolve_cli_project_root
+    from meridian.lib.machines.caller import machine_call_caller
 
+    caller = machine_call_caller()
+    if (
+        caller is not None
+        and caller.task_outside_main
+        and parsed.descriptor is not None
+        and parsed.descriptor.joins_work
+        and not parsed.arguments.get("task_dir")
+    ):
+        refuse(
+            parsed.descriptor,
+            "usage",
+            "The caller's task folder is not its project's main checkout. "
+            "Pass --task-dir with a folder on the machine you called; "
+            "--task-dir . picks its main checkout on purpose.",
+        )
     descriptor = parsed.descriptor
     command_path = descriptor.command_path if descriptor is not None else None
     needs_project = (
@@ -177,9 +193,23 @@ def _run_in_named_project(
             unnamed=needs_project,
         )
     except RefNotFound as exc:
-        refuse(descriptor, "not_found", exc.text_on(on_this_machine()))
+        refuse(descriptor, "not_found", str(exc))
     except ValueError as exc:
         refuse(descriptor, "usage", str(exc))
+    if needs_project and caller is not None and caller.here_project is not None:
+        from meridian.lib.platform.python_module import module_argv
+        from meridian.lib.state.project_identity import ProjectLookupError, find_project_root
+
+        try:
+            root = find_project_root(
+                caller.here_project,
+                current_root=resolve_cli_project_root(),
+                machine=machine_label(),
+            )
+        except ProjectLookupError as exc:
+            refuse(descriptor, exc.kind, str(exc))
+        relaunch = module_argv("meridian", "-C", str(root or resolve_cli_project_root()), *args)
+        os.execv(relaunch[0], relaunch)
     if needs_project:
         what = " ".join(["meridian", *(cleaned_args[:1] if command_path is None else command_path)])
         need = descriptor.needs_project if descriptor is not None else None
@@ -231,32 +261,6 @@ def _runs_from_project_environment() -> bool:
 
     active = os.environ.get("VIRTUAL_ENV")
     return active is not None and Path(active).resolve() == Path(sys.prefix).resolve()
-
-
-def _launch_prints(
-    argv: Sequence[str], *, harness: str | None, command_path: tuple[str, ...] | None
-) -> bool:
-    """Startup's one decision that a primary launch prints its command (``launch_prints``).
-
-    Called inside the invocation scope: ``--continue`` resolves its chat read-only against
-    the project root.
-    """
-
-    if command_path not in {None, ()}:
-        return False
-    from meridian.cli.project_reentry import continue_ref as find_continue_ref
-
-    continue_ref = find_continue_ref(argv) if harness is None else None
-    if harness is None and continue_ref is None:
-        return False
-    from meridian.cli.utils import resolve_cli_project_root
-    from meridian.lib.launch.print_only import launch_prints
-
-    return launch_prints(
-        harness=harness,
-        continue_ref=continue_ref,
-        project_root=resolve_cli_project_root() if continue_ref is not None else Path.cwd(),
-    )
 
 
 def _is_launch_dry_run(argv: Sequence[str], *, command_path: tuple[str, ...] | None) -> bool:
@@ -545,7 +549,9 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         print(render_root_help(agent_mode=effective_agent_mode), end="")
         return
 
-    _record_typed_path(options.render_mode)
+    # An SSH receiver can have a terminal without a person's shell PATH.
+    if resolution.command_path != ("machine", "run"):
+        _record_typed_path(options.render_mode)
     # Decide the machine before anything is prepared here: a command that runs on another
     # machine changes no directory, state or environment of this one.
     with invocation_scope(options), project_named_scope(options.project_named):
@@ -556,7 +562,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             refuse(
                 descriptor,
                 "not_found",
-                f"-C {options.project_root}: no such directory{on_this_machine()}",
+                f"-C {options.project_root}: no such directory",
             )
         # Here, not before the parse: a command sent to another machine resolves its
         # `--project` there. Help resolves nothing.
@@ -597,7 +603,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     # Install options early so resolve_cli_project_root() sees project_root
     # from -C / --directory during bootstrap resolution.
     bootstrap_project_root = None
-    prints_launch = False
     with (
         invocation_scope(options),
         project_named_scope(options.project_named),
@@ -606,15 +611,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         ),
     ):
         if not bootstrap_skipped:
-            # A printed launch writes nothing, so startup treats it like a dry run.
-            prints_launch = _launch_prints(
-                cleaned_args,
-                harness=options.harness,
-                command_path=descriptor.command_path if descriptor is not None else None,
-            )
-            if prints_launch:
-                launch_dry_run = True
-                bootstrap_plan = BootstrapPlan(StateRequirement.PROJECT_READ)
             bootstrap_project_root = maybe_bootstrap_runtime_state(
                 render_mode=options.render_mode,
                 plan=bootstrap_plan,
@@ -656,7 +652,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 "project_root": project_root,
                 "sink": active_sink,
                 "caller": caller,
-                "prints_launch": prints_launch,
             }
         )
         with ExitStack() as invocation_stack:
@@ -692,6 +687,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 except TimeoutError as exc:
                     _emit_error(_operation_error_message(exc), exit_code=124)
                 except RefNotFound as exc:
-                    _emit_error(exc.text_on(on_this_machine()), kind="not_found")
+                    _emit_error(str(exc), kind="not_found")
                 except (KeyError, ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
                     _emit_error(_operation_error_message(exc))

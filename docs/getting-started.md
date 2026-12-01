@@ -20,7 +20,7 @@ install at least one.
 | Codex CLI | `meridian codex` | yes | |
 | OpenCode | `meridian opencode` | yes | |
 | Pi | `meridian pi` | yes | |
-| Antigravity (`agy`) | `meridian agy` | no | prints the `agy` command and does not run it |
+| Antigravity (`agy`) | `meridian agy` | yes | spawns run headless; the plugin holds interactive sessions |
 
 Meridian routes each model to a harness from the Mars model catalog and the harnesses you have
 installed (`meridian mars models list` shows the pairs). `meridian machine name --json`

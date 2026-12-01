@@ -426,6 +426,7 @@ def test_spawn_collect_and_ack_json_contract(
 @posix_only
 def test_work_show_json_contract(
     cli_project: tuple[Path, dict[str, str], Path],
+    live_launches,
 ) -> None:
     project_root, env, runtime_root = cli_project
     work_start_sync(
@@ -439,6 +440,7 @@ def test_work_show_json_contract(
     _seed_work_spawn(runtime_root, project_root)
     spawn_store.start_spawn(
         runtime_root,
+        launch_lock=live_launches(),
         spawn_id="p3",
         chat_id="c3",
         model="claude-sonnet-5-5",

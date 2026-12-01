@@ -54,6 +54,8 @@ def launch_line(runtime_root: Path, now: datetime) -> str | None:
     nothing is waiting for it. It is a hint: any failure leaves it out and never fails a
     launch."""
 
+    from meridian.lib.machines.caller import command_for_reader, machine_label
+
     try:
         if not inbox_dir().is_dir():
             return None
@@ -66,7 +68,8 @@ def launch_line(runtime_root: Path, now: datetime) -> str | None:
         waiting = f"{_COUNT_SHOWN}+ messages are"
     else:
         waiting = "1 message is" if count == 1 else f"{count} messages are"
-    return f"{waiting} waiting in this machine's inbox: `meridian inbox list`."
+    command = command_for_reader("meridian inbox list")
+    return f"{waiting} waiting in {machine_label()}'s inbox: `{command}`."
 
 
 __all__ = ["launch_line", "waiting_count"]

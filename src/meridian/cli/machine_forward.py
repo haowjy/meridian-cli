@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import functools
 import json
-import shlex
+import os
+import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from types import UnionType
 from typing import (
     Annotated,
@@ -26,17 +28,20 @@ from typing import (
     get_type_hints,
 )
 
+from cyclopts import Parameter
+
 from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.invocation import get_global_options
-from meridian.cli.params import Stdin, Target
+from meridian.cli.params import Carried, Stdin, Target
 from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
 from meridian.command_resolution import ResolvedInvocation
+from meridian.env_registry import has_session_env
 from meridian.lib.machines.ask import call_failure
 from meridian.lib.machines.caller import MachineCaller
 from meridian.lib.machines.resolve import MachineError, other_machine, resolve_machine
-from meridian.lib.machines.results import Answered
+from meridian.lib.machines.results import Answered, Unanswered
 from meridian.lib.state.saved_machines import SavedMachine
 
 
@@ -51,6 +56,11 @@ class ParsedCommand:
     """The values of its ``Target`` parameters, as typed."""
     reads_stdin: bool
     """A ``Stdin`` parameter is ``-``."""
+    carried: Mapping[str, Carried] = field(default_factory=lambda: dict[str, Carried]())
+    project_named: bool = False
+    parameter_options: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: dict[str, tuple[str, ...]]()
+    )
 
 
 def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
@@ -133,33 +143,58 @@ def _parse(
     arguments = resolution.arguments
     targets: list[str] = []
     reads_stdin = False
-    hints = get_type_hints(_unwrapped(command), include_extras=True)
+    carried: dict[str, Carried] = {}
+    options: dict[str, tuple[str, ...]] = {}
+    hints = get_type_hints(unwrapped_command(command), include_extras=True)
     for name, value in arguments.items():
-        markers = _markers(hints.get(name))
+        markers = parameter_markers(hints.get(name))
+        for marker in markers:
+            if isinstance(marker, Carried):
+                carried[name] = marker
+                metadata = get_args(hints[name])[1:]
+                parameter = next(
+                    (item for item in metadata if isinstance(item, Parameter)), Parameter()
+                )
+                options[name] = tuple(parameter.name or ("--" + name.replace("_", "-"),))
         if Target in markers:
             values = cast("tuple[object, ...]", value) if isinstance(value, tuple) else (value,)
             targets += [item for item in values if isinstance(item, str)]
         if Stdin in markers and value == "-":
             reads_stdin = True
-    return ParsedCommand(descriptor, arguments, tuple(targets), reads_stdin)
+    return ParsedCommand(
+        descriptor,
+        arguments,
+        tuple(targets),
+        reads_stdin,
+        carried,
+        resolution.options.project_named or resolution.project_id is not None,
+        options,
+    )
 
 
-def _unwrapped(command: Callable[..., object]) -> Callable[..., object]:
+def unwrapped_command(command: Callable[..., object]) -> Callable[..., object]:
     while isinstance(command, functools.partial):
         command = command.func
     return command
 
 
-def _markers(hint: object) -> list[object]:
+def parameter_markers(hint: object) -> list[object]:
     """The markers on a parameter's type, wherever they sit: ``Annotated`` inside
     ``Optional`` hides them from a look at the outer type alone."""
 
     origin = get_origin(hint)
     if origin is Annotated:
         inner, *metadata = get_args(hint)
-        return [*(item for item in metadata if item is Target or item is Stdin), *_markers(inner)]
+        return [
+            *(
+                item
+                for item in metadata
+                if item is Target or item is Stdin or isinstance(item, Carried)
+            ),
+            *parameter_markers(inner),
+        ]
     if origin is Union or origin is UnionType:
-        return [marker for arg in get_args(hint) for marker in _markers(arg)]
+        return [marker for arg in get_args(hint) for marker in parameter_markers(arg)]
     return []
 
 
@@ -175,12 +210,23 @@ def refuse(descriptor: CommandDescriptor | None, kind: str, text: str) -> Never:
 
 def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedCommand) -> Never:
     # Imported here: every command passes through `forward_or_parse`, few make a call.
-    from meridian.lib.machines.call import CALL_LIMIT_SECONDS, call_machine
+    from meridian.lib.machines.call import (
+        CallInterrupted,
+        MachineRequest,
+        Streamed,
+        Terminal,
+        call_machine,
+    )
 
     descriptor = parsed.descriptor
-    if descriptor is not None and descriptor.live is not None and descriptor.live(parsed.arguments):
-        text = descriptor.live_text.format(machine=target.name, ssh=shlex.quote(target.ssh))
-        refuse(descriptor, "refused", text)
+    for assignment in cast("tuple[str, ...]", parsed.arguments.get("template_vars", ())):
+        if assignment.partition("=")[2].startswith("@"):
+            refuse(
+                descriptor,
+                "usage",
+                "--prompt-var KEY=@file cannot cross machines: put the text in the prompt file",
+            )
+    carried = _gather_carried(parsed)
     stdin = None
     if parsed.reads_stdin:
         try:
@@ -190,58 +236,186 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         except KeyboardInterrupt:
             raise SystemExit(130) from None
     try:
-        caller = _caller_block()
+        caller = _caller_block(parsed)
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
-    except ValueError as exc:  # this side's config, read for the caller's `max_depth`
+    except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
+    terminal = (
+        not parsed.reads_stdin
+        and not has_session_env(os.environ)
+        and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+    )
     try:
         result = call_machine(
             target.ssh,
-            request_argv(raw_args, get_global_options().output.format),
-            stdin,
-            CALL_LIMIT_SECONDS,
-            target.id,
-            caller=caller,
+            MachineRequest(
+                request_argv(raw_args, get_global_options().output.format), caller, carried
+            ),
+            Terminal()
+            if terminal
+            else Streamed(
+                pass_=not parsed.reads_stdin and descriptor is not None and descriptor.converses,
+                text=stdin,
+            ),
+            expect_id=target.id,
             label=target.name,
         )
-    except KeyboardInterrupt:
-        # As a local command ends on Ctrl-C (Cyclopts exits 130). `call_machine` has stopped
-        # its `ssh`, and `machine run` there ends the command when its stdin closes; what that
-        # command started on its own, such as a background spawn, can outlive it.
-        if effect == "acts":
-            what = " ".join(["meridian", *(descriptor.command_path if descriptor else ())])
-            repeat = descriptor.repeat if descriptor is not None else None
+    except CallInterrupted as exc:
+        if exc.written and effect == "acts":
             sys.stderr.write(
-                f"Interrupted: `{what}` may have acted on {target.name} already. "
-                f"{repeat or 'Check there before running it again.'}\n"
+                f"Interrupted: `meridian {' '.join(raw_args)}` "
+                f"may have acted on {target.name} already.\n"
             )
         raise SystemExit(130) from None
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except BrokenPipeError:
+        # A pipeline's reader has enough. Ending our SSH hangs the remote command up.
+        raise SystemExit(0) from None
+    from meridian.lib.core.refs import parse_ref
+
+    session_ref = next(
+        (
+            ref.value
+            for value in parsed.targets
+            if (ref := parse_ref(value)).kind in {"spawn", "chat", "machine"}
+        ),
+        None,
+    )
     failure = call_failure(
         result,
         target.name,
-        CALL_LIMIT_SECONDS,
         effect=effect,
         repeat=descriptor.repeat if descriptor is not None else None,
+        session_ref=session_ref,
     )
     if failure is not None:
+        if terminal and isinstance(result, Unanswered):
+            sys.stderr.write("\n")
+        if isinstance(result, Unanswered) and get_global_options().output.format == "json":
+            # A stream can end mid-object: keep the near-side error on its own line.
+            sys.stdout.write("\n")
         fail(target.name, *failure)
     assert isinstance(result, Answered)
-    # The two streams arrive apart, so their interleaving is lost. A command's stderr is
-    # mostly what it says before its result (warnings, "waiting for"), so it goes first.
-    sys.stderr.write(result.stderr)
-    sys.stderr.flush()
-    sys.stdout.write(result.stdout)
+    if result.exit not in (0, 130) and get_global_options().output.format != "json":
+        _failure_footer(target.name, raw_args, result.home, parsed)
     raise SystemExit(result.exit)
 
 
-def _caller_block() -> MachineCaller:
+def _failure_footer(
+    machine: str, argv: Sequence[str], home: str | None, parsed: ParsedCommand
+) -> None:
+    from meridian.lib.machines.resolve import this_machine
+    from meridian.lib.platform import get_home_path
+
+    sys.stderr.write(f"This ran on {machine}: names and ordinary paths were looked up there.\n")
+    for parameter, marker in parsed.carried.items():
+        if not parsed.arguments.get(parameter):
+            continue
+        label = parsed.parameter_options[parameter][0]
+        if parsed.arguments[parameter] == "-":
+            sys.stderr.write(
+                f"{label}: stdin was read on {this_machine().name} and its text sent.\n"
+            )
+        elif marker.reference:
+            sys.stderr.write(
+                f"{label}: relative paths were looked up on {machine} from its checkout root; "
+                f"absolute paths prefer its file there, else a labelled copy from "
+                f"{this_machine().name}.\n"
+            )
+        else:
+            sys.stderr.write(
+                f"{label}: file paths were looked up on {this_machine().name}, not on {machine}; "
+                "only text from files that could be read was sent.\n"
+            )
+    here_home = str(get_home_path())
+    if home is not None and any(
+        value.startswith(here_home + "/") or value == here_home
+        for arg in argv
+        for value in [arg.split("=", 1)[-1] if arg.startswith("--") else arg]
+    ):
+        sys.stderr.write(
+            f"`{here_home}` is the home directory on {this_machine().name}; on {machine} it is "
+            f"`{home}`. `--project <id>` names a project on any machine.\n"
+        )
+
+
+def _caller_block(parsed: ParsedCommand) -> MachineCaller:
     """Who is calling: the session this command runs in, or a terminal of this machine."""
 
     from meridian.lib.machines.caller import build_machine_caller
 
-    return build_machine_caller()
+    return build_machine_caller(
+        joins_work=parsed.descriptor is not None and parsed.descriptor.joins_work,
+        explicit_work=cast("str | None", parsed.arguments.get("work")),
+    )
+
+
+def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]]]:
+    from meridian.lib.config.project_root import resolve_project_root_resolution
+    from meridian.lib.launch.reference import MAX_FILE_SIZE_BYTES, reference_context_roots
+    from meridian.lib.machines.resolve import this_machine
+    from meridian.lib.streaming.control_socket import MAX_REQUEST_BYTES
+
+    result: dict[str, dict[str, dict[str, str]]] = {}
+    machine = this_machine().name
+    roots: dict[str, Path] = {}
+    if any(marker.reference for marker in parsed.carried.values()):
+        project = resolve_project_root_resolution().project_root
+        roots = reference_context_roots(project, include_work=True)
+    for parameter, marker in parsed.carried.items():
+        raw = parsed.arguments[parameter]
+        values = cast("tuple[object, ...]", raw) if isinstance(raw, tuple) else (raw,)
+        entries: dict[str, dict[str, str]] = {}
+        for value in values:
+            if not isinstance(value, str) or value == "-":
+                continue
+            path = Path(value)
+            reference = marker.reference
+            aliases = parsed.parameter_options[parameter]
+            label = aliases[0]
+            if reference and not path.is_absolute():
+                continue
+            why = None
+            text = None
+            if not path.is_absolute() and parsed.project_named:
+                why = "a relative path beside -C/--project is ambiguous; use an absolute path"
+            else:
+                try:
+                    info = path.stat()
+                    if stat.S_ISDIR(info.st_mode):
+                        why = "a folder"
+                    elif not stat.S_ISREG(info.st_mode):
+                        why = "not a regular file"
+                    elif reference and info.st_size > MAX_FILE_SIZE_BYTES:
+                        why = "over the 100 KiB reference limit"
+                    else:
+                        with path.open(encoding="utf-8", newline="") as source:
+                            text = source.read(MAX_REQUEST_BYTES + 1)
+                        if reference and "\0" in text:
+                            why, text = "a binary file", None
+                except UnicodeError:
+                    why = "not UTF-8 text"
+                except OSError as exc:
+                    why = str(exc)
+            entry = (
+                {"text": text}
+                if text is not None
+                else {"none": f"{label} file not read on {machine}: {value} ({why})"}
+            )
+            if reference:
+                resolved = path.resolve()
+                for name, root in sorted(
+                    roots.items(), key=lambda item: len(item[1].parts), reverse=True
+                ):
+                    if resolved.is_relative_to(root):
+                        entry.update(context=name, path=resolved.relative_to(root).as_posix())
+                        break
+            entries[value] = entry
+        result[parameter] = entries
+    return result
 
 
 __all__ = [

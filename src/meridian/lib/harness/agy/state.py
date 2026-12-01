@@ -16,19 +16,17 @@ from meridian.lib.state.user_paths import get_user_home
 if TYPE_CHECKING:
     from meridian.lib.config.models import MeridianConfig
 
-# What the command Meridian prints sets for the session: the hook reads them from its own
+# What the launch sets for the session: the hook reads them from its own
 # environment when it registers the conversation and the server writes them onto the row
 # (``agy`` has no flag that names either).
 AGENT_ENV = "_MERIDIAN_AGY_AGENT"
-# Set when the command runs ``agy``'s default agent: the hook injects the profile
-# ``AGENT_ENV`` names into a fresh conversation (``hook.py`` ``_profile``). Unset when the
-# profile runs as a custom agent (``--agent``), whose file carries it.
-DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
-# The approvals the printed command can set (the non-default ``ApprovalMode`` values); the
+RUNNER_ENV = "_MERIDIAN_AGY_RUNNER"
+CONTINUE_ENV = "_MERIDIAN_AGY_CONTINUE"
+# The approvals the launch command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
-PRINTED_APPROVALS = frozenset({"auto", "never", "yolo"})
+PLUGIN_APPROVALS = frozenset({"auto", "never", "yolo"})
 CONVERSATION_ID_KEY = "antigravity.google/conversation_id"
 ROOT_CONVERSATION_ID_KEY = "antigravity.google/root_conversation_id"
 
@@ -40,11 +38,11 @@ def native_store() -> Path:
 
 
 def delivers_agents(config: MeridianConfig) -> bool:
-    """Whether the hook delivers the profile, so Mars writes no ``.agy/agents/``: Google bills
-    a conversation a custom agent runs, its subagents included, at about 4x the default
-    agent's rate. The custom-agent setting keeps the files."""
+    """Whether the hook delivers the profile instead of Mars writing ``.agy/agents/``."""
 
-    return not config.harness.agy.custom_agent
+    from meridian.lib.harness.agy.billing_fallback import billing_fallback
+
+    return billing_fallback(config.harness.agy.custom_agent) is not None
 
 
 def user_settings_path() -> Path:
@@ -55,12 +53,6 @@ def user_settings_path() -> Path:
 
 def agy_root() -> Path:
     return get_user_home() / "agy"
-
-
-def launch_script_dir() -> Path:
-    """Where a printed command too long for a shell line spills (``lib/harness/printed.py``)."""
-
-    return agy_root() / "launch"
 
 
 def process_birth(pid: int) -> str | None:
@@ -318,11 +310,12 @@ def is_safe_id(value: object) -> bool:
 __all__ = [
     "AGENT_ENV",
     "APPROVAL_ENV",
+    "CONTINUE_ENV",
     "CONVERSATION_ID_KEY",
-    "DELIVER_PROFILE_ENV",
-    "PRINTED_APPROVALS",
+    "PLUGIN_APPROVALS",
     "PROJECT_ENV",
     "ROOT_CONVERSATION_ID_KEY",
+    "RUNNER_ENV",
     "agy_root",
     "ask_backoff_path",
     "asked_path",
@@ -334,7 +327,6 @@ __all__ = [
     "inbox_stamp_path",
     "inflight_path",
     "is_safe_id",
-    "launch_script_dir",
     "legacy_busy_path",
     "legacy_watch_lock_path",
     "named_process_dir",

@@ -1,8 +1,8 @@
 # Agent Profiles
 
 A profile is a markdown file: YAML frontmatter, then the body, which becomes the agent's
-system prompt. Mars's [agent profile reference](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/agent-profiles.md)
-has every field; this covers what the schema doesn't show.
+system prompt. Mars's agent profile reference (`config/agent-profiles.md` in the docs folder
+`meridian mars -h` prints) has every field; this covers what the schema doesn't show.
 
 ## Where It Lives
 
@@ -106,6 +106,6 @@ Meridian instead gives one line per loaded skill naming `/NAME` and the path to 
 
 Trust the dry run's `Permissions:` report over the frontmatter: it names each rule the
 chosen harness enforces, approximates, or drops. Meridian's
-[permissions by harness](https://github.com/haowjy/meridian-cli/blob/main/docs/reference/agent-profile.md#permissions-by-harness)
-has the full table. When a delegated agent is refused access, read
+permissions by harness (`reference/agent-profile.md#permissions-by-harness` in the docs folder
+`meridian -h` prints) has the full table. When a delegated agent is refused access, read
 `meridian skills escalation__meridian` before changing its profile.

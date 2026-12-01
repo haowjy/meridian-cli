@@ -1,7 +1,6 @@
 """``meridian message``: send a message to a running session or a person.
 
-``send_message`` returns a result and prints nothing; ``run_message`` prints it. The
-deprecated ``spawn message`` runs the same ``run_message``.
+``send_message`` returns a result and prints nothing; ``run_message`` prints it.
 """
 
 from __future__ import annotations
@@ -33,12 +32,16 @@ from meridian.lib.core.refs import RefAmbiguous, RefNotFound, is_chat_id, is_spa
 from meridian.lib.harness.injected_marker import MARKER
 from meridian.lib.inbox.filing import FilingOptions, file_from_command
 from meridian.lib.inbox.store import MESSAGE_ID, InboxError
-from meridian.lib.machines.call import MESSAGE_LIMIT_SECONDS, call_machine
+from meridian.lib.machines.call import (
+    MESSAGE_LIMIT_SECONDS,
+    Buffered,
+    MachineRequest,
+    call_machine,
+)
 from meridian.lib.machines.caller import (
     MachineCaller,
     build_machine_caller,
     machine_call_caller,
-    on_this_machine,
 )
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
@@ -247,7 +250,7 @@ async def _send_to_session(
     except RefAmbiguous as exc:
         return Failed("ambiguous", str(exc), receiver)
     except RefNotFound as exc:
-        return Failed("not_found", exc.text_on(on_this_machine()), receiver)
+        return Failed("not_found", str(exc), receiver)
     except ValueError as exc:
         return Failed("usage", str(exc), receiver)
     runtime_root = target.runtime_root
@@ -415,8 +418,6 @@ def _delivered_or_failed(
             receiver,
         )
 
-    if answer.timed_out or answer.truncated:
-        return uncertain(f"{machine} timed out answering")
     parsed = None
     for line in reversed(answer.stdout.strip().splitlines()):
         try:
@@ -475,11 +476,9 @@ async def _send_to_machine(
     result = await asyncio.to_thread(
         call_machine,
         machine.ssh,
-        argv,
-        text,
-        MESSAGE_LIMIT_SECONDS,
-        machine.id,
-        caller=caller,
+        MachineRequest(argv, caller),
+        Buffered.for_seconds(MESSAGE_LIMIT_SECONDS, text=text),
+        expect_id=machine.id,
         label=machine.name,
     )
     match result:
@@ -586,7 +585,7 @@ async def send_message(
 def run_message(
     ref: str, message: str, wake: bool = False, filing: FilingOptions | None = None
 ) -> None:
-    """The body of ``meridian message`` and of the deprecated ``spawn message``."""
+    """The body of ``meridian message``."""
 
     options = get_global_options()
     json_mode = options.output.format == "json"

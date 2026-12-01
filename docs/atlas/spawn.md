@@ -122,9 +122,9 @@ drains the harness's events into `output.jsonl`.
 
 ## conn
 
-The adapter that speaks the harness's protocol: Claude over a WebSocket (`claude_ws.py`), Codex
-app-server (`codex_ws.py`), OpenCode over HTTP (`opencode_http.py`, `opencode_v2_http.py`), Pi over
-RPC (`pi_rpc.py`). Each reports startup phases as telemetry (`launching_subprocess` up to
+The adapter that speaks the harness's protocol: Claude and agy over stdin/stdout
+stream-json (`claude_ws.py`, `agy_stdio.py`), Codex app-server (`codex_ws.py`), OpenCode over
+HTTP (`opencode_http.py`, `opencode_v2_http.py`), Pi over RPC (`pi_rpc.py`). Each reports startup phases as telemetry (`launching_subprocess` up to
 `harness.ready` or `harness.failed`). They are not stored state.
 
 - Kind: module

@@ -177,16 +177,12 @@ def resolve_runtime_authority_for_read(
     *,
     execution_cwd: Path | None = None,
 ) -> RuntimeAuthoritySnapshot:
-    """Resolve read authority, including the once-only legacy native-key import."""
+    """Resolve read authority, without changing stored sessions."""
 
     authority = inspect_runtime_authority_for_read(
         project_root,
         execution_cwd=execution_cwd,
     )
-    if authority.runtime_root is not None:
-        from meridian.lib.ops.legacy_native_import import maybe_import_legacy_native_sessions
-
-        maybe_import_legacy_native_sessions(authority.runtime_root)
     return authority
 
 
@@ -240,9 +236,6 @@ def resolve_runtime_authority_for_write(
             raise ValueError("Runtime write identity did not resolve a project ID.")
         ensured_project_id = identity.id
         runtime_root = get_project_home(identity.id)
-    from meridian.lib.ops.legacy_native_import import maybe_import_legacy_native_sessions
-
-    maybe_import_legacy_native_sessions(runtime_root)
     return authority.model_copy(
         update={
             "runtime_root": runtime_root,

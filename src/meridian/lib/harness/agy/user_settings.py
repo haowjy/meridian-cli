@@ -3,7 +3,7 @@
 ``read_file(<watch_root()>)`` in ``permissions.allow`` lets ``agy``'s terminal sandbox read
 that directory, and nothing else of ``~/.meridian``, so the message watcher (``watch.py``)
 runs inside the sandbox and the model is never asked to leave it. ``agy`` reads the file
-only when it starts, so ``meridian agy`` adds the rule before it prints a launch, and the
+only when it starts, so ``meridian agy`` adds the rule before exec a launch, and the
 hook adds it at every registration for the ``agy`` started by hand (from the next start).
 ``/config`` rewrites the file from ``agy``'s own copy, so both add it again whenever it is
 missing; neither ever removes it.

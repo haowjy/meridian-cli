@@ -22,7 +22,7 @@ from contextlib import suppress
 from typing import Final
 
 from meridian.cli.machine_prompt import ask, ask_text, say
-from meridian.lib.machines.call import READ_LIMIT_SECONDS, call_machine
+from meridian.lib.machines.call import READ_LIMIT_SECONDS, Buffered, MachineRequest, call_machine
 from meridian.lib.machines.caller import build_machine_caller
 from meridian.lib.machines.results import Answered
 from meridian.lib.machines.ssh import TIMED_OUT, SshProcess
@@ -170,11 +170,9 @@ def _far_machines(target: str, path: str, ready_id: str) -> list[dict[str, objec
 
     result = call_machine(
         target,
-        ["machine", "list", "--format", "json"],
-        None,
-        READ_LIMIT_SECONDS,
-        ready_id,
-        caller=build_machine_caller(bare=True),
+        MachineRequest(["machine", "list", "--format", "json"], build_machine_caller(bare=True)),
+        Buffered.for_seconds(READ_LIMIT_SECONDS),
+        expect_id=ready_id,
         binary=path,
     )
     if not isinstance(result, Answered) or result.exit != 0:
@@ -206,35 +204,40 @@ def _outcome(
     under another name, or not saved (with the entry that appeared instead, or that the list
     could not be read)."""
 
+    from meridian.lib.machines.caller import machine_label
+
     run_there = f"meridian machine add {shlex.quote(back)}"
     if after is None:
         return (
-            f"Couldn't read `{far}`'s list to see whether it saved this machine. "
-            f"Check there with `meridian machine list`."
+            f"Couldn't read `{far}`'s list to see whether it saved {machine_label()}"
+            f". Check there with `meridian machine list`."
         )
     saved_as = _saved_there_as(after, here)
     if saved_as == here.name:
-        return f"`{far}` has this machine saved. Replies will find their way back."
+        return f"`{far}` has {machine_label()} saved. Replies will find their way back."
     if saved_as is not None:
         return (
-            f"`{far}` has this machine saved as `{saved_as}`, not `{here.name}`; it corrects "
-            "that on its next call here."
+            f"`{far}` has {machine_label()} saved as `{saved_as}`, not `{here.name}"
+            f"`; it corrects that on its next call here."
         )
     known = {entry.get("id") for entry in before or []}
     appeared = [str(e.get("name")) for e in after if e.get("id") not in known]
     cause = f"`machine add` there stopped (exit {stopped}). " if stopped else ""
     if appeared:
         return (
-            f"{cause}`{far}` saved `{appeared[0]}` from `{back}`, which is not this machine: "
-            f"`{back}` leads somewhere else from there. Run on {far}: meridian machine add "
-            "<SSH target that reaches this machine from there>"
+            f"{cause}`{far}` saved `{appeared[0]}` from `{back}`, which is not {machine_label()}"
+            f": `{back}` leads somewhere else from there. Run on {far}: "
+            f"meridian machine add <SSH target that reaches {machine_label()} "
+            f"from there>"
         )
-    return f"{cause}`{far}` did not save this machine. To finish, run on {far}: {run_there}"
+    return f"{cause}`{far}` did not save {machine_label()}. To finish, run on {far}: {run_there}"
 
 
 def offer_way_back(
     target: str, path: str, far: str, far_id: str, here: MachineIdentity, *, interactive: bool
 ) -> None:
+    from meridian.lib.machines.caller import machine_label
+
     entries = _far_machines(target, path, far_id)
     saved_as = _saved_there_as(entries, here)
     if saved_as is not None:
@@ -242,23 +245,22 @@ def offer_way_back(
         return
     reached, hashed = answering_from_there(target, back_candidates())
     suggestion = reached[0] if reached else None
-    run_there = (
-        f"meridian machine add {suggestion or '<SSH target that reaches this machine from there>'}"
-    )
+    ssh_hint = suggestion or f"<SSH target that reaches {machine_label()} from there>"
+    run_there = f"meridian machine add {ssh_hint}"
     if not interactive:
-        say(f"Replies need `{far}` to save this machine too. Run there: {run_there}")
+        say(f"Replies need `{far}` to save {machine_label()} too. Run there: {run_there}")
         return
-    if not ask(f"Also save this machine on {far}, so its sessions can reply?", default=True):
+    if not ask(f"Also save {machine_label()} on {far}, so its sessions can reply?", default=True):
         say(f"Replies from {far} need it. To do it later, run there: {run_there}")
         return
     if suggestion is None:
-        say(f"No target I tried reaches this machine from {far}.")
+        say(f"No target I tried reaches {machine_label()} from {far}.")
     if hashed:
         say(
-            f"{far}'s known_hosts file is hashed, so a host name for this machine can't be read "
-            "from it; type the name you use there."
+            f"{far}'s known_hosts file is hashed, so a host name for {machine_label()}"
+            f" can't be read from it; type the name you use there."
         )
-    back = ask_text(f"SSH target that reaches this machine from {far}", suggestion)
+    back = ask_text(f"SSH target that reaches {machine_label()} from {far}", suggestion)
     if not back or not valid_target(back):
         say(f"No target that can be sent. To do it, run on {far}: {run_there}")
         return

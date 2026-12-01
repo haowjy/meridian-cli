@@ -574,7 +574,7 @@ def _not_found_text(machine: str, project_id: str, folders: _Folders) -> str:
     elif worktrees:
         step = "Use -C <one of its worktrees>"
     else:
-        step = "Run a command inside the project once, or use -C <path>"
+        step = "Run `meridian spawn list -C <path>` on that machine once, or use -C <path>"
     return f"{text}. {step}"
 
 

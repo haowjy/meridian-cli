@@ -15,7 +15,6 @@ from meridian.lib.catalog.mars_cli import (
     MarsAgentNotFoundError,
     MarsLocation,
     MarsRoot,
-    legacy_user_root,
     mars_content_args,
     mars_location,
     parse_mars_root,
@@ -436,29 +435,15 @@ class MarsRootReport:
     """What ``meridian config``, ``context`` and ``doctor`` report about Mars here."""
 
     root: MarsRoot | None
-    # ``~/.meridian/mars`` while lookups still read it as ``--fallback-root``.
-    fallback: Path | None
-    # Why Mars could not say which root it uses (no binary, or Mars's own error); None with a root.
     error: str | None = None
-
-    @property
-    def fallback_label(self) -> Literal["active", "n/a"]:
-        return "n/a" if self.fallback is None else "active"
-
-    @property
-    def user_root(self) -> Path | None:
-        """The fallback beneath a project; None at the user level ("same as primary")."""
-
-        return None if self.root is not None and self.root.kind == "user" else self.fallback
 
 
 def mars_root_report(project_root: Path | None) -> MarsRootReport:
-    fallback = legacy_user_root()
     try:
         inventory = mars_agent_inventory(project_root)
     except ValueError as exc:
-        return MarsRootReport(root=None, fallback=fallback, error=str(exc))
-    return MarsRootReport(root=inventory.root, fallback=fallback)
+        return MarsRootReport(root=None, error=str(exc))
+    return MarsRootReport(root=inventory.root)
 
 
 def _string_tuple(value: object) -> tuple[str, ...]:

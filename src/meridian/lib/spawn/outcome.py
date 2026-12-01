@@ -1,7 +1,7 @@
 """A launch's terminal outcome from its execution facts.
 
 Durable completion evidence belongs to the live runner's execution resolution and
-the lockless compatibility path. A dead lock-backed launch derives its outcome from
+the runner. A dead lock-backed launch derives its outcome from
 the free launch lock and cancel intent, not from its report.
 """
 

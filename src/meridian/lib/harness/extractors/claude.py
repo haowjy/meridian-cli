@@ -163,6 +163,14 @@ class ClaudeFold(AttemptFold):
         cost = coerce_optional_float(payload.get("total_cost_usd"))
         if not rows:
             return
+        # Empty interrupted results do not reset conversation totals.
+        if (self.seed or self.facts.usage) and not any(_usage_values(list(rows.values())).values()):
+            if not self.usage_is_specific and self.seed:
+                self.usage_is_specific = True
+                self.facts.usage = _token_usage(
+                    {key: 0 for key in _USAGE_KEYS}, 0.0, dict(self.seed)
+                )
+            return
         if cost is None:
             costs = [coerce_optional_float(row.get("costUSD")) for row in rows.values()]
             known_costs = [c for c in costs if c is not None]

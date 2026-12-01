@@ -17,6 +17,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cyclopts import App
 
 from meridian.dev.versions import LOCATIONS, disagreements
 from meridian.env_registry import is_registered_env_name
@@ -404,13 +408,13 @@ _HARNESS_PACKAGE = "meridian.lib.harness"
 _HARNESS_NAMED_SEGMENT = re.compile(r"(?:^|_)(?:claude|codex|opencode|pi|cursor|agy)(?:_|$)")
 _HARNESS_INTERNAL_SEGMENTS = frozenset({"adapter_base", "legacy_native_stores"})
 HARNESS_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
-    ("meridian/lib/ops/legacy_native_import.py", "meridian.lib.harness.legacy_native_stores"): (
-        "The one-time import of chats older builds wrote; it goes when the readers of "
-        "old-format rows are deleted."
+    ("meridian/lib/ops/session_repair_facts.py", "meridian.lib.harness.legacy_native_stores"): (
+        "Explicit session repair owns this evidence; retire when candidate discovery moves "
+        "behind the harness adapter."
     ),
     ("meridian/lib/ops/session_repair.py", "meridian.lib.harness.legacy_native_stores"): (
-        "Candidate listing without --native reads the legacy store layouts; it moves "
-        "behind the adapter when legacy_native_stores is deleted with the old-row readers."
+        "Explicit session repair owns candidate listing without --native; retire when "
+        "candidate discovery moves behind the harness adapter."
     ),
 }
 
@@ -999,7 +1003,232 @@ def hook_fast_path_import_violations(sources: Sources) -> list[Violation]:
     return list(violations.values())
 
 
+def machine_label_violations(sources: Sources) -> list[Violation]:
+    """Reader-facing machine names come from the caller-aware label."""
+
+    description_args = {
+        "meridian/cli/startup/catalog.py": {
+            "_descriptor": (5, "summary"),
+            "CommandDescriptor": (None, "summary"),
+            **dict.fromkeys(
+                (
+                    "_read_rootless",
+                    "_write_rootless",
+                    "_read_project",
+                    "_write_project",
+                    "_author_project",
+                    "_read_runtime",
+                    "_write_runtime",
+                ),
+                (1, "summary"),
+            ),
+        },
+        "meridian/env_registry.py": {
+            "EnvVar": (3, "purpose"),
+            **dict.fromkeys(
+                (
+                    "_public_config",
+                    "_public_handle",
+                    "_internal_handle",
+                    "_hook_payload",
+                ),
+                (1, "purpose"),
+            ),
+        },
+    }
+
+    violations: list[Violation] = []
+    for source in sources.python_modules:
+        allowed: set[ast.AST] = set()
+        for node in ast.walk(source.tree):
+            if (
+                source.path == "meridian/lib/machines/caller.py"
+                and isinstance(node, ast.FunctionDef)
+                and node.name == "machine_label"
+            ):
+                allowed.update(ast.walk(node))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                # These arguments are help text, not reader-facing output labels.
+                description = description_args.get(source.path, {}).get(node.func.id)
+                if description is not None:
+                    index, keyword = description
+                    if index is not None and len(node.args) > index:
+                        allowed.update(ast.walk(node.args[index]))
+                    for argument in node.keywords:
+                        if argument.arg == keyword:
+                            allowed.update(ast.walk(argument.value))
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for index, statement in enumerate(node.body):
+                    if (
+                        isinstance(statement, ast.Expr)
+                        and isinstance(statement.value, ast.Constant)
+                        and (
+                            index == 0
+                            or isinstance(node.body[index - 1], (ast.Assign, ast.AnnAssign))
+                        )
+                    ):
+                        allowed.add(statement.value)
+            if isinstance(node, ast.keyword) and node.arg == "help":
+                allowed.update(ast.walk(node.value))
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(
+                    isinstance(target, ast.Name) and target.id.endswith("_HELP")
+                    for target in targets
+                ):
+                    allowed.update(ast.walk(node))
+        for node, value in source.string_constants:
+            if re.search(r"this\s+machine", value, re.IGNORECASE) and node not in allowed:
+                violations.append(
+                    Violation(
+                        source.path,
+                        node.lineno,
+                        "Use machine_label() instead of a literal local-machine label.",
+                    )
+                )
+    return violations
+
+
+def command_marker_violations(sources: Sources) -> list[Violation]:
+    """Keep parameter markers textual and command policies complete in both directions."""
+    if not any(module.path == "meridian/cli/dispatch.py" for module in sources.python_modules):
+        return []
+    from types import UnionType
+    from typing import Annotated, Union, get_args, get_origin, get_type_hints
+
+    from meridian.cli.app_tree import app
+    from meridian.cli.dispatch import register_all_commands
+    from meridian.cli.machine_forward import parameter_markers, unwrapped_command
+    from meridian.cli.params import Carried
+    from meridian.cli.startup.catalog import COMMAND_CATALOG
+
+    register_all_commands()
+    found: set[tuple[str, ...]] = set()
+    violations: list[Violation] = []
+
+    def textual(hint: object) -> bool:
+        origin = get_origin(hint)
+        if origin is Annotated:
+            return textual(get_args(hint)[0])
+        if origin is Union or origin is UnionType:
+            return all(textual(arg) for arg in get_args(hint) if arg is not type(None))
+        return hint is str or (origin is tuple and get_args(hint) == (str, Ellipsis))
+
+    def walk(node: App, path: tuple[str, ...]) -> None:
+        found.add(path)
+        if node.default_command is not None:
+            for name, hint in get_type_hints(
+                unwrapped_command(node.default_command), include_extras=True
+            ).items():
+                if parameter_markers(hint) and not textual(hint):
+                    violations.append(
+                        Violation(
+                            "meridian/cli/params.py",
+                            0,
+                            f"{' '.join(path) or '(root)'}: marker on non-text parameter {name}",
+                        )
+                    )
+                for marker in parameter_markers(hint):
+                    if isinstance(marker, Carried) and name != marker.parameter:
+                        violations.append(
+                            Violation(
+                                "meridian/cli/params.py",
+                                0,
+                                f"{' '.join(path) or '(root)'}: Carried parameter {name} "
+                                "does not match a carried-text reader",
+                            )
+                        )
+        for name in node:
+            if not name.startswith("-"):
+                walk(node[name], (*path, name))
+
+    walk(app, ())
+    catalog = {descriptor.command_path for descriptor in COMMAND_CATALOG.all_descriptors()}
+    for path in sorted(found - catalog):
+        violations.append(
+            Violation(
+                "meridian/cli/startup/catalog.py",
+                0,
+                f"command has no catalog descriptor: {' '.join(path) or '(root)'}",
+            )
+        )
+    for path in sorted(catalog - found):
+        violations.append(
+            Violation(
+                "meridian/cli/startup/catalog.py",
+                0,
+                f"catalog descriptor has no command: {' '.join(path) or '(root)'}",
+            )
+        )
+    return violations
+
+
+_HEADING_LINE = re.compile(r"^#{1,6} +(.+?) *$")
+
+
+def _doc_headings(path: Path) -> set[str]:
+    """Heading texts of a Markdown page, as written, skipping fenced code."""
+
+    headings: set[str] = set()
+    fenced = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and (match := _HEADING_LINE.match(line)):
+            headings.add(match.group(1))
+    return headings
+
+
+def _doc_pointers(module: PythonSource) -> list[tuple[int, str, str | None]]:
+    """Every (line, page, section) a module hands to `doc_ref` or lists in the `-h` page map."""
+
+    pointers: list[tuple[int, str, str | None]] = []
+    for node in ast.walk(module.tree):
+        if isinstance(node, ast.Call) and _call_name(node.func) == "doc_ref":
+            literals = [
+                arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+                for arg in node.args
+            ]
+            if literals and literals[0] is not None and len(literals) == len(node.args):
+                section = literals[1] if len(literals) > 1 else None
+                pointers.append((node.lineno, literals[0], section))
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = {t.id for t in targets if isinstance(t, ast.Name)}
+            if node.value is None or not names & {"COMMAND_PAGES", "TOPICS"}:
+                continue
+            value: dict[object, tuple[str, ...]] | tuple[tuple[str, ...], ...] = ast.literal_eval(
+                node.value
+            )
+            rows = list(value.values()) if isinstance(value, dict) else [row[1:] for row in value]
+            pointers.extend((node.lineno, row[0], row[1] if len(row) > 1 else None) for row in rows)
+    return pointers
+
+
+def doc_pointer_violations(sources: Sources) -> list[Violation]:
+    """Each page and heading a help footer or warning names exists under `docs/`."""
+
+    docs = sources.repo_root / "docs"
+    if not docs.is_dir():
+        return []
+    violations: list[Violation] = []
+    for module in sources.python_modules:
+        if not module.mentions("doc_ref", "COMMAND_PAGES", "TOPICS"):
+            continue
+        for line, page, section in _doc_pointers(module):
+            page_path = docs / page
+            if not page_path.is_file():
+                violations.append(Violation(module.path, line, f"docs/{page} does not exist"))
+            elif section is not None and section not in _doc_headings(page_path):
+                violations.append(
+                    Violation(module.path, line, f'docs/{page} has no heading "{section}"')
+                )
+    return violations
+
+
 CHECKS: tuple[Check, ...] = (
+    machine_label_violations,
+    command_marker_violations,
     raw_write_violations,
     stale_raw_write_allowlist,
     unregistered_env_violations,
@@ -1017,6 +1246,7 @@ CHECKS: tuple[Check, ...] = (
     caller_env_read_violations,
     version_location_violations,
     hook_fast_path_import_violations,
+    doc_pointer_violations,
 )
 
 

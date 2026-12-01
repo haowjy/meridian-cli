@@ -6,6 +6,7 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import cast
 
+from meridian.env_registry import env_for_child
 from meridian.lib.core.overrides import RUNTIME_OVERRIDE_ENV_VARS
 from meridian.lib.harness.adapter import SpawnParams, SubprocessHarness
 from meridian.lib.harness.connections.base import PiSessionRole
@@ -110,7 +111,7 @@ def inherit_child_env(
     )
     inherited = {
         key: value
-        for key, value in base_env.items()
+        for key, value in env_for_child(base_env).items()
         if key.upper() not in blocked_keys and not key.upper().startswith(blocked_prefixes)
     }
     if env_overrides is not None:

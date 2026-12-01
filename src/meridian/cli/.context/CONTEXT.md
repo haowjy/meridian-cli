@@ -66,7 +66,7 @@ a protocol with the Claude runtime mod in
 `src/meridian/claude_runtime/meridian-spawn-watch/hooks/register.ts`; change
 its parser and these output shapes together.
 
-`meridian message` (and its deprecated alias `spawn message`) frames the message as
+`meridian message` frames the message as
 text with the sender and, when available, a reply command: recipients otherwise
 cannot tell who sent it or how to reply. The reply begins `meridian message`, with
 `-C` after the address only for a sender whose ID is not machine-wide: a harness

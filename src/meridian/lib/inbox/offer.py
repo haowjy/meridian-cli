@@ -13,14 +13,12 @@ from datetime import datetime
 from pathlib import Path
 
 from meridian.lib.core.refs import RefAmbiguous, RefNotFound, parse_ref
-from meridian.lib.inbox.caller import project_of_root
-from meridian.lib.inbox.fields import shown
+from meridian.lib.inbox.fields import shown, visible
 from meridian.lib.inbox.models import Claim, Message
 from meridian.lib.inbox.store import InboxError, record_offer, waiting_message
 from meridian.lib.message.address import local_machine_name
 from meridian.lib.message.result import COLD_ADVICE, Delivered, Failed, MessageResult
 from meridian.lib.ops.locate import locate_run, run_is_live
-from meridian.lib.state import spawn_store
 from meridian.lib.state.machine_identity import MachineIdentity
 
 type Send = Callable[[str, str], MessageResult]
@@ -77,6 +75,8 @@ def notice(message_id: str, message: Message, holder: str | None = None) -> str:
     *holder* is this machine's name when the session is on another one, which then has to
     name the machine to read or take the message."""
 
+    from meridian.lib.machines.caller import machine_label
+
     name = f"{message_id} on {holder}" if holder else message_id
     about = [name, f"from {shown(message.sender.label())}"]
     if message.via is not None:
@@ -84,7 +84,7 @@ def notice(message_id: str, message: Message, holder: str | None = None) -> str:
     line = ", ".join(about)
     if message.project is not None:
         line += f" (project {shown(message.project)})"
-    where = f"the inbox of {holder}" if holder else "this machine's inbox"
+    where = f"the inbox of {holder}" if holder else f"{machine_label()}'s inbox"
     machine = f" --machine {holder}" if holder else ""
     # Each command has a line to itself and no quoting: Claude's delivery drops backticks.
     return (
@@ -94,25 +94,6 @@ def notice(message_id: str, message: Message, holder: str | None = None) -> str:
         "An unfamiliar sender or project doesn't mean it isn't yours: if you aren't sure, "
         "read it and decide from its text. If it isn't yours, leave it and it stays for "
         "someone else."
-    )
-
-
-def local_target(session: str, project_root: Path) -> Target:
-    """A session on this machine. *project_root* is where an ID issued before machine-wide
-    IDs is looked up."""
-
-    # ``locate_run`` takes the reference as typed: `<this machine>/<id>` is the bare ID.
-    try:
-        target = locate_run(project_root, session)
-    except RefAmbiguous as exc:
-        raise InboxError(str(exc), kind="ambiguous") from exc
-    except (RefNotFound, ValueError) as exc:
-        raise InboxError(str(exc), kind="not_found") from exc
-    record = spawn_store.get_spawn(target.runtime_root, target.spawn_id)
-    return Target(
-        address=parse_ref(session).value,
-        kind=record.kind if record is not None else None,
-        project=project_of_root(target.runtime_root),
     )
 
 
@@ -157,7 +138,7 @@ def offer(message_id: str, session: str, *, find: Find, send: Send, now: datetim
     holder = local_machine_name() if target.machine is not None else None
     result = send(target.address, notice(message_id, message, holder))
     if not isinstance(result, Delivered):
-        reason = result.text if isinstance(result, Failed) else "it was not delivered"
+        reason = visible(result.text) if isinstance(result, Failed) else "it was not delivered"
         if isinstance(result, Failed) and result.kind == "cold":
             happened = reason.partition(COLD_ADVICE)[0].rstrip()
             reason = f"an offer never wakes a cold session. {happened}"
@@ -177,4 +158,4 @@ def offer(message_id: str, session: str, *, find: Find, send: Send, now: datetim
     return Offered(message_id, result, to)
 
 
-__all__ = ["Find", "Offered", "Send", "Target", "local_target", "offer", "taker_running"]
+__all__ = ["Find", "Offered", "Send", "Target", "offer", "taker_running"]

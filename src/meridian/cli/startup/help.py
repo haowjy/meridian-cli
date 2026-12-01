@@ -12,8 +12,9 @@ from meridian.cli.command_groups import (
     HIDDEN_ROOT_COMMANDS,
     HUMAN_ROOT_ORDER,
 )
+from meridian.cli.help_docs import root_footer
 from meridian.cli.startup.catalog import COMMAND_CATALOG
-from meridian.lib.core.types import HarnessId, harness_choices_text
+from meridian.lib.core.types import HarnessId, harness_names_text
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ OPTIONS: tuple[Option, ...] = (
     Option("-m, --model TEXT", "Model id or alias for primary harness.", False),
     Option(
         "--harness TEXT",
-        f"Force harness id ({harness_choices_text()}).",
+        f"Force harness id ({harness_names_text()}).",
         False,
     ),
     Option("--format TEXT", "Set output format: text or json.", False),
@@ -41,14 +42,18 @@ OPTIONS: tuple[Option, ...] = (
     ),
     Option(
         "--project ID",
-        "Run in the project with this ID, as -C <the folder this machine holds it in> would "
-        "(not `message inbox --project-id`).",
+        (
+            "Run in the project with this ID, as -C <the folder the local "
+            "machine holds it in> would (not `message inbox --project-id`)."
+        ),
         True,
     ),
     Option(
         "--machine NAME",
         "Run the command on a saved machine as if typed there (`meridian machine -h`); goes "
-        "after the command words, but before `mars`. Paths are paths on that machine.",
+        "after the command words, but before `mars`. Paths are paths on that machine, except "
+        "`--prompt-file` and `--reason-file`, read here; absolute `-f` prefers its file there, "
+        "else a labelled copy from here; relative `-f` is there only, from its checkout root.",
         True,
     ),
     Option("--config TEXT", "Path to a user config TOML overlay.", False),
@@ -168,6 +173,9 @@ def render_root_help(*, agent_mode: bool) -> str:
             'Run "meridian spawn -h" for subagent usage.\n\n'
             f"Version: {__version__}"
         )
+
+    if footer := root_footer():
+        sections.append(footer)
 
     return "\n\n".join(sections) + "\n"
 

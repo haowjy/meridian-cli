@@ -44,7 +44,7 @@ class _AgentRouting(ConfigModel):
     def _validate_harness(cls, value: object) -> object:
         if not isinstance(value, str):
             return value
-        launched = [harness.value for harness in HarnessId if harness.launched_by_meridian]
+        launched = [harness.value for harness in HarnessId]
         if value.strip() not in launched:
             raise ValueError(f"expected one of {', '.join(launched)}, got {value!r}")
         return value.strip()

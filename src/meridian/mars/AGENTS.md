@@ -9,7 +9,7 @@ Mars reads this directory in place; nothing copies it into a project's `.mars/`.
 - Every `meridian mars` command that syncs (`MARS_SYNCING_COMMANDS`, `meridian init`'s `add`
   and `link` included) gives it to the sync as `--provided-root meridian@<version>=<this
   directory>` (`provided_sync_args`): `skills/`, `agents/`, `hooks/` and `mcp/` become the host
-  layer, installed only into targets whose harness Meridian does not launch, today `.agy`.
+  layer, installed only into targets hosted by its plugin, today `.agy`.
 
 `agents/` holds profiles only; any other `*.md` there, an `AGENTS.md` included, would be read as
 an agent.

@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
-from typing import Final, cast, get_args
+from typing import Final, Literal, cast, get_args
 
 from meridian.lib.core.refs import (
     is_chat_id,
@@ -27,6 +29,70 @@ from meridian.lib.utils.json_shapes import json_object
 from meridian.plugin_api.types import SpawnKind
 
 MACHINE_CALL_ENV: Final = "_MERIDIAN_MACHINE_CALL"
+CALLER_FIELDS: Final = frozenset(
+    {
+        "machine",
+        "machine_id",
+        "spawn_id",
+        "reply_id",
+        "claimed",
+        "can_reply",
+        "project_root",
+        "project_id",
+        "kind",
+        "limits",
+        "inside_call",
+        "work",
+        "here_project",
+        "task_outside_main",
+        "v",
+    }
+)
+
+
+@dataclass(frozen=True)
+class WorkEntry:
+    work: str
+    project: str | None
+    root: str | None
+    commit: str | None
+    failure: str | None = None
+
+    def to_wire(self) -> dict[str, object]:
+        return {
+            "work": self.work,
+            "project": self.project,
+            "root": self.root,
+            "commit": self.commit,
+            "failure": self.failure,
+        }
+
+    @classmethod
+    def parse(cls, raw: object) -> WorkEntry | None:
+        from meridian.lib.state.work_state import is_work_slug
+
+        fields = json_object(raw)
+        if raw is None:
+            return None
+        if fields is None:
+            raise ValueError("not a work entry")
+        work = fields.get("work")
+        project = _project_id(fields.get("project"))
+        root, commit, failure = (fields.get(key) for key in ("root", "commit", "failure"))
+        if not isinstance(work, str) or not is_work_slug(work):
+            raise ValueError("not a work slug")
+        if root is not None and (
+            not isinstance(root, str) or root.startswith("/") or ".." in Path(root).parts
+        ):
+            raise ValueError("not a clone-relative work root")
+        if commit is not None and (
+            not isinstance(commit, str)
+            or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is None
+        ):
+            raise ValueError("not a git commit")
+        if failure is not None and not isinstance(failure, str):
+            raise ValueError("not a sync failure")
+        return cls(work, project, root, commit, failure)
 
 
 @dataclass(frozen=True)
@@ -41,14 +107,16 @@ class MachineCaller:
     can_reply: bool = False
     project_root: str | None = None
     project_id: str | None = None
+    here_project: str | None = None
+    task_outside_main: bool = False
     kind: SpawnKind | None = None
     """The session's kind (``primary``, ``child``, ``streaming``) from its record there;
     ``None`` for a session with no record, which is not a primary."""
-    request_version: int = 2
-    """The request's ``v``, which ``machine run`` adds: a version-1 request carries no kind
-    and no limits, and keeps the trust it had (``InboxCaller.may_change``)."""
-
-    limits: object = None
+    request_version: Literal[2, 3] | None = field(default=None, compare=False)
+    carried_fd: int | None = None
+    inside_call: bool = False
+    work: WorkEntry | None = None
+    limits: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     # Keep received keys, their order and unrecognized values intact when handing the
     # block to the child. Parsing historically normalized only the reader's view.
     _received: dict[str, object] | None = field(default=None, repr=False, compare=False)
@@ -59,7 +127,15 @@ class MachineCaller:
         if self._received is not None:
             return dict(self._received)
         fields: dict[str, object] = {"machine": self.machine, "machine_id": self.machine_id}
-        if self.limits is not None:
+        if self.here_project is not None:
+            fields["here_project"] = self.here_project
+        if self.task_outside_main:
+            fields["task_outside_main"] = True
+        if self.inside_call:
+            fields["inside_call"] = True
+        if self.work is not None:
+            fields["work"] = self.work.to_wire()
+        if self.limits:
             fields["limits"] = self.limits
         if self.kind is not None:
             fields["kind"] = self.kind
@@ -76,14 +152,22 @@ class MachineCaller:
             fields["project_id"] = self.project_id
         return fields
 
-    def for_child(self, version: int) -> str:
+    def for_child(self, version: int, *, carried_fd: int | None = None) -> str:
         """Limits become child variables; only machine run supplies the request's version."""
 
-        who = {key: value for key, value in self.to_wire().items() if key not in {"limits", "v"}}
+        who = {
+            key: value
+            for key, value in self.to_wire().items()
+            if key not in {"limits", "v", "carried_fd"}
+        }
+        if carried_fd is not None:
+            who["carried_fd"] = carried_fd
         return json.dumps({**who, "v": version})
 
 
-def build_machine_caller(*, bare: bool = False) -> MachineCaller:
+def build_machine_caller(
+    *, bare: bool = False, joins_work: bool = False, explicit_work: str | None = None
+) -> MachineCaller:
     """What the receiving machine needs about who is calling: the one caller block of every
     command sent to another machine. The other machine believes it.
 
@@ -102,20 +186,53 @@ def build_machine_caller(*, bare: bool = False) -> MachineCaller:
 
     here = this_machine()
     if bare:
-        return MachineCaller(here.name, here.id)
+        return MachineCaller(here.name, here.id, inside_call=is_machine_call())
 
     from meridian.env_registry import caller_limits
+    from meridian.lib.config.project_root import git_layout, has_project_marker
+    from meridian.lib.launch.cwd import inheritable_task_dir, resolve_task_cwd
     from meridian.lib.message.reply import can_receive_reply
+    from meridian.lib.ops.runtime import resolve_project_authority
+    from meridian.lib.ops.work_attachment import resolve_active_work_id, resolve_current_work_alias
     from meridian.lib.state.caller import caller_project_root, caller_runtime_root, caller_spawn_id
     from meridian.lib.state.machine_ids import claim_root
+    from meridian.lib.state.project_identity import (
+        get_committed_project_id,
+        nearest_ancestor_project_marker,
+    )
     from meridian.lib.state.runtime_root import runtime_root_project_id
     from meridian.lib.state.spawn_status import read_derived
 
-    # A terminal has limits too: a person may run `meridian` in a shell a session started.
+    authority = resolve_project_authority()
+    typed_root = Path.cwd().resolve()
+    if not has_project_marker(typed_root):
+        typed_root = nearest_ancestor_project_marker(typed_root)
+    here_project = get_committed_project_id(typed_root) if typed_root is not None else None
+    task_outside_main = False
+    if joins_work:
+        task = resolve_task_cwd(
+            authority.project_root,
+            project_state_dir=authority.project_state_dir,
+            explicit_work_id=resolve_current_work_alias(explicit_work, usage="--work <work_id>"),
+            inherited_task_dir=inheritable_task_dir(authority.project_root, caller_spawn_id()),
+            ambient_work_id=resolve_active_work_id(authority.project_root),
+            caller_cwd=authority.execution_cwd,
+        ).task_cwd
+        # Only a linked worktree is refused: a folder in no project, or a subfolder of a main
+        # checkout, starts in M's own checkout of that project as a local launch would.
+        task_root = task if has_project_marker(task) else nearest_ancestor_project_marker(task)
+        task_outside_main = task_root is not None and git_layout(task_root) == "worktree"
+    # A terminal can be a shell a session started, with the same limits.
     limits = caller_limits()
     spawn_id = caller_spawn_id()
     if spawn_id is None:
-        return MachineCaller(here.name, here.id, limits=limits)
+        return MachineCaller(
+            here.name,
+            here.id,
+            limits=limits,
+            here_project=here_project,
+            task_outside_main=task_outside_main,
+        )
     own = caller_runtime_root()
     root, record = own, None
     for candidate in (own, claim_root(spawn_id)):
@@ -126,10 +243,22 @@ def build_machine_caller(*, bare: bool = False) -> MachineCaller:
     reply_id = (record.continue_chat_id or record.id) if record is not None else str(spawn_id)
 
     project_root = caller_project_root()
+    work = None
+    if joins_work and not explicit_work and project_root is not None and root is not None:
+        from meridian.lib.ops.work_join import work_entry
+
+        slug = resolve_active_work_id(
+            project_root, root, chat_id=record.continue_chat_id if record else None
+        )
+        if slug is not None:
+            work, _ = work_entry(project_root, slug, sync=True)
     return MachineCaller(
         machine=here.name,
         machine_id=here.id,
         limits=limits,
+        here_project=here_project,
+        task_outside_main=task_outside_main,
+        work=work,
         kind=record.kind if record is not None else None,
         spawn_id=str(spawn_id),
         reply_id=reply_id,
@@ -156,7 +285,7 @@ def _session_id(value: object, *, chat: bool = False) -> str | None:
     raise ValueError("not a session ID")
 
 
-def _path(value: str | None) -> str | None:
+def caller_path(value: str | None) -> str | None:
     return value if value is not None and value.isprintable() and value.startswith("/") else None
 
 
@@ -193,28 +322,56 @@ def parse_machine_caller(raw: object) -> MachineCaller | None:
         spawn_id = _session_id(fields.get("spawn_id"))
         reply_id = _session_id(fields.get("reply_id"), chat=True)
         project_id = _project_id(fields.get("project_id"))
+        here_project = _project_id(fields.get("here_project"))
+        work = WorkEntry.parse(fields.get("work"))
     except ValueError:
         return None
     if reply_id is not None and spawn_id is None:
         return None
+    if not isinstance(fields.get("inside_call", False), bool):
+        return None
     kind, version = fields.get("kind"), fields.get("v", 2)
     if kind is not None and kind not in get_args(SpawnKind):
         return None
-    if isinstance(version, bool) or version not in (1, 2):
+    if isinstance(version, bool) or version not in (2, 3):
+        return None
+    raw_limits = json_object(fields.get("limits", {}))
+    limits: dict[str, str] = {}
+    if raw_limits is not None:
+        limits = {key: value for key, value in raw_limits.items() if isinstance(value, str)}
+    if version == 3:
+        if fields.keys() - (CALLER_FIELDS | {"carried_fd"}):
+            return None
+        if raw_limits is None or len(limits) != len(raw_limits):
+            return None
+        if any(
+            key in fields and not isinstance(fields[key], bool)
+            for key in ("claimed", "can_reply", "task_outside_main")
+        ):
+            return None
+        if "project_root" in fields and caller_path(_text(fields, "project_root")) is None:
+            return None
+    carried_fd = fields.get("carried_fd")
+    if carried_fd is not None and (type(carried_fd) is not int or carried_fd < 3):
         return None
     return MachineCaller(
+        request_version=version,
+        carried_fd=carried_fd,
         machine=machine,
         machine_id=machine_id,
         spawn_id=spawn_id,
         reply_id=reply_id,
+        inside_call=fields.get("inside_call") is True,
+        work=work,
         claimed=fields.get("claimed") is True,
         can_reply=fields.get("can_reply") is True,
-        project_root=_path(_text(fields, "project_root")),
+        project_root=caller_path(_text(fields, "project_root")),
         project_id=project_id,
+        here_project=here_project,
+        task_outside_main=fields.get("task_outside_main") is True,
         kind=cast("SpawnKind | None", kind),
-        request_version=1 if version == 1 else 2,
-        limits=fields.get("limits"),
-        _received=dict(fields),
+        limits=limits,
+        _received=dict(fields) if version == 2 else None,
     )
 
 
@@ -232,13 +389,6 @@ def machine_call_caller(environ: Mapping[str, str] | None = None) -> MachineCall
         return None
 
 
-def on_this_machine() -> str:
-    """`` on <this machine>`` for a command another machine asked for, else empty: a path in
-    it was typed there and names a path here, and a "not found" must say where it looked."""
-
-    return f" on {machine_label()}" if is_machine_call() else ""
-
-
 def machine_label() -> str:
     """This machine as text a caller reads: "this machine" here, its name in a command another
     machine asked for, whose caller would read "this machine" as its own."""
@@ -251,22 +401,38 @@ def machine_label() -> str:
     return here.name if here is not None else "the machine you called"
 
 
-def command_for_reader(command: str, *, project: Path | None = None) -> str:
+def command_for_reader(
+    command: str, *, project: Path | None = None, machine: str | None = None
+) -> str:
     """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
     run it. In a command another machine asked for, that reader is on the other machine: the
     command gets ``--machine <this machine>``, and ``-C`` with *project*, the project it is
-    about, when there is one: a command sent here has no current project.
+    about, when there is one: the reader may be in another project.
+
+    An explicit *machine* names the machine the hint is about; when it is the reader's
+    own machine, no routing option is needed.
 
     The options go as late as Meridian reads them. That is the end, so the command still
     begins with its command words, which a harness lets out of its sandbox. For ``mars``,
     whose arguments are all Mars's, it is before ``mars``."""
 
-    if not is_machine_call():
-        return command
-    from meridian.lib.state.machine_identity import machine_identity_or_none
+    caller = machine_call_caller()
+    if machine is not None:
+        if caller is not None and machine == caller.machine:
+            return command
+        if caller is None:
+            from meridian.lib.machines.resolve import this_machine
 
-    here = machine_identity_or_none()
-    options = f"--machine {here.name if here is not None else '<this machine>'}"
+            if machine == this_machine().name:
+                return command
+    elif caller is None:
+        return command
+    if machine is None:
+        from meridian.lib.state.machine_identity import machine_identity_or_none
+
+        here = machine_identity_or_none()
+        machine = here.name if here is not None else "<machine>"
+    options = f"--machine {machine}"
     if project is not None:
         options += f" -C {shlex.quote(project.as_posix())}"
     words = command.removeprefix("meridian ")
@@ -277,8 +443,8 @@ def command_for_reader(command: str, *, project: Path | None = None) -> str:
 
 def named_project() -> Path | None:
     """The project this command runs in, when the user or a claim's re-run named it (``-C``,
-    ``--project``), for a hint whose code knows no project of its own. Otherwise ``None``: a
-    command sent here with no project runs in this machine's home, which is no project."""
+    ``--project``), for a hint whose code knows no project of its own. Otherwise ``None``.
+    Startup can also name the project by a Target claim or the caller's project ID."""
 
     if not project_is_named():
         return None
@@ -321,16 +487,117 @@ def require_own_session(what: str) -> None:
 
 __all__ = [
     "MACHINE_CALL_ENV",
+    "Carried",
     "MachineCaller",
+    "WorkEntry",
     "build_machine_caller",
+    "carried_reference_files",
+    "carried_texts",
     "command_for_reader",
     "is_machine_call",
     "machine_call_caller",
     "machine_label",
     "max_depth_to_send",
     "named_project",
-    "on_this_machine",
+    "parse_carried",
     "parse_machine_caller",
     "project_needed_text",
+    "read_parameter_text",
     "require_own_session",
 ]
+
+
+def parse_carried(raw: object) -> dict[str, dict[str, dict[str, str]]]:
+    """Validate the wire document, including the optional context-relative reference."""
+    document = json_object(raw)
+    if document is None:
+        raise ValueError("the request's carried texts are not an object")
+    result: dict[str, dict[str, dict[str, str]]] = {}
+    for param, raw_values in document.items():
+        param.encode("utf-8")
+        values = json_object(raw_values)
+        if values is None:
+            raise ValueError("carried parameter values are not an object")
+        result[param] = {}
+        for value, raw_entry in values.items():
+            entry = json_object(raw_entry)
+            if entry is None or not all(isinstance(v, str) for v in entry.values()):
+                raise ValueError("a carried entry is not text")
+            if entry.keys() not in (
+                {"text"},
+                {"none"},
+                {"text", "context", "path"},
+                {"none", "context", "path"},
+            ):
+                raise ValueError("a carried entry has unknown or missing fields")
+            typed = cast("dict[str, str]", entry)
+            for text in (value, *typed.values()):
+                text.encode("utf-8")
+            if "context" in typed:
+                path = Path(typed["path"])
+                if (
+                    not typed["context"]
+                    or path.is_absolute()
+                    or ".." in path.parts
+                    or "\0" in typed["path"]
+                ):
+                    raise ValueError("a carried context path must stay inside its context")
+            result[param][value] = typed
+    return result
+
+
+def carried_texts() -> dict[str, dict[str, dict[str, str]]]:
+    """Read afresh at offset zero: project re-entry execs this command again."""
+    caller = machine_call_caller()
+    if caller is None or caller.carried_fd is None:
+        return {}
+    fd = caller.carried_fd
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks: list[bytes] = []
+    while chunk := os.read(fd, 65536):
+        chunks.append(chunk)
+    return parse_carried(json.loads(b"".join(chunks)))
+
+
+class Carried(Enum):
+    PROMPT = ("prompt_file", False)
+    REASON = ("reason_file", False)
+    REFERENCES = ("references", True)
+
+    def __init__(self, parameter: str, reference: bool) -> None:
+        self.parameter = parameter
+        self.reference = reference
+
+
+def read_parameter_text(parameter: Carried, value: str, *, label: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{label} file path is empty")
+    caller = machine_call_caller()
+    if is_machine_call() and (caller is None or caller.request_version != 2):
+        entry = carried_texts().get(parameter.parameter, {}).get(value, {})
+        if "text" not in entry:
+            raise ValueError(entry.get("none", f"no carried text for --{label}-file {value}"))
+        text = entry["text"]
+    else:
+        try:
+            text = Path(value).read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            raise ValueError(f"{label} file not found: {value}") from exc
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{label} file is not valid UTF-8: {value}") from exc
+    if not text:
+        raise ValueError(f"{label} file is empty: {value}")
+    return text
+
+
+def carried_reference_files() -> dict[str, dict[str, str]]:
+    caller = machine_call_caller()
+    if caller is None:
+        return {}
+    texts = carried_texts()
+    return {
+        value: {**entry, "machine": caller.machine, "receiver": machine_label()}
+        for parameter in Carried
+        if parameter.reference
+        for value, entry in texts.get(parameter.parameter, {}).items()
+    }

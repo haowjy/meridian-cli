@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from meridian.lib.harness.agy.guidance import profile_block
+from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.mars_launch import resolve_mars_executable
 
 if TYPE_CHECKING:
@@ -76,7 +76,9 @@ def test_profile_block_matches_mars_agy_agent_body(
     for name in _AGENTS:
         written = (project / ".agy" / "agents" / f"{name}.md").read_text(encoding="utf-8")
         oracle = written.split("\n---\n", 1)[1].strip()
-        block = profile_block(project, name)
+        fallback = billing_fallback(False)
+        assert fallback is not None
+        block = fallback.profile_block(project, name)
         assert block is not None
         # The heading and the "you are running as" line come first; the rest is the file's body.
         assert block.split("\n\n", 2)[2] == oracle

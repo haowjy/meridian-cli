@@ -27,7 +27,6 @@ def main() -> None:
             raise ValueError("Private /tmp copies only")
     events = []
     io_probe.install(events.append)
-    from meridian.lib.ops.legacy_native_import import MARKER, bind_late_legacy_sessions
     from meridian.lib.ops.session_archive import archive_history
     from meridian.lib.state import session_store as s
     from meridian.lib.state.history_index import HistoryIndex
@@ -47,8 +46,9 @@ def main() -> None:
         key = prepare_close(project, root)
     else:
         key = ""
-    marker = json.loads((root / MARKER).read_text())
-    pending = set(marker["unbound"]["no_session_id"]) - set(marker.get("late_retries", []))
+    pending = {
+        str(row.chat_id) for row in s.list_all_session_records(root) if row.native_key() is None
+    }
     # Select the most-aliased native key independently of the new native_ids seam.
     aliases = {}
     raw_rows = [json.loads(line) for line in (root / "sessions.jsonl").read_text().splitlines()]
@@ -97,9 +97,7 @@ def main() -> None:
     events.clear()
     started = time.perf_counter()
     cpu = time.process_time()
-    if operation == "bind_late":
-        result = bind_late_legacy_sessions(root)
-    elif operation == "records":
+    if operation == "records":
         result = s.get_session_records(root, pending)
     elif operation == "record_model":
         result = s.record_model_selection(root, selection)

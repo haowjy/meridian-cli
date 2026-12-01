@@ -92,6 +92,7 @@ def launch_primary(
     from meridian.lib.catalog.catalog_session import CatalogSession
     from meridian.lib.config.project_root import resolve_project_root_resolution
     from meridian.lib.context.runtime import resolve_runtime_context
+    from meridian.lib.harness.plugin_hosted import is_plugin_hosted
     from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 
     from .context import (
@@ -135,6 +136,7 @@ def launch_primary(
         project_state_dir=project_state_dir,
         context_refs=request.context_refs,
         reference_files=request.reference_files,
+        reference_copies=request.reference_copies,
         explicit_task_dir=request.task_dir,
         explicit_work_id=explicit_work_id,
         inherited_task_dir=inherited_task_dir,
@@ -169,11 +171,7 @@ def launch_primary(
                 )
             }
         )
-    resolved_work_id = (
-        preview_work_id
-        if request.dry_run
-        else _resolve_work_id_for_launch(resolved_project_root, request)
-    )
+    resolved_work_id = preview_work_id
 
     runtime = runtime.model_copy(update=launch_resolution.runtime_updates)
     effective_work_id = resolved_work_id or launch_resolution.effective_work_id
@@ -186,6 +184,7 @@ def launch_primary(
             for warning in (
                 spawn_request.warning,
                 launch_resolution.task_cwd_resolution.warning,
+                *launch_resolution.warnings,
             )
             if warning
         )
@@ -201,6 +200,9 @@ def launch_primary(
         mars_agents=mars_agents,
         dry_run=request.dry_run,
     )
+    if not request.dry_run:
+        resolved_work_id = _resolve_work_id_for_launch(resolved_project_root, request)
+        effective_work_id = resolved_work_id or launch_resolution.effective_work_id
     prepared = prepare_launch_surface(
         request=spawn_request,
         runtime=runtime,
@@ -220,7 +222,7 @@ def launch_primary(
     )
     warning = summarize_composition_warnings(preview_context.warnings)
 
-    if request.dry_run:
+    if request.dry_run or is_plugin_hosted(preview_context.harness.id):
         from meridian.lib.harness.bundle import project_managed_primary_preview
 
         launch_plan = project_managed_primary_preview(
@@ -230,11 +232,12 @@ def launch_primary(
         )
         if launch_plan is not None:
             launch_plan = launch_plan.model_copy(update={"requested_model": request.model})
-        # A harness Meridian does not exec has no terminal surface and prints its command:
-        # the preview carries the directory and environment that command sets.
-        prints = not preview_context.harness.id.launched_by_meridian
+        # Plugin-held primaries exec without a runner; the CLI needs the command's
+        # directory and overlay, not the preview's synthetic session identity.
+        plugin_held = is_plugin_hosted(preview_context.harness.id)
         return LaunchResult(
             launch_plan=launch_plan,
+            plugin_hosted_harness=preview_context.harness.id if plugin_held else None,
             command=() if launch_plan is not None else preview_context.binding.argv,
             permission_report=preview_context.enforcement_report(),
             exit_code=0,
@@ -243,20 +246,26 @@ def launch_primary(
             warning=warning,
             terminal_surface_mode=(
                 None
-                if prints
+                if plugin_held
                 else preview_context.harness.contract.capabilities.terminal_surface_mode.value
             ),
-            command_cwd=preview_context.binding.child_cwd if prints else None,
+            command_cwd=preview_context.binding.child_cwd if plugin_held else None,
             command_env=(
-                preview_context.harness.project_launch_env(
-                    spec=preview_context.binding.spec,
-                    system_prompt_path=LaunchPaths.preview(
-                        Path(runtime.runtime_root)
-                    ).system_prompt,
-                    env={"MERIDIAN_PROJECT_DIR": preview_context.control_root.as_posix()},
-                    primary_mode=prepared.primary_mode,
-                )
-                if prints
+                {
+                    **{
+                        key: preview_context.binding.environment.final_env[key]
+                        for key in ("MERIDIAN_SESSION_ROLE", "_MERIDIAN_HARNESS")
+                    },
+                    **preview_context.harness.project_launch_env(
+                        spec=preview_context.binding.spec,
+                        system_prompt_path=LaunchPaths.preview(
+                            Path(runtime.runtime_root)
+                        ).system_prompt,
+                        env=preview_context.binding.environment.final_env,
+                        primary_mode=prepared.primary_mode,
+                    ),
+                }
+                if plugin_held
                 else {}
             ),
         )
