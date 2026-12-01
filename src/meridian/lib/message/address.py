@@ -83,6 +83,10 @@ def is_address_form(raw: str) -> bool:
 
     if raw.startswith("@"):
         return len(raw) > 1 and raw not in SELECTORS
+    return is_session_address(raw)
+
+
+def is_session_address(raw: str) -> bool:
     try:
         return parse_ref(raw).kind in _SESSION_KINDS
     except ValueError:
@@ -132,6 +136,7 @@ __all__ = [
     "PersonAddress",
     "SessionAddress",
     "is_address_form",
+    "is_session_address",
     "local_machine_name",
     "parse_address",
 ]

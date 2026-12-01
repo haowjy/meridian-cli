@@ -207,6 +207,9 @@ persists an outcome.
 
 ### History discovery and retention
 
+Unsent messages belong to the sending launch (or the sender's project if there is no
+launch) and use that owner's retention. The tree scan counts their size but
+does not treat changes inside an existing unsent-message directory as activity.
 
 Machine-wide retention has disjoint owners: committed-root scanning rejects
 `adhoc.*`, while ad-hoc scanning accepts only that prefix. Ad-hoc activity is the

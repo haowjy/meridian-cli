@@ -29,7 +29,7 @@ The API change is merged; rebase before you review.
 
 The reviewer answers with exactly that command. Use the address in the line, not one the
 text names: after a `/clear` a session lives in a new chat, and the old chat ID is
-refused with `not_running`.
+refused with `not_running`. Use the new chat ID if you mean the running session.
 
 (The two outputs above come from the source and were not run: a live exchange needs two
 paid sessions. `meridian message c1 "hi"` in a project with no such session prints
@@ -51,6 +51,11 @@ harness lets a command out of its sandbox by its first words.
 The old `meridian spawn message ADDRESS --message "text"` works through 0.30.x, prints a
 line on stderr naming the new command, and is removed in 0.31.0.
 
+To send a file's contents rather than its path, run `meridian message c20391
+--prompt-file handoff.md`. Meridian reads the file on the sending machine.
+Use `--prompt-file -` to read stdin instead of a file. Pass either the text
+argument or `--prompt-file`, not both.
+
 ### Delivery and what "delivered" means
 
 `Message delivered` means the harness answered the request that carried the message
@@ -60,21 +65,51 @@ with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to
 saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
 
-### A cold session holds the message
+### The session has ended
+
+If the spawn or chat has ended, nothing is sent. Meridian reports how it ended and
+prints a command that uses the message you already wrote:
+
+```console
+$ meridian message p20417 "Rebase and re-run the tests."
+Error: p20417 already finished (succeeded); nothing was sent.
+Use the saved text:
+  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+```
+
+Run the printed command if you want to start work. It continues the same spawn
+when its native session is available. Otherwise it starts a new spawn with
+`--from`, which carries a reference to the previous work without resuming its
+conversation. Neither happens automatically, even when the spawn was cancelled.
+If you messaged another machine, run the printed `--machine` command here.
+Meridian reads the saved file here and sends its text with the command.
+
+Meridian saves the text in the sending launch's state, or in the sending
+project's state when you run from a terminal. It writes a private file,
+never in a checkout or work item. Retrying with a saved file reuses it. You can
+delete it once you no longer need it. Archiving the sending spawn includes its
+saved messages; reclaiming the archived spawn or running
+`meridian doctor --prune` on an eligible spawn removes its local copies.
+If Meridian cannot save the message, the printed command shows where to retype it.
+
+### A cold session is not woken
 
 A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
 `spawn list --json` is in the past). Waking it re-reads the whole conversation at full
 price, so `meridian message` sends nothing and fails with kind `cold`, saying how long it
-has been idle, its model and what it has cost. The two ways on:
+has been idle, its model and what it has cost. It saves the text as above and
+prints two commands. Run the first to start fresh from the old context, or the
+second to deliver to the running session despite the cost:
 
 ```bash
-meridian message c20391 "Rebase and re-run the tests." --wake    # deliver anyway
-meridian --from c20391                                           # or start fresh from its context
+meridian spawn --from c20391 --prompt-file /path/to/saved-message.md
+meridian message c20391 --wake --prompt-file /path/to/saved-message.md
 ```
 
-`--wake` belongs to session addresses; with an `@` address it is a `usage` error. A session
-that reports no idle state is delivered to as before. `--wake` and the `--from` outputs were
-not run here (no session was available).
+`--prompt-file` works without shell redirection, including in harnesses that
+allow only simple Meridian commands.
+`--wake` belongs to session addresses; with an `@` address it is a `usage` error.
+A session that reports no idle state is delivered to as before.
 
 ### `--json`
 
@@ -91,13 +126,19 @@ was sent, so sending again is safe. Once the first byte is written, every outcom
 parsed answer is `maybe_delivered`. An error raised before the command runs (an unknown
 option, a missing address) is kind `usage`.
 
+When Meridian saves an unsent message, `error.saved_path` gives its absolute path
+and `error.command` is the suggested spawn command. A saved `cold` message also
+has `error.wake_command`. A command that requires retyping has no
+`error.saved_path`. For a remote address, the saved path is local and the
+command includes `--machine`.
+
 | `error.kind` | Meaning |
 | --- | --- |
 | `usage` | The address or an option is wrong, including `--wake` with `@` |
 | `not_found` | No such session, chat, machine or inbox message |
 | `ambiguous` | The ID names more than one session, or a project has two clones |
-| `cold` | Idle with an expired cache; resend with `--wake` |
-| `not_running` | The session or chat has ended |
+| `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
+| `not_running` | The session or chat has ended or is no longer reachable; use the saved message if one was written |
 | `no_route` | No control socket (see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |
 | `sandboxed` | A harness sandbox blocks the call |
@@ -240,9 +281,10 @@ meridian message jimyao-minibox/c2041 "the PR is up"
 meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 ```
 
-What it prints there, and its exit status, come back unchanged. Options mean what they mean
-there: `-C`, `--prompt-file`, `-f` and `--config` are paths on that machine, and a missing
-one says "not found on NAME". `--json` and `--format` are resolved here and sent. Details
+Most commands stream their output back unchanged. A session message waits for
+its answer so it can save unsent text on the sending machine. `-C` and `--config`
+name paths on the other machine; `--prompt-file` reads text
+here and send it. `--json` and `--format` choose what Meridian prints. Details
 that decide whether a call works:
 
 - **Where it runs.** A command with a spawn or chat ID runs in the project that ID's claim

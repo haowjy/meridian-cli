@@ -282,7 +282,7 @@ Teaching: [Messaging](../messaging.md).
 
 | Command | Does |
 | --- | --- |
-| `meridian message ADDRESS "text" [-C REPO]` | Send to a running session (spawn or chat ID, `<machine>/<id>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). `--wake` delivers to a cold session; text `-` reads stdin. Put `-C` after the address |
+| `meridian message ADDRESS "text" [-C REPO]` | Send to a running session (spawn or chat ID, `<machine>/<id>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). `--wake` delivers to a cold session; text `-` reads stdin. `--prompt-file PATH` sends the file's text instead of the text argument. Put `-C` after the address |
 | `meridian message inbox "text"` | File a message in this machine's inbox and print its ID; `--reply-to`, `--via-program`, `--via-ref`, `--via-sender`, `--project-id` |
 | `meridian inbox list [--taken] [--all]` | Waiting messages, oldest first |
 | `meridian inbox read ID [--all]` | Print one message and the command that answers it; changes nothing |

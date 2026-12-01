@@ -48,7 +48,9 @@ right after global options and the `--` split and before `mars`, `-C`'s `chdir`,
 bootstrap, autosync and repairs: it uses the shared command resolution without running the handler, reads `--machine`
 and the values of `Target`-marked parameters (`params.py`), and either sends the raw argv
 there and exits, or returns the parse. Nothing is prepared here for a command that runs
-there, and no handler checks for another machine. Mark a parameter `Target` only when its
+there. A `Target` parameter can also use `ForwardInHandler` for addresses that need
+a result processed on the sender's side: startup resolves the machine and runs the handler
+here, before local bootstrap or `-C`. Mark a parameter `Target` only when its
 reference says where the command runs; a reference the command reads while it runs here
 (`spawn --from`, `inbox offer`'s session) stays plain, and asks the other machine for what it
 needs (`lib/machines/ask.py`). Mark `Stdin` the parameters whose `-` reads

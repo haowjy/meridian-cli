@@ -17,7 +17,7 @@ from meridian.lib.inbox.fields import shown, visible
 from meridian.lib.inbox.models import Claim, Message
 from meridian.lib.inbox.store import InboxError, record_offer, waiting_message
 from meridian.lib.message.address import local_machine_name
-from meridian.lib.message.result import COLD_ADVICE, Delivered, Failed, MessageResult
+from meridian.lib.message.result import Delivered, Failed, MessageResult
 from meridian.lib.ops.locate import locate_run, run_is_live
 from meridian.lib.state.machine_identity import MachineIdentity
 
@@ -140,8 +140,7 @@ def offer(message_id: str, session: str, *, find: Find, send: Send, now: datetim
     if not isinstance(result, Delivered):
         reason = visible(result.text) if isinstance(result, Failed) else "it was not delivered"
         if isinstance(result, Failed) and result.kind == "cold":
-            happened = reason.partition(COLD_ADVICE)[0].rstrip()
-            reason = f"an offer never wakes a cold session. {happened}"
+            reason = f"an offer never wakes a cold session. {reason}"
         raise InboxError(
             f"no offer was recorded: {reason}",
             kind=result.kind if isinstance(result, Failed) else "failed",

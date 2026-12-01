@@ -308,6 +308,11 @@ class RunTarget(NamedTuple):
     # The spawn is live in ``chat_id`` now, rather than merely having run it.
     occupant: bool = False
 
+    def is_live(self, record: SpawnRecord) -> bool:
+        return is_active_spawn_status(record.status) and (
+            self.chat_id is None or self.occupant or record.current_chat_id in (None, self.chat_id)
+        )
+
 
 def locate_run(project_root: Path, ref: str, *, runtime_root: Path | None = None) -> RunTarget:
     """The spawn a command inspects or acts on.
@@ -366,11 +371,7 @@ def run_is_live(target: RunTarget) -> bool | None:
     record = read_derived(target.runtime_root, target.spawn_id)
     if record is None:
         return None
-    return is_active_spawn_status(record.status) and (
-        target.chat_id is None
-        or target.occupant
-        or record.current_chat_id in (None, target.chat_id)
-    )
+    return target.is_live(record)
 
 
 __all__ = [

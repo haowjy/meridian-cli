@@ -69,10 +69,27 @@ class Filed:
 
 
 @dataclass(frozen=True)
+class Recovery:
+    saved_path: str | None
+    command: str
+    wake_command: str | None = None
+
+
+@dataclass(frozen=True)
+class Retry:
+    source: str | None
+    resume: str | None = None
+    project: str | None = None
+    wake: str | None = None
+
+
+@dataclass(frozen=True)
 class Failed:
     kind: str
     text: str
     receiver: Receiver = field(default_factory=Receiver)
+    recovery: Recovery | None = None
+    retry: Retry | None = None
 
 
 type MessageResult = Delivered | Filed | Failed
@@ -115,7 +132,21 @@ def result_json(result: MessageResult) -> dict[str, object]:
         payload["delivery"] = "inbox"
         payload["message"] = result.message
     else:
-        payload["error"] = {"kind": result.kind, "text": result.text}
+        error: dict[str, object] = {"kind": result.kind, "text": result.text}
+        if result.recovery is not None:
+            error["command"] = result.recovery.command
+            if result.recovery.saved_path is not None:
+                error["saved_path"] = result.recovery.saved_path
+            if result.recovery.wake_command is not None:
+                error["wake_command"] = result.recovery.wake_command
+        if result.retry is not None:
+            error["retry"] = {
+                "source": result.retry.source,
+                "resume": result.retry.resume,
+                "project": result.retry.project,
+                "wake": result.retry.wake,
+            }
+        payload["error"] = error
     return payload
 
 
@@ -150,23 +181,28 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)
+        if result.recovery is not None:
+            advice = (
+                "Use the saved text:"
+                if result.recovery.saved_path is not None
+                else "To try again, replace <message> with the text:"
+            )
+            print(advice, file=sys.stderr)
+            print(f"  {result.recovery.command}", file=sys.stderr)
+            if result.recovery.wake_command is not None:
+                print(f"Or deliver anyway:\n  {result.recovery.wake_command}", file=sys.stderr)
     return 1 if isinstance(result, Failed) else 0
 
 
-COLD_ADVICE: Final = (
-    "Send again with --wake to deliver anyway, or start a new session from its context with"
-)
-"""How a ``cold`` refusal's text goes on after what happened. It is ``meridian message``'s
-advice: a sender that has no ``--wake`` (an inbox offer) cuts the text here."""
-
 __all__ = [
-    "COLD_ADVICE",
     "ERROR_KINDS",
     "Delivered",
     "Failed",
     "Filed",
     "MessageResult",
     "Receiver",
+    "Recovery",
+    "Retry",
     "delivery_kind",
     "error_kind",
     "print_result",

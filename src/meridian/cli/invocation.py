@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Never, Protocol
 
@@ -23,8 +24,17 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
+from meridian.lib.state.saved_machines import SavedMachine
 
 CANCEL_COMMANDS = frozenset({("spawn", "cancel"), ("spawn", "cancel-all")})
+
+
+@dataclass(frozen=True)
+class Forwarding:
+    """The peer and its global CLI options, resolved before local project setup."""
+
+    machine: SavedMachine
+    options: tuple[str, ...]
 
 
 class Caller(BaseModel):
@@ -66,6 +76,7 @@ class GlobalOptions(BaseModel):
     caller: Caller | None = None
     displaced_cancel_caller: RuntimeContext | None = None
     """Identity for cancel authorization only, when project selection removed it."""
+    forwarding: Forwarding | None = None
 
 
 class Emitter(Protocol):

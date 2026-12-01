@@ -157,12 +157,17 @@ def _run_in_named_project(
     from meridian.lib.machines.caller import machine_call_caller
 
     caller = machine_call_caller()
+    descriptor = parsed.descriptor
+    command_path = descriptor.command_path if descriptor is not None else None
+    # An exact continue uses the receiver's recorded task directory, never the caller's.
+    continuation = continue_ref(args) if command_path in {(), ("spawn",)} else None
     if (
         caller is not None
         and caller.task_outside_main
-        and parsed.descriptor is not None
-        and parsed.descriptor.joins_work
+        and descriptor is not None
+        and descriptor.joins_work
         and not parsed.arguments.get("task_dir")
+        and continuation is None
     ):
         refuse(
             parsed.descriptor,
@@ -171,8 +176,6 @@ def _run_in_named_project(
             "Pass --task-dir with a folder on the machine you called; "
             "--task-dir . picks its main checkout on purpose.",
         )
-    descriptor = parsed.descriptor
-    command_path = descriptor.command_path if descriptor is not None else None
     needs_project = (
         is_machine_call()
         and not project_is_named()
@@ -180,9 +183,8 @@ def _run_in_named_project(
     )
     if needs_project:
         refs: Sequence[str] = parsed.targets
-    elif command_path in {(), ("spawn",)}:
-        ref = continue_ref(args)
-        refs = (ref,) if ref is not None else ()
+    elif continuation is not None:
+        refs = (continuation,)
     else:
         return
     try:
@@ -556,8 +558,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     # An SSH receiver can have a terminal without a person's shell PATH.
     if resolution.command_path != ("machine", "run"):
         _record_typed_path(options.render_mode)
-    # Decide the machine before anything is prepared here: a command that runs on another
-    # machine changes no directory, state or environment of this one.
+    # Decide the machine before local project setup: the sender must not chdir to a remote path.
     with invocation_scope(options), project_named_scope(options.project_named):
         parsed = forward_or_parse(raw_args, resolution, descriptor)
         # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
