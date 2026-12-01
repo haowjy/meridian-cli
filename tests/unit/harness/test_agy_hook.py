@@ -12,7 +12,7 @@ from meridian.lib.core.delivery import MessageSender
 from meridian.lib.harness.agy import inbox
 from meridian.lib.harness.agy.holds import HeldRow, call_env
 from meridian.lib.harness.agy.hook import run_hook
-from meridian.lib.harness.agy.mcp_server import format_result, root_conversation
+from meridian.lib.harness.agy.mcp_server import root_conversation
 from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
     agy_root,
@@ -25,6 +25,7 @@ from meridian.lib.harness.agy.state import (
     watch_lock_path,
     write_private_json,
 )
+from meridian.lib.mcp.server import format_result
 from meridian.lib.platform import fcntl
 
 

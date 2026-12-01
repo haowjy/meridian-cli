@@ -3,7 +3,7 @@
 ## Startup and parsing
 
 `meridian.command_resolution.resolve_invocation` owns argv-to-dispatch resolution for
-both `main` and agy's outside-sandbox tool: global options, passthrough, advanced help,
+both `main` and the shared outside-sandbox MCP tool: global options, passthrough, advanced help,
 validation, selective registration and the parsed handler and arguments. Machine forwarding
 uses that parse rather than resolving argv again. Mars stays a passthrough even when its argv
 contains help or version flags; only Mars decides what those flags mean. Keep root
@@ -34,6 +34,10 @@ and `lib/mars_launch.py`'s module-level imports stdlib-only for the same reason;
 this one included, takes its environment from `mars_launch.mars_env`: a variable Meridian
 passes Mars goes there. A value that needs the Meridian config (`MERIDIAN_DELIVERS_AGENTS`)
 is a `mars_env` argument the caller computes, so `mars_launch` never imports the loader.
+
+`meridian harness-mcp stdio` also enters through the fast path. It serves one tool using
+the inherited session identity; stdout belongs to MCP. `meridian harness-mcp agy` enters
+through the plugin-hosted dispatch because it still owns interactive rows.
 
 The passthrough runs Mars in the working directory and lets Mars choose the root.
 It adds `--root` only as the walk-up start when Meridian's project is one the

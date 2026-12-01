@@ -147,6 +147,7 @@ it overrides the file.
 | `timeouts.pi_task_ping_interval_seconds` | float | extension default | Pi background-task ping interval | `MERIDIAN_PI_TASK_PING_INTERVAL_SECONDS` |
 | `spawn.default_wait_yield_seconds` | float | 3000 | Default yield interval of `spawn wait` | `MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS` |
 | `spawn.min_wait_yield_seconds` | float | 30 | Floor for the yield interval | `MERIDIAN_MIN_WAIT_YIELD_SECONDS` |
+| `spawn.mcp_auto_bg` | bool | `true` | Detach new spawns started through the Meridian MCP tool; see [below](#detach-spawns-from-the-meridian-mcp-tool) | `MERIDIAN_MCP_AUTO_BG` |
 | `spawn.deny_headless_harnesses` | list | `[]` | Harnesses `meridian spawn` may not launch; see [below](#deny-headless-spawn-harnesses) | |
 | `harness.<h>.wait_yield_seconds` | float | Claude, Codex: 3000; others: the spawn default | Wait yield for a caller on that harness (`claude`, `codex`, `opencode`, `pi`) | `MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_<H>` |
 | `harness.opencode.version` | `auto`\|`v1`\|`v2` | `auto` | OpenCode backend version | `MERIDIAN_HARNESS_OPENCODE_VERSION` |
@@ -474,6 +475,24 @@ Exclusions reach Mars before route selection, so excluded harnesses are not auth
 tries the permitted routes and the agent's declared backups instead of selecting Claude and
 rejecting it afterward. An explicit harness pin on an excluded harness fails. A Claude primary still
 runs. `meridian spawn subagents` honors the setting. To avoid Claude-side delegation fully, also set `harnesses = []` under `[settings.meridian.agent_copy]`, leave `agent_emission` off `"always"`, and sync through `meridian mars sync`.
+
+### Detach spawns from the Meridian MCP tool
+
+When you call the Meridian MCP tool with `{"args":["spawn","--prompt-file","task.md"]}`,
+it adds `--bg` so the call returns a spawn ID instead of waiting for the run. Collect the
+result with `meridian spawn wait <id>`. Help, dry runs, spawn subcommands, and commands run
+directly in a shell are unchanged.
+
+To let a tool call wait in the foreground when you omit `--bg`, set this in the calling
+project's `meridian.toml`:
+
+```toml
+[spawn]
+mcp_auto_bg = false
+```
+
+Set `MERIDIAN_MCP_AUTO_BG=false` in the MCP server's environment to override the file.
+An explicit `--bg` still detaches; `--no-background` requests a foreground run.
 
 ## Environment variables
 

@@ -1,4 +1,4 @@
-"""Actions outside the shared escape grants never pass agy's tool as actions."""
+"""Actions outside the shared escape grants never pass the Meridian tool as actions."""
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
@@ -6,7 +6,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import resolve_invocation
 from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
-from meridian.lib.harness.agy.mcp_server import _check_command
+from meridian.lib.mcp.server import check_command
 
 
 def _shared_grant(path: tuple[str, ...]) -> bool:
@@ -43,7 +43,7 @@ def test_tool_refuses_ungranted_actions(path: tuple[str, ...]) -> None:
     for flags in global_flags:
         for args in ([*flags, *path], [*path, *flags], [*flags, "--", *path]):
             with pytest.raises(ToolError):
-                _check_command(args)
+                check_command(args)
         for help_flag in ("-h", "--help", "--version", "-v"):
             for args in (
                 [*flags, help_flag, *path],
@@ -53,10 +53,10 @@ def test_tool_refuses_ungranted_actions(path: tuple[str, ...]) -> None:
             ):
                 if path == ("mars",) and args[len(flags)] == "mars":
                     with pytest.raises(ToolError):
-                        _check_command(args)
+                        check_command(args)
                     continue
                 try:
-                    _check_command(args)
+                    check_command(args)
                 except ToolError:
                     continue
                 # Help/version may pass, never an action disguised by those flags.

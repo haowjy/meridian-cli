@@ -226,6 +226,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_HOOKS_ENABLED", "Hook dispatch toggle."),
     _public_config("MERIDIAN_KILL_GRACE_MINUTES", "Child termination grace period."),
     _public_config("MERIDIAN_MAX_DEPTH", "Maximum delegated spawn depth."),
+    _public_config("MERIDIAN_MCP_AUTO_BG", "Detach spawn creates from the Meridian MCP tool."),
     _public_config("MERIDIAN_MIN_WAIT_YIELD_SECONDS", "Minimum wait yield interval."),
     _public_config("MERIDIAN_MODEL", "Default model selection."),
     _public_config("MERIDIAN_NOTIFY_EMAIL_BACKEND", "Email notification backend."),
