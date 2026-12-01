@@ -133,8 +133,8 @@ _TOOL_INTRO = (
     'for example `["task-dir"]`. Make one command per call: the tool has no shell, so '
     "pipes, `cd ... &&`, `$()` and `VAR=1` do not work.",
     "Every command has `-h`; if one is refused, tell your caller or the human—do "
-    "not work around it. The tool may not be listed on a conversation's first prompt; if "
-    "it is missing, say so and carry on without Meridian instead of trying the shell.",
+    "not work around it. If the tool cannot be reached, say so and carry on "
+    "without Meridian instead of trying the shell.",
 )
 
 

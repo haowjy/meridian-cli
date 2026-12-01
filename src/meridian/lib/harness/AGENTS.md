@@ -148,6 +148,12 @@ posted mid-turn. Meridian children use the shared descendant hold and wake-up pa
 in runner-owned processes; it must not reach a nested Meridian launch. An agy started
 directly from that model's shell inherits the handle and remains untracked.
 
+agy 1.5.21 rejects `mcpServers` in per-session `--settings` and has no MCP config
+flag. Runner-owned spawns therefore still have no MCP escape; do not enable the
+plugin server there without supplying a runner-owned identity path that never adopts
+or registers rows. Its default shell sandbox already makes Meridian writes read-only;
+`--sandbox` is not needed to trigger this limitation.
+
 The first stdin message carries guidance and task context. A native agent file carries
 the profile when available and enabled; otherwise the profile joins that first message.
 Content projection receives the bound launch spec, never raw environment or mutable
@@ -238,7 +244,10 @@ same transcript reader as interactive sessions.
   `OUTSIDE_SANDBOX_COMMANDS` grants, startup-catalog `effect="none"` commands and help.
   Resolve calls with the CLI dispatch grammar before row lookup or subprocess creation;
   unknown commands and other actions are refused, including in person-started sessions.
-  agy's sandbox hides `~/.meridian`, so catalog reads need this route too.
+  agy's default shell sandbox makes `~/.meridian` read-only or hidden, so catalog reads
+  need this route too. The hook names `call_mcp_tool`, server `_agy_meridian`, tool
+  `meridian` explicitly: agy loads tools lazily and does not show their descriptions
+  up front. Its escape-command guidance and the server both derive from the shared grants.
   The server is the only writer of Meridian state for
   `agy`. It holds one row per primary conversation through `launch/primary_hold.py`, with
   no runner PID, so the launch lock is the row's liveness. Its stdout is the MCP transport:

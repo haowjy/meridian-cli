@@ -31,6 +31,7 @@ def _project_root(cwd: Path) -> Path:
 def static_guidance(cwd: Path) -> str:
     """Skills index, capabilities without per-session IDs, spawn rules and prompting."""
 
+    from meridian.lib.core.permission_policy import OUTSIDE_SANDBOX_COMMANDS
     from meridian.lib.harness.adapter import SpawnUsageContractVariants
     from meridian.lib.launch.composition import (
         render_guidance_blocks,
@@ -72,10 +73,17 @@ def static_guidance(cwd: Path) -> str:
             excluded_skills=frozenset({"prompt-authoring__meridian", "handoff__meridian"}),
             spawn_usage_contract=contract,
         ),
-        new_content=capabilities + "\n- The tool runs only spawn, message, inbox, help and "
-        "commands that only read (list, show, status, check) outside the sandbox. "
-        "For Mars commands, config writes and root launches, "
-        "ask the person running this session. Do not bypass the sandbox.",
+        new_content=capabilities
+        + "\n- agy sandboxes shell commands by default: Meridian writes fail there. "
+        "Run these commands through the `meridian` MCP tool, not the shell: "
+        + ", ".join(f"`{grant.command}`" for grant in OUTSIDE_SANDBOX_COMMANDS)
+        + ". The tool may be lazy and absent from your tool list. Use `call_mcp_tool` "
+        "with server `_agy_meridian`, tool `meridian`, and `args` containing the words "
+        'after `meridian` (for example, `{"args":["work","start","my-task"]}`). '
+        "It also runs help and commands that only read (list, show, status, check) "
+        "outside the sandbox. Other commands are refused. For Mars commands, config "
+        "writes and root launches, ask the person running this session. "
+        "Do not use `BypassSandbox`.",
     )
     return render_guidance_blocks(blocks)
 
