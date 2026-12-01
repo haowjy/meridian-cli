@@ -2,24 +2,6 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The bundled Mars is 0.42.1.
 
-## 0.31.0
-
-### `meridian spawn message` and `meridian streaming serve` are removed
-
-See [Messaging](messaging.md), [Delegating work](spawning.md).
-
-This release has not shipped yet; the notes say what it will change.
-
-0.31.0 removes the two commands that earlier releases deprecated:
-
-- **`meridian spawn message ADDRESS --message "..."`** fails with one line that names
-  `meridian message`. Use `meridian message ADDRESS "..."`. It worked, with a line on stderr,
-  through 0.30.x; see [`meridian message` replaces `meridian spawn message`](#meridian-message-replaces-meridian-spawn-message).
-- **`meridian streaming serve`** is gone. Use `meridian spawn`, which runs the same caller
-  checks; see [`streaming serve` is deprecated](#streaming-serve-is-deprecated).
-
-Change any script that calls either before you upgrade.
-
 ## 0.30.0
 
 ### Mars 0.42.1 is required
