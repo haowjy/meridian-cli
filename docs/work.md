@@ -19,8 +19,10 @@ at a bare terminal), so name the item.
 `work start` creates the item or switches to it, and attaches the current session to it.
 `--task-dir` records the checkout where the item's source edits happen. Every spawn the
 session starts joins the item, and so does a spawn started with `--work auth-fix`. A person
-at a bare terminal has no session to attach; the item and its directory still exist, but
-`work path` and `work show` without a slug need a session.
+at a bare terminal has no session to attach. `work start` or `work switch` warns that the
+item is ready but the session links did not move. Run `meridian work switch auth-fix`
+from the session you want to attach (use the `meridian` tool in Antigravity). Then
+`meridian work show` without a slug shows that session's item.
 
 ## What a work item holds
 

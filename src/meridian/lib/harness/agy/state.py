@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from meridian.lib.platform import get_home_path
+from meridian.lib.platform import fcntl, get_home_path
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
 
@@ -43,6 +44,23 @@ def delivers_agents(config: MeridianConfig) -> bool:
     from meridian.lib.harness.agy.billing_fallback import billing_fallback
 
     return billing_fallback(config.harness.agy.custom_agent) is not None
+
+
+def conversation_present(conversation: str) -> bool:
+    """A TUI drops its presence lock on /clear. No readable lock means no evidence it left."""
+
+    path = native_store().parent / "presence" / f"{conversation}.lock"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
 
 
 def user_settings_path() -> Path:
@@ -322,6 +340,7 @@ __all__ = [
     "briefed_path",
     "busy_path",
     "busy_since",
+    "conversation_present",
     "delivers_agents",
     "inbox_path",
     "inbox_stamp_path",

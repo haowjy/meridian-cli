@@ -282,7 +282,7 @@ class WorkSwitchOutput(BaseModel):
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
-        return f"Active work item: {self.work_id}"
+        return self.message
 
 
 class WorkReopenInput(BaseModel):
@@ -365,6 +365,14 @@ class WorkTaskDirOutput(BaseModel):
         return self.task_dir
 
 
+def _unattached_warning(work_id: str) -> str:
+    return (
+        f"Work item '{work_id}' is ready, but no session was attached. Session links did not move. "
+        f"Run `meridian work switch {work_id}` from the session you want to attach "
+        "(use the `meridian` tool in Antigravity)."
+    )
+
+
 def work_start_sync(
     payload: WorkStartInput,
     ctx: RuntimeContext | None = None,
@@ -400,9 +408,7 @@ def work_start_sync(
             reattach_warning = f"Work item '{item.name}' was done; reopened automatically."
         else:
             item = existing
-            reattach_warning = (
-                f"Work item '{item.name}' already exists; attaching to existing item."
-            )
+            reattach_warning = f"Work item '{item.name}' already exists; using existing item."
     else:
         item = work_repository.create_work_item(
             project_state_dir,
@@ -437,7 +443,7 @@ def work_start_sync(
             work_id=item.name,
             data={"status": item.status},
         )
-    activate_work(
+    attached = activate_work(
         project_root,
         chat_id,
         item.name,
@@ -458,6 +464,7 @@ def work_start_sync(
             task_dir_warning,
             here.note(project_root, project=project_root),
             leave_warning,
+            None if attached else _unattached_warning(item.name),
         ),
         task_dir=here.path.as_posix() if here.path is not None else None,
     )
@@ -617,7 +624,12 @@ def work_switch_sync(
     return WorkSwitchOutput(
         work_id=item.name,
         message=message,
-        warning=_merge_warnings(warning, reopen_warning, leave_warning),
+        warning=_merge_warnings(
+            warning,
+            reopen_warning,
+            leave_warning,
+            None if updated else _unattached_warning(item.name),
+        ),
     )
 
 

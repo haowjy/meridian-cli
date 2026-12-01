@@ -469,6 +469,11 @@ These commands go through the tool on the first attempt, not through a shell or
 gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool;
 its own chat and spawn IDs arrive one message later, so the first prompt lacks them.
 
+A shell command that can already read Meridian's state also recognizes the registered
+conversation: for example, `meridian work show` shows the session's attached item.
+The default terminal sandbox can hide that state. Use the `meridian` tool there:
+`["work", "show"]` shows the item without changing the shell's permissions.
+
 - **A row in `meridian spawn list --primary`.** The first prompt registers the conversation;
   children it spawns are its children, and `spawn wait` with no argument works.
 - **Messages.** `meridian message <spawn or chat> "..."` prints `queued`: `agy` cannot take a

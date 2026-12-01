@@ -52,6 +52,7 @@ from meridian.cli.startup.policy import (
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.env_registry import has_session_env, project_scoped_env_names
+from meridian.lib.context.shell import shell_session_scope
 from meridian.lib.core.caller_boundary import (
     launcher_boundary,
     sandboxed_state_write_text,
@@ -618,7 +619,10 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     project_root = (
         bootstrap_project_root if bootstrap_project_root is not None else options.project_root
     )
-    with _directory_env_scope(project_root, options.project_named) as caller:
+    with (
+        _directory_env_scope(project_root, options.project_named) as caller,
+        shell_session_scope(project_root, enabled=not help_request),
+    ):
         _install_cli_telemetry(
             telemetry_mode=(
                 StartupTelemetryMode.NONE

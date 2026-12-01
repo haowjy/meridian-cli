@@ -248,12 +248,17 @@ same transcript reader as interactive sessions.
   need this route too. The hook names `call_mcp_tool`, server `_agy_meridian`, tool
   `meridian` explicitly: agy loads tools lazily and does not show their descriptions
   up front. Its escape-command guidance and the server both derive from the shared grants.
-  The server is the only writer of Meridian state for
+  The server owns the Meridian launch rows for plugin-hosted
   `agy`. It holds one row per primary conversation through `launch/primary_hold.py`, with
   no runner PID, so the launch lock is the row's liveness. Its stdout is the MCP transport:
   logging goes to stderr, and each command runs with piped stdio and the identity of
   the calling conversation's row, never the `MERIDIAN_*` session names the server inherited
   from the shell that started `agy` (`call_env`, below).
+  A shell without Meridian IDs can recover that same spawn and chat from its own
+  `ANTIGRAVITY_CONVERSATION_ID` (`agy/shell_session.py`). The published hold must match the
+  selected project and live spawn, and a released TUI presence lock rules out a conversation
+  the TUI left. Never use the root conversation as a fallback for a native subagent's shell.
+  This read grants no sandbox access; if the state is hidden, the shell has no session.
   Each hold also runs the idle sidecar (`lib/launch/hold_idle.py`: closes the conversation's
   old stretch, then `sidecar.run`) with `AgyIdleSensor` (`lib/harness/agy/idle.py`). The
   sensor asks `TurnState.running()` (same file) whether the turn is live: the `busy` file, plus
