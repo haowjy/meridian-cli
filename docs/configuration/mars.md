@@ -187,25 +187,6 @@ description = "Small, fast model for quick edits."
 Prefer model aliases as the user-facing interface. When invoking Meridian, pass
 the alias as-is; Mars resolves it at launch time.
 
-## Choosing the models an agent runs on
-
-Which model an agent runs on is settled per field, strongest first; the full order is
-[Precedence](#precedence).
-
-- **For one spawn:** `meridian spawn -a NAME -m ALIAS`. Pass the alias as-is.
-- **For one agent in this project:** an overlay in `mars.toml` (`[agents.NAME]` with `model = "ALIAS"`),
-  so the installed profile stays untouched; see [Agent runtime overlays](#agent-runtime-overlays).
-- **Per model, inside a profile or overlay:** `model-policies` rules that change effort or
-  sandbox when a given model runs ([`model-policies`](../agent-profiles.md#model-policies)).
-- **For the agent's default:** the `model` field of its profile
-  ([Frontmatter Fields](../agent-profiles.md#frontmatter-fields)).
-- **For every agent in the project:** `default_model` and `default_harness` under `[settings]`
-  ([Project routing defaults](#project-routing-defaults)).
-
-Names come from [model aliases](#model-aliases) (`[models.<alias>]`) and the catalog
-(`meridian mars models list`; [Model catalog](model-catalog.md)). `meridian spawn subagents`
-lists the agents a caller can delegate to.
-
 ## Agent runtime overlays
 
 Override agent runtime policy per project without editing generated
