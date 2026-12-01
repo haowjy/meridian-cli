@@ -7,7 +7,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import cast
 
-from meridian.cli.help_docs import doc_ref
+from meridian.docs_location import doc_ref
 from meridian.lib.core.execution_policy import NativeConfig
 from meridian.lib.core.permission_policy import EnforcementReport, ReportLine
 
@@ -166,7 +166,7 @@ def reject_removed_codex_native_config(config: NativeConfig) -> None:
             raise ValueError(
                 f"`harness-overrides.codex.{CODEX_CONFIG_NETWORK_ACCESS_KEY}` was "
                 "removed; use the profile `network` field. See "
-                f"{doc_ref('upgrading.md#codex-network_access-native-config-removed')}."
+                f"{doc_ref('upgrading.md', 'Codex `network_access` native config removed')}."
             )
 
 

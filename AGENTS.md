@@ -95,7 +95,9 @@ area. `meridian mars sync` rewrites `.claude/`, `.codex/`, `.opencode/` and
 **User docs teach the task.** Each page under `docs/` (outside `docs/atlas/` and
 `docs/releasing.md`) shows how to do what a reader came to do, with a working example, and says
 why they would do it that way. A reference row listing a key is not enough on its own. A change
-in behavior updates the doc that teaches it, in the same change.
+in behavior updates the doc that teaches it, in the same change. `-h` footers and warnings point
+at a page and heading; `meridian.dev.lints` fails when a heading they name is renamed. The wheel
+leaves out `docs/atlas/` and `docs/releasing.md` (`pyproject.toml`).
 
 ## Merging and Releasing
 

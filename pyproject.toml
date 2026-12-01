@@ -94,11 +94,10 @@ exclude = [
   "/src/meridian/pi_runtime/package-lock.json",
   "/src/meridian/pi_runtime/bin",
   "/src/meridian/pi_runtime/bin/**",
-  "/docs/atlas",
-  "/docs/releasing.md",
 ]
 
-# The user docs ship at meridian/docs/; the source of truth stays in docs/.
+# The user docs ship at meridian/docs/; the source of truth stays in docs/. The wheel leaves out
+# the developer pages (the sdist keeps them: it is the source).
 [tool.hatch.build.targets.wheel]
 include = ["/src/meridian", "/docs"]
 sources = { "src" = "", "docs" = "meridian/docs" }

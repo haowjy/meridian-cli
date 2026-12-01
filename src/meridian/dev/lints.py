@@ -1163,6 +1163,69 @@ def command_marker_violations(sources: Sources) -> list[Violation]:
     return violations
 
 
+_HEADING_LINE = re.compile(r"^#{1,6} +(.+?) *$")
+
+
+def _doc_headings(path: Path) -> set[str]:
+    """Heading texts of a Markdown page, as written, skipping fenced code."""
+
+    headings: set[str] = set()
+    fenced = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and (match := _HEADING_LINE.match(line)):
+            headings.add(match.group(1))
+    return headings
+
+
+def _doc_pointers(module: PythonSource) -> list[tuple[int, str, str | None]]:
+    """Every (line, page, section) a module hands to `doc_ref` or lists in the `-h` page map."""
+
+    pointers: list[tuple[int, str, str | None]] = []
+    for node in ast.walk(module.tree):
+        if isinstance(node, ast.Call) and _call_name(node.func) == "doc_ref":
+            literals = [
+                arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+                for arg in node.args
+            ]
+            if literals and literals[0] is not None and len(literals) == len(node.args):
+                section = literals[1] if len(literals) > 1 else None
+                pointers.append((node.lineno, literals[0], section))
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = {t.id for t in targets if isinstance(t, ast.Name)}
+            if node.value is None or not names & {"COMMAND_PAGES", "TOPICS"}:
+                continue
+            value: dict[object, tuple[str, ...]] | tuple[tuple[str, ...], ...] = ast.literal_eval(
+                node.value
+            )
+            rows = list(value.values()) if isinstance(value, dict) else [row[1:] for row in value]
+            pointers.extend((node.lineno, row[0], row[1] if len(row) > 1 else None) for row in rows)
+    return pointers
+
+
+def doc_pointer_violations(sources: Sources) -> list[Violation]:
+    """Each page and heading a help footer or warning names exists under `docs/`."""
+
+    docs = sources.repo_root / "docs"
+    if not docs.is_dir():
+        return []
+    violations: list[Violation] = []
+    for module in sources.python_modules:
+        if not module.mentions("doc_ref", "COMMAND_PAGES", "TOPICS"):
+            continue
+        for line, page, section in _doc_pointers(module):
+            page_path = docs / page
+            if not page_path.is_file():
+                violations.append(Violation(module.path, line, f"docs/{page} does not exist"))
+            elif section is not None and section not in _doc_headings(page_path):
+                violations.append(
+                    Violation(module.path, line, f'docs/{page} has no heading "{section}"')
+                )
+    return violations
+
+
 CHECKS: tuple[Check, ...] = (
     machine_label_violations,
     command_marker_violations,
@@ -1183,6 +1246,7 @@ CHECKS: tuple[Check, ...] = (
     caller_env_read_violations,
     version_location_violations,
     hook_fast_path_import_violations,
+    doc_pointer_violations,
 )
 
 

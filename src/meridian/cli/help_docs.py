@@ -1,41 +1,40 @@
-"""Where the shipped user docs are, and the pointers `-h` prints to them.
+"""The page map and footers `-h` prints, pointing at the shipped user docs.
 
-The wheel carries `docs/` (minus `atlas/` and `releasing.md`) as `meridian/docs/`; a source
-checkout reads the repo's own `docs/`. Help text builds its footers here and nowhere else.
+`meridian.docs_location` finds the docs; `meridian.dev.lints` checks this map against them.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from functools import lru_cache
-from pathlib import Path
 
-DEFAULT_PAGE = "reference/commands.md"
+from meridian.docs_location import doc_ref, docs_dir
 
-# Command-path prefix -> the one page (with anchor) that teaches it; the longest prefix wins.
-COMMAND_PAGES: dict[tuple[str, ...], str] = {
-    ("spawn",): "spawning.md",
-    ("spawn", "subagents"): "agents.md#see-your-agents-and-pick-a-model-for-one-run",
-    ("session",): "reference/commands.md#sessions-and-history",
-    ("work",): "work.md",
-    ("task-dir",): "work.md",
-    ("config",): "reference/configuration.md",
-    ("context",): "work.md#share-context-through-git",
-    ("sync",): "work.md#share-context-through-git",
-    ("doctor",): "troubleshooting.md",
-    ("ext",): "reference/extensions-and-mcp.md#meridian-ext",
-    ("hooks",): "hooks.md",
-    ("models",): "reference/configuration.md#model-catalog",
-    ("workspace",): "work.md#workspace-roots-for-sibling-repos",
-    ("notify",): "notifications.md",
-    ("idle",): "notifications.md",
-    ("message",): "messaging.md",
-    ("inbox",): "messaging.md#the-machine-inbox",
-    ("machine",): "messaging.md#reach-another-machine",
-    ("telemetry",): "reference/commands.md#telemetry",
-    ("skills",): "agents.md#the-bundled-skills",
-    ("init",): "getting-started.md",
-    ("bootstrap",): "getting-started.md",
+DEFAULT_PAGE = ("reference/commands.md", None)
+
+# Command-path prefix -> (page, section heading) that teaches it; the longest prefix wins.
+COMMAND_PAGES: dict[tuple[str, ...], tuple[str, str | None]] = {
+    ("spawn",): ("spawning.md", None),
+    ("spawn", "subagents"): ("agents.md", "See your agents and pick a model for one run"),
+    ("session",): ("reference/commands.md", "Sessions and history"),
+    ("work",): ("work.md", None),
+    ("task-dir",): ("work.md", None),
+    ("config",): ("reference/configuration.md", None),
+    ("context",): ("work.md", "Share context through git"),
+    ("sync",): ("work.md", "Share context through git"),
+    ("doctor",): ("troubleshooting.md", None),
+    ("ext",): ("reference/extensions-and-mcp.md", "`meridian ext`"),
+    ("hooks",): ("hooks.md", None),
+    ("models",): ("reference/configuration.md", "Model catalog"),
+    ("workspace",): ("work.md", "Workspace roots for sibling repos"),
+    ("notify",): ("notifications.md", None),
+    ("idle",): ("notifications.md", None),
+    ("message",): ("messaging.md", None),
+    ("inbox",): ("messaging.md", "The machine inbox"),
+    ("machine",): ("messaging.md", "Reach another machine"),
+    ("telemetry",): ("reference/commands.md", "Telemetry"),
+    ("skills",): ("agents.md", "The bundled skills"),
+    ("init",): ("getting-started.md", None),
+    ("bootstrap",): ("getting-started.md", None),
 }
 
 # (topic, file) rows for the root `-h`.
@@ -56,18 +55,7 @@ TOPICS: tuple[tuple[str, str], ...] = (
 )
 
 
-@lru_cache(maxsize=1)
-def docs_dir() -> Path | None:
-    """The docs folder of the installed package, else of the source checkout."""
-
-    package = Path(__file__).resolve().parents[1]
-    for candidate in (package / "docs", package.parents[1] / "docs"):
-        if (candidate / DEFAULT_PAGE).is_file():
-            return candidate
-    return None
-
-
-def page_for(command_path: Sequence[str]) -> str:
+def page_for(command_path: Sequence[str]) -> tuple[str, str | None]:
     """The docs page for the longest registered prefix of ``command_path``."""
 
     for length in range(len(command_path), 0, -1):
@@ -77,19 +65,12 @@ def page_for(command_path: Sequence[str]) -> str:
     return DEFAULT_PAGE
 
 
-def doc_ref(page: str) -> str:
-    """Where to read ``page`` (with anchor): the installed path, else its repo-relative path."""
-
-    root = docs_dir()
-    return f"{root}/{page}" if root is not None else f"docs/{page}"
-
-
 def command_footer(command_path: Sequence[str]) -> str:
     """One line naming the page that teaches ``command_path``; empty without docs."""
 
     if docs_dir() is None:
         return ""
-    return f"Docs: {doc_ref(page_for(command_path))}"
+    return f"Docs: {doc_ref(*page_for(command_path))}"
 
 
 def root_footer() -> str:

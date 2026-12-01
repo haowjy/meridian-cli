@@ -5,7 +5,7 @@ from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from meridian.cli.help_docs import doc_ref
+from meridian.docs_location import doc_ref
 from meridian.lib.config.catalog import build_option_catalog
 from meridian.lib.config.dynamic_sections import (
     DYNAMIC_SECTION_DESCRIPTORS,
@@ -140,7 +140,7 @@ def _legacy_agents_section_error(*, path: Path) -> ValueError:
         f"Legacy section '[{_LEGACY_AGENTS_SECTION}]' is not supported in '{path}'. "
         "[agents] in meridian.toml is no longer supported. Agent overlays moved to mars.toml: "
         "define [agents.<name>] under mars.toml or mars.local.toml. See "
-        f"{doc_ref('agents.md#change-an-agents-models')} for the new schema."
+        f"{doc_ref('agents.md', "Change an agent's models")} for the new schema."
     )
     return ValueError(message)
 
