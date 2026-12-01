@@ -1,8 +1,82 @@
 # Upgrade notes
 
-## Work lifecycle and notifications outside sandboxes
+One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one. The current release is 0.30.x; the next is 0.31.0. The bundled Mars is 0.42.1.
 
-New in this release. Sandboxed sessions can run `meridian work start`, `switch`,
+## 0.31.0
+
+### `meridian spawn message` and `meridian streaming serve` are removed
+
+See [Messaging](messaging.md), [Delegating work](spawning.md).
+
+This release has not shipped yet; the notes say what it will change.
+
+0.31.0 removes the two commands that earlier releases deprecated:
+
+- **`meridian spawn message ADDRESS --message "..."`** fails with one line that names
+  `meridian message`. Use `meridian message ADDRESS "..."`. It worked, with a line on stderr,
+  through 0.30.x; see [`meridian message` replaces `meridian spawn message`](#meridian-message-replaces-meridian-spawn-message).
+- **`meridian streaming serve`** is gone. Use `meridian spawn`, which runs the same caller
+  checks; see [`streaming serve` is deprecated](#streaming-serve-is-deprecated).
+
+Change any script that calls either before you upgrade.
+
+## 0.30.0
+
+### Mars 0.42.1 is required
+
+See [Agents](agents.md), [Agent profile reference](reference/agent-profile.md).
+
+Meridian 0.30.0 bundles and requires Mars 0.42.1 (`mars-agents==0.42.1`) and reads Mars's
+warnings from Mars's JSON output. The Mars 0.42 profile fields (`models`, `requires-mars`) and
+the way a default model, its backups and on-request models are listed are in the
+[agent profile reference](reference/agent-profile.md); `meridian spawn subagents NAME` shows what
+an agent resolves to.
+
+### `spawn subagents` takes an agent name, and shows what each agent runs on
+
+See [Agents](agents.md), [Delegating work](spawning.md).
+
+- **The positional names an agent.** `meridian spawn subagents NAME` shows what that agent runs on
+  and which file decided it, every other model on its list with its role, effort and when to use
+  it (or why it can't run), and how to brief the selected model. `--json` carries `default`,
+  `selected` and `models` as Mars reports them, including `fell_back_from` and `error`.
+- **`--all` is a flag only.** `meridian spawn subagents --all` lists every installed agent,
+  including `model-invocable: false` ones and those outside the caller's `subagents:` list. Passing
+  `--all` and a `NAME` is an error.
+- **The list shows what each agent runs on**, as `[model · harness · effort]`; a default that was
+  replaced reads `[neon → terra · claude · medium]`, and one nothing can run reads
+  `[opus · can't run]`. A leaf agent with a native copy is marked `native copy available`, and the
+  footer states the launch rule.
+- Both views honor `[spawn] deny_headless_harnesses` and name it when it excludes a harness. Mars's
+  warnings (an agent file skipped for bad frontmatter, say) print from `spawn subagents` only; a
+  launch prints only Mars's route warnings, such as a model that fell back to the next one on the
+  agent's list.
+
+### Failed spawns point at `spawn subagents`
+
+See [Delegating work](spawning.md).
+
+A failed or timed-out spawn that ran an agent ends its failure text with a line pointing to
+`meridian spawn subagents <agent>`, in `spawn show`, `spawn wait`, the foreground spawn, the wake,
+`spawn collect` and the Pi notification. `--json` carries it as `failure_pointer`, apart from
+`failure_reason`.
+
+### `meridian init` no longer writes `include_fanout`
+
+See [Configuration](reference/configuration.md#fan-out-agent-routing).
+
+`include_fanout` is deprecated: Mars loads it with a warning and ignores it for one minor release,
+and `meridian init` no longer writes it. The profile `fanout` key is gone from schema v1;
+`[settings.meridian.fanout]` names fan-out agents instead. Delete the key from a `mars.toml` you
+wrote.
+
+## 0.29.15
+
+### Work lifecycle and notifications outside sandboxes
+
+See [Organizing work](work.md), [Notifications](notifications.md).
+
+Sandboxed sessions can run `meridian work start`, `switch`,
 `done`, `rename`, `task-dir`, `update`, `delete`, `reopen`, `clear`, `path` and
 `meridian notify` outside the harness sandbox. `work path` still requires spawn
 capability. Root harness launches and Mars sync/check gain no escape grant.
@@ -21,9 +95,13 @@ Command hooks load only from user config. The known ability for project config
 to redirect the work store to any directory remains unchanged
 ([#1168](https://github.com/haowjy/meridian-cli/issues/1168)).
 
-## Command hooks load only from user config
+## 0.29.14
 
-New in this release (security fix). A `[[hooks]]` row containing `command` in
+### Command hooks load only from user config
+
+See [Hooks](hooks.md).
+
+Security fix. A `[[hooks]]` row containing `command` in
 project `meridian.toml`, `meridian.local.toml`, or an alternate file selected by
 `--config` or `MERIDIAN_CONFIG` no longer runs. This closes a
 sandbox escape: a sandboxed session could write a project hook and invoke a
@@ -53,9 +131,22 @@ that, command rows outside canonical user config become errors.
 No state migration is needed. Rolling back restores project command execution
 and the vulnerability; do not roll back to regain project hooks.
 
-## Meridian's commands are allowed in Claude's and OpenCode's user settings
+## 0.29.12
 
-New in this release. A Claude or OpenCode session you start yourself, not through Meridian,
+### `streaming serve` is deprecated
+
+See [Command reference](reference/commands.md).
+
+`meridian streaming serve` warns on stderr and will be removed in 0.31.0. Use
+`meridian spawn` instead. Caller checks still apply until removal.
+
+## 0.29.11
+
+### Meridian's commands are allowed in Claude's and OpenCode's user settings
+
+See [Harnesses](harnesses.md).
+
+A Claude or OpenCode session you start yourself, not through Meridian,
 can now run `meridian spawn`, `meridian message`, `meridian inbox` and Meridian's read
 commands (`meridian spawn list`, `meridian work show`, …) without asking. Every Claude or
 OpenCode launch adds the allows to the harness's user settings if they are missing:
@@ -99,9 +190,13 @@ What to know:
   `meridian spawn cancel`, `meridian message` and `meridian inbox` when unsandboxed; delete
   the entries to undo that.
 
-## `session relocate` links a Pi session into the moved project's folder
+## 0.29.9
 
-New in this release. Relocating a Pi chat whose session is in Pi's folder for the old
+### `session relocate` links a Pi session into the moved project's folder
+
+See [Troubleshooting](troubleshooting.md).
+
+Relocating a Pi chat whose session is in Pi's folder for the old
 project (`<agent dir>/sessions/--<old path>--/`) now also creates a symlink to the file
 in Pi's folder for the new project and records that folder, so plain `pi -r` in the
 moved project lists the session. Before, only the header `cwd` changed and the session
@@ -126,9 +221,13 @@ stayed listed under the old project.
 - **Rollback works.** An older build resumes the chat from the recorded link; the link
   stays.
 
-## Pi sessions Meridian starts go in Pi's own store
+## 0.29.8
 
-New in this release. Meridian used to put every Pi session it started under
+### Pi sessions Meridian starts go in Pi's own store
+
+See [Harnesses](harnesses.md).
+
+Meridian used to put every Pi session it started under
 `~/.meridian/meridian-pi/sessions/`, flat for primaries and in a folder per spawn for
 spawns, so plain `pi -r` never listed them and deleting `~/.meridian` lost them. Now a new
 Pi session, primary or spawn, goes where Pi keeps the sessions for that folder:
@@ -156,14 +255,13 @@ gave Pi, not by its folder.
 - **Rollback works.** An older build resumes a session this build started from the
   folder it recorded; new sessions it starts go back under `~/.meridian/meridian-pi/`.
 
-## `streaming serve` is deprecated
+## 0.29.6
 
-`meridian streaming serve` warns on stderr and will be removed in 0.31.0. Use
-`meridian spawn` instead. Caller checks still apply until removal.
+### agy's message watcher runs in its sandbox
 
-## agy's message watcher runs in its sandbox
+See [Harnesses](harnesses.md).
 
-New in this release. The plugin's `Stop` hook used to ask the model to start
+The plugin's `Stop` hook used to ask the model to start
 `meridian harness-watch agy` with `BypassSandbox true`, and models refused it as a sandbox
 bypass, so an idle `agy` session never woke for a Meridian message. The watcher now runs
 inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
@@ -190,12 +288,16 @@ inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
   <pid>-<birth>`. A session started before the upgrade may still start the watcher with
   `--agy-pid`, which works, warns, and is removed in 0.31.0.
 - **Rollback:** an older build ignores the rule and asks for the bypass again. To remove
-  the rule, delete that one entry from `permissions.allow` ([Uninstalling](../README.md#uninstalling)).
+  the rule, delete that one entry from `permissions.allow` (Uninstalling (the README's Uninstalling section)).
 
-## Every Codex launch writes the same three rules files
+## 0.29.5
 
-New in this release; it replaces the per-sandbox choice of rules files in
-[the previous section](#codex-children-can-run-spawn-done-and-rearm-in-their-sandbox).
+### Every Codex launch writes the same three rules files
+
+See [Harnesses](harnesses.md).
+
+It replaces the per-sandbox choice of rules files in
+[Codex children can run `spawn done` and `rearm` in their sandbox](#codex-children-can-run-spawn-done-and-rearm-in-their-sandbox).
 
 - **Every Codex launch writes `$CODEX_HOME/rules/meridian.rules`, `meridian-message.rules`
   and `meridian-inbox.rules`** if they are missing or differ, whatever its sandbox (unset
@@ -232,9 +334,13 @@ New in this release; it replaces the per-sandbox choice of rules files in
   and an unrelated permission error in `meridian message`, `inbox` or a machine call is no
   longer blamed on the sandbox.
 
-## Codex children can run `spawn done` and `rearm` in their sandbox
+## 0.29.3
 
-New in this release. A Codex spawn left with `sandbox` unset runs in Codex's own default,
+### Codex children can run `spawn done` and `rearm` in their sandbox
+
+See [Delegating work](spawning.md), [Harnesses](harnesses.md).
+
+A Codex spawn left with `sandbox` unset runs in Codex's own default,
 read-only, which cannot write the spawn's runtime state: its `meridian spawn done` and
 `meridian spawn rearm` failed (`Read-only file system` on Linux, `Operation not permitted`
 on macOS), so it could not keep itself open or confirm it was done. An explicit
@@ -263,27 +369,33 @@ on macOS), so it could not keep itself open or confirm it was done. An explicit
   them by hand to withdraw the grant. It also drops the caller check on `spawn done` and
   `rearm`.
 
-## `meridian agy` runs agy's default agent
+## 0.29.0
 
-New in this release. Google bills a conversation an `agy` custom agent runs at about 4x the
+### `meridian agy` runs agy's default agent
+
+See [Harnesses](harnesses.md).
+
+Google bills a conversation an `agy` custom agent runs at about 4x the
 Gemini quota of the default agent (since `agy` 1.5.17), so the command `meridian agy -a
 <profile>` prints no longer passes `--agent`: the plugin's hook gives the default agent the
-profile. See [the profile without `--agent`](antigravity.md#the-profile-without---agent).
+profile. See [the profile without `--agent`](harnesses.md#the-profile-without---agent).
 
 - **The first `meridian mars sync` after upgrading removes `.agy/agents/`**, so `agy` has no Meridian custom agent to run or to start as
   a native subagent. An `agy --agent <profile>` you run by hand then fails: turn the
-  [custom-agent setting](antigravity.md#the-profile-without---agent) on and sync again to keep
+  [custom-agent setting](harnesses.md#the-profile-without---agent) on and sync again to keep
   the files and the `--agent` launch.
 - **Whole-tool denies are not enforced** in the default mode: the default agent has all of
   `agy`'s tools. Scoped `deny` and `ask` rules still are.
 - **Existing conversations keep what they had.** A conversation started with `--agent` keeps
   its custom agent (and its rate) when continued; `agy` cannot change it.
 
-## `--machine` runs any command, and every machine needs this release
+### `--machine` runs any command, and every machine needs this release
+
+See [Messaging](messaging.md).
 
 `--machine <name>`, or a `<name>/<id>` reference that says where a command runs, now runs any
 command on that saved machine as if you had typed it there, and passes back what it printed
-and its exit status. See [Machines](commands.md#machines).
+and its exit status. See [Machines](messaging.md#reach-another-machine).
 
 - **Upgrade every saved machine.** A command now carries its caller's limits (the session's
   kind, its spawn depth and maximum depth, its sandbox floor) as request version 2. A machine
@@ -323,7 +435,9 @@ and its exit status. See [Machines](commands.md#machines).
 Rollback: install 0.28 again. The `PATH` record is ignored, and 0.28 machines talk to each
 other as before.
 
-## Mars chooses the root; `~/.meridian/mars` retires
+### Mars chooses the root; `~/.meridian/mars` retires
+
+See [Agents](agents.md), [Configuration](reference/configuration.md#mars-owned-config).
 
 Meridian 0.28.1 already runs Mars 0.41.0, which has a user level: your own packages live in
 `~/.mars/mars.toml`, with its `config.toml` and store in the same folder (`MARS_HOME` moves
@@ -424,7 +538,9 @@ says how to move it. The migration script below does those steps for you.
     sync in a project removes the user-level items the new Mars installed there (they are
     Mars's own records); this release puts them back on its next sync.
 
-## `git-autosync` rows are skipped and `meridian sync conflict` is gone
+### `git-autosync` rows are skipped and `meridian sync conflict` is gone
+
+See [Organizing work](work.md), [Hooks](hooks.md).
 
 0.24.0 replaced the `git-autosync` hook with the sync daemon and kept what it removed
 working, unused, until the next minor (see
@@ -461,7 +577,9 @@ This release removes it:
 - **`meridian doctor --prune` no longer removes the old hook's files.** Delete any
   `~/.meridian/locks/clone-*.lock` and `~/.meridian/projects/*/autosync/` that are left.
 
-## `primary.model` and `primary.harness` warn
+### `primary.model` and `primary.harness` warn
+
+See [Configuration](reference/configuration.md).
 
 Meridian stopped reading `[primary] model` and `[primary] harness` in 2026-05 and ignored
 them without a word; a value that wasn't a string stopped every command. Now each one,
@@ -474,7 +592,9 @@ Ignoring 'primary.model' in '/path/to/meridian.toml': Meridian no longer reads i
 Delete the key. To choose a model or harness, set `primary.agent`, pass `--model` or
 `--harness`, or set `default_model` / `default_harness` under `[settings]` in `mars.toml`.
 
-## Old spawn rows are rewritten in the current format
+### Old spawn rows are rewritten in the current format
+
+See [Troubleshooting](troubleshooting.md).
 
 Each spawn's `state.json` stays in the format the build that last wrote it used, and a
 finished row is never written again. So a row from months ago still carries an old format,
@@ -530,9 +650,25 @@ to quarantine now read. 0.10.17 ignores `launch.lock`. 0.3.42 and older cannot r
 rewritten row (`Input should be 2 [type=literal_error, input_value=3, input_type=int]`), as
 they already cannot read any row a later build wrote.
 
-## `meridian message` replaces `meridian spawn message`
+### `~/.meridian/mars` and the migration script
 
-New in this release. `meridian message <address> "..."` sends to a running session by its
+See [Configuration](reference/configuration.md#mars-owned-config).
+
+Before the Mars user level, Meridian kept user packages in its own Mars project at
+`~/.meridian/mars`. Meridian never deletes or writes it. For one minor release, while the folder
+exists, lookups still read it (as Mars's deprecated `--fallback-root`), each command warns once,
+and `meridian doctor` reports it as `legacy_user_mars_root`. The next minor release stops reading
+it. To move it, and any older Mars layout, into the user level, run the
+[migration script](#mars-chooses-the-root-meridianmars-retires): a dry run on its own, `--apply`
+to move.
+
+## 0.28.0
+
+### `meridian message` replaces `meridian spawn message`
+
+See [Messaging](messaging.md).
+
+`meridian message <address> "..."` sends to a running session by its
 spawn ID or chat ID, or to a person by `@name`. `meridian spawn message <ref> --message "..."`
 still works through 0.30.x through the same code, prints one line on stderr naming the new
 command, and is gone from `meridian spawn -h`. From 0.31.0 it fails with one line that names
@@ -583,14 +719,16 @@ for one minor release after the one that deprecates it.)
   gains `kind`. A session that an older build started still answers without one, which
   reads as `maybe_delivered` until the session restarts.
 
-## The machine has an inbox
+### The machine has an inbox
 
-New in this release. `meridian message inbox "..."` leaves a message that names no session.
+See [Messaging](messaging.md).
+
+`meridian message inbox "..."` leaves a message that names no session.
 It waits until someone runs `meridian inbox take` for it: you, or a primary session.
 Nothing takes a message automatically and no session is woken. A primary learns of a
 waiting message in two ways: a line in its prompt when it starts fresh, or an
 `inbox.received` hook row of yours that runs `meridian inbox offer`. See
-[The machine inbox](commands.md#the-machine-inbox).
+[The machine inbox](messaging.md#the-machine-inbox).
 
 - **`inbox` is an address now.** Before this release it was not one, and failed.
 - **A new directory, `~/.meridian/machine/inbox/`,** holds the messages, claims and offers as
@@ -601,7 +739,7 @@ waiting message in two ways: a line in its prompt when it starts fresh, or an
   none.
 - **A new hook event, `inbox.received`,** fires when a message is filed. Meridian reads its
   rows from the user config only (`~/.meridian/config.toml`, or the file `MERIDIAN_CONFIG`
-  names), and runs them with no project: see [Machine events](hooks.md#machine-events).
+  names), and runs them with no project: see [Machine events](hooks.md#the-machine-event-inboxreceived).
   **After a rollback, remove those rows:** 0.27 doesn't know the event, and while one is in
   the user config its `meridian hooks list`, `hooks check` and `hooks run` exit 1. Its other
   commands drop the row with a warning and carry on.
@@ -613,7 +751,7 @@ waiting message in two ways: a line in its prompt when it starts fresh, or an
   <ssh target>` has saved a machine ([below](#machines-can-reach-each-other-over-ssh)),
   `meridian message <machine>/inbox "..."` files there, and each `meridian inbox` command
   takes `--machine <machine>`; see
-  [Another machine's inbox](commands.md#another-machines-inbox). Both
+  [Another machine's inbox](messaging.md#another-machines-inbox). Both
   machines need this release: an older one refuses the call with a kind (`refused`,
   `usage` or `version`) and nothing is changed there.
 - **A message and a claim record the machine's ID** as `machine_id`, beside its name, in
@@ -636,12 +774,14 @@ waiting message in two ways: a line in its prompt when it starts fresh, or an
   has run). A child is still refused `inbox take`, `release` and `offer` by the inbox's own
   role check.
 
-## Machines can reach each other over SSH
+### Machines can reach each other over SSH
 
-New in this release. `meridian machine add <ssh target>` saves another computer;
+See [Messaging](messaging.md).
+
+`meridian machine add <ssh target>` saves another computer;
 `--machine <name>` or a `<name>/<id>` reference then runs `spawn list|show|status|children`,
 `spawn report show`, `session log|search` and `message` there. See
-[Machines](commands.md#machines).
+[Machines](messaging.md#reach-another-machine).
 
 - **Plain SSH, your keys.** Meridian opens no port and stores no password or key. Every call
   is a new `ssh -T` with `BatchMode`, so a host key must be known first: `machine add` is
@@ -668,7 +808,7 @@ New in this release. `meridian machine add <ssh target>` saves another computer;
   so expect either. To skip the prompt, set `"crossSessionInbound": "accept"` in
   `~/.claude/settings.json` on the receiving machine; it then applies to every peer
   message that session gets. See
-  [Claude's inbound gate](harness-integration.md#primary-message-delivery-and-claudes-inbound-gate).
+  [Claude's inbound gate](harnesses.md#messages-from-other-sessions).
 - **A sandboxed session reaches another machine with `meridian message` and `meridian
   inbox`, and with `meridian spawn …` only if its profile may spawn.** A harness lets
   `meridian message` and `meridian inbox` out of its sandbox for every primary session,
@@ -689,9 +829,11 @@ New in this release. `meridian machine add <ssh target>` saves another computer;
   Hand-edit it only with care: an entry that is wrong is skipped with a warning, a file that
   is not JSON stops every call to another machine and is never overwritten.
 
-## Spawn and chat IDs are unique on the machine
+### Spawn and chat IDs are unique on the machine
 
-New in this release. Meridian now issues `pN` and `cN` from one list kept in
+See [Messaging](messaging.md).
+
+Meridian now issues `pN` and `cN` from one list kept in
 `~/.meridian/machine/ids/` instead of one counter per project, so a new ID names the same
 session from any directory.
 
@@ -745,12 +887,16 @@ session from any directory.
   kept in `~/.meridian/machine.json`, which Meridian creates the first time it needs it; it is
   `null` if the file can't be created.
 
-## `meridian agy` prints an Antigravity launch
+## 0.26.0
 
-New in this release; needs the Mars release that routes a `--harness agy` pin to `agy` (Mars
+### `meridian agy` prints an Antigravity launch
+
+See [Harnesses](harnesses.md).
+
+Needs the Mars release that routes a `--harness agy` pin to `agy` (Mars
 0.39.0). `meridian agy` (or `--harness agy`) builds the launch and prints the `agy` command
 for you to run; Meridian still never runs `agy`. See [Using Meridian from
-Antigravity](antigravity.md#start-agy-the-meridian-way).
+Antigravity](harnesses.md#agy-antigravity).
 
 - **`meridian --continue <agy chat>` works**: it prints the resume command. It used to refuse.
   `--fork` of an `agy` chat still refuses.
@@ -763,10 +909,12 @@ Antigravity](antigravity.md#start-agy-the-meridian-way).
 - **`spawn` never uses `agy`**: `spawn --harness agy` and a model that only `agy` serves are
   refused.
 
-## Meridian from a plain Antigravity (`agy`) session
+### Meridian from a plain Antigravity (`agy`) session
 
-New in this release. Nothing changes until you link Antigravity: `meridian mars link agy`, then
-`meridian mars sync`. [Using Meridian from Antigravity](antigravity.md) covers what it installs
+See [Harnesses](harnesses.md).
+
+Nothing changes until you link Antigravity: `meridian mars link agy`, then
+`meridian mars sync`. [Using Meridian from Antigravity](harnesses.md#agy-antigravity) covers what it installs
 and does. Meridian does not launch `agy`.
 
 - **Needs Mars 0.38.0 or newer**; this release pins 0.40.0. `meridian mars sync` installs Meridian's hooks
@@ -783,7 +931,9 @@ and does. Meridian does not launch `agy`.
 - **`mcp` is pinned below 2.** `meridian serve` and the `agy` server use `mcp.server.fastmcp`,
   which `mcp` 2.0 renamed.
 
-## Mars 0.39.0
+### Mars 0.39.0
+
+See [Agents](agents.md), [Configuration](reference/configuration.md#mars-owned-config).
 
 This release ships with Mars 0.39.0 (0.26.0's earlier parts pinned 0.38.0). Besides the
 `agy` launch above, it changes how `targets` and `mars link` work; read [Mars's upgrade
@@ -795,7 +945,9 @@ notes](https://github.com/haowjy/mars-agents/releases/tag/v0.39.0) before the fi
   them, which you commit.
 - `mars link` keeps a file of yours that is in the way, with a warning, instead of failing.
 
-## Cursor is removed
+### Cursor is removed
+
+See [Harnesses](harnesses.md).
 
 Needs Mars 0.38.0 or newer, which dropped Cursor; this release pins 0.40.0.
 
@@ -806,7 +958,11 @@ Needs Mars 0.38.0 or newer, which dropped Cursor; this release pins 0.40.0.
 - **A target dropped from `targets` loses what Mars installed there** on the next `meridian mars sync` (Mars 0.39.0), as `meridian mars unlink <target>` does; files you edited stay.
 - Nothing Meridian wrote to disk changes.
 
-## Git contexts sync through a daemon, not the `git-autosync` hook
+## 0.24.0
+
+### Git contexts sync through a daemon, not the `git-autosync` hook
+
+See [Organizing work](work.md), [Hooks](hooks.md).
 
 Needs `meridian-sync`, which every install now carries.
 
@@ -848,7 +1004,11 @@ Needs `meridian-sync`, which every install now carries.
 - `meridian doctor --prune` also removes root records of projects that no longer exist and the
   old hook's lock and state files.
 
-## Mars decides effort, and `mars sync` no longer upgrades
+## 0.23.0
+
+### Mars decides effort, and `mars sync` no longer upgrades
+
+See [Agent profile reference](reference/agent-profile.md#effort-by-harness).
 
 Needs Mars 0.36.0, which this release pins.
 
@@ -877,7 +1037,11 @@ Needs Mars 0.36.0, which this release pins.
 A spawn already stored keeps its recorded effort; a continued or forked Claude or Codex
 session whose stored effort is `none` runs at `low`, without a warning.
 
-## An OpenCode launch answers as strictly as the agent's native file
+## 0.21.1
+
+### An OpenCode launch answers as strictly as the agent's native file
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 Needs Mars 0.31.0, which this release pins. Mars 0.31 writes an agent's tool rules into
 `.opencode/agents/<name>.md` so that every call gets an answer at least as strict as the
@@ -905,7 +1069,11 @@ agent that worked before can be stricter in these ways:
 
 Nothing becomes looser. An agent with no tool rules and no override launches as before.
 
-## The strictest tool rule wins on every harness
+## 0.21.0
+
+### The strictest tool rule wins on every harness
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 Needs Mars 0.30.0 or newer; this release pins 0.30.1, the first published 0.30 build. Of the rules that match a tool call, the
 strictest wins (`deny`, then `ask`, then `allow`), however narrow a key is. A deny is never
@@ -942,7 +1110,7 @@ that wants no edits but writes allowed needs `edit` and `write` rules that do no
 `edit: deny` and deny `notebook` and the others by name. The shipped `prompt-tester` profile
 has this form: its Claude and Pi files gain `Write` in `disallowed-tools`.
 
-### Also in this release
+#### Also in this release
 
 - A covered allow or ask stays in the rules with an empty native name and a note naming the
   stricter rule; Mars no longer drops it. `meridian spawn --dry-run` no longer prints a
@@ -954,7 +1122,7 @@ has this form: its Claude and Pi files gain `Write` in `disallowed-tools`.
 - `[package.tools]` in a package's `mars.toml` states tool rules once for every agent the
   package ships. A Mars before 0.30.0 ignores it with a warning and exit 0, so a package that
   uses it sets `requires-mars = ">=0.30.0"`. Details:
-  [Project-wide tool rules](agent-profiles.md#project-wide-tool-rules).
+  [Project-wide tool rules](reference/agent-profile.md#project-wide-tool-rules).
 - `mars validate` prints `tool-rule-covered` instead of `tool-rule-set-aside` and
   `tool-rule-form-changes`.
 - A continued or forked session sends its saved rules back to Mars, which applies the new
@@ -971,7 +1139,11 @@ has this form: its Claude and Pi files gain `Write` in `disallowed-tools`.
 None of the profiles installed from `meridian-base` and `meridian-dev-workflow` changes result
 except `prompt-tester` above.
 
-## Project-wide tool denies, and the map form of an agent's tool overlay
+## 0.20.9
+
+### Project-wide tool denies, and the map form of an agent's tool overlay
+
+See [Agent profile reference](reference/agent-profile.md#project-wide-tool-rules).
 
 `[settings.tools]` in `mars.toml`, `mars.local.toml` or the user config denies a tool for every
 agent in the project, and `[agents.<name>.tools]` now takes a map of tool key to action. These
@@ -979,15 +1151,19 @@ need Mars 0.29.0: a Mars before it ignores the table and these overlay keys with
 Nothing here changes until you write one of them, except the three profile forms below, which
 change for profiles you already have (see above). Continued and forked sessions pick up the
 project-wide denies in force now. Details:
-[Project-wide tool rules](agent-profiles.md#project-wide-tool-rules) and
-[agent overlays](configuration/mars.md).
+[Project-wide tool rules](reference/agent-profile.md#project-wide-tool-rules) and
+[agent overlays](reference/configuration.md#mars-owned-config).
 
 - `meridian spawn --dry-run` names a project-wide rule `project: tools <key> = deny`.
 - The `allowed` and `disallowed` lists in `[agents.<name>.tools]` are deprecated, not removed.
 - A string-valued key in `[agents.<name>.tools]` that is not a tool name used to be ignored. It
   is now read as a rule, and a malformed one fails the load.
 
-## Claude launches read rules and roots from a file
+## 0.20.6
+
+### Claude launches read rules and roots from a file
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 A Meridian-launched Claude session used to carry its permission rules (`--settings '{...}'`),
 its workspace roots (`--add-dir`) and the start of its profile on the command line. They now
@@ -1013,7 +1189,11 @@ OpenCode already kept its prompt and rules in the launch directory and its envir
 already sends its prompt over the app-server protocol and has no file form for the `-c`
 settings it still carries (workspace roots), and Cursor's CLI was not available to check.
 
-## A scoped allow no longer restricts the rest of its tool
+## 0.20.3
+
+### A scoped allow no longer restricts the rest of its tool
+
+See [Agent profile reference](reference/agent-profile.md#allowlists-and-scoped-rules).
 
 A profile whose rules for a tool are all scoped allows, such as only `'bash(rg *)': allow`,
 used to deny every unmatched Bash call, whatever `approval` said. It no longer does. The
@@ -1032,14 +1212,22 @@ On Codex, `bash: deny` and `bash: ask` now go through the shell hook instead of 
 shell off or running every command
 ([details](#scoped-shell-rules-on-codex-need-codex-01290-or-newer)).
 
-## `spawn --continue` without a prompt gives a clearer error
+## 0.20.1
+
+### `spawn --continue` without a prompt gives a clearer error
+
+See [Delegating work](spawning.md).
 
 `meridian spawn --continue pN` always needed a prompt (`-p`, `--prompt-file`, or `--prompt-file -`
 for stdin). Without one it failed with `Spawn 'pN' has no stored prompt`; it now fails at once with
 `spawn --continue pN needs a prompt: pass -p/--prompt or --prompt-file ...`. Both exit `1` and
 launch nothing. Only the message changed; no script that worked is affected.
 
-## `spawn rearm` wants a reason, and a child's close now cancels what it started
+## 0.20.0
+
+### `spawn rearm` wants a reason, and a child's close now cancels what it started
+
+See [Delegating work](spawning.md), [Agent profile reference](reference/agent-profile.md).
 
 `meridian spawn rearm` takes `--reason "..."` or `--reason-file PATH`, stored with the rearm and
 shown in `spawn show`. A bare `rearm` still works and warns; the next minor release requires a
@@ -1070,7 +1258,9 @@ Nothing is required. A runner keeps the code it started with, and an older runne
 `spawn wait` checkpoints show what a held child waits on, from a new advisory `hold.json` in the
 spawn directory; `spawn show` reads a new `rearms.jsonl` beside it. An older build ignores both.
 
-## Scoped shell rules on Codex need Codex 0.129.0 or newer
+### Scoped shell rules on Codex need Codex 0.129.0 or newer
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 A Codex profile with a scoped `bash` deny (`bash(git reset --hard *)`), a `*` rule beside scoped
 `bash` allows, or a per-capability `bash` allowlist used to launch with those rules reported
@@ -1111,7 +1301,9 @@ What changes for you:
   calls never reach the hook, and an agent that can replace the Python interpreter or its
   standard library turns the hook off.
 
-## Messages to a primary go through its launcher
+### Messages to a primary go through its launcher
+
+See [Messaging](messaging.md).
 
 `meridian spawn message` reaches a primary through a control socket its launcher serves, as it
 does a spawned session. A primary started by an older build never served one: relaunch it (or
@@ -1119,7 +1311,9 @@ does a spawned session. A primary started by an older build never served one: re
 the session has no message route. Claude primaries that publish no inbox (`--bare`, `--safe-mode`,
 `--print`) still have none. A Pi primary serves its socket from the `meridian-message` extension.
 
-## `approval: auto` uses each harness's own auto
+### `approval: auto` uses each harness's own auto
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 `approval: auto` (`--approval auto`) used to compile to the nearest prompt-free setting. It now
 asks for the harness's own auto mode on Claude and Codex:
@@ -1166,7 +1360,9 @@ What changes for an agent with `approval: auto`:
 
 To keep the old Claude behavior, pass `--permission-mode acceptEdits` as a passthrough argument.
 
-## A primary launch exits with the harness's status
+### A primary launch exits with the harness's status
+
+See [Delegating work](spawning.md).
 
 `meridian`, `meridian --continue`, `--fork`, `--from` and `meridian bootstrap` used to exit `0`
 whenever Meridian itself ran to the end, even if the harness failed. They now exit with the
@@ -1213,7 +1409,102 @@ write and the `spawn.finished` hooks are done; a second one at least a second la
 
 This change writes no new on-disk state. Rollback has not been probed.
 
-## A continue keeps the spawn ID
+### JSON output no longer includes `report_path`
+
+See [Command reference](reference/commands.md).
+
+v0.18.0 and v0.19.x kept `report_path` in the JSON of `spawn show`, `spawn status`,
+`spawn report show` and `spawn report search` while the human output stopped printing it.
+v0.20.0 removes the field; the rest of each payload is unchanged. The value was the current
+run's report file, or for a search hit that hit's own file, under the internal
+`spawns/pN/launches/<n>/` layout.
+
+Read a report with `meridian spawn report show pN` and find one with
+`meridian spawn report search`; neither needs the path. Scripts that read the JSON should
+drop the key, not build the path.
+
+### Mars 0.27.0
+
+See [Agents](agents.md).
+
+Meridian pins `mars-agents==0.27.0`. Run `meridian mars sync` after upgrading, and
+`meridian mars --user sync` for a user root.
+
+The launch bundle no longer carries an agent list: `prompt_surface.inventory_prompt`
+and the `# Meridian Agents` block in `system_instruction` are gone. Agents run
+`meridian spawn subagents` instead, which reads `mars agents list --json`. Its rows now
+report `subagents`, `model-invocable`, `native-harnesses` and `fanout`; an agent without
+`mode` reports `subagent` instead of `""`; and the `mars agents` table gains an `M-INV`
+column before SCOPE, so a script that reads the table by column position must shift by
+one.
+
+## 0.19.2
+
+### Mars 0.26.2
+
+See [Agents](agents.md).
+
+Meridian pins `mars-agents==0.26.2`. Run `meridian mars sync` after upgrading, and
+`meridian mars --user sync` for a user root.
+
+`mars sync` and `mars upgrade` print info-level diagnostics only with `--verbose`;
+the default report keeps warnings and errors. When a sync adds or moves a Codex hook
+handler, the `codex-hooks-need-trust` warning now says to open Codex and run `/hooks`
+to review and trust it; Codex skips the handler until then.
+
+## 0.19.1
+
+### Mars 0.26.1
+
+See [Agents](agents.md).
+
+Meridian pins `mars-agents==0.26.1`. Run `meridian mars sync` after upgrading, and
+`meridian mars --user sync` for a user root.
+
+A plugin package no longer needs a per-target `opencode.ts` for a hook it writes as
+`[[hooks.<Event>]]`: the OpenCode plugin tree renders the same `mars-<name>.hooks.ts`
+that sync installs. Rebuild the plugin to pick it up.
+
+## 0.19.0
+
+### Mars 0.26.0
+
+See [Agents](agents.md).
+
+Meridian pins `mars-agents==0.26.1`, up from 0.24.1, so 0.25.0 and 0.26.0 arrive
+together. Run `meridian mars sync` after upgrading, and `meridian mars --user sync`
+for a user root.
+
+#### Package hooks are portable
+
+A package writes a hook once in `hook.toml` as `[[hooks.<Event>]]` and Mars renders it
+for Claude, Codex, OpenCode and Pi. The per-target native file is now named with
+`native-hook`; the old `fragment` key still works for one release and warns
+`hook-fragment-deprecated`. Sync reports what a target cannot render
+(`hook-event-skipped`, `hook-answer-unsupported`), and Codex asks you to review new or
+moved handlers in `/hooks` once. A plugin package that moves an `opencode.ts` fragment
+into `[hooks]` lost it in the OpenCode plugin tree until 0.26.1; see
+[Mars 0.26.1](#mars-0261).
+
+#### State written by Mars 0.23 and earlier is not migrated
+
+Mars 0.25 removed the migration. It drops records it cannot interpret with a warning
+and deletes nothing.
+
+#### Renamed diagnostics
+
+`hook-fragment-*` is now `hook-native-*`, `plugin-hook-fragment-dropped` is
+`plugin-native-hook-dropped`, and `hook.fragment-*` is `hook.native-hook-*`.
+
+Mars's [0.25.0](https://github.com/haowjy/mars-agents/releases/tag/v0.25.0) and
+[0.26.0](https://github.com/haowjy/mars-agents/releases/tag/v0.26.0) release notes
+list the rest.
+
+## 0.18.0
+
+### A continue keeps the spawn ID
+
+See [Delegating work](spawning.md).
 
 `--continue pN`, `--continue cN` and the session browser now keep the spawn's ID: the
 continued conversation is still `pN`, `MERIDIAN_SPAWN_ID` stays `pN`, and children started
@@ -1283,104 +1574,20 @@ the v0.18.0 index until you run `meridian session index rebuild`.
 **Pi.** Restart long-lived Pi sessions after upgrading. A Pi session started before the upgrade
 can hide an earlier run's result after a continue, and marks it delivered without showing it.
 
-## JSON output no longer includes `report_path`
+### New spawns start running
 
-v0.18.0 and v0.19.x kept `report_path` in the JSON of `spawn show`, `spawn status`,
-`spawn report show` and `spawn report search` while the human output stopped printing it.
-v0.20.0 removes the field; the rest of each payload is unchanged. The value was the current
-run's report file, or for a search hit that hit's own file, under the internal
-`spawns/pN/launches/<n>/` layout.
-
-Read a report with `meridian spawn report show pN` and find one with
-`meridian spawn report search`; neither needs the path. Scripts that read the JSON should
-drop the key, not build the path.
-
-## New spawns start running
+See [Delegating work](spawning.md).
 
 A new spawn is `running` from the moment it exists. It no longer shows `queued` before its
 runner starts or `finalizing` while it writes its outcome. v0.20.0 removes the
 `--status queued`, `--status finalizing` and `--view queued` filters: they now fail as
 unsupported. Rows written by older builds keep those statuses.
 
-## Removed hook names and keys
+## 0.17.1
 
-Hook config that the event-name migration deprecated is now rejected. `meridian hooks
-check` and `hooks list` report each row as invalid, naming the replacement; runtime
-dispatch drops invalid rows and keeps the valid ones.
+### Chat and session references
 
-| Rejected | Use instead |
-| --- | --- |
-| `event = "spawn.start"`, `"spawn.running"` | `spawn.started` |
-| `event = "spawn.finalized"` | `spawn.finished` |
-| `event = "work.start"`, `"work.started"` | `work.activated` |
-| `event = "session.responded"` | `notify.your_turn` |
-| `event = "session.cache_expiring"` | `notify.cache_expiring` |
-| `failure_policy` | delete it; hook failures always continue |
-| `when.status = ["skipped"]` | delete the value; it never matched |
-| `when.status` on an event other than `spawn.finished`, or `when.agent` / `when.kind` on a work event | delete the condition, or move the row to an event that supplies it |
-
-A row that used to run under an old name received that name in `event_name` and
-`MERIDIAN_HOOK_EVENT`; after you rename it, it receives the new name, so update scripts
-that compare against the old one. Rows named `spawn.start` or `work.start` never fired
-before the window opened, and will start firing once renamed. `hooks list` no longer
-shows a `deprecated` status. See [Hook event names](#hook-event-names) for the
-original rename.
-
-## Spawn file listing removed
-
-`meridian spawn files` is removed. It never listed anything. Delete it from scripts,
-including `meridian spawn files <id> | xargs git add`; stage changes with `git add`.
-
-## Session browse `--include-archives` removed
-
-`meridian session browse --include-archives` is removed; passing it is now an unknown
-option error. It had no effect. Use `--status archived`, or Status: Archived in the
-picker.
-
-## Codex `network_access` native config removed
-
-`harness-overrides.codex.sandbox_workspace_write.network_access` is a Meridian-owned key.
-It used to override the network value Meridian projected, with a deprecation warning. A
-fresh Codex launch whose profile sets it now fails with a config error naming the `network`
-field. A continued session that an older build recorded with the key runs under its stored
-`network`; the key is dropped. Replace the override with `network:` in
-the profile (see [agent profiles](agent-profiles.md)).
-
-## Per-chat work and checkout links
-
-Each live session, primary or spawned, now reaches its work directory and source
-checkout through two symlinks under the runtime root: `sessions/<chat>/work`
-(`MERIDIAN_ACTIVE_WORK_DIR`) and `sessions/<chat>/task` (`MERIDIAN_TASK_DIR`). Both
-follow the commands that move their target, and both survive a Claude `/clear` or
-`/resume`. A spawned agent's links belong to its own chat, so its environment no
-longer names the parent's directory; a primary names its links in the system prompt
-and a spawn names them in its `# Meridian run` user turn.
-
-A `--task-dir` given to a launch, a launch from a directory outside the project, and
-a pin the launching execution passed on are now recorded on the execution itself, so a
-later `work done`, `work rename`, `work switch` or `meridian task-dir` keeps that
-checkout instead of resetting the link to the project root. `meridian task-dir clear`
-returns the execution to its work item's checkout. A checkout an execution only
-followed from its item or the project root is not pinned, so a child of such an
-execution follows `work task-dir` and `work switch` too.
-
-`work done` now moves an item's directory to the archive at once and writes no
-session state; the item's own links follow the directory, and every session attached
-to it follows them. A running spawn keeps writing through its link and its writes
-land in the archive; a primary attached to the item keeps it. There is no deferred
-move and no startup sweep, so `work done` no longer reports spawns that hold the
-directory. `work rename` moves live executions onto the new name; a chat that ended
-keeps its old name, so `--from` on it warns and creates nothing. Each item's links
-are created by its first write or by the first session that attaches to it, and
-`meridian doctor` republishes all of them.
-
-A spawn launched by an older build and still running across the upgrade holds the old
-concrete path, so it may recreate that directory after `work done` moves the item. A
-later `work done` or `work reopen` refuses when both locations exist and names both;
-reconcile them by hand. If a permission rule pins the real work-item or checkout path,
-grant `sessions/<chat>/` instead, because harness path rules do not follow symlinks.
-
-## Chat and session references
+See [Delegating work](spawning.md).
 
 Every command that takes a reference now resolves it through one rule, so a chat ID, a
 spawn ID and a raw harness session ID mean the same thing everywhere.
@@ -1418,7 +1625,7 @@ spawn ID and a raw harness session ID mean the same thing everywhere.
   continue after it exits, or `--fork` the chat. It used to wait on the lock. A
   continue's run becomes the chat's owner only when its session starts; until then
   `spawn show`, `wait`, `cancel` and `message` by chat ID name the previous run. See
-  [Troubleshooting](troubleshooting.md#continue-refuses-the-chat-is-held).
+  [Troubleshooting](troubleshooting.md).
 
 `meridian [-C REPO] spawn message REF` accepts a chat ID and reaches the session
 running in that chat now; `-C` addresses a session in another project. Chat and spawn
@@ -1426,75 +1633,68 @@ IDs count per project.
 
 `--spawn-id` on `spawn message` was removed in v0.20.0; pass the ref positionally instead.
 
-## Mars 0.27.0
+## 0.17.0
 
-Meridian pins `mars-agents==0.27.0`. Run `meridian mars sync` after upgrading, and
-`meridian mars --user sync` for a user root.
+### Removed hook names and keys
 
-The launch bundle no longer carries an agent list: `prompt_surface.inventory_prompt`
-and the `# Meridian Agents` block in `system_instruction` are gone. Agents run
-`meridian spawn subagents` instead, which reads `mars agents list --json`. Its rows now
-report `subagents`, `model-invocable`, `native-harnesses` and `fanout`; an agent without
-`mode` reports `subagent` instead of `""`; and the `mars agents` table gains an `M-INV`
-column before SCOPE, so a script that reads the table by column position must shift by
-one.
+See [Hooks](hooks.md).
 
-## Mars 0.26.2
+Hook config that the event-name migration deprecated is now rejected. `meridian hooks
+check` and `hooks list` report each row as invalid, naming the replacement; runtime
+dispatch drops invalid rows and keeps the valid ones.
 
-Meridian pins `mars-agents==0.26.2`. Run `meridian mars sync` after upgrading, and
-`meridian mars --user sync` for a user root.
+| Rejected | Use instead |
+| --- | --- |
+| `event = "spawn.start"`, `"spawn.running"` | `spawn.started` |
+| `event = "spawn.finalized"` | `spawn.finished` |
+| `event = "work.start"`, `"work.started"` | `work.activated` |
+| `event = "session.responded"` | `notify.your_turn` |
+| `event = "session.cache_expiring"` | `notify.cache_expiring` |
+| `failure_policy` | delete it; hook failures always continue |
+| `when.status = ["skipped"]` | delete the value; it never matched |
+| `when.status` on an event other than `spawn.finished`, or `when.agent` / `when.kind` on a work event | delete the condition, or move the row to an event that supplies it |
 
-`mars sync` and `mars upgrade` print info-level diagnostics only with `--verbose`;
-the default report keeps warnings and errors. When a sync adds or moves a Codex hook
-handler, the `codex-hooks-need-trust` warning now says to open Codex and run `/hooks`
-to review and trust it; Codex skips the handler until then.
+A row that used to run under an old name received that name in `event_name` and
+`MERIDIAN_HOOK_EVENT`; after you rename it, it receives the new name, so update scripts
+that compare against the old one. Rows named `spawn.start` or `work.start` never fired
+before the window opened, and will start firing once renamed. `hooks list` no longer
+shows a `deprecated` status. See [Hook event names](#hook-event-names) for the
+original rename.
 
-## Mars 0.26.1
+### Spawn file listing removed
 
-Meridian pins `mars-agents==0.26.1`. Run `meridian mars sync` after upgrading, and
-`meridian mars --user sync` for a user root.
+See [Command reference](reference/commands.md).
 
-A plugin package no longer needs a per-target `opencode.ts` for a hook it writes as
-`[[hooks.<Event>]]`: the OpenCode plugin tree renders the same `mars-<name>.hooks.ts`
-that sync installs. Rebuild the plugin to pick it up.
+`meridian spawn files` is removed. It never listed anything. Delete it from scripts,
+including `meridian spawn files <id> | xargs git add`; stage changes with `git add`.
 
-## Mars 0.26.0
+### Session browse `--include-archives` removed
 
-Meridian pins `mars-agents==0.26.1`, up from 0.24.1, so 0.25.0 and 0.26.0 arrive
-together. Run `meridian mars sync` after upgrading, and `meridian mars --user sync`
-for a user root.
+See [Command reference](reference/commands.md).
 
-### Package hooks are portable
+`meridian session browse --include-archives` is removed; passing it is now an unknown
+option error. It had no effect. Use `--status archived`, or Status: Archived in the
+picker.
 
-A package writes a hook once in `hook.toml` as `[[hooks.<Event>]]` and Mars renders it
-for Claude, Codex, OpenCode and Pi. The per-target native file is now named with
-`native-hook`; the old `fragment` key still works for one release and warns
-`hook-fragment-deprecated`. Sync reports what a target cannot render
-(`hook-event-skipped`, `hook-answer-unsupported`), and Codex asks you to review new or
-moved handlers in `/hooks` once. A plugin package that moves an `opencode.ts` fragment
-into `[hooks]` lost it in the OpenCode plugin tree until 0.26.1; see
-[Mars 0.26.1](#mars-0261).
+### Codex `network_access` native config removed
 
-### State written by Mars 0.23 and earlier is not migrated
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
-Mars 0.25 removed the migration. It drops records it cannot interpret with a warning
-and deletes nothing.
+`harness-overrides.codex.sandbox_workspace_write.network_access` is a Meridian-owned key.
+It used to override the network value Meridian projected, with a deprecation warning. A
+fresh Codex launch whose profile sets it now fails with a config error naming the `network`
+field. A continued session that an older build recorded with the key runs under its stored
+`network`; the key is dropped. Replace the override with `network:` in
+the profile (see [agent profiles](reference/agent-profile.md)).
 
-### Renamed diagnostics
+### Mars 0.24.1
 
-`hook-fragment-*` is now `hook-native-*`, `plugin-hook-fragment-dropped` is
-`plugin-native-hook-dropped`, and `hook.fragment-*` is `hook.native-hook-*`.
-
-Mars's [0.25.0](https://github.com/haowjy/mars-agents/releases/tag/v0.25.0) and
-[0.26.0](https://github.com/haowjy/mars-agents/releases/tag/v0.26.0) release notes
-list the rest.
-
-## Mars 0.24.1
+See [Agents](agents.md).
 
 Meridian pins `mars-agents==0.24.1`, up from 0.23.4. Run `meridian mars sync` after upgrading
 (and `meridian mars --user sync` for a user root).
 
-### MCP servers move to the files harnesses read
+#### MCP servers move to the files harnesses read
 
 Mars now writes MCP servers where each harness reads them: Claude in the project's `.mcp.json`,
 Codex in `.codex/config.toml`, and Pi in `.pi/mcp.json`. It no longer writes `.claude/.mcp.json`
@@ -1510,7 +1710,7 @@ passes no MCP flags, so a spawn sees the servers its harness finds from its work
 - Mars keeps a same-named MCP entry it did not write and warns; `meridian mars sync --force`
   adopts it. Remote servers (`url`, `headers`) are supported in `mcp.toml`.
 
-### Selection and diagnostics
+#### Selection and diagnostics
 
 - A skill's own `skills:` frontmatter no longer pulls other skills; an agent's `skills` still do.
 - `meridian mars outdated` fails when the dependency graph cannot resolve, and
@@ -1524,7 +1724,9 @@ passes no MCP flags, so a spawn sees the servers its harness finds from its work
 Mars's [0.24.0](https://github.com/haowjy/mars-agents/releases/tag/v0.24.0) and
 [0.24.1](https://github.com/haowjy/mars-agents/releases/tag/v0.24.1) release notes list the rest.
 
-## Mars 0.23.4
+### Mars 0.23.4
+
+See [Agents](agents.md).
 
 Meridian pins `mars-agents==0.23.4`, up from 0.20.2. Two profile keys moved
 (`resident-rearm-budget` and `meridian-capabilities`), and three changes may alter what you
@@ -1536,7 +1738,7 @@ now register. The rest needs nothing from you.
 root). Launches do not sync, so until you do, installed profiles keep the old top-level keys,
 which Meridian no longer reads, and their settings are ignored without a message.
 
-### If your profiles set `resident-rearm-budget` or `meridian-capabilities`
+#### If your profiles set `resident-rearm-budget` or `meridian-capabilities`
 
 Both keys moved under the `harness-overrides.meridian-cli` block, as
 `harness-overrides.meridian-cli.resident-rearm-budget` and `harness-overrides.meridian-cli.capabilities`.
@@ -1579,7 +1781,7 @@ If the profile already has both blocks, they merge key by key: a key only the ol
 over, and where both set a key the `meridian-cli` value wins and the old one is dropped with a note
 (`field.restriction-lost` for a `capabilities` entry).
 
-### MCP servers and hooks
+#### MCP servers and hooks
 
 - A dependency narrowed by an include filter (`agents`, `skills`, `only_skills`, `only_agents`)
   now contributes its MCP servers; before, sync silently dropped them. A newly visible server
@@ -1590,7 +1792,7 @@ over, and where both set a key the `meridian-cli` value wins and the old one is 
 - Unmanaged content at `<target>/hooks/<name>/` no longer fails sync. It warns, stays untouched,
   and withholds that target's hook entry; `meridian mars sync --force` adopts and overwrites it.
 
-### User `config.toml` now applies (Mars 0.23.3)
+#### User `config.toml` now applies (Mars 0.23.3)
 
 The user `config.toml` (`$MARS_CONFIG_DIR/config.toml`, else the platform `mars/config.toml`)
 now accepts the same `[settings]`, `[models]`, `[agents]` and `[skills]` sections as
@@ -1602,7 +1804,7 @@ A key that Mars once ignored with a warning, such as `default_model` under `[set
 takes effect. If your user `config.toml` holds a stale value of that kind, it starts applying
 after the upgrade; remove or fix it. Unknown keys no longer warn, as in `mars.local.toml`.
 
-### Default-visibility MCP servers register (Mars 0.23.4)
+#### Default-visibility MCP servers register (Mars 0.23.4)
 
 A direct dependency's MCP servers with the default `local` visibility are now registered for
 its consumer; before, only `exported` servers were. After `meridian mars sync`, every
@@ -1620,7 +1822,58 @@ writes only to `.mars/`, and `meridian mars link DIR` adds a target. Meridian ne
 in 0.20.4. Mars's [0.20.3 through 0.23.4](https://github.com/meridian-flow/mars-agents/blob/main/CHANGELOG.md)
 changelog lists the rest, including plugin-build fixes that affect only package authors.
 
-## Mars 0.20.0 (schema v1)
+### Mars 0.22.0 moves two profile keys
+
+See [Agent profile reference](reference/agent-profile.md).
+
+Meridian reads a profile's `resident-rearm-budget` and capabilities only from the `meridian-cli:`
+block. Mars 0.22.0 moves the old top-level `resident-rearm-budget` and `meridian-capabilities`
+keys into it in the installed copy of a pre-v1 profile and rejects them in a `schema = 1`
+package; `meridian mars migrate` rewrites the source. See [Mars 0.23.4](#mars-0234).
+
+## 0.16.0
+
+### Per-chat work and checkout links
+
+See [Organizing work](work.md).
+
+Each live session, primary or spawned, now reaches its work directory and source
+checkout through two symlinks under the runtime root: `sessions/<chat>/work`
+(`MERIDIAN_ACTIVE_WORK_DIR`) and `sessions/<chat>/task` (`MERIDIAN_TASK_DIR`). Both
+follow the commands that move their target, and both survive a Claude `/clear` or
+`/resume`. A spawned agent's links belong to its own chat, so its environment no
+longer names the parent's directory; a primary names its links in the system prompt
+and a spawn names them in its `# Meridian run` user turn.
+
+A `--task-dir` given to a launch, a launch from a directory outside the project, and
+a pin the launching execution passed on are now recorded on the execution itself, so a
+later `work done`, `work rename`, `work switch` or `meridian task-dir` keeps that
+checkout instead of resetting the link to the project root. `meridian task-dir clear`
+returns the execution to its work item's checkout. A checkout an execution only
+followed from its item or the project root is not pinned, so a child of such an
+execution follows `work task-dir` and `work switch` too.
+
+`work done` now moves an item's directory to the archive at once and writes no
+session state; the item's own links follow the directory, and every session attached
+to it follows them. A running spawn keeps writing through its link and its writes
+land in the archive; a primary attached to the item keeps it. There is no deferred
+move and no startup sweep, so `work done` no longer reports spawns that hold the
+directory. `work rename` moves live executions onto the new name; a chat that ended
+keeps its old name, so `--from` on it warns and creates nothing. Each item's links
+are created by its first write or by the first session that attaches to it, and
+`meridian doctor` republishes all of them.
+
+A spawn launched by an older build and still running across the upgrade holds the old
+concrete path, so it may recreate that directory after `work done` moves the item. A
+later `work done` or `work reopen` refuses when both locations exist and names both;
+reconcile them by hand. If a permission rule pins the real work-item or checkout path,
+grant `sessions/<chat>/` instead, because harness path rules do not follow symlinks.
+
+## 0.15.0
+
+### Mars 0.20.0 (schema v1)
+
+See [Agents](agents.md).
 
 Meridian 0.15.0 pinned `mars-agents==0.20.2`, up from 0.18.4. Mars 0.20 reads and writes schema v1,
 and it carries 0.19.0's changes too, which the old pin skipped. Mars documents the format
@@ -1631,7 +1884,7 @@ and each change in its [0.20.2](https://github.com/meridian-flow/mars-agents/rel
 and [0.19.0](https://github.com/meridian-flow/mars-agents/releases/tag/v0.19.0) release notes.
 This section lists what a Meridian user does about them, grouped by what you are editing.
 
-### Right after installing
+#### Right after installing
 
 Run `meridian mars sync` once. Sync rewrites installed `.mars/` content as schema v1.
 
@@ -1646,7 +1899,7 @@ Run `meridian mars sync` once. Sync rewrites installed `.mars/` content as schem
   in its repository`` on every run for each such dependency. It installs and works; only its
   maintainer clears the warning.
 
-### If you write `mars.toml` overlays
+#### If you write `mars.toml` overlays
 
 Mars checks `[agents.<name>]` overlays when `mars.toml` loads. A bad value fails every
 `meridian mars` command and every launch, not only sync.
@@ -1670,7 +1923,7 @@ so it applies to every launch that uses the alias, or set `primary.autocompact` 
 `primary.autocompact_pct` in `meridian.toml` for the primary session only. An alias that sets
 its own value wins over `primary.autocompact`.
 
-### If you write profiles or skills
+#### If you write profiles or skills
 
 Pre-v1 content in `.mars-src/` is upgraded in memory on every sync, with one warning:
 ``authored `.mars-src` content uses the pre-v1 format (N files to upgrade); run `mars migrate` ``.
@@ -1701,7 +1954,7 @@ that declares no requirement, and `meridian mars check` warns when a `schema = 1
 requirement or one that allows an older Mars. Package maintainers: see Mars's
 [migration guide](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/migrating-to-schema-v1.md).
 
-### If you depend on packages
+#### If you depend on packages
 
 - A marketplace dependency with several plugins and no `plugin` key now fails sync with
   `` `<name>` is a marketplace with these plugins ``; before, every plugin installed. Name each
@@ -1721,7 +1974,7 @@ requirement or one that allows an older Mars. Package maintainers: see Mars's
   (`/hooks`). It also moves Mars-owned `mcpServers` entries in an `.opencode` target to OpenCode's
   native `mcp` key on the next sync. Mars's 0.19.0 release notes describe both.
 
-### Policy that changes at launch
+#### Policy that changes at launch
 
 - **`effort: max` now runs at `max`.** Mars 0.18.4 capped `max` to `xhigh` before Meridian saw
   it, so a profile or `mars.toml` overlay that said `max` ran at `xhigh` on every harness. Mars
@@ -1733,7 +1986,7 @@ requirement or one that allows an older Mars. Package maintainers: see Mars's
   dry-run says so); Codex receives
   `model_reasoning_effort="none"`; Pi receives `--thinking off`. OpenCode applies no effort.
   `--dry-run` reports a launch that omits the flag. See
-  [Effort by harness](agent-profiles.md#effort-by-harness).
+  [Effort by harness](reference/agent-profile.md#effort-by-harness).
 - **Per-model rules in a profile now apply.** A matching `model-policies` rule's `override`
   beats the profile's top-level value for `effort`, `sandbox`, `approval` and `network`. Under
   Mars 0.19 and earlier the top-level value won, so a profile that set `effort` never ran its
@@ -1761,7 +2014,7 @@ requirement or one that allows an older Mars. Package maintainers: see Mars's
   effort a launch resolves to. Other packages with a top-level `effort` and a matching rule change
   the same way.
 
-### Rolling back
+#### Rolling back
 
 Rollback works. Install the previous Meridian, which pins Mars 0.18.4, and run
 `meridian mars sync` once, then commit the `mars.lock` it writes. With a dependency authored
@@ -1778,7 +2031,24 @@ release and Mars 0.18.4 against projects last synced by this build.
 - `.mars/provided.lock` and the `.mars/skills/*__meridian` folders stay on disk and the old
   build ignores them. `.mars/` is rebuildable, so deleting it and syncing also works.
 
-## Meridian-owned operational skills
+## 0.14.8
+
+### Spawn message rename
+
+See [Delegating work](spawning.md).
+
+`meridian spawn inject` is now `meridian spawn message`. v0.20.0 removed the old
+spelling; scripts must use `spawn message`. Each message also opens with a `[Meridian]`
+line naming the sending spawn and chat and, when the sender can receive one, the
+`meridian spawn message <sender chat ID>` command that answers it, with
+`-C <sender project root>` when the sender is in another project. Anything that parses the
+delivered text sees that line first; the text you sent follows a blank line.
+
+## 0.14.3
+
+### Meridian-owned operational skills
+
+See [Agents](agents.md).
 
 Guidance whose subject is Meridian itself now ships with the CLI instead of a
 prompt package. Every agent sees short triggers for `sessions__meridian` and
@@ -1805,7 +2075,36 @@ The capability rows and resolved directory facts are rendered together at bind
 time. Only spawn-capable profiles receive delegation rows and the
 `meridian work path` platform grant used to prepare prompt files.
 
-## Shell network policy defaults
+## 0.14.1
+
+### Child guardrail follows the harness
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
+
+The child-spawn guardrail compares the sandbox and network each harness actually enforces,
+on both the caller's and the child's side.
+
+| Harness | `read-only` runs as | `workspace-write` runs as | Shell network |
+|---|---|---|---|
+| Claude, Codex | `read-only` | `workspace-write` | enforced |
+| Cursor | `workspace-write` (its sandbox still allows workspace writes) | `danger-full-access` | open |
+| OpenCode, Pi | `danger-full-access` | `danger-full-access` | open |
+
+- A caller whose harness runs it as `danger-full-access` (OpenCode, Pi, or a Cursor
+  `workspace-write` profile) has no floor: it can launch any child.
+- A child is compared by what its harness runs. A sandboxed caller is refused a `read-only`
+  explorer routed to Pi, with a message naming the harness. This previously passed,
+  although nothing confined the child.
+
+If a sandboxed caller's subagent routes to one of those harnesses by default, pass
+`--harness claude`/`--harness codex` or a model that routes there, or change the child
+profile's model.
+
+## 0.14.0
+
+### Shell network policy defaults
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 Agent profiles can set `network: allow`, `network: deny`, or `network: allowlist` to control
 connections made by shell commands, including public internet access, host services, and
@@ -1906,28 +2205,11 @@ portable profile field. A well-formed boolean native value was deprecated in thi
 Launch now fails with a config error; see
 [Codex `network_access` native config removed](#codex-network_access-native-config-removed).
 
-## Child guardrail follows the harness
+## 0.13.0
 
-The child-spawn guardrail compares the sandbox and network each harness actually enforces,
-on both the caller's and the child's side.
+### Sandboxed child delegation
 
-| Harness | `read-only` runs as | `workspace-write` runs as | Shell network |
-|---|---|---|---|
-| Claude, Codex | `read-only` | `workspace-write` | enforced |
-| Cursor | `workspace-write` (its sandbox still allows workspace writes) | `danger-full-access` | open |
-| OpenCode, Pi | `danger-full-access` | `danger-full-access` | open |
-
-- A caller whose harness runs it as `danger-full-access` (OpenCode, Pi, or a Cursor
-  `workspace-write` profile) has no floor: it can launch any child.
-- A child is compared by what its harness runs. A sandboxed caller is refused a `read-only`
-  explorer routed to Pi, with a message naming the harness. This previously passed,
-  although nothing confined the child.
-
-If a sandboxed caller's subagent routes to one of those harnesses by default, pass
-`--harness claude`/`--harness codex` or a model that routes there, or change the child
-profile's model.
-
-## Sandboxed child delegation
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 A standalone `meridian spawn ...` can run outside a sandbox that Meridian projected for
 the caller. Callers launched with an explicit `sandbox: read-only` or
@@ -1960,7 +2242,7 @@ carry no floor.
 This is a guardrail against widening a child through Meridian's CLI, not confinement
 against an agent that can rewrite launch inputs. In particular, a sandbox plus spawn
 capability does not confine an adversarial agent. See the residual inputs and scope in the
-[platform-rules reference](agent-profiles.md#platform-rules) and
+[platform-rules reference](reference/agent-profile.md#platform-rules) and
 [#747](https://github.com/haowjy/meridian-cli/issues/747).
 
 If Claude's own settings enable its sandbox while a profile leaves `sandbox` unset,
@@ -1968,7 +2250,11 @@ Meridian does not run child creation outside that user-configured sandbox. The P
 guard refuses the nested launch instead. Set `sandbox:` explicitly in the profile when it
 must launch children.
 
-## Agent-profile permissions
+## 0.12.0
+
+### Agent-profile permissions
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
 
 Agent permission profiles are now binding on more harnesses and use typed rules from Mars.
 Audit every profile that sets `tools`, `sandbox`, or `approval`; use
@@ -2005,7 +2291,7 @@ package sources; it does not upgrade the Mars executable.
 - `approval: never` means "do not prompt"; it does not override an allowlist.
 
 Claude, OpenCode, and Pi enforce whole-policy allowlists, subject to the
-gaps in the [permissions table](agent-profiles.md#permissions-by-harness). Codex and Cursor
+gaps in the [permissions table](reference/agent-profile.md#permissions-by-harness). Codex and Cursor
 report these allowlists but do not enforce them.
 
 **Harness behavior to review**
@@ -2118,7 +2404,11 @@ carries the names. Probed with a snapshot written by 0.11.8: a Claude `--continu
 `Agent`, `SendMessage`, `ListAgents`, and the `Task*`/`TodoWrite` tools, and a Codex
 `--continue` kept web search.
 
-## Spawn results consumed by a parent moved to `spawns/<parent>/`
+## 0.11.10
+
+### Spawn results consumed by a parent moved to `spawns/<parent>/`
+
+See [Delegating work](spawning.md).
 
 `observed-spawns.json` records which child results a parent has already seen and
 which children a running `spawn wait` holds. It now lives in the parent's own spawn
@@ -2156,7 +2446,11 @@ after the upgrade look unconsumed to the older build, and `spawn collect` can de
 them again once. No data is lost or corrupted; older builds ignore the extra file in
 the spawn directory.
 
-## Session browse redesign (history index schema 12)
+## 0.11.5
+
+### Session browse redesign (history index schema 12)
+
+See [Command reference](reference/commands.md).
 
 `meridian session browse` was rewritten (see the changelog). The on-disk changes
 behind it are additive or rebuildable; nothing you wrote by hand is migrated.
@@ -2220,7 +2514,22 @@ written by this build, then read by 0.11.4:
   did not run a live `--from` spawn through that mixed case, so a `--from` context may be missing on
   a spawn queued before the rollback.
 
-## Completion signal reporting
+### Session browse `--include-archives`
+
+See [Command reference](reference/commands.md).
+
+`meridian session browse --include-archives` was deprecated and had no effect; it is
+now removed (see [Session browse `--include-archives` removed](#session-browse---include-archives-removed)). It
+duplicated Status: Archived: the picker's `/` transcript search now covers the
+rows the Status view shows, so switch Status to Archived (Tab, then left/right) or
+start with `--status archived` to search archived chats. It never searched ZIP
+contents and still does not.
+
+## 0.11.3
+
+### Completion signal reporting
+
+See [Delegating work](spawning.md).
 
 `meridian spawn done` and `meridian spawn rearm` now refuse, with exit code 1,
 when nothing will read the signal: a primary session, a spawn that is no longer
@@ -2237,16 +2546,20 @@ Nothing needs doing before or after upgrading. Spawn rows are unchanged and
 older builds ignore the new file, so rolling back works; an older CLI's
 `spawn done` / `rearm` write the signal without checking, as before.
 
-## Session browse `--include-archives`
+## 0.11.1
 
-`meridian session browse --include-archives` was deprecated and had no effect; it is
-now removed (see [Session browse `--include-archives` removed](#session-browse---include-archives-removed)). It
-duplicated Status: Archived: the picker's `/` transcript search now covers the
-rows the Status view shows, so switch Status to Archived (Tab, then left/right) or
-start with `--status archived` to search archived chats. It never searched ZIP
-contents and still does not.
+### Spawn file listing
 
-## Hook event names
+See [Command reference](reference/commands.md).
+
+`meridian spawn files` was deprecated because no harness produced its manifest; it
+is now removed (see [Spawn file listing removed](#spawn-file-listing-removed)).
+
+## 0.11.0
+
+### Hook event names
+
+See [Hooks](hooks.md).
 
 Hook event names now identify the persisted moment when they fire. This release
 opened a one-minor compatibility window in which the binary accepted both the old and
@@ -2309,7 +2622,9 @@ then rename them before the next minor release. Runtime lifecycle dispatch
 continues to drop truly invalid rows while valid and deprecated rows run; work
 commands keep their core mutation even if dispatch setup itself fails.
 
-## Compatibility policy and state version checks
+### Compatibility policy and state version checks
+
+See [Troubleshooting](troubleshooting.md).
 
 Meridian now keeps renamed config keys, hook names, and CLI flags working with a
 replacement warning for one minor release. State shared across builds uses an
@@ -2362,13 +2677,17 @@ was not updated while the newer input-versioned index was active; run
 indexed session discovery. Rollback support for other state changes remains
 specific to their topic below.
 
-## Notifications are hook events
+## 0.10.28
+
+### Notifications are hook events
+
+See [Notifications](notifications.md).
 
 Idle pushes, cache warnings and `meridian notify` fire the hook events
 `notify.your_turn`, `notify.cache_expiring` and `notify.manual`. A built-in
 `notify` hook delivers them through the `[notify]` backends, so routing,
 silencing and extra channels are `[[hooks]]` rows; see
-[Routing and extending notifications](configuration.md#routing-and-extending-notifications).
+[Routing and extending notifications](notifications.md#turn-notices-on-or-off).
 With no hook config, delivery is unchanged.
 
 - **CLI.** `meridian notify "<title>" ["<body>"]`: the title is positional and
@@ -2421,19 +2740,11 @@ With no hook config, delivery is unchanged.
 
 No state migration is needed.
 
-## History index schema 10
+## 0.10.27
 
-No authority migration is needed. The rebuildable history index moves from
-schema 7 to 10 so an unstopped session generation becomes inactive when a later
-generation of the same chat starts. Schema numbers 8 and 9 are skipped because
-unreleased builds wrote projections in those namespaces.
+### Idle compaction removed
 
-The first indexed read rebuilds `history-v10-sessions-v1.sqlite3` from authority
-and may take longer. Older `history-v7.sqlite3`, `history-v8.sqlite3`,
-`history-v9.sqlite3`, and pre-policy `history-v10.sqlite3` files are left untouched
-and can be removed after rollback is no longer needed.
-
-## Idle compaction removed
+See [Notifications](notifications.md).
 
 Meridian no longer compacts idle sessions. Idle handling now sends only the
 waiting push and the cache-expiry warning. Harness-native compaction is
@@ -2459,7 +2770,7 @@ The `idle status` table drops its COMPACT column. Compaction notices
 
 A Claude primary now holds the waiting push while subagents, workflows, or
 `meridian spawn` shells run, and the cache warning arms even then; see
-[running work](configuration.md#running-work).
+[running work](notifications.md#when-the-idle-notices-fire).
 
 Idle files under `MERIDIAN_HOME/idle/` lose the `context`, `compact_eval` and
 other compaction fields. Files written by an older build no longer validate and
@@ -2467,7 +2778,27 @@ are treated as absent: an idle stretch open across the upgrade starts fresh on
 the next turn, so its pending push or warning may not fire. No migration is
 needed. Stop active primaries before switching versions in either direction.
 
-## Idle compaction growth floor
+## 0.10.12
+
+### History index schema 10
+
+See [Troubleshooting](troubleshooting.md).
+
+No authority migration is needed. The rebuildable history index moves from
+schema 7 to 10 so an unstopped session generation becomes inactive when a later
+generation of the same chat starts. Schema numbers 8 and 9 are skipped because
+unreleased builds wrote projections in those namespaces.
+
+The first indexed read rebuilds `history-v10-sessions-v1.sqlite3` from authority
+and may take longer. Older `history-v7.sqlite3`, `history-v8.sqlite3`,
+`history-v9.sqlite3`, and pre-policy `history-v10.sqlite3` files are left untouched
+and can be removed after rollback is no longer needed.
+
+## 0.10.6
+
+### Idle compaction growth floor
+
+See [Notifications](notifications.md).
 
 Idle compaction was later removed; see
 [Idle compaction removed](#idle-compaction-removed).
@@ -2490,21 +2821,29 @@ an empty list against scratch copies of these rows. It will start fresh idle
 stretches rather than preserve baselines or evaluations. Do not run both
 versions against the same idle directory.
 
-## OpenCode 2.x idle
+## 0.9.9
+
+### OpenCode 2.x idle
+
+See [Notifications](notifications.md).
 
 Idle push, warning, and compaction now work on OpenCode 2.x; before, no OpenCode
 session ever armed. Sessions on the `openai` provider are scheduled against an
 estimated 30-minute cache (GPT-5.6 or later; per provider, not per model, so set
 `[harness.opencode.idle] ttl_seconds` for older models). Other providers and
 OpenCode 1.x stay push-only. A configured `ttl_seconds` always wins. See
-[OpenCode versions](configuration.md#opencode-versions).
+[OpenCode versions](reference/configuration.md#opencode-versions).
 
-## Ignoring direnv
+## 0.9.8
+
+### Ignoring direnv
+
+See [Configuration](reference/configuration.md).
 
 `[environment] ignore_direnv = true` opts harness launches out of inherited
 direnv changes. The default remains `false`; upgrading alone changes no launch
 environment. CLI and env overrides are described in
-[configuration](configuration.md#ignoring-direnv-during-harness-launches).
+[configuration](reference/configuration.md#ignoring-direnv-during-harness-launches).
 
 No migration or index rebuild is required. Captured launch requests gain an
 optional `ignore_direnv` field, and config snapshots gain the `environment` table.
@@ -2521,7 +2860,11 @@ JSON fixture, without starting a harness. Stop active launchers before switching
 versions, and remove the new config setting/CLI flags when rolling back. The
 direnv inheritance protection is unavailable on the older version.
 
-## Current-chat tracking
+## 0.9.5
+
+### Current-chat tracking
+
+See [Delegating work](spawning.md).
 
 Claude continuation follows the run's last observed native session, including
 in-process `/clear` or `/resume`, without requiring a final-exit callback. The
@@ -2565,7 +2908,11 @@ backup before using the older release, then rebuild its metadata index with
 Meridian records created after the upgrade. Provider-owned native transcripts
 are not rewritten by this feature; keep them when restoring Meridian state.
 
-## Upgrading to 0.9.3: idle notifications and compaction
+## 0.9.3
+
+### Upgrading to 0.9.3: idle notifications and compaction
+
+See [Notifications](notifications.md).
 
 Interactive primaries launched by Meridian now watch for idle time: a phone
 push one minute after a turn lasting at least two minutes, or after 10 minutes
@@ -2573,8 +2920,8 @@ of silence following a quicker turn; a push and email 15 minutes before the
 prompt cache expires; and a guarded compaction 5 minutes before expiry so the
 eventual return is cheap. Spawns get none of this. Agents can also ping you on
 purpose with `meridian notify "<message>"`. Configuration, defaults per harness
-and every environment variable are in [configuration.md](configuration.md); the
-per-harness mechanics are in [harness-integration.md](harness-integration.md).
+and every environment variable are in [configuration.md](reference/configuration.md); the
+per-harness mechanics are in [harness-integration.md](harnesses.md).
 
 Interactive Pi primaries now run with `PI_CACHE_RETENTION=long` unless that
 variable is already set. For recognized Anthropic and OpenAI providers this
@@ -2583,7 +2930,7 @@ minutes, because OpenAI's `24h` retention typically lasts about that long.
 One-hour Anthropic cache writes cost more than five-minute writes. Export
 `PI_CACHE_RETENTION=short` to keep Pi's default retention and spend.
 
-### What changed, and why
+#### What changed, and why
 
 - A new state directory, `~/.meridian/idle/`, holds one small JSON file per
   primary session (`<harness>-<session>.json`): the current idle stretch and
@@ -2600,14 +2947,14 @@ One-hour Anthropic cache writes cost more than five-minute writes. Export
   `notify` hook on the app-server, and OpenCode primaries run a sensor inside
   Meridian's launcher.
 
-### Before you upgrade
+#### Before you upgrade
 
 - Nothing to migrate. If any of your tooling reads `_MERIDIAN_PI_SESSION_ROLE`,
   switch it to `MERIDIAN_SESSION_ROLE` (values `primary` and `spawn`).
 - Close interactive Pi sessions: a running Pi process keeps its loaded bundles,
   and the idle bundle loads at session start.
 
-### After installing
+#### After installing
 
 - Compaction is **on by default** for interactive primaries. To turn it off for
   one tmux session, export `MERIDIAN_IDLE_COMPACT=0` before launching; for
@@ -2645,7 +2992,7 @@ One-hour Anthropic cache writes cost more than five-minute writes. Export
 - Claude sessions you start yourself (not through `meridian claude`) can opt in:
   `CLAUDE_CODE_PLUGIN_DIRS="$(meridian idle mod-path)" claude`.
 
-### Rolling back
+#### Rolling back
 
 Rollback works. A 0.9 build ignores `~/.meridian/idle/` and logs
 "Ignoring unknown Meridian config key" for the new tables while loading the rest
@@ -2654,7 +3001,11 @@ the directory can also be deleted outright). Pi sessions started under 0.9 get
 `_MERIDIAN_PI_SESSION_ROLE` again; nothing else reads `MERIDIAN_SESSION_ROLE`.
 No data the harnesses keep is touched by this release.
 
-## Pi spawned-run settlement
+## 0.9.1
+
+### Pi spawned-run settlement
+
+See [Harnesses](harnesses.md).
 
 Managed Pi sessions now require a stable **Pi >=1.1.0 and <2**, for both native
 TUI primaries and spawned RPC workers. Update Pi before launching either role.
@@ -2674,7 +3025,11 @@ window, while genuinely idle undeliverable results still have a bounded failure.
 This changes no private-file schema. Restart workers to load the new Python code;
 do not replace their installed environment while they are running.
 
-## Upgrading to 0.9: Pi task ownership and result delivery
+## 0.9.0
+
+### Upgrading to 0.9: Pi task ownership and result delivery
+
+See [Harnesses](harnesses.md).
 
 Before reinstalling, finish or cancel managed shell tasks and spawned Pi runs,
 then close Pi sessions loading Meridian's extensions. Start a new session after
@@ -2717,7 +3072,7 @@ Missing receipt files leave unconsumed work eligible. The old
 result reached the model. A notice admitted by an older bundle may therefore
 repeat once after upgrade. Present malformed or wrong-parent files block
 completion with a bounded diagnostic rather than becoming empty work.
-See the [delivery contract](../src/meridian/pi_runtime/.context/delivery-contract.md)
+See the delivery contract (`src/meridian/pi_runtime/.context/delivery-contract.md` in the source tree)
 for exact shapes and writers.
 
 Hot reload preserves queued message ownership. Cold restart retries terminal
@@ -2731,7 +3086,7 @@ start a fresh parent/session. Keep the receipt; deleting it or inventing an
 observation loses the evidence needed to explain the interruption. This does
 not guarantee atomic exactly-once delivery across a process crash.
 
-### Rolling back Pi bundles
+#### Rolling back Pi bundles
 
 Reusing this private parent state with 0.8.2 bundles is unsupported. A probe of
 the actual 0.8.2 bundles against copied new state repeated both waited and
@@ -2740,9 +3095,11 @@ its first write. Stop all writers before downgrading and use a fresh parent;
 retain copies of task records and native transcripts for inspection. Reinstalling
 the new version cannot recover history that an old writer has overwritten.
 
-# Upgrading to 0.7
+## 0.7.0
 
-## What changed, and why
+### What changed, and why
+
+See [Troubleshooting](troubleshooting.md).
 
 Each chat now stays bound to exactly one native Claude, Codex, OpenCode or Pi
 session. Cursor chats are not bound. Logs, search, and archives use that harness's transcript instead
@@ -2751,7 +3108,9 @@ reports how many sources it searched. Meridian no longer writes `history.jsonl`;
 those files accounted for 27 GB of the 29 GB in the author's
 `~/.meridian/projects`.
 
-## Before you upgrade
+### Before you upgrade
+
+See [Troubleshooting](troubleshooting.md).
 
 Upgrading is one-way. Once 0.7 runs a spawn in a project, 0.6.7 can no longer
 list or read that project's spawns (see [Rolling back](#rolling-back-to-067)).
@@ -2779,7 +3138,9 @@ git pull
 uv tool install --force . --no-cache --reinstall
 ```
 
-## The first run
+### The first run
+
+See [Troubleshooting](troubleshooting.md).
 
 The first command in each project imports its existing chats once. Meridian
 writes the import report under the runtime and prints a line like this to stderr:
@@ -2797,7 +3158,9 @@ the reinstall can still finish. A spawn started by a still-running 0.6.7 process
 after 0.7 built `history-v6.sqlite3` may not appear in `spawn list` or
 `session browse` until you run `meridian session index rebuild` once.
 
-## After upgrading
+### After upgrading
+
+See [Troubleshooting](troubleshooting.md).
 
 Run repairs after old processes have finished:
 
@@ -2870,7 +3233,9 @@ meridian session repair c123 --native /path/to/native-session --force
 
 Bindings are immutable: `--force` does not let you replace an existing binding.
 
-## Keep transcripts you care about
+### Keep transcripts you care about
+
+See [Command reference](reference/commands.md), [Troubleshooting](troubleshooting.md).
 
 Meridian no longer keeps its own copy of a conversation; the harness's
 transcript is the only one. Harnesses can delete their own transcripts:
@@ -2886,7 +3251,9 @@ To keep history longer, do either or both:
   each selected chat's exact native transcript into the archive ZIP, and
   those snapshots stay readable after the harness deletes the original.
 
-## Archives made before 0.7
+### Archives made before 0.7
+
+See [Command reference](reference/commands.md), [Troubleshooting](troubleshooting.md).
 
 `meridian session import` and `meridian session restore` accept archives
 written by 0.6.7. Those archives hold Meridian's old runner copy
@@ -2904,7 +3271,9 @@ file. Otherwise, the old copy is still inside the ZIP at
 it with `unzip` if you need it. Archives made by 0.7 contain the native
 transcript and read back normally.
 
-## Reclaim old runner files
+### Reclaim old runner files
+
+See [Command reference](reference/commands.md), [Troubleshooting](troubleshooting.md).
 
 Preview what can be removed:
 
@@ -2933,21 +3302,9 @@ more than `state.retention_days` (30 by default), including each spawn's
 record, prompt, report and any runner copy. The chats' native transcripts are
 not touched.
 
-## Spawn file listing
+### Behavior changes you'll notice
 
-`meridian spawn files` was deprecated because no harness produced its manifest; it
-is now removed (see [Spawn file listing removed](#spawn-file-listing-removed)).
-
-## Spawn message rename
-
-`meridian spawn inject` is now `meridian spawn message`. v0.20.0 removed the old
-spelling; scripts must use `spawn message`. Each message also opens with a `[Meridian]`
-line naming the sending spawn and chat and, when the sender can receive one, the
-`meridian spawn message <sender chat ID>` command that answers it, with
-`-C <sender project root>` when the sender is in another project. Anything that parses the
-delivered text sees that line first; the text you sent follows a blank line.
-
-## Behavior changes you'll notice
+See [Command reference](reference/commands.md), [Troubleshooting](troubleshooting.md).
 
 - `meridian session log` reads the native transcript. A `pN` view names its
   chat; for example: `p3 → c3 (entry chat; run predates exit tracking)` for a
@@ -2978,7 +3335,9 @@ delivered text sees that line first; the text you sent follows a blank line.
   not a runner-history copy. Import and restore read the archived snapshot, so
   its transcript remains available after transfer or restore.
 
-## Known limits
+### Known limits
+
+See [Command reference](reference/commands.md), [Troubleshooting](troubleshooting.md).
 
 - Claude session switches need a final launch-correlated hook receipt and a valid
   transcript. If hooks are disabled or no final receipt is written, continuation
@@ -2992,7 +3351,9 @@ delivered text sees that line first; the text you sent follows a blank line.
   skips it) until `meridian doctor --prune` removes the spawn folder. Read it
   with `jq` if you need it.
 
-## Rolling back to 0.6.7
+### Rolling back to 0.6.7
+
+See [Command reference](reference/commands.md), [Troubleshooting](troubleshooting.md).
 
 Downgrading is not supported. Once 0.7 has run a spawn in a project, 0.6.7
 cannot read that spawn's state: `spawn list` fails for the whole project with
@@ -3006,5 +3367,99 @@ Only if you ran a 0.7 pre-release build: it may have migrated
 0.6.7. With old processes stopped, delete `history-index/history.sqlite3*`.
 That fixes only the index; it does not make 0.6.7 understand rows 0.7 wrote.
 
-See also [History storage](history.md), [Commands](commands.md), and
+See also [History storage](reference/commands.md#history-retention-and-archive), [Commands](reference/commands.md), and
 [Troubleshooting](troubleshooting.md).
+
+### Old Pi chats show "unbound" after upgrade
+
+See [Troubleshooting](troubleshooting.md).
+
+Meridian 0.6.7 never recorded Pi session IDs, so after upgrading, `meridian session log cN` on an
+old Pi chat can print `unbound: no verified native session for cN`.
+
+`meridian doctor` (and the next interactive primary launch, in the background) runs a one-shot
+recovery. It binds a spawned Pi chat only when its own spawn session directory holds exactly one
+valid Pi session with a cwd matching the spawn and a start within two minutes of the chat or spawn
+run. The session ID must be unclaimed, and its first user message must equal the retained prompt
+(or, when no prompt was retained, its final reply must equal the report). Primaries shared one Pi
+directory, so they are never bound automatically. When doctor binds any, it prints
+`repaired: legacy_pi_sessions` and a `legacy_pi_sessions:` summary. Details: [After
+upgrading](#after-upgrading).
+
+For chats recovery cannot prove, inspect the candidates and bind the right file yourself:
+
+```bash
+meridian session repair c123                    # read-only: candidates, evidence, bind command
+meridian session repair c123 --native <path>    # bind after validation
+meridian session repair c123 --native <path> --force  # accept a cwd/time mismatch
+```
+
+A bound chat is never rebound, and a session bound to another chat is refused.
+
+### Spawn state quarantined (pre-release 0.7 builds)
+
+See [Troubleshooting](troubleshooting.md).
+
+If you see ``Spawn state quarantined: …/state.json; run `meridian doctor` to migrate it``, or a
+history-index initialization failure that names such a row, run `meridian doctor` once. It rewrites
+rows written by a pre-release 0.7 build, and the history index retries initialization by itself
+afterwards. A quarantined row without the doctor hint needs manual repair.
+
+## 0.3.7
+
+### The `agent_copy` fan-out key moved to `[settings.meridian.fanout]`
+
+See [Configuration](reference/configuration.md#fan-out-agent-routing).
+
+Fan-out agents moved from `[settings.meridian.agent_copy].fanout_agents` to the peer table
+`[settings.meridian.fanout].agents`. The former `agent_copy` fan-out allowlist key is removed: if it
+is present in `mars.toml`, Mars emits a migration warning pointing to
+`[settings.meridian.fanout].agents` and ignores the old value.
+
+## 0.0.34
+
+### Spawn state moved to one file per spawn
+
+See [Troubleshooting](troubleshooting.md).
+
+After upgrading to a version that uses the v2 spawn state format, the first `meridian spawn` or
+`meridian spawn list` call triggers a one-time migration. Meridian reads the legacy `spawns.jsonl`
+event log, writes a `state.json` file for each existing spawn, and atomically archives the old file
+to `spawns.legacy-v1.jsonl`.
+
+**This is automatic: no user action is required.** Migration time scales with spawn history: a few
+seconds for small histories, up to 2-3 minutes for very large ones. After migration, spawn
+operations (including primary launch) are significantly faster.
+
+Two files remain from the migration: `spawns/v2-format.json`, a marker whose presence means the v2
+format is active, and `spawns.legacy-v1.jsonl`, the archived v1 event log. It is not read after
+migration and is safe to delete to reclaim space.
+
+### Telemetry moved under each project
+
+See [Command reference](reference/commands.md#telemetry).
+
+Segments written by versions before the per-project storage change live at
+`~/.meridian/telemetry/`. They are read-only (nothing writes there anymore), visible through
+`--global`, and age out through the normal retention policy (7 days / 100 MB). `meridian telemetry
+status` reports a legacy count while any remain.
+
+## 0.0.29
+
+### `queued` and `finalizing` are gone
+
+See [Delegating work](spawning.md).
+
+`running` is the one active status for new spawns: they go from `running` straight to their
+outcome. Spawns written by older builds can still show `queued` or `finalizing`, but `--status
+queued`, `--status finalizing` and `--view queued` fail as unsupported. `spawn cancel` reports a
+cancellation that did not finish within about 6 seconds as still finalizing. If the runner has died,
+the status reads as crashed or cancelled; otherwise run `meridian doctor`.
+
+## 0.0.1
+
+### Permission naming
+
+See [Agent profile reference](reference/agent-profile.md#permissions-by-harness).
+
+Use `workspace-write` (not `space-write`) as the writable middle tier.
