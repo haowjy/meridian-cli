@@ -42,7 +42,7 @@ against a 1.x server.
 Managed Codex and OpenCode primary routes remain attached through idle silence, but
 refuse sends after detecting the TUI has moved to another session. They stay scoped to
 the first session. Some OpenCode switches are invisible until the human types; see
-[the integration guide](../../../../../docs/harness-integration.md). Claude's route
+[primary message route](primary-message-route.md). Claude's route
 waits for the exact child's inbox; Pi's TUI extension owns its own route.
 
 ## Claude
@@ -64,7 +64,7 @@ Claude's system prompt uses a file because large skills and profiles can exceed
 In managed-primary attach, Meridian is the first app-server client and owns approval
 requests; the TUI observes them. Spawn requests are auto-rejected; primary requests are
 journaled and surfaced without an in-tree reply. The control socket carries messages,
-not approval answers. [Live-fork snapshots](codex-live-fork.md) describe fork publication.
+not approval answers. [Live-fork snapshots](codex-live-fork.md) describe fork publication, and [codex managed primary](codex-managed-primary.md) the bootstrap, attach and teardown reasoning.
 
 ## OpenCode prompt, agent and model delivery
 
@@ -129,4 +129,4 @@ headless prompt to avoid a provider routing race.
 ## Projection and further reading
 
 Permission behavior and harness-specific limits are in [projection contracts](../projections/.context/CONTEXT.md).
-For adding a harness, use the [integration guide](../../../../../docs/harness-integration.md).
+For adding a harness, use [adding a harness](adding-a-harness.md).

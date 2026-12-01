@@ -1346,6 +1346,18 @@ def _spawn_create_metadata_output(result: SpawnActionOutput) -> Any | None:
 
 def _spawn_subagents(
     emit: Emitter,
+    name: Annotated[
+        str | None,
+        Target,
+        Parameter(
+            name="name",
+            help=(
+                "Show what this agent runs on, the other models it can run on and when to "
+                "change, and how to brief the model."
+            ),
+        ),
+    ] = None,
+    *,
     all_agents: Annotated[
         bool,
         Parameter(
@@ -1359,7 +1371,7 @@ def _spawn_subagents(
 ) -> None:
     emit(
         spawn_subagents_sync(
-            SpawnSubagentsInput(all=all_agents),
+            SpawnSubagentsInput(all=all_agents, name=name),
             ctx=resolve_cli_observer_context(observe=True),
             sink=current_output_sink(),
             prepared=_prepare_spawn_runtime_read(),

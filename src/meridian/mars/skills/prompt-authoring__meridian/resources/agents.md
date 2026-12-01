@@ -27,7 +27,7 @@ own `subagents:` list:
 
 ```
 - reviewer: DESCRIPTION
-- design-lead (primary; native: use your harness's agent tool): DESCRIPTION
+- design-lead (primary): DESCRIPTION
 ```
 
 The description is the only text a caller routes on: say what work the agent does and
@@ -106,6 +106,6 @@ Meridian instead gives one line per loaded skill naming `/NAME` and the path to 
 
 Trust the dry run's `Permissions:` report over the frontmatter: it names each rule the
 chosen harness enforces, approximates, or drops. Meridian's
-[permissions by harness](https://github.com/haowjy/meridian-cli/blob/main/docs/agent-profiles.md#permissions-by-harness)
+[permissions by harness](https://github.com/haowjy/meridian-cli/blob/main/docs/reference/agent-profile.md#permissions-by-harness)
 has the full table. When a delegated agent is refused access, read
 `meridian skills escalation__meridian` before changing its profile.

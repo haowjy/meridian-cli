@@ -17,6 +17,7 @@ const WaitWire = Type.Object({
     report_body: Type.Optional(Type.String()),
     report_summary: Type.Optional(Type.String()),
     failure_reason: Type.Optional(Type.String()),
+    failure_pointer: Type.Optional(Type.String()),
   }), { minItems: 1, maxItems: 1 }),
 });
 const CommandError = Type.Object({ error: Type.String() });
@@ -86,7 +87,10 @@ function parseSpawnWaitResult(spawnId: string, result: CommandResult): BashWaitR
     exit_code: target.exit_code ?? null,
     duration_secs: target.duration_secs,
     output: target.report_body ?? target.report_summary ?? "",
-    ...(failed ? { error: target.failure_reason || `spawn ${spawnId} ${target.status}` } : {}),
+    ...(failed ? {
+      error: [target.failure_reason || `spawn ${spawnId} ${target.status}`, target.failure_pointer]
+        .filter(Boolean).join("\n"),
+    } : {}),
     ...(pending ? {
       checkpoint: payload.checkpoint === true,
       pending_ids: [spawnId],

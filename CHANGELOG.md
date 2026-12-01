@@ -6,6 +6,35 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-01
+
+### Changed
+- The spawn rules Meridian injects into a launched prompt name `meridian spawn subagents NAME` beside `-m`, as where an agent's models to pick from are listed.
+
+## [0.30.0] - 2026-12-01
+
+### Added
+- A failed or timed-out spawn that ran an agent now ends its failure text with a line pointing to `meridian spawn subagents <agent>`, in `spawn show`, `spawn wait`, the foreground spawn, the wake and `spawn collect` text and the Pi notification. `--json` carries it as `failure_pointer`.
+- `meridian spawn subagents` shows `[model · harness · effort]` on each line, what a spawn started now would run on, and a footer pointing at `spawn subagents NAME`.
+- `meridian spawn subagents NAME` shows what that agent runs on and which file decided it, every other model on its list with its role, effort and when to use it (or why it can't run), and how to brief the selected model. Both views honor `[spawn] deny_headless_harnesses` and name it when it excludes a harness. `--json` carries `default`, `selected` and `models` as Mars reports them, including `fell_back_from` and `error`.
+- A list line whose default was replaced reads `[neon → terra · claude · medium]`; one nothing can run reads `[opus · can't run]`, and `spawn subagents NAME` gives Mars's own error text.
+- A launch prints Mars's route warnings, such as a model that fell back to the next one on the agent's list.
+
+### Changed
+- `meridian spawn subagents` marks a leaf agent that has a native copy `native copy available` and ends with one line stating the launch rule: a primary gets its own session or a spawn, and a native copy is for a short task you can lose. A primary is never offered the harness's own agent tool.
+- A spawned agent's `# Meridian spawn` block says to ask the launching conversation with `meridian message <chat>` when it needs a decision. The injected spawn rules make `meridian spawn` the default for every listed agent and drop the live-model-catalog line.
+- `handoff__meridian` allows two cases it forbade: opening a terminal for the new lead when the user's own instructions say how, and spawning the lead when nobody will steer it.
+- The `deny_headless_harnesses` error names the harness's own Agent tool only when the agent has a native copy there; otherwise it names `-m` and `--harness`.
+- `meridian init` no longer writes `include_fanout = false` (Mars deprecates the key in 0.42).
+- `--all` on `meridian spawn subagents` is a flag only; the positional now names an agent, and passing `--all` and a `NAME` is an error.
+- Mars's warnings print from `spawn subagents` only, through the output sink. A launch's inventory read prints nothing.
+- Requires Mars 0.42.1 (`mars-agents==0.42.1`). Meridian reads Mars's warnings from its JSON output.
+- `meridian spawn subagents NAME` for a lead (`mode: primary`) describes its `meridian -a` launch and, when `[spawn] deny_headless_harnesses` is set, says a spawn of it skips those harnesses and may run another model.
+- The `meridian spawn subagents` list footer says its defaults are configured, not checked, and points at `spawn subagents NAME` for what runs now.
+- `meridian spawn subagents NAME` for an agent Mars can't find also prints Mars's warnings (such as an agent file skipped for bad frontmatter).
+- A failed foreground `meridian spawn` of an agent prints the `spawn subagents <agent>` pointer too, and its `--json` carries `failure_pointer`.
+- `handoff__meridian` opens a terminal for a new lead only when the user's instructions tell it to open one for the lead and say how; instructions that only say how, or say to open one when the user asks, are not enough.
+
 ## [0.29.15] - 2026-11-30
 
 ### Upgrade notes

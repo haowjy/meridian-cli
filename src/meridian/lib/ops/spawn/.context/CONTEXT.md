@@ -27,3 +27,15 @@ status: a dead launch still needs its outcome persisted before cleanup.
 Native-ID continuation preserves the supplied native ID and its harness namespace;
 the chat's newest spawn can refer to a different native session. Exact continuation
 rejects launch identity and policy changes before replay.
+
+No-argument `spawn wait` gives a missing history index its own sticky cold-build budget,
+and the wait deadline bounds one catch-up attempt. If the index is still busy, the command
+exits cleanly with a discovery-pending checkpoint and does not print "No pending spawns"
+until discovery has complete coverage. Candidate lookup is scoped in the index to the
+current chat (or the caller's recursive subtree), and selected rows are then checked
+against authoritative spawn state. Already-finished owed children are taken oldest first,
+at most 32 per call, and render with the same header and `spawn show` lookup as
+`spawn collect`; running targets are not capped. In structured output, blocked-on results
+are in `spawns` and finished owed results in `owed_spawns` (no `report_body`, even with
+`--full`). Children found only when the wait returns are in `since_started_spawns`: they
+are advisory and change no count, fail-fast result, observation or exit code.

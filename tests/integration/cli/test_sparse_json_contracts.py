@@ -385,7 +385,9 @@ def test_spawn_collect_and_ack_json_contract(
 
     fetched_text = _run_text(project_root, env, "spawn", "wait", "--no-observe")
     assert fetched_text == (
-        "p3 failed (exit 1)\nWorker: claude-haiku-5-5 (claude)\nmeridian spawn show p3"
+        "p3 failed (exit 1)\nWorker: claude-haiku-5-5 (claude)\n"
+        "If the model or its harness is the problem (quota, outage, sign-in, won't start): "
+        "meridian spawn subagents coder\nmeridian spawn show p3"
     )
 
     fetched_json = _run_json(

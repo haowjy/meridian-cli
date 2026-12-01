@@ -239,13 +239,15 @@ graph TB
 ## Docs
 
 - [Getting Started](docs/getting-started.md) — prerequisites, harness setup, tool integration
-- [Upgrading to 0.7](docs/upgrading.md) — upgrade steps, chat repair, rollback limits
-- [Commands](docs/commands.md) — full CLI reference
-- [Configuration](docs/configuration.md) — config keys, state layout, environment variables
-- [History](docs/history.md) — indexed discovery, ZIP retention, transfer and restore
-- [MCP Tools](docs/mcp-tools.md) — tool surface and payload examples
-- [Troubleshooting](docs/troubleshooting.md) — common issues and diagnostics
-- [Antigravity](docs/antigravity.md) — using Meridian from a plain `agy` session
+- [Delegating work](docs/spawning.md) — spawn, wait, read results, continue and fork
+- [Agents](docs/agents.md) — choose, change and write agents
+- [Work items](docs/work.md) — work items, checkouts, shared context
+- [Messaging](docs/messaging.md) — sessions, people and machines
+- [Notifications](docs/notifications.md) and [hooks](docs/hooks.md)
+- [Harness notes](docs/harnesses.md) — Claude, Codex, OpenCode, Pi and agy
+- [Troubleshooting](docs/troubleshooting.md) — symptom, command, fix
+- [Command reference](docs/reference/commands.md), [configuration](docs/reference/configuration.md), [agent profiles](docs/reference/agent-profile.md), [extensions and MCP](docs/reference/extensions-and-mcp.md)
+- [Upgrade notes](docs/upgrading.md) — what changed in each release
 - [INSTALL.md](INSTALL.md) — agent-friendly install guide
 
 ## Development

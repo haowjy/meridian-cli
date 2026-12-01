@@ -1,0 +1,189 @@
+# Delegate work and get results
+
+Hand a task to another agent, keep working, and read what it found.
+
+```bash
+meridian work path prompts/review.md      # prints the absolute path; creates parent dirs
+# write the brief to the printed path, then paste that path literally:
+meridian spawn -a subagent --prompt-file /abs/work/path/prompts/review.md --bg
+meridian spawn wait
+```
+
+`work path` needs a work scope, which a session has (a person in a bare terminal gets
+`No active work scope is resolvable`; write the file anywhere and pass its path).
+`--bg` prints the spawn ID (`p12`). `spawn wait` with no arguments waits for every
+spawn you started that is still running and prints each report as it ends. Read a
+finished spawn again with `meridian spawn show p12`, and its whole conversation with
+`meridian session log p12`.
+
+## Why a prompt file and `--bg` plus `wait`
+
+**A file beats `-p`.** A brief of any length has no shell quoting to survive. The file in the
+work directory outlives your context: after a compaction or a restart you can reread what you
+asked for, and the next agent can too. Use `-p` for a sentence, and for follow-ups to a
+spawn. `--prompt-file -` reads stdin. Write the file after your last `work switch`, because the
+work path follows the current work item ([work.md](work.md)).
+
+**`--bg` plus `wait` beats a foreground spawn.** A foreground spawn blocks your turn until it
+ends and dies with your terminal. A `--bg` spawn runs in its own session: closing the terminal
+that started it leaves it running. You can launch several, keep working, and wait for them
+together. A primary runs `wait` in its harness's background execution, so it keeps working
+and answering you while it blocks. Do not poll with `spawn show` or `session log`; `wait`
+returns when results are ready.
+
+Pass `--goal "..."` to state the exit condition the spawn must reach. A goal is a
+checkable end state ("`pytest tests/auth` passes"), not a restatement of the task.
+
+## Choose the agent and model
+
+```bash
+meridian spawn subagents              # the agents this session may spawn
+meridian spawn subagents explorer     # what one runs on now, and its other models
+meridian spawn -a explorer -m opus --prompt-file brief.md --dry-run
+```
+
+`-a AGENT` picks a profile, `-m MODEL` overrides its model for this spawn, and `-a ""`
+runs with no profile. [agents.md](agents.md) covers choosing and changing both.
+
+## Preview with `--dry-run`
+
+`--dry-run` resolves everything and runs nothing: model, harness, why it was routed there,
+the project and write roots, the exact harness command, and a `Permissions:` block that
+lists what the harness will enforce. Run it before the first spawn of a new agent.
+A setup failure (an unknown agent, a model no installed harness can run) prints the same
+way and exits 1. A dry run exits 0.
+
+## Read the result
+
+| Command | Reads |
+| --- | --- |
+| `meridian spawn wait [ID...]` | Blocks, then prints status and report. `--no-full` drops the report body; `--fail-fast` returns on the first failure; `--yield-after-secs N` yields a retry checkpoint after N seconds |
+| `meridian spawn show ID` | Status, model, duration, `Agent:`, `Work:` and the report |
+| `meridian spawn status ID` | The same without the report body (`--full` adds it) |
+| `meridian spawn list` | Running and recent spawns. Filter with `--view`, `--status`, `--profile`, `--work`, `--primary`, `--global` |
+| `meridian spawn children [ID]` | Direct children |
+| `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
+| `meridian session log REF` | The conversation: the last 5 entries of user messages and assistant replies |
+| `meridian session log REF --tools` | Also tool calls, their output and injected messages |
+| `meridian session log REF --full` | The whole segment; add `--no-truncate` for untruncated replies |
+| `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
+| `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts |
+
+Add `--metadata` for model, cost, tokens and duration inline, `--verbose` for internals,
+and `--format json` for scripts. Fields of the JSON output (`idle`, `activity`,
+`run_boundary`, `failure_pointer`) are in [reference/commands.md](reference/commands.md).
+
+Inside a spawn, printing a terminal report (`show`, `status --full`, `report show`) marks
+its completion notice as read, so it is not delivered again. `--no-observe` reads without
+marking, for when something else is the real recipient.
+
+## Pick up earlier work
+
+Four flags start a spawn from earlier work. Each takes a spawn ID (`p12`), a chat ID
+(`c123`), a raw harness session ID or a symbolic reference (below). Inside a Meridian session
+`--fork`, `--fork-fresh` and `--from` default to your own spawn ID.
+
+| Flag | What you get | Use it when |
+| --- | --- | --- |
+| `--continue p12 -p "..."` | The same transcript and the same spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
+| `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, with the same agent, model and skills | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
+| `--fork-fresh p12 -a reviewer -p "..."` | A branch where `-m`, `-a` and `--skills` may change | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
+| `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
+
+`--continue` needs a prompt; without one it exits 1, because resending the original prompt
+would redo the task. `--fork` rejects `-m`, `-a` and `--skills`:
+
+```text
+--fork preserves launch identity. Use --fork-fresh to change agent, model, or skills.
+```
+
+If the forked spawn's agent profile no longer exists, `--fork` fails and names
+`--fork-fresh REF -a <agent>`; `--continue` warns and goes on.
+
+The same four work on a primary: `meridian --continue c123`, `meridian --fork`,
+`meridian --fork-fresh -a ...` and `meridian --from`. A primary prints its chat ID when it
+ends. A bare `meridian --continue` opens `meridian session browse` to pick one. A native
+`/resume` inside a harness is followed on a best-effort basis; `--continue CHAT` and
+`session browse` are the reliable routes because they record which run owns the chat.
+
+`--from` also tells the new spawn where the old one stopped: for a chat or primary it
+shows the session and the report of the spawn that ran it, or, with no report, the catch-up
+steps (the work item's state, `session log <chat> --tail 20`, then `session search`).
+`<machine>/<id>` reads a session on a saved machine; that machine sends the same block, never
+the transcript.
+
+`--continue` refuses when the chat is held: a run that started in `c123` keeps its lock
+until the process exits, even after `/clear` moved the conversation to `c130`. Meridian
+waits about two seconds, then names the holder. Wait for it to exit, or branch with
+`--fork c123`. The other `--continue` errors are in [troubleshooting.md](troubleshooting.md).
+
+### Spawn references
+
+Every spawn command takes a spawn ID, a chat ID or a raw harness session ID. A chat ID names
+the run live in that chat now, else the spawn that ran it. A reference that names nothing
+fails with one not-found error. `--continue`, `--fork`, `--fork-fresh`, `--from` and the
+spawn and `session` read commands also take:
+
+| Reference | Resolves to |
+| --- | --- |
+| `@latest` | The most recently created spawn |
+| `@last-failed` | The most recent `failed` spawn |
+| `@last-completed` | The most recent `succeeded` spawn |
+
+`meridian message` refuses them, because they name finished spawns.
+
+## Work precedence
+
+A spawn attaches to a work item in this order: `--work SLUG` (always wins), then the
+ambient session's active item, then the item of the spawn or chat named with `--from`.
+So `--from` for context never pulls a spawn out of the item you are in.
+
+## End a spawn
+
+```bash
+meridian spawn cancel p12          # a running spawn; a primary needs --force
+meridian spawn cancel-all          # this chat's spawns (a nested spawn: its subtree)
+```
+
+`cancel-all` takes `--work SLUG`, `--include-primaries` and `--include-others`.
+
+Two commands are for the agent inside a spawn that stays open between turns to wait for
+something:
+
+- `meridian spawn done` closes the spawn when its turn ends, cancelling spawns it still
+  has running and stopping its background tasks.
+- `meridian spawn rearm --reason "waiting on CI"` keeps it open. The reason shows in
+  `spawn show`. The next check comes 270 seconds after it goes idle, and only when nothing
+  visible is running; `--long` waits until the idle limit, for a wait Meridian can't see, such
+  as remote CI.
+
+## Statuses and exit codes
+
+| Status | Meaning |
+| --- | --- |
+| `running` | The spawn exists and its runner holds it |
+| `succeeded` | It finished without error |
+| `failed` | It finished with an error |
+| `cancelled` | Cancelled before or during execution |
+| `timed_out` | It exceeded its runtime budget |
+
+`--view` takes `active` (default), `recent`, `all`, `running`, `completed`, `failed`,
+`cancelled` or `timed_out`. Older builds wrote `queued` and `finalizing`; they are not
+filters. A `failed` or `timed_out` spawn that ran an agent prints a line pointing at
+`meridian spawn subagents AGENT` for when the model or harness is the cause (quota, outage,
+sign-in).
+
+A primary launch exits with the status Meridian recorded: the harness's exit code, `0`
+for a clean quit, `128+N` when a signal N killed the harness. A signal that cancels Meridian
+itself stores and exits the same number: SIGTERM `143`, SIGHUP `129`, SIGINT `130`. A
+foreground `meridian spawn` cancelled by a signal ends `cancelled` with those numbers.
+A harness that ends itself with SIGTERM also gives `143`; tell the two apart by the spawn's
+`cancelled` status.
+
+## Other flags
+
+`-f FILE` attaches a reference file (repeatable; it does not supply the prompt).
+`--desc "label"` names the spawn in dashboards. `--task-dir PATH` sets the checkout for this
+spawn only ([work.md](work.md)). `--approval`, `--sandbox`, `--network`, `--yolo` set
+permissions for one launch; [reference/agent-profile.md](reference/agent-profile.md) says which
+harness honors which. `meridian spawn -h --advanced` lists every flag.

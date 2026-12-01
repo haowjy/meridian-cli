@@ -85,7 +85,7 @@ outside the harness sandbox, so a repository's file must not be able to name a p
 
 - Kind: files
 - Paths: `src/meridian/lib/config`
-- Docs: [configuration](../configuration.md)
+- Docs: [configuration](../reference/configuration.md)
 
 ## idle
 

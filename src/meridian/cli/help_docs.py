@@ -10,33 +10,30 @@ from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
-DEFAULT_PAGE = "commands.md"
+DEFAULT_PAGE = "reference/commands.md"
 
 # Command-path prefix -> the one page (with anchor) that teaches it; the longest prefix wins.
 COMMAND_PAGES: dict[tuple[str, ...], str] = {
-    ("spawn",): "commands.md#spawning--monitoring",
-    (
-        "spawn",
-        "subagents",
-    ): "configuration/mars.md#choosing-the-models-an-agent-runs-on",
-    ("session",): "commands.md#reports--sessions",
-    ("work",): "commands.md#work-items",
-    ("task-dir",): "commands.md#work-items",
-    ("config",): "configuration.md",
-    ("context",): "commands.md#context",
-    ("sync",): "commands.md#context-sync",
+    ("spawn",): "spawning.md",
+    ("spawn", "subagents"): "agents.md#see-your-agents-and-pick-a-model-for-one-run",
+    ("session",): "reference/commands.md#sessions-and-history",
+    ("work",): "work.md",
+    ("task-dir",): "work.md",
+    ("config",): "reference/configuration.md",
+    ("context",): "work.md#share-context-through-git",
+    ("sync",): "work.md#share-context-through-git",
     ("doctor",): "troubleshooting.md",
-    ("ext",): "extensions.md",
+    ("ext",): "reference/extensions-and-mcp.md#meridian-ext",
     ("hooks",): "hooks.md",
-    ("models",): "configuration/model-catalog.md",
-    ("workspace",): "configuration/workspace.md",
-    ("notify",): "commands.md#notifications--idle-sessions",
-    ("idle",): "commands.md#notifications--idle-sessions",
-    ("message",): "commands.md#the-machine-inbox",
-    ("inbox",): "commands.md#the-machine-inbox",
-    ("machine",): "commands.md#machines",
-    ("telemetry",): "commands.md#telemetry",
-    ("skills",): "commands.md#bundled-meridian-skills",
+    ("models",): "reference/configuration.md#model-catalog",
+    ("workspace",): "work.md#workspace-roots-for-sibling-repos",
+    ("notify",): "notifications.md",
+    ("idle",): "notifications.md",
+    ("message",): "messaging.md",
+    ("inbox",): "messaging.md#the-machine-inbox",
+    ("machine",): "messaging.md#reach-another-machine",
+    ("telemetry",): "reference/commands.md#telemetry",
+    ("skills",): "agents.md#the-bundled-skills",
     ("init",): "getting-started.md",
     ("bootstrap",): "getting-started.md",
 }
@@ -44,14 +41,16 @@ COMMAND_PAGES: dict[tuple[str, ...], str] = {
 # (topic, file) rows for the root `-h`.
 TOPICS: tuple[tuple[str, str], ...] = (
     ("getting started", "getting-started.md"),
-    ("commands and flags", "commands.md"),
-    ("configuration", "configuration.md"),
-    (
-        "choosing an agent's models",
-        "configuration/mars.md#choosing-the-models-an-agent-runs-on",
-    ),
-    ("agent profiles", "agent-profiles.md"),
+    ("delegating work", "spawning.md"),
+    ("choosing agents and models", "agents.md"),
+    ("work items and shared context", "work.md"),
+    ("messages and machines", "messaging.md"),
+    ("notifications", "notifications.md"),
+    ("harness notes", "harnesses.md"),
     ("hooks", "hooks.md"),
+    ("commands and flags", "reference/commands.md"),
+    ("configuration", "reference/configuration.md"),
+    ("agent profile fields", "reference/agent-profile.md"),
     ("troubleshooting", "troubleshooting.md"),
     ("upgrading", "upgrading.md"),
 )
@@ -78,13 +77,19 @@ def page_for(command_path: Sequence[str]) -> str:
     return DEFAULT_PAGE
 
 
+def doc_ref(page: str) -> str:
+    """Where to read ``page`` (with anchor): the installed path, else its repo-relative path."""
+
+    root = docs_dir()
+    return f"{root}/{page}" if root is not None else f"docs/{page}"
+
+
 def command_footer(command_path: Sequence[str]) -> str:
     """One line naming the page that teaches ``command_path``; empty without docs."""
 
-    root = docs_dir()
-    if root is None:
+    if docs_dir() is None:
         return ""
-    return f"Docs: {root}/{page_for(command_path)}"
+    return f"Docs: {doc_ref(page_for(command_path))}"
 
 
 def root_footer() -> str:
