@@ -64,7 +64,7 @@ Claude's system prompt uses a file because large skills and profiles can exceed
 In managed-primary attach, Meridian is the first app-server client and owns approval
 requests; the TUI observes them. Spawn requests are auto-rejected; primary requests are
 journaled and surfaced without an in-tree reply. The control socket carries messages,
-not approval answers. [Live-fork snapshots](codex-live-fork.md) describe fork publication.
+not approval answers. [Live-fork snapshots](codex-live-fork.md) describe fork publication, and [codex managed primary](codex-managed-primary.md) the bootstrap, attach and teardown reasoning.
 
 ## OpenCode prompt, agent and model delivery
 
