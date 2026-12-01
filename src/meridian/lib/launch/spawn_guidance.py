@@ -37,7 +37,8 @@ def _spawn_capabilities(*, via_tool: bool) -> str:
     return (
         f"- Delegate to an agent: `meridian spawn`; {brief}, attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
-        "`--from`, choose its checkout with `--task-dir`, or override its model with `-m`.\n"
+        "`--from`, choose its checkout with `--task-dir`, or override its model with `-m` "
+        "(an agent's models to pick from: `meridian spawn subagents NAME`).\n"
         "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
         "before delegating."
     )
