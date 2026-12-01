@@ -5,12 +5,19 @@ from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_serializer
 
-from meridian.lib.core.domain import SpawnStatus, is_active_spawn_status, is_terminal_spawn_status
+from meridian.lib.core.domain import (
+    FAILURE_SPAWN_STATUSES,
+    SpawnStatus,
+    is_active_spawn_status,
+    is_terminal_spawn_status,
+)
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.ops.mars import MarsModelRow, MarsRoute
+from meridian.lib.platform import get_home_path
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
 
 
@@ -79,8 +86,7 @@ def render_delivery(rows: Sequence["SpawnDetailOutput"]) -> str:
             f"{row.spawn_id} {row.status} ({', '.join(outcome)})",
             f"Worker: {row.model} ({row.harness})",
         ]
-        if row.failure_reason is not None:
-            lines.append(f"Failure: {row.failure_reason}")
+        lines.extend(row.failure_lines())
         if (
             row.authority_root is not None
             and row.task_cwd is not None
@@ -348,6 +354,8 @@ class SpawnActionOutput(BaseModel):
             wire["report"] = self.report
         if self.error is not None:
             wire["error"] = self.error
+        if (pointer := failure_pointer(self.agent, self.status)) is not None:
+            wire["failure_pointer"] = pointer
         if self.status == "failed" and self.spawn_id is None:
             if self.message is not None:
                 wire["message"] = self.message
@@ -506,6 +514,9 @@ class SpawnActionOutput(BaseModel):
         lines = [f"{self.spawn_id} {self.status}{duration_suffix}"]
         if self.error:
             lines.append(f"Error: {self.error}")
+        pointer = failure_pointer(self.agent, self.status)
+        if pointer is not None:
+            lines.append(pointer)
         if self._has_distinct_task_cwd():
             task_line = f"Spawn is instructed to implement in this task dir: {self.task_cwd}"
             attribution: list[str] = []
@@ -584,6 +595,8 @@ class SpawnActionOutput(BaseModel):
                 lines.append(goal_contract_preview)
         if self.error:
             lines.append(f"Error: {self.error}")
+        if (pointer := failure_pointer(self.agent, self.status)) is not None:
+            lines.append(pointer)
         if self.cli_command:
             lines.append(shlex.join(self.cli_command))
         if self.permission_report:
@@ -1013,6 +1026,22 @@ class CheckpointHold(BaseModel):
         return f"{line}; last work {self.idle_secs:.0f}s ago"
 
 
+def failure_pointer(agent: str | None, status: str) -> str | None:
+    """The line sent after a failed spawn that ran an agent.
+
+    Meridian records no "finished its first turn" fact, so it shows on every such
+    failure and its wording says when it applies.
+    """
+    name = (agent or "").strip()
+    if not name or status not in FAILURE_SPAWN_STATUSES:
+        return None
+    return (
+        "If the model or its harness is the problem "
+        "(quota, outage, sign-in, won't start): "
+        + command_for_reader(f"meridian spawn subagents {name}")
+    )
+
+
 class SpawnDetailOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1079,12 +1108,18 @@ class SpawnDetailOutput(BaseModel):
             status_str += f" (exit {self.exit_code})"
         return status_str
 
-    def _failure_line_for_compact_or_moderate(self) -> tuple[str, str] | None:
-        failure_value = self.failure_reason
-        if failure_value is None:
-            return None
-        label = "Warning" if self.status == "succeeded" else "Failure"
-        return label, failure_value
+    def failure_pointer(self) -> str | None:
+        return failure_pointer(self.agent, self.status)
+
+    def failure_lines(self) -> list[str]:
+        lines: list[str] = []
+        if self.failure_reason is not None:
+            label = "Warning" if self.status == "succeeded" else "Failure"
+            lines.append(f"{label}: {self.failure_reason}")
+        pointer = self.failure_pointer()
+        if pointer is not None:
+            lines.append(pointer)
+        return lines
 
     def _denied_requests_lines(self) -> list[str]:
         if not self.denied_requests:
@@ -1187,6 +1222,9 @@ class SpawnDetailOutput(BaseModel):
             wire["exit_code"] = self.exit_code
         if self.failure_reason is not None:
             wire["failure_reason"] = self.failure_reason
+        pointer = self.failure_pointer()
+        if pointer is not None:
+            wire["failure_pointer"] = pointer
         if self.cost_usd is not None:
             wire["cost_usd"] = round(self.cost_usd, 4)
             if self.cost_is_estimate:
@@ -1253,10 +1291,7 @@ class SpawnDetailOutput(BaseModel):
         meta_suffix = f" ({', '.join(meta_parts)})" if meta_parts else ""
 
         lines = [f"{self.spawn_id} {status_str}{meta_suffix}"]
-        failure_line = self._failure_line_for_compact_or_moderate()
-        if failure_line is not None:
-            label, value = failure_line
-            lines.append(f"{label}: {value}")
+        lines.extend(self.failure_lines())
         if self._has_distinct_task_cwd():
             lines.append(self._task_dir_line())
 
@@ -1291,10 +1326,7 @@ class SpawnDetailOutput(BaseModel):
             lines.append(self._task_dir_line())
         if self._has_report():
             lines.append(f"Report: {self._report_command()}")
-        failure_line = self._failure_line_for_compact_or_moderate()
-        if failure_line is not None:
-            label, value = failure_line
-            lines.append(f"{label}: {value}")
+        lines.extend(self.failure_lines())
         lines.extend(self._denied_requests_lines())
         lines.extend(self._rearm_lines())
 
@@ -1414,7 +1446,15 @@ class SpawnDetailOutput(BaseModel):
         ]
         denied_lines = self._denied_requests_lines()
         denied_block = "\n" + "\n".join(denied_lines) if denied_lines else ""
-        return kv_block(pairs) + denied_block + self._report_suffix()
+        pointer = self.failure_pointer()
+        pointer_block = f"\n{pointer}" if pointer is not None else ""
+        return kv_block(pairs) + pointer_block + denied_block + self._report_suffix()
+
+
+_LAUNCH_RULE_FOOTER = (
+    "A primary gets its own session (meridian skills handoff__meridian); spawn one only "
+    "when nobody will steer it. Use a native copy only for a short task you can lose."
+)
 
 
 class SpawnSubagentsInput(BaseModel):
@@ -1423,6 +1463,8 @@ class SpawnSubagentsInput(BaseModel):
     project_root: str | None = None
     # Every installed agent, hidden ones included, not just the caller's `subagents:` list.
     all: bool = False
+    # One agent: what it runs on and what else it could.
+    name: str | None = None
 
 
 class SpawnSubagentEntry(BaseModel):
@@ -1433,20 +1475,45 @@ class SpawnSubagentEntry(BaseModel):
     description: str = ""
     mode: Literal["primary", "subagent"] = "subagent"
     model_invocable: bool = True
-    # Installed natively into the current session's harness and not a fanout agent:
-    # spawn it with the harness's own agent tool rather than `meridian spawn`.
+    # Installed natively into the current session's harness: the harness's own agent tool
+    # may run it for a short task.
     native: bool = False
     # False only under `--all`, for an agent outside the caller's `subagents:` list.
     declared: bool = True
+    # What a spawn started now gets, from cached data.
+    default: MarsRoute | None = None
+
+
+def _route_label(route: MarsRoute) -> str:
+    if route.harness is None:
+        return f"{route.model} · can't run" if route.model else "can't run"
+    model = route.model or "(harness default)"
+    if route.fell_back_from:
+        model = f"{route.fell_back_from} → {model}"
+    parts = [model, route.harness]
+    if route.effort:
+        parts.append(route.effort)
+    return " · ".join(parts)
+
+
+def _decided_by(route: MarsRoute) -> str:
+    deciding = route.decided_by or {}
+    path = deciding.get("path")
+    if path:
+        home = str(get_home_path())
+        return "~" + path[len(home) :] if path.startswith(home + "/") else path
+    return deciding.get("layer") or ""
 
 
 class SpawnSubagentsOutput(BaseModel):
+    """The agents to delegate to, each with what a spawn started now gets, from cached data."""
+
     model_config = ConfigDict(frozen=True)
 
-    agents: tuple[SpawnSubagentEntry, ...]
+    agents: tuple[SpawnSubagentEntry, ...] = ()
     # Why the default view is empty, so the caller learns `--all` instead of seeing nothing.
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
-    # The project listed, for the `--all` command a reader on another machine runs.
+    # The project listed, for the commands a reader on another machine runs.
     project_root: Path | None = Field(default=None, exclude=True)
 
     def _all_command(self) -> str:
@@ -1470,14 +1537,111 @@ class SpawnSubagentsOutput(BaseModel):
             if agent.mode == "primary":
                 markers.append("primary")
             if agent.native:
-                markers.append("native: use your harness's agent tool")
+                markers.append("native copy available")
             if not agent.model_invocable:
                 markers.append("model-invocable: false; spawn only when asked")
             if not agent.declared:
                 markers.append("outside your subagents list")
             label = f"{agent.name} ({'; '.join(markers)})" if markers else agent.name
+            if agent.default is not None:
+                label = f"{agent.name} [{_route_label(agent.default)}]" + label[len(agent.name) :]
             lines.append(f"- {label}: {agent.description}" if agent.description else f"- {label}")
+        if any(agent.default is not None for agent in self.agents):
+            one = command_for_reader("meridian spawn subagents NAME", project=self.project_root)
+            lines.append(
+                "Configured defaults, not checked. "
+                f"What runs now, and the other models to pick: {one}"
+            )
+        if any(a.mode == "primary" or a.native for a in self.agents):
+            lines.append(_LAUNCH_RULE_FOOTER)
         return "\n".join(lines)
+
+
+class SpawnSubagentOutput(BaseModel):
+    """What one agent runs on and what else it could: ``models`` rows are Mars's, evaluated
+    as ``-m <entry>`` would launch them."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    selected: MarsRoute
+    models: tuple[MarsModelRow, ...] = ()
+    # A primary is started with `meridian -a`, or spawned when nobody will steer it.
+    mode: Literal["primary", "subagent"] = "subagent"
+    # `[spawn] deny_headless_harnesses`: what a spawn skips and `meridian -a` does not.
+    skipped_harnesses: tuple[str, ...] = Field(default=(), exclude=True)
+
+    def _reason_text(self, row: MarsModelRow) -> str:
+        reason = row.reason
+        if reason is None:
+            return " ".join(part for part in (row.when or row.description, row.note) if part)
+        # Mars blames `--exclude-harness`, a flag the agent never passed.
+        text = self._excluded_text() if reason.code == "excluded_by_caller" else reason.message
+        return text if row.runs else f"can't run: {text}"
+
+    def _excluded_text(self) -> str:
+        names = f" ({', '.join(self.skipped_harnesses)})" if self.skipped_harnesses else ""
+        return f"excluded by [spawn] deny_headless_harnesses{names}"
+
+    def _cant_run(self) -> str:
+        # `selected.error` is Mars's prose with no code, and it blames `--exclude-harness`.
+        # Rewrite it only when every row is excluded; a mixed set keeps Mars's text, and the
+        # rows below say what each one hit.
+        if self.models and all(
+            row.reason is not None and row.reason.code == "excluded_by_caller"
+            for row in self.models
+        ):
+            return self._excluded_text()
+        return self.selected.error or "no harness can run it"
+
+    def format_text(self, ctx: FormatContext | None = None) -> str:
+        _ = ctx
+        selected = self.selected
+        if selected.harness is None:
+            first = f"{self.name} can't run: {self._cant_run()}"
+        else:
+            model = selected.model or "(harness default)"
+            if selected.model_id and selected.model_id != model:
+                model = f"{model} ({selected.model_id})"
+            effort = f" · {selected.effort}" if selected.effort else ""
+            first = f"{self.name} runs on {model} · {selected.harness}{effort}"
+            if selected.fell_back_from:
+                first += f", in place of its default {selected.fell_back_from}"
+        if path := _decided_by(selected):
+            first += f"   [{path}]"
+        lines = [first]
+        if self.mode == "primary":
+            lines.append(f"Start it with `meridian -a {self.name}` (or a handoff).")
+            if self.skipped_harnesses:
+                lines.append(
+                    f"A spawn of it skips {', '.join(self.skipped_harnesses)} "
+                    "([spawn] deny_headless_harnesses) and may run another model."
+                )
+        if self.models:
+            lines.append(
+                "Change it for one launch with -m:"
+                if self.mode == "primary"
+                else "Change it for one spawn with -m:"
+            )
+            name_width = max(len(row.model or "") for row in self.models)
+            role_width = max(len(_role_label(row)) for row in self.models)
+            effort_width = max(len(row.effort or "") for row in self.models)
+            for row in self.models:
+                cells = (
+                    (row.model or "").ljust(name_width),
+                    _role_label(row).ljust(role_width),
+                    (row.effort or "").ljust(effort_width),
+                    self._reason_text(row),
+                )
+                lines.append("  " + "  ".join(cells).rstrip())
+        briefing = "\n".join(text for text in (selected.prompting, selected.note) if text)
+        if briefing and selected.model is not None:
+            lines.append(f"Briefing {selected.model}: {briefing}")
+        return "\n".join(lines)
+
+
+def _role_label(row: MarsModelRow) -> str:
+    return row.role.replace("-", " ")
 
 
 class SpawnContinueInput(SpawnLaunchOptions):
@@ -1637,9 +1801,8 @@ class SpawnWaitMultiOutput(BaseModel):
             section = run.report_section()
             if section is not None:
                 report_sections.append(section)
-        if not report_sections:
-            return table
-        return f"{table}\n\n" + "\n\n".join(report_sections)
+        pointers = dict.fromkeys(p for run in spawns if (p := run.failure_pointer()) is not None)
+        return "\n\n".join([table, *pointers, *report_sections])
 
     def _format_checkpoint_text(self) -> str:
         if self.checkpoint_elapsed_secs is None:
@@ -1756,6 +1919,7 @@ __all__ = [
     "SpawnStatsOutput",
     "SpawnStatusInput",
     "SpawnSubagentEntry",
+    "SpawnSubagentOutput",
     "SpawnSubagentsInput",
     "SpawnSubagentsOutput",
     "SpawnWaitInput",

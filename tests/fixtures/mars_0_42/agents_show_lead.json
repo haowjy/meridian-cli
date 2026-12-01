@@ -1,0 +1,28 @@
+{
+ "mode": "primary",
+ "models": [
+  {
+   "description": null,
+   "effort": null,
+   "harness": "claude",
+   "model": null,
+   "model_id": null,
+   "note": null,
+   "prompting": null,
+   "reason": null,
+   "role": "default",
+   "runs": true
+  }
+ ],
+ "name": "lead",
+ "selected": {
+  "decided_by": null,
+  "effort": null,
+  "harness": "claude",
+  "model": null,
+  "model_id": null,
+  "note": null,
+  "prompting": null
+ },
+ "source_path": "/proj/.mars/agents/lead.md"
+}

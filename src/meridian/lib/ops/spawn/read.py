@@ -8,6 +8,7 @@ from typing import Literal
 from meridian.lib.bootstrap.services import (
     RuntimeReadContext,
 )
+from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import (
     ACTIVE_SPAWN_STATUSES,
@@ -21,7 +22,7 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
     resolve_spawn_target,
 )
-from meridian.lib.ops.mars import mars_list_agents
+from meridian.lib.ops.mars import mars_agent_inventory, mars_agent_view
 from meridian.lib.ops.runtime import (
     runtime_context,
 )
@@ -60,6 +61,7 @@ from .models import (
     SpawnStatsOutput,
     SpawnStatusInput,
     SpawnSubagentEntry,
+    SpawnSubagentOutput,
     SpawnSubagentsInput,
     SpawnSubagentsOutput,
 )
@@ -352,7 +354,6 @@ def spawn_children_sync(
     sink: OutputSink | None = None,
     prepared: RuntimeReadContext | None = None,
 ) -> SpawnListOutput:
-    _ = sink
     project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,
         prepared=prepared,
@@ -529,7 +530,6 @@ def spawn_show_sync(
     sink: OutputSink | None = None,
     prepared: RuntimeReadContext | None = None,
 ) -> SpawnDetailOutput:
-    _ = sink
     resolved_context = runtime_context(ctx)
     project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,
@@ -616,18 +616,40 @@ def spawn_status_sync(
     )
 
 
+def _warn_all(sink: OutputSink | None, warnings: tuple[str, ...]) -> None:
+    if sink is not None:
+        for warning in warnings:
+            sink.warning(warning)
+
+
 def spawn_subagents_sync(
     payload: SpawnSubagentsInput,
     ctx: RuntimeContext | None = None,
     *,
     sink: OutputSink | None = None,
     prepared: RuntimeReadContext | None = None,
-) -> SpawnSubagentsOutput:
+) -> SpawnSubagentsOutput | SpawnSubagentOutput:
     _ = sink
     project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,
         prepared=prepared,
     )
+    # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
+    excluded = load_config(project_root).deny_headless_harnesses
+    if payload.name is not None and payload.all:
+        raise ValueError("Pass `--all` or an agent NAME, not both.")
+    if payload.name is not None:
+        row, warnings = mars_agent_view(project_root, payload.name, excluded)
+        _warn_all(sink, warnings)
+        return SpawnSubagentOutput.model_validate(
+            {
+                "name": row.get("name", payload.name),
+                "mode": row.get("mode", "subagent"),
+                "selected": row["selected"],
+                "models": row["models"],
+                "skipped_harnesses": excluded,
+            }
+        )
     spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
     row = (
         read_spawn_row(project_root, spawn_id, runtime_root=runtime_root)
@@ -637,7 +659,9 @@ def spawn_subagents_sync(
     agent = ((row.agent or "").strip() or None) if row is not None else None
     harness = (row.harness or "").strip() if row is not None else ""
 
-    catalog = mars_list_agents(project_root)
+    inventory = mars_agent_inventory(project_root, excluded)
+    _warn_all(sink, inventory.warnings)
+    catalog = inventory.agents
     caller = next((entry for entry in catalog if entry.name == agent), None)
     # The caller's `subagents:` list is advisory: the default view, with `--all` showing
     # what lies outside it.
@@ -649,9 +673,9 @@ def spawn_subagents_sync(
             description=entry.description,
             mode=entry.mode,
             model_invocable=entry.model_invocable,
-            # A fanout agent is native too, but Meridian stays its route.
-            native=harness in entry.native_harnesses and not entry.fanout,
+            native=harness in entry.native_harnesses,
             declared=agent is None or entry.name in declared,
+            default=entry.default,
         )
         for entry in catalog
         if payload.all or (entry.name in declared and entry.model_invocable)
@@ -659,4 +683,8 @@ def spawn_subagents_sync(
     empty: Literal["no_current_agent", "no_declared_agents"] | None = None
     if not agents and not payload.all:
         empty = "no_current_agent" if agent is None else "no_declared_agents"
-    return SpawnSubagentsOutput(agents=agents, empty=empty, project_root=project_root)
+    return SpawnSubagentsOutput(
+        agents=agents,
+        empty=empty,
+        project_root=project_root,
+    )

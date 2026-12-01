@@ -415,7 +415,6 @@ def _build_composition_warnings(
     *,
     request_warning: str | None,
     policy_warnings: tuple[CompositionWarning, ...] = (),
-    route_warning: str | None,
     missing_skills_warning: str | None,
     continuation_warning: str | None,
 ) -> tuple[CompositionWarning, ...]:
@@ -427,7 +426,6 @@ def _build_composition_warnings(
         warnings.append(CompositionWarning(code=code, message=normalized))
     warnings.extend(policy_warnings)
     for code, message in (
-        ("route_warning", route_warning),
         ("missing_skills", missing_skills_warning),
         ("continuation_warning", continuation_warning),
     ):
@@ -596,8 +594,13 @@ def _enforce_headless_harness_policy(
     harness: SubprocessHarness,
     runtime: LaunchRuntime,
     project_paths: ProjectConfigPaths,
+    mars_agents: MarsAgentInventory | None,
 ) -> None:
-    """Reject denied headless harnesses before a spawn can be persisted."""
+    """Reject denied headless harnesses before a spawn can be persisted.
+
+    ``mars_agents``: the launch's inventory, for the native-copy hint; None where the launch
+    holds none (a persisted worker request), which gets the ``-m`` hint.
+    """
 
     if (
         runtime.composition_surface != LaunchCompositionSurface.SPAWN_PREPARE
@@ -606,11 +609,16 @@ def _enforce_headless_harness_policy(
         return
 
     parent_harness = os.getenv("_MERIDIAN_HARNESS", "")
-    if parent_harness == harness.id.value:
+    if (
+        parent_harness == harness.id.value
+        and mars_agents is not None
+        and any(
+            entry.name == request.agent and harness.id.value in entry.native_harnesses
+            for entry in mars_agents.agents
+        )
+    ):
         agent_hint = (
             f' Use your native Agent(subagent_type="{request.agent}") tool to delegate instead.'
-            if request.agent
-            else " Use your native Agent() tool to delegate instead."
         )
     else:
         agent_hint = (
@@ -1223,7 +1231,6 @@ def prepare_launch_surface(
     harness = policies.adapter
     resolved_skills = policies.resolved_skills
 
-    route_warning = None
     content = PreparedLaunchContent(final_prompt=request.prompt)
     final_passthrough_args = request.extra_args
     continuation = ResolvedContinuation(harness_session_id=None, continue_fork=False)
@@ -1261,7 +1268,6 @@ def prepare_launch_surface(
     composition_warnings = _build_composition_warnings(
         request_warning=request.warning,
         policy_warnings=policies.warnings,
-        route_warning=route_warning,
         missing_skills_warning=missing_skills_warning,
         continuation_warning=continuation.warning,
     )
@@ -1424,6 +1430,7 @@ def prepare_launch_surface(
         harness=harness,
         runtime=runtime,
         project_paths=project_paths,
+        mars_agents=mars_agents,
     )
     return PreparedLaunchSurface(
         request=resolved_request,
@@ -1643,6 +1650,7 @@ def bind_launch_context(
         harness=harness,
         runtime=runtime,
         project_paths=project_paths,
+        mars_agents=None,
     )
 
     is_primary_launch = runtime.composition_surface == LaunchCompositionSurface.PRIMARY

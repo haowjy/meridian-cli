@@ -20,7 +20,8 @@ Full command surface. Use `--help` on any command for flags and options.
 | `meridian spawn list --primary` | Show only primary spawns (top-level sessions) |
 | `meridian spawn list --global` | Running sessions in every project on this machine, each row with its `project_root`, `project_id` and `project_name` |
 | `meridian spawn list --work SLUG\|current --view all --limit N` | Show a work item's spawn history, finished ones included; set `N` to the number of spawns to list |
-| `meridian spawn subagents` | List the agents in the calling agent's `subagents:` list, with descriptions and routing markers |
+| `meridian spawn subagents` | List the agents in the calling agent's `subagents:` list, with descriptions, what each runs on (`[model · harness · effort]`, from Mars 0.42), routing markers (`primary`, `native copy available`), a footer line pointing at `spawn subagents NAME` and, when a marker shows, a footer line with the launch rule |
+| `meridian spawn subagents NAME` | One agent: the model, harness and effort a spawn started now gets and the file that decided it, each other model on its list with its role, effort and when to use it (or why it can't run), and the briefing for the selected model. Honors `[spawn] deny_headless_harnesses`, so it agrees with a launch; Mars's warnings (a broken agent file, say) print here and not at launch. `--all` with a `NAME` is an error |
 | `meridian spawn subagents --all` | List every installed agent, including `model-invocable: false` ones and those outside the caller's list |
 | `meridian spawn wait` | Wait for this session's running descendants and return up to 32 unconsumed finished background children as lookup headers; children waited to completion retain full reports; on return, list children that appeared while waiting without consuming them; yields a retry checkpoint if concurrent history writes delay discovery |
 | `meridian spawn wait ID` | Block until a spawn completes; report body included by default, `--no-full` to suppress |
@@ -293,6 +294,11 @@ timestamps, paths, model) is hidden by default.
 `spawn show` and `spawn status` default to a moderate tier: status/model/duration plus actionable failure context.
 Both also print `Agent:` (the spawn's agent profile) and `Work:` (the work item the chat is attached to now,
 which `work start`/`switch` may have changed since launch), each omitted when empty; JSON carries `agent` and `work_id`.
+A `failed` or `timed_out` spawn that ran an agent also gets one line wherever its failure shows (`spawn show`,
+`spawn wait`, the wake and `spawn collect` text): `If the model or its harness is the problem (quota, outage,
+sign-in, won't start): meridian spawn subagents <agent>`. Meridian records no "finished its first turn" fact, so
+the line shows on every such failure and its wording says when it applies. JSON carries it as `failure_pointer`,
+apart from `failure_reason`. Success, cancel and a spawn with no agent get none.
 Inside a spawn, printing a non-empty terminal report through `spawn show`,
 `spawn status --full`, or `spawn report show` consumes its pending completion
 notice. `spawn cancel` likewise consumes an outcome it reports as `cancelled`.
