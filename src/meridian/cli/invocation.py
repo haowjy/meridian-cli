@@ -62,7 +62,7 @@ class GlobalOptions(BaseModel):
     installed."""
     caller: Caller | None = None
     # Startup's read-only hint for a plugin-held primary; execution checks the resolved route.
-    prints_launch: bool = False
+    plugin_primary: bool = False
 
 
 class Emitter(Protocol):

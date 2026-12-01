@@ -53,8 +53,8 @@ def harness_names_text() -> str:
 def harness_choices_text() -> str:
     """``harness_names_text`` plus the plugin-held interactive harnesses, for ``--harness`` help."""
 
-    printed = [harness.value for harness in HarnessId if not harness.launched_by_meridian]
-    return f"{harness_names_text()}; {', '.join(printed)} uses its plugin for interactive sessions"
+    hosted = [harness.value for harness in HarnessId if not harness.launched_by_meridian]
+    return f"{harness_names_text()}; {', '.join(hosted)} uses its plugin for interactive sessions"
 
 
 class TransportId(StrEnum):

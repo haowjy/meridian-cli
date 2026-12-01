@@ -11,10 +11,10 @@ the prepared command; the plugin still registers and holds the conversation.
 `--continue` resumes the same way, and `--machine` uses the bridged terminal.
 No launch script is written for terminal exec. agy spawns remain unavailable.
 
-Non-terminal stdout and `--json` retain command printing through 0.31, with a stderr
-deprecation warning; that form is removed in 0.32. `--dry-run` remains a preview.
-`--sandbox workspace-write` and `--sandbox read-only` now pass agy's `--sandbox`;
-the shell is confined, but the project and `/tmp` remain writable.
+`eval "$(meridian agy ...)"` no longer works: `meridian agy` always execs agy,
+including when stdout is captured or `--json` is supplied. Run it directly.
+`--dry-run` remains a preview. `--sandbox workspace-write` and `--sandbox read-only`
+now pass agy's `--sandbox`; the shell is confined, but the project and `/tmp` remain writable.
 See [agy](harnesses.md#agy-antigravity).
 
 

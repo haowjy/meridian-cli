@@ -29,7 +29,7 @@ from meridian.lib.harness.agy.state import (
     APPROVAL_ENV,
     CONTINUE_ENV,
     DELIVER_PROFILE_ENV,
-    PRINTED_APPROVALS,
+    PLUGIN_APPROVALS,
     PROJECT_ENV,
     agy_root,
     ask_backoff_path,
@@ -274,7 +274,7 @@ def _profile(cwd: Path, segment: Segment) -> str | None:
     A conversation whose transcript holds a profile block got its profile from the hook and
     keeps getting it: after a compaction it is injected again, by the name the transcript
     holds, even from an ``agy --conversation`` run without Meridian. Otherwise only a fresh
-    conversation (the model has not answered) of a printed command that asks for it gets one:
+    conversation (the model has not answered) of a launch command that asks for it gets one:
     the flag is set for the whole ``agy`` process, and an older conversation opened in it,
     one that ran as a custom agent included, must not gain a profile it never had.
     """
@@ -298,7 +298,7 @@ def _register(
     """Write this conversation's request file: its marker, and what the server will adopt."""
 
     approval = os.environ.get(APPROVAL_ENV) or None
-    if approval is not None and approval not in PRINTED_APPROVALS:
+    if approval is not None and approval not in PLUGIN_APPROVALS:
         _log_error(f"ignored {APPROVAL_ENV}={approval!r}: not an approval Meridian prints")
         approval = None
     request: dict[str, Any] = {
@@ -306,7 +306,7 @@ def _register(
         "role": "subagent" if _is_subagent(proc_dir, conversation, payload) else "primary",
         # The project: the profile and the row are resolved from it. agy's ``cwd`` is the
         # first of its sorted workspace paths, usually an ``--add-dir`` context root, so it is
-        # not used. The printed command's handle names the launch directory; without it (a
+        # not used. The launch command's handle names the launch directory; without it (a
         # plain ``agy``), the directory holding the plugin: agy runs a plugin's hooks from the
         # plugin's root, the ``.agy/`` Mars syncs into the project.
         "cwd": os.environ.get(PROJECT_ENV) or str(Path.cwd().parent),
@@ -315,7 +315,7 @@ def _register(
         "model": payload.get("modelName"),
         # The profile the hook gave the conversation, which keeps it whatever the process
         # asks: the next ``meridian agy --continue`` replays it. Otherwise what ``meridian
-        # agy`` printed into the command's environment, if the person ran it.
+        # agy`` set in the command's environment, if the person ran it.
         "agent": (segment.profile if is_safe_id(segment.profile) else None)
         or os.environ.get(AGENT_ENV)
         or None,

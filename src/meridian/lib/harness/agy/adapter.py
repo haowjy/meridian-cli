@@ -46,14 +46,13 @@ from meridian.lib.harness.agy.state import (
     CONTINUE_ENV,
     DELIVER_PROFILE_ENV,
     PROJECT_ENV,
-    launch_script_dir,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
 from meridian.lib.harness.agy.user_settings import SettingsRefused, ensure_watcher_grant
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
-    PrintedLaunchPorts,
+    PluginPrimaryPorts,
     register_harness,
 )
 from meridian.lib.harness.semantics import HarnessSemantics
@@ -93,7 +92,7 @@ def bind_agy_spec(
     """Compile the agent's rules and the person's own settings once for argv and the report;
     read the custom-agent setting, which the launch put in the env.
 
-    Refuses a fresh custom-agent launch whose agent file is missing: the printed
+    Refuses a fresh custom-agent launch whose agent file is missing: the
     ``agy --agent`` would fail.
     """
 
@@ -190,7 +189,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         """The --from handoff and the person's prompt, in one ``--prompt-interactive`` value.
 
         The plugin's hook delivers Meridian's guidance. The options that add reference
-        documents are refused for a printed launch, so nothing else joins the prompt.
+        documents are refused for a plugin-held launch, so nothing else joins the prompt.
         """
 
         prior_output = content.prior_output.strip()
@@ -239,7 +238,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
 
         With the custom-agent setting off, ``agy`` can still start
         ``.agy/agents/<name>.md`` as a native subagent. A file Mars wrote goes at the next
-        ``meridian mars sync`` (``MERIDIAN_DELIVERS_AGENTS``); a printed launch never syncs.
+        ``meridian mars sync`` (``MERIDIAN_DELIVERS_AGENTS``); a plugin-held launch never syncs.
         """
 
         agent = child_env.get("MERIDIAN_SESSION_AGENT", "").strip()
@@ -338,13 +337,13 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
 # start: the plugin's hook and server see the conversation only after the person runs the
 # command, and a command line has no place for these.
 _FORK_REASON = "a fork starts a conversation Meridian would have to create"
-_REFERENCE_REASON = "reference files are not passed to the printed command"
+_REFERENCE_REASON = "reference files are not passed to the launch command"
 _NO_NETWORK_REASON = "agy has no network flag Meridian can set"
 _NO_COMPACTION_REASON = "agy has no compaction flag"
 
 
 def _add_watcher_grant() -> tuple[str, ...]:
-    """Put the watcher's grant in agy's ``settings.json`` before the printed command runs.
+    """Put the watcher's grant in agy's ``settings.json`` before the launch command runs.
 
     The hook adds it too, but ``agy`` reads the file only at start, so only a write before
     the command reaches the session it starts. A refusal is a warning: the command still
@@ -361,7 +360,7 @@ def _add_watcher_grant() -> tuple[str, ...]:
     return ()
 
 
-_PRINTED = PrintedLaunchPorts(
+_PLUGIN_PRIMARY = PluginPrimaryPorts(
     refused_options={
         "--fork": _FORK_REASON,
         "--fork-fresh": _FORK_REASON,
@@ -383,8 +382,7 @@ _PRINTED = PrintedLaunchPorts(
         "--work and --task-dir do not move the session: it starts in the project directory "
         "and is not attached to the work item."
     ),
-    script_dir=launch_script_dir,
-    before_print=_add_watcher_grant,
+    before_exec=_add_watcher_grant,
     continue_row_env=CONTINUE_ENV,
 )
 
@@ -400,6 +398,6 @@ register_harness(
         ),
         # No events reach Meridian from ``agy``: the plugin writes the row.
         semantics=HarnessSemantics(events={}),
-        printed=_PRINTED,
+        plugin_primary=_PLUGIN_PRIMARY,
     )
 )

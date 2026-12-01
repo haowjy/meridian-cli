@@ -83,16 +83,15 @@ process ports exist. Row readers still use `is_plugin_hosted` for cancel, busy w
 repair and import; no Meridian process may signal the person's TUI.
 
 Startup recognizes pinned and continued plugin-held launches read-only
-(`launch_prints`, `GlobalOptions.prints_launch`): no repairs, autosync or maintenance.
+(`is_plugin_primary_launch`, `GlobalOptions.plugin_primary`): no repairs, autosync or maintenance.
 Execution instead checks the resolved harness after routing. `launch_primary` returns
 the prepared command without starting a runner or reserving a row; `run_primary_launch`
 validates options and execs in its directory with the adapter's environment overlay.
 The plugin registers the conversation, including new conversations from `/clear`.
 
-Through 0.31, non-terminal stdout or `--json` prints the command with a deprecation
-warning instead; `--dry-run` stays a preview. `PrintedLaunchPorts` still owns unsupported
-options, the workspace note, watcher setup and compatibility script directory.
-Only compatibility printing writes scripts; terminal exec never does.
+`meridian agy` always execs, including with captured stdout or `--json`;
+`--dry-run` stays a preview. `PluginPrimaryPorts` owns unsupported options, the
+workspace note, watcher setup and the explicit continue-row environment handle.
 `project_launch_env` carries the project, agent, profile-delivery and approval handles.
 An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
 copies it to the request and `holds._reopen` checks `resolve_continue_target` before
@@ -220,7 +219,7 @@ the owed-notice sweep, store); a second one is a package with `commands.run_comm
   `--settings` rule would not reach one, registration comes after agy's own start-up writes
   to the file, and `/config` rewrites the file. agy reads the file only at start (probed on
   1.5.20), so a rule the hook adds applies from the next start, and `meridian agy` adds it
-  too, before it execs or prints (`PrintedLaunchPorts.before_print`, which runs once per
+  too, before it execs (`PluginPrimaryPorts.before_exec`, which runs once per
   launch and never for `--dry-run`). A file that doesn't parse is left alone and logged
   (the hook) or warned about (`meridian agy`). A watcher that cannot open its lock says
   which of the causes it can see (no `watch/`: the rule was missing when agy started; no

@@ -122,10 +122,7 @@ Calls to other machines over plain SSH.
   worktree. A folder in no project, or a subfolder of a main checkout, is not refused; it is
   never compared with the typed project.
   A `joins_work` launch needs a typed `--task-dir` when true, so it cannot silently edit this checkout.
-- The caller's `ssh` is the saved target that reaches this machine from the reader. A
-  compatibility-printed agy launch (non-terminal stdout or JSON through 0.31) writes a
-  script here with the command's PATH and prints `ssh -t -- …`. A terminal launch execs
-  agy inside the bridged terminal instead. Keep this in `harness/printed.py`, not an adapter name
-  check. Reader-facing labels use `machine_label`; a source-tree lint guards literals.
+- A plugin-held primary execs inside the bridged terminal. Reader-facing labels use
+  `machine_label`; a source-tree lint guards literals.
 - Check a change on two real machines with a scratch overlay on each:
   [.context/live-checks.md](.context/live-checks.md).

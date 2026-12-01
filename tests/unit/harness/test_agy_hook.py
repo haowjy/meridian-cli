@@ -168,7 +168,7 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
         for text in _messages(run_hook("SessionStart", pid, older))
     )
 
-    # A profile block before a compaction comes back, even without the printed command's env.
+    # A profile block before a compaction comes back, even without the launch command's env.
     monkeypatch.delenv("_MERIDIAN_AGY_AGENT")
     monkeypatch.delenv("_MERIDIAN_AGY_DELIVER_PROFILE")
     transcript.write_text(

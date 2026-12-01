@@ -9,11 +9,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from meridian.lib.harness.bundle import PrintedLaunchPorts
+from meridian.lib.harness.bundle import PluginPrimaryPorts
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 
 
-def launch_prints(*, harness: str | None, continue_ref: str | None, project_root: Path) -> bool:
+def is_plugin_primary_launch(
+    *, harness: str | None, continue_ref: str | None, project_root: Path
+) -> bool:
     """Whether startup can identify a plugin-held primary before routing.
 
     ``--continue`` is resolved read-only. A reference that does not resolve prints nothing
@@ -38,9 +40,9 @@ def refuse_unreachable_options(
     harness: str,
     given: Mapping[str, bool],
     passthrough: tuple[str, ...],
-    ports: PrintedLaunchPorts,
+    ports: PluginPrimaryPorts,
 ) -> None:
-    """Refuse the options the harness's printed command cannot honour, each with its reason."""
+    """Refuse the options the harness's launch command cannot honour, each with its reason."""
 
     problems = [
         f"{flag}: {ports.refused_options[flag]}"
@@ -59,4 +61,4 @@ def refuse_unreachable_options(
         )
 
 
-__all__ = ["launch_prints", "refuse_unreachable_options"]
+__all__ = ["is_plugin_primary_launch", "refuse_unreachable_options"]

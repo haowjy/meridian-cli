@@ -59,7 +59,7 @@ older builds wrote chats for; a new harness never joins it. Do not add another h
 
 A harness the person starts themselves, like Antigravity, is the exception: Meridian never
 runs it, so it gets a `HarnessId` member with `launched_by_meridian` false, an adapter with
-launch ports only (including registered `PrintedLaunchPorts`), no process ports, and its name in
+launch ports only (including registered `PluginPrimaryPorts`), no process ports, and its name in
 `PLUGIN_HOSTED` (`lib/core/types.py`), which `lib/harness/plugin_hosted.py` dispatches on. Its plugin calls `meridian` commands, and rows it
 holds are told apart by `is_plugin_hosted`; see [`lib/harness/AGENTS.md`](../AGENTS.md)
 and the agy section of the [harness notes](../../../../../docs/harnesses.md).

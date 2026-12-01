@@ -31,7 +31,7 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | --- | --- |
 | `meridian` | Launch the primary agent session with startup context, including the installed agent catalog |
 | `meridian claude`, `codex`, `opencode`, `pi` | Launch the primary on that harness |
-| `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Start Antigravity in your terminal; its plugin registers the session. `meridian agy --continue c12` resumes it. Non-terminal stdout or `--json` prints a deprecated compatibility command through 0.31 |
+| `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Start Antigravity in your terminal; its plugin registers the session. `meridian agy --continue c12` resumes it. Always execs, even with captured stdout or `--json`; use `--dry-run` for a preview |
 | `meridian --continue REF` | Resume a prior primary session from a chat (`c123`), spawn (`p123`) or raw harness session ID. Bare `--continue` opens `session browse` |
 | `meridian --fork [REF]` | New primary session forked from `REF`, keeping its agent, model and skills |
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |

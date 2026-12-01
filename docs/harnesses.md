@@ -369,15 +369,12 @@ list is cached in a new project it can also warn `effort high not sent`.
 ```bash
 meridian agy -m gemini-3.8-flash --effort high -a coder -p "fix the failing test"
 meridian agy --continue c12     # starts the resume; keeps the chat's model, agent and approval
-meridian agy --json             # {argv, command, cwd, env, script, warnings}
+meridian agy --dry-run          # preview argv, cwd, env and permissions
 ```
 
-Run `meridian agy` directly, not inside `eval "$(…)"`. Through 0.31, non-terminal stdout
-(including command substitution) or `--json` still prints the command and warns on stderr.
-This compatibility form is removed in 0.32. Only that form may write a private script under
-`~/.meridian/agy/launch/` for a long command; terminal launches write no script.
-`--dry-run` remains a preview. On `--machine`, a terminal launch execs agy inside the
-bridged terminal; without a terminal it returns the compatibility command.
+Run `meridian agy` directly. It always execs agy, even with `--json` or captured
+stdout; `eval "$(meridian agy ...)"` no longer works. No launch script is written.
+`--dry-run` remains a preview. On `--machine`, agy execs inside the bridged terminal.
 
 What Meridian maps for you:
 

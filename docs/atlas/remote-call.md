@@ -45,9 +45,7 @@ goes in the request, so the receiver can say who wrote, how to answer, and wheth
 change the inbox. Its limits go too: every variable `env_registry` marks a caller limit (its
 spawn depth, its `max_depth` and its caller boundary). The command's current project ID
 travels separately from the session's project; its resolved task folder contributes only
-the bit that says whether it is outside the main checkout, never its path. The saved SSH
-target travels for compatibility command printing (non-terminal agy launches through 0.31).
-An interactive agy launch execs inside the terminal bridge instead.
+the bit that says whether it is outside the main checkout, never its path. An interactive agy launch execs inside the terminal bridge.
 
 - Kind: client
 

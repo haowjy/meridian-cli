@@ -6,7 +6,7 @@ the static part on the call that registers the conversation, and the session's o
 (chat ID, links) once the server holds its row. Imports are local: only a hook that has
 something to say pays for the launch stack.
 
-Mars resolves the profile by name (``profile_block``), so the printed command carries only
+Mars resolves the profile by name (``profile_block``), so the launch command carries only
 the name and a resume after a compaction can rebuild it from the name the transcript holds.
 The static part is the same for every profile: the session is treated as able to spawn (it was
 given the tool for that, and ``meridian spawn subagents`` lists what it may start).

@@ -122,8 +122,7 @@ runtime root before a message can be sent.
 
 The harness process: Claude Code, Codex, OpenCode, Pi or agy. Meridian execs an interactive
 agy directly, without a runner-owned row. agy's plugin calls `meridian harness-hook agy`
-and registers and holds the session. Captured output retains deprecated command printing
-through 0.31; agy spawns remain unavailable.
+and registers and holds the session. agy always execs, including with captured output; agy spawns remain unavailable.
 
 - Kind: client
 - Paths: `src/meridian/lib/harness`
