@@ -111,8 +111,6 @@ from .composition import (
     ProjectedContent,
     build_inline_file_contributions,
     build_reference_routing,
-    composed_content_for_bind_refresh,
-    has_capabilities_block,
     join_content_blocks,
     replace_capabilities_block,
 )
@@ -784,7 +782,7 @@ def build_child_runtime_env_overrides(
     return runtime_overrides
 
 
-def _reproject_capabilities_at_bind(
+def _project_content_at_bind(
     *,
     composed_prompt: str,
     prompt_payload: PreparedPromptPayload,
@@ -803,7 +801,7 @@ def _reproject_capabilities_at_bind(
     primary_prompt_is_synthetic: bool = False,
     projection_context: ContentProjectionContext | None = None,
 ) -> tuple[str, PreparedPromptPayload, ProjectedContent | None]:
-    if composed_content is None or not has_capabilities_block(composed_content.guidance_blocks):
+    if composed_content is None:
         existing_user_turn = (prompt_payload.user_turn_content or "").strip()
         user_turn = existing_user_turn
         updated_payload = prompt_payload
@@ -1047,14 +1045,11 @@ def _resolve_spawn_prepare_projection(
         prior_output=task_ctx.prior_output,
     )
 
-    projected = harness.project_content(composed)
-
     return PreparedLaunchContent(
-        final_prompt=projected.user_turn_content.strip() or composed.user_task_prompt,
+        final_prompt=composed.user_task_prompt,
         loaded_references=composed.reference_items,
-        prompt_payload=prepare_prompt_payload(projected_content=projected),
-        projected_content=projected,
-        composed_content=composed_content_for_bind_refresh(composed),
+        prompt_payload=PreparedPromptPayload(user_turn_content=composed.user_task_prompt),
+        composed_content=composed,
     )
 
 
@@ -1132,12 +1127,6 @@ def _resolve_primary_projection(
 
     projected = harness.project_content(
         composed,
-        context=ContentProjectionContext(
-            interactive=True,
-            agent=request.agent,
-            child_env={},
-            child_cwd=project_paths.project_root,
-        ),
     )
 
     prompt_payload = prepare_prompt_payload(projected_content=projected)
@@ -1150,7 +1139,7 @@ def _resolve_primary_projection(
             loaded_references=task_ctx.reference_items,
             prompt_payload=prompt_payload,
             projected_content=projected,
-            composed_content=composed_content_for_bind_refresh(composed),
+            composed_content=composed,
         ),
         passthrough_args,
         seed.session_id or resolved_continue_harness_session_id,
@@ -1771,36 +1760,13 @@ def bind_launch_context(
         work_link=None if is_primary_launch else bound_work_link,
         task_link=None if is_primary_launch else bound_task_link,
     )
-    refreshed_prompt, prompt_payload, projected_content = _reproject_capabilities_at_bind(
-        composed_prompt=resolved_request.prompt,
-        prompt_payload=prompt_payload,
-        projected_content=projected_content,
-        composed_content=prepared.content.composed_content,
-        harness=harness,
-        project_root=project_paths.project_root,
-        control_root=resolved_control_root,
-        task_dir=directory_context.logical_task_cwd,
-        work_link=bound_work_link if is_primary_launch else None,
-        task_link=bound_task_link if is_primary_launch else None,
-        paths_in_user_turn=bool(link_chat) and not is_primary_launch,
-        chat_id=primary_chat_id,
-        launch_facts=launch_facts,
-        spawn_capable=prepared.has_spawn_capability,
-        primary_prompt_is_synthetic=resolved_request.primary_prompt_is_synthetic,
-        projection_context=ContentProjectionContext(
-            interactive=is_primary_launch,
-            agent=resolved_request.agent,
-            child_env=child_context_env,
-            child_cwd=child_cwd,
-        ),
-    )
     conversation_intent = resolved_request.session.conversation_intent
     model_override_explicit = (
         conversation_intent is None or conversation_intent.selection_source == "explicit_override"
     )
     materialized = materialize_launch_artifacts(
         harness=harness,
-        prompt=refreshed_prompt,
+        prompt=resolved_request.prompt,
         model=effective_model,
         model_override_explicit=model_override_explicit,
         effort=resolved_request.execution_policy.effort,
@@ -1893,6 +1859,45 @@ def bind_launch_context(
         spec,
         env=env,
         child_cwd=child_cwd,
+    )
+    refreshed_prompt, prompt_payload, projected_content = _project_content_at_bind(
+        composed_prompt=resolved_request.prompt,
+        prompt_payload=prompt_payload,
+        projected_content=projected_content,
+        composed_content=prepared.content.composed_content,
+        harness=harness,
+        project_root=project_paths.project_root,
+        control_root=resolved_control_root,
+        task_dir=directory_context.logical_task_cwd,
+        work_link=bound_work_link if is_primary_launch else None,
+        task_link=bound_task_link if is_primary_launch else None,
+        paths_in_user_turn=bool(link_chat) and not is_primary_launch,
+        chat_id=primary_chat_id,
+        launch_facts=launch_facts,
+        spawn_capable=prepared.has_spawn_capability,
+        primary_prompt_is_synthetic=resolved_request.primary_prompt_is_synthetic,
+        projection_context=ContentProjectionContext(spec=spec),
+    )
+    run_params = run_params.model_copy(
+        update={
+            "prompt": refreshed_prompt,
+            "appended_system_prompt": prompt_payload.appended_system_prompt,
+            "user_turn_content": prompt_payload.user_turn_content,
+        }
+    )
+    projected_spec = resolve_launch_spec_stage(
+        adapter=harness,
+        run_inputs=run_params,
+        permission_policy=permission_policy,
+        native_config=resolved_request.execution_policy.native_config,
+    )
+    # Keep bind-time facts and paths while replacing the adapter's content channels.
+    spec = spec.model_copy(
+        update={
+            name: getattr(projected_spec, name)
+            for name in type(projected_spec).model_fields
+            if getattr(projected_spec, name) != getattr(materialized.spec, name)
+        }
     )
     environment_warnings = (
         *pin_warnings,

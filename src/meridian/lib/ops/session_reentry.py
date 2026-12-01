@@ -62,7 +62,7 @@ def decide_reentry(
     live: bool,
     has_harness_session: bool,
     harness: str | None,
-    plugin_held: bool = True,
+    plugin_held: bool,
 ) -> SessionReentryDecision:
 
     if not has_harness_session:

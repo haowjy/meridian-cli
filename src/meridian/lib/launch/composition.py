@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import IntEnum
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from meridian.lib.launch.launch_types import ResolvedLaunchSpec
     from meridian.lib.launch.reference import ReferenceItem
 
 from meridian.lib.core.domain import AvailableSkillEntry
@@ -102,10 +101,7 @@ class ProjectionChannels:
 
 @dataclass(frozen=True)
 class ContentProjectionContext:
-    interactive: bool
-    agent: str | None
-    child_env: Mapping[str, str]
-    child_cwd: Path
+    spec: ResolvedLaunchSpec
 
 
 @dataclass(frozen=True)
@@ -139,15 +135,6 @@ class ComposedLaunchContent:
 
     guidance_blocks: tuple[CompositionBlock, ...] = ()
     """Ordered guidance (skill triggers, capabilities, prompting, rules, context paths)."""
-
-
-def composed_content_for_bind_refresh(
-    composed: ComposedLaunchContent,
-) -> ComposedLaunchContent | None:
-
-    if not has_capabilities_block(composed.guidance_blocks):
-        return None
-    return composed
 
 
 @dataclass(frozen=True)
@@ -396,7 +383,6 @@ __all__ = [
     "ReferenceRouting",
     "build_inline_file_contributions",
     "build_reference_routing",
-    "composed_content_for_bind_refresh",
     "has_capabilities_block",
     "join_content_blocks",
     "project_inline_content",

@@ -81,7 +81,7 @@ Meridian execs interactive Antigravity; its plugin owns the row, not a Meridian 
 `core/types.PLUGIN_HOSTED` lists harnesses with this interactive ownership. Headless
 agy spawns have ordinary runner-owned rows and process ports. Row readers ask
 `plugin_hosted.holds_row` for cancel and busy wording; a harness name alone cannot
-identify a plugin-held row. Repair and legacy import still skip agy.
+identify a plugin-held row. Repair skips plugin-held rows; legacy import still skips agy.
 
 Every primary follows the same startup preparation, including autosync, repairs and
 telemetry. Execution checks the resolved harness after routing. `launch_primary` returns
@@ -150,7 +150,7 @@ directly from that model's shell inherits the handle and remains untracked.
 
 The first stdin message carries guidance and task context. A native agent file carries
 the profile when available and enabled; otherwise the profile joins that first message.
-Content projection receives per-launch cwd, env and interactive mode, never mutable
+Content projection receives the bound launch spec, never raw environment or mutable
 adapter state. After compaction, first-message guidance has no re-injection guarantee.
 Ask rules become denies headless; an empty result with `denied_actions` fails rather
 than silently succeeding. Native conversations remain in agy's own store and use the

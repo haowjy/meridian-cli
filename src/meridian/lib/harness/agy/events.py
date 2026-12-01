@@ -18,18 +18,25 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
-from meridian.lib.utils.json_shapes import json_object
+from meridian.lib.utils.json_shapes import json_list, json_object
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
 
 def denied_reason(result: Mapping[str, object]) -> str | None:
-    denied = result.get("denied_actions")
-    if not isinstance(denied, list) or not denied:
+    denied = json_list(result.get("denied_actions"))
+    if not denied:
         return None
+    names = [
+        name
+        for item in denied
+        if (action := json_object(item)) is not None
+        and isinstance(name := action.get("display_name"), str)
+    ]
+    actions = ", ".join(names) or "the requested actions"
     return (
-        f"agy refused {denied}: nothing can approve it headless; "
+        f"agy refused {actions}: nothing can approve it headless; "
         "allow it in agy's settings or set `approval: never`"
     )
 
@@ -113,6 +120,18 @@ class AgyFold(AttemptFold):
                 self.facts.warnings.append(warning)
             usage = json_object(result.get("usage"))
             if usage is not None:
+                # Empty interrupted results do not reset conversation totals.
+                if (self.seed or self.facts.usage) and not any(
+                    coerce_optional_int(usage.get(key)) for key in _USAGE_FIELDS
+                ):
+                    if self.facts.usage is None and self.seed:
+                        self.usage_is_specific = True
+                        self.facts.usage = TokenUsage(
+                            input_tokens=0,
+                            output_tokens=0,
+                            harness_cumulative=dict(self.seed),
+                        )
+                    return
                 values = {
                     target: max(
                         0, value - (coerce_optional_int((self.seed or {}).get(source)) or 0)

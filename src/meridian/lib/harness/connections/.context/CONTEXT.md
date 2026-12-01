@@ -39,6 +39,8 @@ preserves native choices. See [OpenCode delivery](../../.context/CONTEXT.md).
 
 ## agy stream-json
 
+The init frame publishes its conversation ID through the launch's native identity
+observer before the next event is read, so cancellation before a result keeps that ID.
 Each stdin user message receives one result in order. The connection increments its
 native task source before writing, and the shared hold observes each result. A mid-turn
 message therefore keeps the process open after an earlier turn ends. POSTED proves only

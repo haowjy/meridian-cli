@@ -19,9 +19,10 @@ set in [`[inbox.router]`](configuration.md).
 
 A profile is a markdown file. The frontmatter sets routing and policy; the body is the agent's
 system prompt, which replaces Claude's default system prompt when passed through `--agent`. On
-`agy` a native custom agent carries the body by default. Without an agent file, or with
-`custom_agent = false`, a spawn receives it in the first stdin message and an interactive
-session receives it through the plugin hook.
+`agy` a native custom agent carries the body by default. A spawn without a native agent
+file receives the body in its first stdin message; an interactive launch refuses the missing
+file and asks you to sync. With `custom_agent = false`, a spawn receives the body in its first
+stdin message and an interactive session receives it through the plugin hook.
 
 ```markdown
 ---
@@ -389,6 +390,14 @@ agy headless spawns:
 | `sandbox: workspace-write` / `read-only` | **Partial** | `--sandbox` confines shell only; project and `/tmp` remain writable. Meridian write commands cannot reach its state. |
 | `network` | **Not enforced** except unrestricted allow | No carrier. |
 | Platform rules | **Not enforced** | No carrier for built-in-agent denies or Meridian command grants. |
+
+agy may sandbox shell commands even without Meridian's `--sandbox` flag, through its own
+mode or settings. On personal accounts, `command(...)` allow rules approve a requested
+sandbox bypass; they do not automatically move commands outside it. `unsandboxed(...)`
+rules are business/enterprise-only and are ignored on personal accounts. Meridian cannot
+project automatic outside-sandbox command grants there. Use another harness for nested spawns
+that must work without the model requesting a bypass. See agy's
+[terminal sandbox documentation](https://antigravity.google/docs/sandbox?tab=cli).
 
 Interactive agy sessions exec without a runner and use the plugin's MCP tool; see
 [harnesses.md](../harnesses.md#agy-antigravity).

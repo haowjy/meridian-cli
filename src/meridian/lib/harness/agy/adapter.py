@@ -73,8 +73,8 @@ class AgyLaunchSpec(ResolvedLaunchSpec):
     # Resolved once at bind (``bind_agy_spec``): the one ``--settings`` value and the report
     # lines for it. ``None`` on a spec that did not pass through bind.
     permissions: AgyPermissions | None = None
-    # The custom-agent setting, read at bind: the profile runs as an ``agy`` custom agent
-    # (``--agent``) instead of the hook delivering it to the default agent.
+    # Bound decision: the native agent carries the profile, rather than the first
+    # message (spawns) or the hook (interactive launches).
     custom_agent: bool = True
 
 
@@ -89,7 +89,7 @@ def bind_agy_spec(
     """
 
     assert isinstance(spec, AgyLaunchSpec)
-    custom_agent = billing_fallback(env.get(_CUSTOM_AGENT_ENV, "true") == "true") is None
+    custom_agent = billing_fallback(env[_CUSTOM_AGENT_ENV] == "true") is None
     if custom_agent and spec.agent_name and not spec.continue_session_id:
         agent_file = _agent_file(child_cwd, spec.agent_name)
         if not agent_file.is_file():
@@ -244,19 +244,12 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
     ) -> ProjectedContent:
         """Instructions ride stdin for spawns; the plugin briefs interactive sessions."""
 
-        if context is None or not context.interactive:
-            fallback = billing_fallback(
-                context.child_env.get(_CUSTOM_AGENT_ENV, "true") == "true" if context else True
-            )
-            if fallback is not None:
-                return fallback.project_content(content)
-            native_agent = bool(
-                context
-                and context.agent
-                and context.child_env.get(_CUSTOM_AGENT_ENV, "true") == "true"
-                and _agent_file(context.child_cwd, context.agent).is_file()
-            )
-            if native_agent:
+        if context is None:
+            return project_headless_content(content)
+        spec = context.spec
+        assert isinstance(spec, AgyLaunchSpec)
+        if not spec.interactive:
+            if spec.custom_agent:
                 content = replace(content, agent_profile_body="")
             return project_headless_content(content)
 
@@ -306,10 +299,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         primary_mode: bool,
     ) -> dict[str, str]:
         _ = system_prompt_path, primary_mode
-        overlay: dict[str, str] = {
-            "MERIDIAN_SESSION_ROLE": "primary" if spec.interactive else "spawn",
-            "_MERIDIAN_HARNESS": self.id.value,
-        }
+        overlay: dict[str, str] = {}
         if not spec.interactive:
             overlay[RUNNER_ENV] = env["MERIDIAN_SPAWN_ID"]
         if project := env.get("MERIDIAN_PROJECT_DIR"):
@@ -317,7 +307,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         if spec.agent_name:
             overlay[AGENT_ENV] = spec.agent_name
         assert isinstance(spec, AgyLaunchSpec)
-        fallback = billing_fallback(env.get(_CUSTOM_AGENT_ENV, "true") == "true")
+        fallback = billing_fallback(spec.custom_agent)
         if fallback is not None:
             overlay.update(fallback.launch_env(spec.agent_name))
         if spec.permission_policy.approval != "default":
@@ -448,7 +438,6 @@ register_harness(
             permission_report=agy_permission_report,
             bind_spec=bind_agy_spec,
         ),
-        # No events reach Meridian from ``agy``: the plugin writes the row.
         semantics=AGY_SEMANTICS,
         plugin_primary=_PLUGIN_PRIMARY,
     ),

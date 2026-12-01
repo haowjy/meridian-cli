@@ -31,6 +31,7 @@ from meridian.lib.harness.agy.state import (
     CONTINUE_ENV,
     PLUGIN_APPROVALS,
     PROJECT_ENV,
+    RUNNER_ENV,
     agy_root,
     ask_backoff_path,
     asked_path,
@@ -65,7 +66,7 @@ def inject_reply(texts: list[str]) -> str:
 def run_hook(event: str, agy_pid: int, payload_text: str) -> str | None:
     """Return the JSON reply for ``agy``, or None for no opinion. Never raises."""
 
-    if os.environ.get("_MERIDIAN_AGY_RUNNER"):
+    if os.environ.get(RUNNER_ENV):
         return None
     try:
         return _handle(event, agy_pid, json.loads(payload_text))

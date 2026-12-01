@@ -28,6 +28,7 @@ from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
     CONVERSATION_ID_KEY,
     ROOT_CONVERSATION_ID_KEY,
+    RUNNER_ENV,
     is_safe_id,
     process_dir,
 )
@@ -119,7 +120,7 @@ async def run_meridian(
 
 
 def build_server(holds: ConversationHolds | None) -> FastMCP[Any]:
-    if os.environ.get("_MERIDIAN_AGY_RUNNER"):
+    if os.environ.get(RUNNER_ENV):
         return FastMCP("meridian")
 
     @asynccontextmanager
@@ -166,7 +167,7 @@ def run_server() -> None:
 
     # structlog prints to stdout by default, which is the MCP transport.
     configure_logging()
-    if os.environ.get("_MERIDIAN_AGY_RUNNER"):
+    if os.environ.get(RUNNER_ENV):
         build_server(None).run(transport="stdio")
         return
     proc_dir = process_dir(os.getppid())

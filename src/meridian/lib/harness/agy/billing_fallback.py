@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from meridian.lib.harness.agy.context import Segment
-    from meridian.lib.launch.composition import ComposedLaunchContent, ProjectedContent
 
 _DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 
@@ -22,11 +21,6 @@ _DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 class _BillingFallback:
     def launch_env(self, agent: str | None) -> dict[str, str]:
         return {_DELIVER_PROFILE_ENV: "1"} if agent else {}
-
-    def project_content(self, content: ComposedLaunchContent) -> ProjectedContent:
-        from meridian.lib.harness.agy.content import project_headless_content
-
-        return project_headless_content(content)
 
     def profile(self, cwd: Path, segment: Segment) -> str | None:
         from meridian.lib.harness.agy.state import AGENT_ENV, is_safe_id

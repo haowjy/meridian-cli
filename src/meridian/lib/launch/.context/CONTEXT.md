@@ -3,7 +3,10 @@
 ## Composition and identity
 
 Preparation resolves policy and composes content; binding supplies per-run values
-and may run for preview. Materialization writes only for real launches. Overlapping
+and may run for preview. Spawn preparation keeps composed content unprojected; bind
+projects it after the adapter resolves native profile delivery. Projection runs even
+without a capabilities block. Adapter content channels are refreshed without replacing
+bound runtime facts or paths. Materialization writes only for real launches. Overlapping
 finalizers cover partial setup and pre-run failure, relying on idempotent completion.
 
 `env_registry.env_for_child` is the common inheritance boundary for harnesses and detached

@@ -96,6 +96,7 @@ class AgyConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._tasks = AgyNativeTaskSource()
         self._state: ConnectionState = "created"
         self._spawn_id: SpawnId = SpawnId("")
+        self._session_id: str | None = None
         self._config: ConnectionConfig | None = None
         self._child: ManagedStdioProcess | None = None
         self._send_lock = asyncio.Lock()
@@ -124,7 +125,7 @@ class AgyConnection(HarnessConnection[ResolvedLaunchSpec]):
 
     @property
     def session_id(self) -> str | None:
-        return None
+        return self._session_id
 
     @property
     def subprocess_pid(self) -> int | None:
@@ -276,6 +277,14 @@ class AgyConnection(HarnessConnection[ResolvedLaunchSpec]):
 
             for event in parsed_events:
                 if event.event_type == "init":
+                    session_id = event.payload.get("conversation_id")
+                    if isinstance(session_id, str) and session_id.strip():
+                        self._session_id = session_id.strip()
+                        if (
+                            self._config is not None
+                            and self._config.session_id_observer is not None
+                        ):
+                            self._config.session_id_observer(self._session_id)
                     self._observe_model(event)
                 if self._tracer is not None:
                     self._tracer.emit(

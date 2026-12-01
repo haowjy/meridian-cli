@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.formatting import relative_time, tabular
 from meridian.lib.core.util import FormatContext
+from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.idle.deadline import cache_deadline
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.reference_recovery import recover_recorded_chat_harness_session_ids
@@ -314,6 +315,7 @@ def session_list_sync(
                     chat_id=record.chat_id,
                     live=live,
                     harness=record.harness,
+                    plugin_held=holds_row(record),
                     has_harness_session=(
                         record.chat_id in recorded_harness_sessions
                         and record.native_key() is not None

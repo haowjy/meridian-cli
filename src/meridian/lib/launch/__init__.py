@@ -251,14 +251,20 @@ def launch_primary(
             ),
             command_cwd=preview_context.binding.child_cwd if plugin_held else None,
             command_env=(
-                preview_context.harness.project_launch_env(
-                    spec=preview_context.binding.spec,
-                    system_prompt_path=LaunchPaths.preview(
-                        Path(runtime.runtime_root)
-                    ).system_prompt,
-                    env={"MERIDIAN_PROJECT_DIR": preview_context.control_root.as_posix()},
-                    primary_mode=prepared.primary_mode,
-                )
+                {
+                    **{
+                        key: preview_context.binding.environment.final_env[key]
+                        for key in ("MERIDIAN_SESSION_ROLE", "_MERIDIAN_HARNESS")
+                    },
+                    **preview_context.harness.project_launch_env(
+                        spec=preview_context.binding.spec,
+                        system_prompt_path=LaunchPaths.preview(
+                            Path(runtime.runtime_root)
+                        ).system_prompt,
+                        env=preview_context.binding.environment.final_env,
+                        primary_mode=prepared.primary_mode,
+                    ),
+                }
                 if plugin_held
                 else {}
             ),
