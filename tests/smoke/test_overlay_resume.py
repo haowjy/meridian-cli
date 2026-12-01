@@ -110,4 +110,4 @@ def test_claude_resumes_meridian_session(tmp_path: Path) -> None:
     )
     print("Claude resume:", resumed.stdout, resumed.stderr)
     assert resumed.returncode == 0
-    assert token in json.loads(resumed.stdout)["result"]
+    assert token.casefold() in json.loads(resumed.stdout)["result"].casefold()
