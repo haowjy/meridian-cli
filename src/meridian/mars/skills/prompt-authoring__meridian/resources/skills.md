@@ -1,9 +1,9 @@
 # Skills
 
 A skill is a folder: `SKILL.md`, with frontmatter and the text that loads, plus optional
-`resources/`, `scripts/`, and `assets/`. Mars's skill compilation reference (`config/skill-compilation.md` in the docs folder
-`meridian mars -h` prints) has every field and how each harness receives it; this covers what the schema doesn't
-show.
+`resources/`, `scripts/`, and `assets/`. Mars's skill compilation reference
+(`config/skill-compilation.md` in the docs folder `meridian mars -h` prints) has every field and
+how each harness receives it; this covers what the schema doesn't show.
 
 ## The Folder
 
