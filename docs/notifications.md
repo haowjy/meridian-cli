@@ -170,8 +170,11 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
 | `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state in its work item |
 
-Per harness, the same keys except the first four go under `[harness.<harness>.idle]`
-(`claude`, `codex`, `opencode`, `pi`, `agy`), plus `ttl_seconds`; their variables end in
+Per harness, six keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
+`agy`): `enabled`, `ttl_seconds`, `warn_minutes`, `keepwarm`, `keepwarm_pings` and
+`state_reminder`. The others (`push_seconds`, `long_turn_seconds`, `quick_turn_push_seconds`,
+`warn_email`, `late_fire_tolerance_seconds`) exist only globally, and a per-harness
+`config set` of one is refused as an unknown key. Their variables end in
 `_<H>`, such as `MERIDIAN_HARNESS_IDLE_TTL_SECONDS_CODEX`. Environment beats files, a
 per-harness value beats a global one at the same level, and within files local beats
 project beats user. A harness with a model in the same file needs the table form:
@@ -218,7 +221,8 @@ extra turn on a cache you were about to lose: set `state_reminder = false` to av
 
 An agent waiting for spawns can outlive its provider's prompt cache. Its next request then
 re-reads the whole conversation at full price. Meridian's `spawn wait` returns control
-every 3000 seconds by default (`spawn.default_wait_yield_seconds`). When the cache lives
+every 3000 seconds by default for Claude and Codex (`harness.claude.wait_yield_seconds`,
+`harness.codex.wait_yield_seconds`). When the cache lives
 shorter than that, lower the yield or lengthen the cache:
 
 | Harness | Cache lifetime | What to do |
@@ -232,15 +236,18 @@ shorter than that, lower the yield or lengthen the cache:
 
 [Harness notes](harnesses.md) covers the Claude cache settings and their precedence.
 
-Lower the yield for one wait, or for every wait in a project:
+Lower the yield for one wait, or for every wait of a harness in a project:
 
 ```bash
-meridian spawn wait --yield-after-secs 240
-meridian config set spawn.default_wait_yield_seconds 240
+meridian spawn wait p12 --yield-after-secs 240
+meridian config set harness.claude.wait_yield_seconds 240
 ```
 
-or `export MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS=240` in your shell. A harness has its own
-`harness.<name>.wait_yield_seconds` (`meridian config show` lists them); an explicit
+`config show` then lists `harness.claude.wait_yield_seconds: 240.0 [source: file]`. Claude and
+Codex have a built-in 3000 of their own, and a harness's value wins over the general one, so
+`spawn.default_wait_yield_seconds` (or `MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS`) only changes the
+harnesses without a value, OpenCode and Pi. Setting it alone does nothing for a Claude or Codex
+agent. An explicit
 `--timeout` on `spawn wait` is minutes and disables yielding. A wait yield returns control
 to the waiting agent even if its children still run, so it should wait again. A configured yield
 below `spawn.min_wait_yield_seconds` (30) is raised to it.

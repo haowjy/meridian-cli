@@ -57,7 +57,10 @@ meridian mars list                # the installed agents and skills
 ```
 
 `--link` names the harness directory the agents appear in (`.claude`, `.codex`,
-`.opencode`, `.pi`). Link each directory your team uses with `meridian mars link DIR`.
+`.opencode`, `.pi`). It also decides which harnesses Meridian will run in this project: a
+harness whose directory the project doesn't link is refused (`disabled_target`) even when it
+is installed. Link each directory your team uses with `meridian mars link DIR`, for example
+`meridian mars link .codex`.
 `meridian init --add PACKAGE --link DIR` does the whole sequence in one command, and
 `meridian bootstrap --add PACKAGE --link DIR` also launches a guided first session.
 `meridian mars sync` re-installs from `mars.toml`. `meridian mars upgrade` is the
@@ -91,7 +94,8 @@ A project installs your user-level items the next time its own `meridian mars sy
 and an item of the same name from the project's packages wins. `meridian mars --user ...`
 needs Mars 0.41.0 or newer; Meridian checks before it forwards. The user level has no
 `targets`, so it permits every harness. Which root Mars picked shows as `mars_root` and
-`mars_scope` in `meridian config show` and `meridian doctor`.
+`mars_scope` in `meridian config show`, and as `mars_roots.primary` and `mars_roots.scope` in
+`meridian doctor`.
 
 ## Run one spawn
 
@@ -99,11 +103,12 @@ Write the task to a file, start the spawn in the background, wait, read the repo
 
 ```bash
 meridian spawn -a subagent --prompt-file review-brief.md --bg
-meridian spawn wait
+meridian spawn wait p12          # use the ID --bg printed
 ```
 
-`--bg` prints a spawn ID such as `p12`. `spawn wait` returns when the spawn finishes, with
-its report. The report is what the agent wrote at the end; Meridian stores it with the spawn.
+`--bg` prints a spawn ID such as `p12`. `spawn wait p12` returns when the spawn finishes, with
+its report. (`spawn wait` with no ID is for an agent inside a Meridian session, where it waits
+for the spawns that agent started; at your own terminal it refuses.) The report is what the agent wrote at the end; Meridian stores it with the spawn.
 `meridian spawn show p12` reads it again later, and `meridian session log p12` reads the
 transcript. [spawning.md](spawning.md) covers the rest, including why a file and `--bg`.
 
@@ -114,8 +119,9 @@ the harness, the command and the permissions the harness will enforce, and runs 
 meridian spawn -a subagent -p "Review src/ for bugs" --dry-run
 ```
 
-`meridian spawn subagents` lists the agents a session may spawn, and
-`meridian spawn subagents NAME` shows what one runs on.
+`meridian spawn subagents --all` lists every agent the project has (without `--all` it lists
+what the calling agent may spawn, and at your terminal there is no calling agent, so it prints
+nothing useful). `meridian spawn subagents NAME` shows what one runs on.
 
 ## Check the setup
 

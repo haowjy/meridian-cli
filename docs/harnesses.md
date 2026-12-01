@@ -36,7 +36,9 @@ meridian claude --dry-run
 meridian claude --continue c123
 ```
 
-Install Claude Code from [docs.anthropic.com](https://docs.anthropic.com/en/docs/claude-code).
+Install Claude Code from [docs.anthropic.com](https://docs.anthropic.com/en/docs/claude-code),
+and link `.claude` in the project (`meridian mars link .claude`): Meridian runs only the
+harnesses the project links.
 Claude is the harness with the most mature primary session. In a scratch project without Claude
 credentials the dry run stops with `cannot find a model for harness claude ...
 (native_auth_unavailable)`: Meridian only routes to Claude when it can sign in.
@@ -166,8 +168,9 @@ meridian codex --dry-run
 meridian codex --continue c123
 ```
 
-Install Codex from [github.com/openai/codex](https://github.com/openai/codex). In a scratch
-project without Codex, the dry run stops with `cannot find a model for harness codex ...
+Install Codex from [github.com/openai/codex](https://github.com/openai/codex) and link `.codex`
+in the project (`meridian mars link .codex`); an unlinked harness is refused with
+`disabled_target`. In a scratch project without Codex, the dry run stops with `cannot find a model for harness codex ...
 (cli harness codex is not on PATH)`.
 
 `meridian codex` is a managed primary, not a black-box TUI. Meridian:
@@ -236,7 +239,8 @@ meridian opencode --dry-run
 meridian opencode --continue c123
 ```
 
-Install OpenCode from [opencode.ai](https://opencode.ai). Without it on `PATH`, the dry run
+Install OpenCode from [opencode.ai](https://opencode.ai) and link `.opencode` in the project
+(`meridian mars link .opencode`). Without it on `PATH`, the dry run
 stops with `cannot find a model for harness opencode ... (cli harness opencode is not on PATH)`.
 
 **Versions.** OpenCode 2.x is the supported target. `harness.opencode.version = "auto"` (the
@@ -276,7 +280,8 @@ meridian pi --continue c123
 
 The dry run prints the full command: `pi --append-system-prompt <prompt file> --session-dir
 <dir> --session-id <uuid>` followed by one `-e <path>` per extension, then the `Permissions:`
-block. It needs `pi` on `PATH`, or `MERIDIAN_PI_BINARY` set to it. It does not probe the
+block. It needs `pi` on `PATH`, or `MERIDIAN_PI_BINARY` set to it, and `.pi` linked in the project
+(`meridian mars link .pi`); without the link it stops with `explicit_harness_excluded`. It does not probe the
 version; a real launch does.
 
 **Versions.** Meridian does not bundle Pi. It runs `pi --version` and `--help` before a launch,

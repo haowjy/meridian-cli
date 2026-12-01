@@ -54,7 +54,6 @@ You summarize documents. Be concise. Return only the summary.
 | `network-deny` | list[str] | `[]` | Hosts denied under `allow` or `allowlist`. Plain lists add and denies win |
 | `effort` | str | none | `auto` (send none), `none` (reasoning off), `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Mars moves it to a level the model and harness take; see [Effort by harness](#effort-by-harness) |
 | `approval` | str | none | When the harness stops to ask: `default`, `confirm`, `auto` or `never`. Schema v1 rejects `yolo` in an overlay or installed profile (`meridian mars migrate` rewrites authored profiles); Meridian's `--approval yolo`, `--yolo` and `MERIDIAN_APPROVAL=yolo` still mean `never` |
-| `requires-mars` | str | none | A version range such as `>=0.42.0` for a package's profile. A package that uses `models` sets `>=0.42.0`; `mars check` says so |
 | `harness-overrides` | map | `{}` | Config for the resolved harness, plus Meridian's own `meridian-cli` block; see [Harness-native passthrough](#harness-native-passthrough) and [Meridian settings](#meridian-settings) |
 
 `timeout` is not a profile field. Set the runtime ceiling in minutes with `--timeout`,
@@ -475,7 +474,7 @@ load.
   Only the exact key is replaced: `bash = "allow"` does not lift `"bash(pkill -f *)" = "deny"`.
 - **Package rules.** A package's `[package.tools]` in its `mars.toml` acts as if each entry were
   in the `tools:` map of every agent the package ships; the agent's own key wins. Values are
-  `allow`, `deny` or `ask`. Set `requires-mars = ">=0.30.0"`, since an older Mars ignores it with
+  `allow`, `deny` or `ask`. Set `requires-mars = ">=0.30.0"` in `[package]`, since an older Mars ignores it with
   a warning.
 - **Claude.** A project-wide plain deny is enforced as `--disallowedTools <Tool>`, so the tool is
   never available. Under `approval: default` or `confirm` the dry run marks the rule `partial`,
@@ -685,8 +684,8 @@ harness take. Meridian prints the move only when the level came from `--effort` 
 
 ## Example profiles
 
-Each profile below was built into a package (`schema = 1`, `requires-mars = ">=0.42.0"`,
-`uses-providers = ["meridian"]`) and passed `meridian mars check`.
+Each profile below was built into a package (`schema = 1` and `requires-mars = ">=0.42.0"` in
+the package's `mars.toml` `[package]` table, not in a profile; `uses-providers = ["meridian"]`) and passed `meridian mars check`.
 
 ```markdown
 ---

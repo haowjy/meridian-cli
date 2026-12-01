@@ -4,11 +4,17 @@ A work item groups the spawns, sessions and scratch files of one effort, so the 
 survives compaction, a restart and a handoff.
 
 ```bash
+git worktree add ../repo.worktrees/auth-fix -b auth-fix   # --task-dir must already exist
 meridian work start auth-fix --task-dir ../repo.worktrees/auth-fix
-meridian work path prompts/review.md     # absolute path under the item's directory
+meridian work path prompts/review.md     # inside a session: absolute path under the item's directory
 meridian spawn -a subagent --prompt-file /that/printed/path --bg
-meridian work done                       # archive the item when the effort ends
+meridian work done auth-fix              # archive the item when the effort ends
 ```
+
+`--task-dir` takes an existing checkout and fails with `task_dir does not exist` otherwise. The
+`work path` line works only inside a session; at your own terminal write the brief anywhere and
+pass its path. Without a slug, `work done` needs a session's current item (`No current work item`
+at a bare terminal), so name the item.
 
 `work start` creates the item or switches to it, and attaches the current session to it.
 `--task-dir` records the checkout where the item's source edits happen. Every spawn the
@@ -185,7 +191,7 @@ projected: Claude gets them as `permissions.additionalDirectories`, Codex as `--
 OpenCode through `OPENCODE_CONFIG_CONTENT`. A committed root missing on your machine is
 skipped with a `workspace_missing_root` finding; a stale local root gives
 `workspace_local_missing_root`. `meridian config show` reports `workspace.roots.projected`
-and `.skipped` (`--verbose` or `--json` lists each root).
+and `.skipped` (`--json` lists each root).
 
 Workspace roots live only in repo-local files, never in user config, because they widen
 what an agent may touch. There is no way to switch off a committed root except to remove its

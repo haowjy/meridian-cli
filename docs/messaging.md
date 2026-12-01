@@ -41,7 +41,7 @@ paid sessions. `meridian message c1 "hi"` in a project with no such session prin
 | --- | --- |
 | `p20417` or `c20391` | That spawn, or the session running in that chat |
 | `jimyao-minibox/c2041` | A session on a [saved machine](#reach-another-machine) |
-| `@alice` | A [person](#message-a-person) |
+| `@alice` | A [person](#message-a-person) (refused in 0.30.x, [#1199](https://github.com/haowjy/meridian-cli/issues/1199)) |
 | `inbox`, `jimyao-minibox/inbox` | The [machine inbox](#the-machine-inbox) |
 
 `@latest`, `@last-failed` and `@last-completed` are not addresses. A text of `-` reads
@@ -110,6 +110,9 @@ option, a missing address) is kind `usage`.
 
 ## Message a person
 
+**Does not work in 0.30.x.** `meridian message @alice ...` is refused with
+`Unknown reference '@alice'` before the program runs ([#1199](https://github.com/haowjy/meridian-cli/issues/1199)); the `usage` error kind it gives does not mean your address or setup is wrong. The rest of this section is the intended behavior and has not run on 0.30.
+
 `meridian message @alice "PR 412 is ready"` hands the message to a program you name.
 Meridian knows nothing of Slack or any chat service: it runs the program with no shell, the
 address as its last argument and the text on stdin, then reads one line of JSON back.
@@ -136,10 +139,6 @@ echo '{"ok": true, "delivery": "posted", "note": "written to /tmp/last-message.t
 `meridian.local.toml` or a file named by `--config` or `MERIDIAN_CONFIG` it is ignored with
 a warning, because a message runs outside the sandbox and a repository file must not choose
 the program. With nothing set, the error is `no_route`.
-
-Not verified against 0.30.0: on that release `meridian message @alice "..."` stopped with
-`Unknown reference '@alice'` before reaching the program, so this section describes the
-documented behavior and has not been run.
 
 ## The machine inbox
 

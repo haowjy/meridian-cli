@@ -6,13 +6,14 @@ Hand a task to another agent, keep working, and read what it found.
 meridian work path prompts/review.md      # prints the absolute path; creates parent dirs
 # write the brief to the printed path, then paste that path literally:
 meridian spawn -a subagent --prompt-file /abs/work/path/prompts/review.md --bg
-meridian spawn wait
+meridian spawn wait p12                   # the ID --bg printed
 ```
 
 `work path` needs a work scope, which a session has (a person in a bare terminal gets
 `No active work scope is resolvable`; write the file anywhere and pass its path).
-`--bg` prints the spawn ID (`p12`). `spawn wait` with no arguments waits for every
-spawn you started that is still running and prints each report as it ends. Read a
+`--bg` prints the spawn ID (`p12`); `spawn wait p12` waits for it and prints its report. An
+agent inside a session can run `spawn wait` with no ID: it waits for every spawn that session
+started and prints each report as it ends. At your own terminal that form refuses. Read a
 finished spawn again with `meridian spawn show p12`, and its whole conversation with
 `meridian session log p12`.
 
@@ -69,8 +70,8 @@ way and exits 1. A dry run exits 0.
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
 | `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts |
 
-Add `--metadata` for model, cost, tokens and duration inline, `--verbose` for internals,
-and `--format json` for scripts. Fields of the JSON output (`idle`, `activity`,
+`spawn wait` takes `--metadata` for model, cost, tokens and duration inline; `spawn show`,
+`status` and `wait` take `--verbose` for internals. `--format json` is for scripts. Fields of the JSON output (`idle`, `activity`,
 `run_boundary`, `failure_pointer`) are in [reference/commands.md](reference/commands.md).
 
 Inside a spawn, printing a terminal report (`show`, `status --full`, `report show`) marks

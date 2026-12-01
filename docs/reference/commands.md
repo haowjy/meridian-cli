@@ -418,7 +418,7 @@ Teaching: [Troubleshooting](../troubleshooting.md). Keys: [Configuration](config
 
 | Command | Does |
 | --- | --- |
-| `meridian config show` | Resolved configuration, each value with its source; `--verbose` and `--json` add detail |
+| `meridian config show` | Resolved configuration, each value with its source; `--json` adds each workspace root |
 | `meridian config get KEY` | One resolved value with its source |
 | `meridian config set KEY VALUE` | Write a key to `meridian.toml` |
 | `meridian config reset KEY` | Remove a key from the file overrides |
