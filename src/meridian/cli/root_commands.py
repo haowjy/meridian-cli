@@ -408,17 +408,12 @@ def root(
                 skills=tuple(parsed_skills),
                 goal=goal,
                 launch_anyway=launch_anyway,
-                plugin_primary=options.plugin_primary,
             )
 
         output = launch_or_offer_relocate(
             launch,
             interactive=(
-                not dry_run
-                and not options.plugin_primary
-                and not options.no_input
-                and sys.stdin.isatty()
-                and sys.stderr.isatty()
+                not dry_run and not options.no_input and sys.stdin.isatty() and sys.stderr.isatty()
             ),
         )
         if output.warning:

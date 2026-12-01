@@ -462,7 +462,7 @@ agent tool does not offer it and one agent name means one model and one route.
 
 The key is Meridian's (`spawn.deny_headless_harnesses`), but it acts on Mars routing, so it sits
 with the Mars settings. Headless spawns are allowed on every harness, including agy.
-To retain the previous agy exclusion, set `deny_headless_harnesses = ["agy"]`. To keep `meridian spawn`
+To exclude agy, set `deny_headless_harnesses = ["agy"]`. To keep `meridian spawn`
 (including `-a <agent>`) off one, name it:
 
 ```toml

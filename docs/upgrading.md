@@ -20,6 +20,12 @@ now pass agy's `--sandbox`; the shell is confined, but the project and `/tmp` re
 See [agy](harnesses.md#agy-antigravity).
 
 
+agy primaries follow the same startup path regardless of whether you choose `meridian agy`,
+`--harness agy` or an unpinned model route: autosync, repairs, telemetry and explicit work
+materialization run as for other primaries. The plugin still owns the row and does not
+attach it to the work item. The expired `tool_rules_set_aside` field is removed from
+primary-launch output.
+
 ### Remove per-harness `model` keys
 
 Delete `model` from every `[harness.<harness>]` table. It never selected a launch

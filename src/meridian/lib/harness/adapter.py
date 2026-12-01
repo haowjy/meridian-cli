@@ -450,8 +450,8 @@ class TranscriptFileFacts:
 class NativeStoreReader(Protocol):
     """Reading a harness's native sessions: the part of an adapter that needs no launch.
 
-    Harnesses Meridian launches get it from their adapter; ones it never launches (``agy``)
-    register just this, so ``session log``, search and ``--from`` need no special case.
+    Adapters expose this port for ``session log``, search and ``--from``, independently
+    of whether a runner or a plugin owns the session.
     """
 
     # Sessions live together in one store (OpenCode's database), so search checks their

@@ -83,15 +83,13 @@ agy spawns have ordinary runner-owned rows and process ports. Row readers ask
 `plugin_hosted.holds_row` for cancel and busy wording; a harness name alone cannot
 identify a plugin-held row. Repair and legacy import still skip agy.
 
-Startup recognizes pinned and continued plugin-held launches read-only
-(`is_plugin_primary_launch`, `GlobalOptions.plugin_primary`): no repairs, autosync or maintenance.
-Execution instead checks the resolved harness after routing. `launch_primary` returns
+Every primary follows the same startup preparation, including autosync, repairs and
+telemetry. Execution checks the resolved harness after routing. `launch_primary` returns
 the prepared command without starting a runner or reserving a row; `run_primary_launch`
 validates options and execs in its directory with the adapter's environment overlay.
 The plugin registers the conversation, including new conversations from `/clear`.
 
-`meridian agy` always execs, including with captured stdout or `--json`;
-`--dry-run` stays a preview. `PluginPrimaryPorts` owns unsupported options, the
+`meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
 workspace note, watcher setup and the explicit continue-row environment handle.
 `project_launch_env` carries the project, agent, profile-delivery and approval handles.
 An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
@@ -103,8 +101,13 @@ holds skills, agents or MCP config. A dangling pointer alone loads nothing. The 
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
 
-Fresh launches run the profile as an agy custom agent (`--agent`) by default. The
-custom-agent setting (`AgyHarnessProfileBase`) can turn it off if billing changes. It reaches
+Fresh launches run the profile as an agy custom agent (`--agent`) by default.
+`agy/billing_fallback.py` owns explicit `custom_agent = false` delivery: the plugin's
+profile block, launch marker, and composed-profile spawn path. Normal callers import
+only its `billing_fallback` branch point. A missing native agent file is a normal
+first-message case, not that fallback. Persisted fallback blocks keep their delivery
+mode when resumed or compacted. The custom-agent setting (`AgyHarnessProfileBase`)
+can turn native agents off if billing changes. It reaches
 bind through the launch env (`launch_env_from_config`, as OpenCode's version does, under the
 field's declared env var) and Mars through
 `plugin_hosted.delivered_agents`, which asks `agy/state.py` `delivers_agents`
@@ -112,7 +115,7 @@ field's declared env var) and Mars through
 `lib/mars_launch.mars_env(delivers_agents=...)` sets or clears the variable; only
 `cli/mars_passthrough.py` passes it, for the subcommands that sync (`MARS_SYNCING_COMMANDS`),
 since `mars_launch` loads no config. The hook injects the profile Mars resolves by name
-(`guidance.profile_block` through `ops/mars.py` `mars_resolve_agent`, as a launch does; keep
+(`billing_fallback.py` through `ops/mars.py` `mars_resolve_agent`, as a launch does; keep
 no lookup of its own): its body and skills line repeat
 what Mars writes into `.agy/agents/<name>.md` (`compiler/agents/lower.rs`), pinned by
 `tests/integration/harness/test_agy_profile_parity.py` against the pinned Mars. It
@@ -142,7 +145,8 @@ agy registers launch and process ports. Its stream connection uses managed stdio
 source holds the shared drain until every stdin line has a result, including messages
 posted mid-turn. Meridian children use the shared descendant hold and wake-up path.
 `_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption, MCP tools and notices
-in runner-owned processes; it must not reach a nested Meridian launch.
+in runner-owned processes; it must not reach a nested Meridian launch. An agy started
+directly from that model's shell inherits the handle and remains untracked.
 
 The first stdin message carries guidance and task context. A native agent file carries
 the profile when available and enabled; otherwise the profile joins that first message.
@@ -308,6 +312,13 @@ same transcript reader as interactive sessions.
 
 The shell guard and Mars declarations are in `src/meridian/mars/`; the guard hard-codes the
 paths in `agy/state.py`.
+
+### If the terms forbid launching agy again
+
+Stop spawns through config: `[spawn] deny_headless_harnesses = ["agy"]`, or remove agy
+from Mars's `harness_order`. Restore printed `meridian agy` launches by reverting
+Meridian commit `710fb8e71`; restore Mars's unpinned-agy refusal by reverting
+mars-agents commit `8c683f66` (#525). Keep no dormant launch-refusal or printing path.
 
 ## Adding a Harness
 

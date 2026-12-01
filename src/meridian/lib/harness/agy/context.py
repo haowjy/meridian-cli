@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from meridian.lib.harness.agy.guidance import PROFILE_HEADING
+PROFILE_HEADING = "# Agent Profile: "
 
 CHECKPOINT = b'"type":"CHECKPOINT"'
 _SYSTEM_MESSAGE = b'"type":"SYSTEM_MESSAGE"'

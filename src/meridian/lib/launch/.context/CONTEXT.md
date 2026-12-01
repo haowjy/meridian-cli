@@ -34,9 +34,11 @@ for spawn references and resume hints.
 
 After routing, `launch_primary` returns the prepared command and overlay for a
 plugin-hosted primary instead of entering `run_harness_process`. It reserves no row.
-The CLI validates unsupported options, runs the watcher's settings grant, changes
-directory and execs. Startup's argv-only read-only hint is not the execution decision:
-an unpinned route must take the same path.
+The CLI validates unsupported options, runs the watcher's settings grant, drains
+telemetry, changes directory and execs. Startup is shared with runner-owned primaries;
+only the resolved harness decides who owns the session. Explicit `--work` is
+materialized through the ordinary primary path, though the plugin-held row is not
+attached to that item.
 
 The plugin's reopen calls `resolve_continue_target` before `begin_continue`, just like
 a launcher. Only an explicit row reference may change kind or caller. An agy launch

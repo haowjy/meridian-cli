@@ -200,7 +200,7 @@ def launch_primary(
         mars_agents=mars_agents,
         dry_run=request.dry_run,
     )
-    if not request.dry_run and not is_plugin_hosted(prepared_policy.resolved_policy.harness):
+    if not request.dry_run:
         resolved_work_id = _resolve_work_id_for_launch(resolved_project_root, request)
         effective_work_id = resolved_work_id or launch_resolution.effective_work_id
     prepared = prepare_launch_surface(

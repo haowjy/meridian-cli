@@ -359,23 +359,19 @@ meridian agy -a reviewer                # starts agy in your terminal
 Meridian starts `agy` in your terminal by replacing itself with the prepared command.
 Its plugin registers and holds the session; no Meridian runner owns it. It needs a terminal on
 stdin and stdout and refuses without one (`--dry-run` works anywhere). `meridian mars link agy` needs a project Mars root; in a fresh project,
-`meridian init --link .agy` does both steps (run for this page against 0.30.0: it created the
-`.agy` target, and `meridian mars unlink agy` removed its ten managed files). A 0.30.x Meridian
-bundles a Mars new enough for `meridian agy`.
+`meridian init --link .agy` initializes the project and links the target.
 
 A dry run prints `agy`, the working directory and the `_MERIDIAN_AGY_*` environment the command
-sets, then `Permissions:`, where most rules read `not projected for agy`. Because no agy model
-list is cached in a new project it can also warn `effort high not sent`.
+sets, then a permission report distinguishing native, partial and unsupported fields.
 
 ```bash
-meridian agy -m gemini-3.8-flash --effort high -a coder -p "fix the failing test"
+meridian agy -m neon --effort low -a coder -p "fix the failing test"
 meridian agy --continue c12     # starts the resume; keeps the chat's model, agent and approval
 meridian agy --dry-run          # preview argv, cwd, env and permissions
 ```
 
-Run `meridian agy` directly. It always execs agy, even with `--json` or captured
-stdout; `eval "$(meridian agy ...)"` no longer works. No launch script is written.
-`--dry-run` remains a preview. On `--machine`, agy execs inside the bridged terminal.
+Run `meridian agy` directly in a terminal. `--dry-run` previews the command without
+starting agy. On `--machine`, agy execs inside the bridged terminal.
 
 What Meridian maps for you:
 
@@ -426,7 +422,8 @@ action and returns no response, the spawn fails with an explanation instead of r
 an empty success. Scoped `ask` rules become denies so the model can report the refusal.
 `approval: never` skips permission prompts, but does not bypass deny rules.
 The sandbox confines shell commands only; project and `/tmp` writes remain possible,
-and Meridian write commands cannot reach `~/.meridian` from a sandboxed spawn.
+and Meridian write commands cannot reach `~/.meridian` from a sandboxed spawn
+([tracked limitation](https://github.com/haowjy/meridian-cli/issues/1204)).
 Whole-tool denies need the native agent's tools list; the permission report checks that
 file and warns when it is stale. Platform command grants and built-in-agent denies are
 not enforced on agy.

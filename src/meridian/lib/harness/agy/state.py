@@ -16,14 +16,10 @@ from meridian.lib.state.user_paths import get_user_home
 if TYPE_CHECKING:
     from meridian.lib.config.models import MeridianConfig
 
-# What the command Meridian prints sets for the session: the hook reads them from its own
+# What the launch sets for the session: the hook reads them from its own
 # environment when it registers the conversation and the server writes them onto the row
 # (``agy`` has no flag that names either).
 AGENT_ENV = "_MERIDIAN_AGY_AGENT"
-# Set when the command runs ``agy``'s default agent: the hook injects the profile
-# ``AGENT_ENV`` names into a fresh conversation (``hook.py`` ``_profile``). Unset when the
-# profile runs as a custom agent (``--agent``), whose file carries it.
-DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
 RUNNER_ENV = "_MERIDIAN_AGY_RUNNER"
@@ -44,7 +40,9 @@ def native_store() -> Path:
 def delivers_agents(config: MeridianConfig) -> bool:
     """Whether the hook delivers the profile instead of Mars writing ``.agy/agents/``."""
 
-    return not config.harness.agy.custom_agent
+    from meridian.lib.harness.agy.billing_fallback import billing_fallback
+
+    return billing_fallback(config.harness.agy.custom_agent) is not None
 
 
 def user_settings_path() -> Path:
@@ -314,10 +312,10 @@ __all__ = [
     "APPROVAL_ENV",
     "CONTINUE_ENV",
     "CONVERSATION_ID_KEY",
-    "DELIVER_PROFILE_ENV",
     "PLUGIN_APPROVALS",
     "PROJECT_ENV",
     "ROOT_CONVERSATION_ID_KEY",
+    "RUNNER_ENV",
     "agy_root",
     "ask_backoff_path",
     "asked_path",

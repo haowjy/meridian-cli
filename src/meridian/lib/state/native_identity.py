@@ -57,7 +57,7 @@ class NativeKeyFields:
         object.__setattr__(self, "session_id", self.session_id or None)
 
     def complete(self) -> NativeKey | None:
-        # A harness Meridian never launches records no store: its own layout names it.
+        # Plugin-held primary records may omit a store fixed by the harness's layout.
         store = self.native_store or (self.harness and native_store_of_hosted(self.harness))
         if self.harness is None or store is None or self.session_id is None:
             return None

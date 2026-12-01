@@ -1,8 +1,4 @@
-"""Read-only startup hints and unsupported options for plugin-held primaries.
-
-Startup can recognize a pinned harness or continue target before routing. Execution
-uses the resolved harness instead: these primaries exec without a runner-owned row.
-"""
+"""Exec and option validation for plugin-held interactive primaries."""
 
 from __future__ import annotations
 
@@ -15,33 +11,10 @@ from pathlib import Path
 from meridian.lib.core.overrides import RUNTIME_OVERRIDE_ENV_VARS
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import PluginPrimaryPorts
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch.constants import BLOCKED_CHILD_ENV_VARS
 from meridian.lib.launch.env import inherit_child_env
-
-
-def is_plugin_primary_launch(
-    *, harness: str | None, continue_ref: str | None, project_root: Path
-) -> bool:
-    """Whether startup can identify a plugin-held primary before routing.
-
-    ``--continue`` is resolved read-only. A reference that does not resolve prints nothing
-    here; the launch resolves it again and refuses with the real reason.
-    """
-
-    if harness is not None:
-        return is_plugin_hosted(harness)
-    if continue_ref is None or not continue_ref.strip():
-        return False
-    from meridian.lib.ops.reference import resolve_session_reference
-
-    try:
-        return is_plugin_hosted(
-            resolve_session_reference(project_root, continue_ref.strip()).harness
-        )
-    except ValueError:
-        return False
+from meridian.lib.telemetry.router import get_global_router
 
 
 def refuse_unreachable_options(
@@ -102,13 +75,13 @@ def exec_plugin_primary(
         if fd > 2:
             with suppress(OSError):  # the listing's own descriptor is already closed
                 os.set_inheritable(fd, False)
+    get_global_router().close()
     os.chdir(cwd)
     os.execvpe(command[0], list(command), env)
 
 
 __all__ = [
     "exec_plugin_primary",
-    "is_plugin_primary_launch",
     "refuse_unreachable_options",
     "require_terminal",
 ]

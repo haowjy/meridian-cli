@@ -25,13 +25,14 @@ from meridian.lib.harness.adapter import (
     WorkspaceRoots,
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
+from meridian.lib.harness.agy.billing_fallback import billing_fallback
+from meridian.lib.harness.agy.content import project_headless_content
 from meridian.lib.harness.agy.events import AGY_EXTRACTOR, AGY_SEMANTICS
 from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_permissions
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
     CONTINUE_ENV,
-    DELIVER_PROFILE_ENV,
     PROJECT_ENV,
     RUNNER_ENV,
     native_store,
@@ -52,10 +53,7 @@ from meridian.lib.launch.composition import (
     ContentProjectionContext,
     ProjectedContent,
     ProjectionChannels,
-    build_reference_routing,
     join_content_blocks,
-    render_system_instruction_blocks,
-    render_task_context,
 )
 from meridian.lib.launch.launch_types import CompositionWarning, ResolvedLaunchSpec
 from meridian.lib.state.native_identity import LaunchIntent
@@ -91,7 +89,7 @@ def bind_agy_spec(
     """
 
     assert isinstance(spec, AgyLaunchSpec)
-    custom_agent = env.get(_CUSTOM_AGENT_ENV, "true") == "true"
+    custom_agent = billing_fallback(env.get(_CUSTOM_AGENT_ENV, "true") == "true") is None
     if custom_agent and spec.agent_name and not spec.continue_session_id:
         agent_file = _agent_file(child_cwd, spec.agent_name)
         if not agent_file.is_file():
@@ -132,7 +130,10 @@ def _split_roots(spec: ResolvedLaunchSpec) -> tuple[list[Path], list[Path]]:
 
 def _has_customizations(root: Path) -> bool:
     agents = root / ".agents"
-    if any((agents / name).exists() for name in ("skills", "agents", "mcp_config.json")):
+    if any(
+        (agents / name).exists()
+        for name in ("skills", "agents", "mcp_config.json", "plugin.json", "hooks.json")
+    ):
         return True
     pointer = agents / "plugins.json"
     try:
@@ -224,7 +225,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         if not run.interactive:
             managed = {"agent", "input-format", "output-format", "print", "prompt", "p"}
             for arg in run.extra_args:
-                if arg.split("=", 1)[0].lstrip("-") in managed:
+                if arg.startswith("-") and arg.split("=", 1)[0].lstrip("-") in managed:
                     raise ValueError(f"agy managed spawn refuses {arg} in passthrough extra_args")
         extra_args, fragments = normalize_system_prompt_passthrough_args(run.extra_args)
         return AgyLaunchSpec(
@@ -241,13 +242,14 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
     def project_content(
         self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None
     ) -> ProjectedContent:
-        """The --from handoff and the person's prompt, in one ``--prompt-interactive`` value.
-
-        The plugin's hook delivers Meridian's guidance. The options that add reference
-        documents are refused for a plugin-held launch, so nothing else joins the prompt.
-        """
+        """Instructions ride stdin for spawns; the plugin briefs interactive sessions."""
 
         if context is None or not context.interactive:
+            fallback = billing_fallback(
+                context.child_env.get(_CUSTOM_AGENT_ENV, "true") == "true" if context else True
+            )
+            if fallback is not None:
+                return fallback.project_content(content)
             native_agent = bool(
                 context
                 and context.agent
@@ -256,23 +258,7 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             )
             if native_agent:
                 content = replace(content, agent_profile_body="")
-            routing = build_reference_routing(content.reference_items)
-            system = render_system_instruction_blocks(content)
-            user_turn = join_content_blocks(
-                system,
-                render_task_context(content.reference_items, routing, content.prior_output),
-                content.user_task_prompt,
-            )
-            return ProjectedContent(
-                system_prompt="",
-                user_turn_content=user_turn,
-                reference_routing=routing,
-                channels=ProjectionChannels(
-                    system_instruction="user-turn",
-                    user_task_prompt="user-turn",
-                    task_context="user-turn",
-                ),
-            )
+            return project_headless_content(content)
 
         prior_output = content.prior_output.strip()
         user_task_prompt = content.user_task_prompt.strip()
@@ -311,32 +297,6 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
         return {_CUSTOM_AGENT_ENV: str(config.harness.agy.custom_agent).lower()}
 
-    def launch_environment_warnings(
-        self,
-        *,
-        child_env: Mapping[str, str],
-        child_cwd: Path,
-    ) -> tuple[CompositionWarning, ...]:
-        """Whether an agent file lets ``agy`` run the profile at the custom-agent rate.
-
-        With the custom-agent setting off, ``agy`` can still start
-        ``.agy/agents/<name>.md`` as a native subagent. A file Mars wrote goes at the next
-        ``meridian mars sync`` (``MERIDIAN_DELIVERS_AGENTS``); a plugin-held launch never syncs.
-        """
-
-        agent = child_env.get("MERIDIAN_SESSION_AGENT", "").strip()
-        if not agent or child_env.get(_CUSTOM_AGENT_ENV) == "true":
-            return ()
-        agent_file = _agent_file(child_cwd, agent)
-        if not agent_file.is_file():
-            return ()
-        message = (
-            f"{agent_file} exists, so agy can start it as a native subagent at the "
-            "custom-agent rate. If Mars wrote it, `meridian mars sync` removes it; if you "
-            "wrote it, delete or rename it."
-        )
-        return (CompositionWarning(code="agy_agent_file_present", message=message),)
-
     def project_launch_env(
         self,
         *,
@@ -357,8 +317,9 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         if spec.agent_name:
             overlay[AGENT_ENV] = spec.agent_name
         assert isinstance(spec, AgyLaunchSpec)
-        if spec.agent_name and not spec.custom_agent:
-            overlay[DELIVER_PROFILE_ENV] = "1"
+        fallback = billing_fallback(env.get(_CUSTOM_AGENT_ENV, "true") == "true")
+        if fallback is not None:
+            overlay.update(fallback.launch_env(spec.agent_name))
         if spec.permission_policy.approval != "default":
             overlay[APPROVAL_ENV] = spec.permission_policy.approval
         return overlay
@@ -426,9 +387,7 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
     return complete_report(policy, reported, harness="agy")
 
 
-# What the person's options would change, and why it cannot reach a session Meridian does not
-# start: the plugin's hook and server see the conversation only after the person runs the
-# command, and a command line has no place for these.
+# Options without a channel or runner mechanism in a plugin-held interactive session.
 _FORK_REASON = "a fork starts a conversation Meridian would have to create"
 _REFERENCE_REASON = "reference files are not passed to the launch command"
 _NO_NETWORK_REASON = "agy has no network flag Meridian can set"
