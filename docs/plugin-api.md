@@ -110,32 +110,6 @@ Cross-process file lock. Use this in hooks that must not run concurrently across
 
 ## Writing a Hook
 
-A minimal custom hook registered via `command`:
-
-```toml
-# meridian.toml
-[[hooks]]
-name    = "spawn-done-alert"
-command = "notify-send 'spawn done'"
-event   = "spawn.finished"
-```
-
-**Shell behavior:** The `command` string is passed to `sh -c`. For non-trivial
-shell logic, point `command` at a script file rather than embedding it inline.
-
-A Python builtin-style hook using the plugin API (for hooks distributed as packages):
-
-```python
-from meridian.plugin_api import HookContext, HookResult
-
-def run(ctx: HookContext) -> HookResult:
-    print(f"Hook fired for event: {ctx.event_name}")
-    return HookResult(
-        hook_name="example",
-        event=ctx.event_name,
-        outcome="success",
-        success=True,
-    )
-```
+Command hooks are written in `~/.meridian/config.toml`; see [hooks.md](hooks.md). The plugin API types above are for code that reads or builds hook payloads.
 
 See [hooks.md](hooks.md) for hook configuration schema and available builtins.

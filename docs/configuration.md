@@ -615,8 +615,8 @@ The usual `[notify]` and `[idle]` config and environment overrides still apply.
 
 Agent profiles are opt-in. When `--agent/-a` is omitted and `primary.agent` is unset,
 Meridian runs without a predefined profile. Pass `-a ""` to explicitly clear
-`primary.agent` for one launch. Agent definitions live in `mars.toml`, not
-`meridian.toml`; run `meridian mars sync` after changing them.
+`primary.agent` for one launch. Agent definitions live in packages and in a project's `.mars-src/agents/`, not in
+`meridian.toml`; `mars.toml` holds only `[agents.NAME]` overlays. Run `meridian mars sync` after changing them.
 
 Project-level routing defaults (`default_model`, `default_harness`) live in
 `mars.toml` under `[settings]`, not in Meridian config.
@@ -725,19 +725,17 @@ Which of a profile's `tools`, `sandbox`, and `approval` each harness applies is 
 [defaults]
 max_depth = 4
 
-[harness]
-claude = "claude-opus-4-6"
-codex = "gpt-5.3-codex"
-opencode = "gemini-3.1-pro"
+[harness.claude]
+model = "claude-opus-4-6"
+
+[harness.claude.spawn_watch]
+enabled = true
 
 [harness.pi]
 load_all_pi_extensions = false
 background_tasks.enabled = true
 spawn_watch.enabled = true
 # disable_managed_bash = false  # legacy alias for background_tasks.enabled
-
-[harness.claude.spawn_watch]
-enabled = true
 
 [output]
 show = ["lifecycle", "error"]

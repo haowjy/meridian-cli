@@ -153,7 +153,8 @@ This links the mars-compiled output into the target harness directory so skills 
 meridian config show   # confirm resolved config
 meridian mars models list   # inspect curated harness-model possibilities
 meridian mars models list --live   # inspect current eligibility
-meridian doctor        # check harness connectivity
+meridian machine status   # which harnesses are on PATH
+meridian doctor        # project, state and stale-file checks
 ```
 
 ## Multi-Repo Workspace (optional)
@@ -171,11 +172,11 @@ Edit `meridian.local.toml` if your checkout differs from the committed conventio
 path = "../sibling-repo"
 ```
 
-Existing roots are projected to harness launches automatically — `permissions.additionalDirectories` in a settings file for Claude Code, `--add-dir` for Codex, `OPENCODE_CONFIG_CONTENT` for OpenCode. See [configuration.md](configuration/workspace.md) for full schema.
+Existing roots are projected to harness launches automatically — `permissions.additionalDirectories` in a settings file for Claude Code, `--add-dir` for Codex, `OPENCODE_CONFIG_CONTENT` for OpenCode. See [Workspace configuration](configuration/workspace.md) for full schema.
 
 ## Next Steps
 
-- [upgrading.md](upgrading.md) — upgrade to 0.7, repair old chats, and understand rollback limits
+- [upgrading.md](upgrading.md) — what changed in each release
 - [commands.md](commands.md) — full CLI reference
 - [configuration.md](configuration.md) — `mars.toml` vs `meridian.toml`, config keys, model routing, environment variables
 - [agent-profiles.md](agent-profiles.md) — agent profile format, `model-policies`, `no-fallback`, and `mode`

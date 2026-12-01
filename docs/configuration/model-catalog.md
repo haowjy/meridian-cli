@@ -21,4 +21,4 @@ limits, costs, and a derived cost tier when available. It has no harness,
 alias, name, family, capabilities, or pinned fields.
 
 Use `meridian mars models refresh` to force a models.dev cache refresh.
-`meridian doctor` checks harness installation and health.
+`meridian machine status` lists the harnesses on this machine's `PATH`.

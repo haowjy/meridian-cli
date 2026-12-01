@@ -208,18 +208,20 @@ for it, with a note on when to ask (`"..."` stands for the package's list):
 [settings]
 min_mars_version = "0.42.0"
 
-[models.fable]
-harness = "claude"
-model = "claude-fable-5"
-
 [agents.reviewer]
 models = [
   "...",
-  { model = "fable", no-fallback = true, when = "Rare full step-back review" },
+  { model = "opus", no-fallback = true, when = "Rare full step-back review" },
 ]
 ```
 
-`meridian spawn subagents reviewer` then lists `fable` as on-request with that
+Name a model that already has an alias (`meridian mars models aliases`). Defining a
+new `[models.NAME]` table in the same file **replaces every built-in alias** (`opus`,
+`sonnet`, `haiku`, `codex`, `gpt`, `gemini`), so an agent whose default is one of
+them can no longer run. Define your own `[models.*]` only when you also name every
+alias your agents use.
+
+`meridian spawn subagents reviewer` then lists `opus` as on-request with that
 note, and a spawn of `reviewer` still runs on its default. A note that belongs
 to a model for every agent (a quota, a privacy rule) goes on the alias as
 `note = "..."`. Backups, replacing the list, keeping a model to one harness, and

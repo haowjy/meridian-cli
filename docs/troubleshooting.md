@@ -60,14 +60,14 @@ and foreground `spawn` launches show the warning; `--bg` spawns do not.
 
 ## Harness not found
 
-`meridian doctor` reports missing harnesses when the harness binary is not on `$PATH`.
+`meridian machine status` shows which harnesses are on `$PATH`; `meridian doctor` does not check them.
 
 Install the missing harness:
 - Claude Code: [docs.anthropic.com](https://docs.anthropic.com/en/docs/claude-code)
 - Codex CLI: [github.com/openai/codex](https://github.com/openai/codex)
 - OpenCode: [opencode.ai](https://opencode.ai)
 
-Then confirm with `meridian doctor`.
+Then confirm with `meridian machine status`.
 
 ## Model routes to wrong harness
 
@@ -86,13 +86,7 @@ To force a specific harness for a spawn, use `--harness`:
 meridian spawn -m MODEL --harness claude -p "task"
 ```
 
-Set a default harness for a model family in `meridian.toml`:
-
-```toml
-[harness]
-claude = "claude-opus-4-6"
-codex  = "gpt-5.3-codex"
-```
+`[harness.claude] model = "..."` in `meridian.toml` sets the default **model** for the Claude harness; it does not route a model family to a harness.
 
 ## `meridian codex` feels slow at startup
 
@@ -324,7 +318,7 @@ If multi-repo filesystem access is required, use a harness that supports workspa
 ## Spawn artifacts
 
 Each spawn writes artifacts under
-`~/.meridian/projects/<uuid>/spawns/<spawn_id>/`. Spawns created by v0.18 and later
+`~/.meridian/projects/<project-id>/spawns/<spawn_id>/`. Spawns created by v0.18 and later
 keep every file below except `state.json` in `launches/<n>/` inside that directory.
 Use `meridian spawn show ID` and `meridian spawn report show ID` to read them
 without navigating the path directly.

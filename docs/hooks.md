@@ -2,7 +2,7 @@
 
 This page covers Meridian's own event hooks. Mars packages can also install harness hooks (Claude, Codex, OpenCode, Pi); see [Mars configuration](configuration/mars.md#what-a-package-installs).
 
-Hooks let you run commands or builtins automatically when Meridian events fire — syncing a remote repo, running checks after a spawn finishes, delivering notifications, or any custom script you want wired to the agent lifecycle.
+Hooks let you run commands or builtins automatically when Meridian events fire — running checks after a spawn finishes, delivering notifications, or any custom script you want wired to the agent lifecycle.
 
 ## Commands
 
@@ -21,7 +21,7 @@ meridian hooks list
 meridian hooks check
 
 # Trigger a hook manually
-meridian hooks run sync-notes
+meridian hooks run notify
 ```
 
 `hooks run` bypasses interval throttling. Registrations with the same name,
@@ -269,7 +269,7 @@ Every command hook receives one object like this on standard input:
     "cost_usd": 0.01,
     "error": null
   },
-  "work": {"id": "hook-event-names", "dir": "/workspace/project/.work"},
+  "work": {"id": "hook-event-names", "dir": "~/.meridian/context/mellow-hollow-brood/work/hook-event-names"},
   "notification": null,
   "inbox_message": null
 }
