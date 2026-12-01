@@ -186,6 +186,46 @@ description = "Small, fast model for quick edits."
 Prefer model aliases as the user-facing interface. When invoking Meridian, pass
 the alias as-is; Mars resolves it at launch time.
 
+### Choosing the models an agent runs on
+
+An agent's package gives it a default model and backups. To change that for
+yourself without editing the package, add an `[agents.NAME]` table to
+`~/.mars/config.toml` (every project) or a project's `mars.toml`. To move one
+agent to another default and keep the rest of its list:
+
+```toml
+[settings]
+min_mars_version = "0.42.0"
+
+[agents.reviewer]
+model = "sonnet"
+```
+
+To keep the package's list and add a model that runs only when a caller asks
+for it, with a note on when to ask (`"..."` stands for the package's list):
+
+```toml
+[settings]
+min_mars_version = "0.42.0"
+
+[models.fable]
+harness = "claude"
+model = "claude-fable-5"
+
+[agents.reviewer]
+models = [
+  "...",
+  { model = "fable", no-fallback = true, when = "Rare full step-back review" },
+]
+```
+
+`meridian spawn subagents reviewer` then lists `fable` as on-request with that
+note, and a spawn of `reviewer` still runs on its default. A note that belongs
+to a model for every agent (a quota, a privacy rule) goes on the alias as
+`note = "..."`. Backups, replacing the list, keeping a model to one harness, and
+the `mars agents set` and `mars models alias` commands that write these lines
+are in Mars's [Choosing and annotating an agent's models](https://github.com/meridian-flow/mars-agents/blob/main/docs/config/choosing-models.md).
+
 ## Agent runtime overlays
 
 Override agent runtime policy per project without editing generated

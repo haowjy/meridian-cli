@@ -439,6 +439,10 @@ agent session, the command lists nothing by default and points at `--all`.
 `meridian mars list` is a separate catalog of installed agents, skills, and bootstrap
 docs, showing names and descriptions (`--json` for structured output).
 
+`meridian spawn subagents NAME` shows the agent's whole list of models, each with its
+role and its `when` note. To change the list for your machine or project without editing
+the profile, see [Choosing the models an agent runs on](configuration/mars.md#choosing-the-models-an-agent-runs-on).
+
 ## Harness Availability Fallback
 
 When a spawn is launched with an agent profile and the current head candidate's harness is unavailable — whether that is the profile's base model or a harness rerouted by a matched `model-policies` rule — Meridian walks the candidate chain and selects the next available alternative without failing:
