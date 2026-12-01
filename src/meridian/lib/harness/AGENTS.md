@@ -144,15 +144,15 @@ agy registers launch and process ports. Its stream connection uses managed stdio
 `agy/events.py` owns outcome, report and cumulative usage extraction. The native task
 source holds the shared drain until every stdin line has a result, including messages
 posted mid-turn. Meridian children use the shared descendant hold and wake-up path.
-`_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption, MCP tools and notices
+`_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption and notices
 in runner-owned processes; it must not reach a nested Meridian launch. An agy started
 directly from that model's shell inherits the handle and remains untracked.
 
 agy 1.5.21 rejects `mcpServers` in per-session `--settings` and has no MCP config
-flag. Runner-owned spawns therefore still have no MCP escape; do not enable the
-plugin server there without supplying a runner-owned identity path that never adopts
-or registers rows. Its default shell sandbox already makes Meridian writes read-only;
-`--sandbox` is not needed to trigger this limitation.
+flag. Runner-owned spawns in synced checkouts get the shared tool through the plugin's
+existing `harness-mcp agy` entry. That mode uses the runner's inherited identity and
+never adopts or registers a row. Unsynced checkouts have no plugin server. agy's default
+shell sandbox makes Meridian writes read-only even without `--sandbox`.
 
 The first stdin message carries guidance and task context. A native agent file carries
 the profile when available and enabled; otherwise the profile joins that first message.
@@ -240,18 +240,12 @@ same transcript reader as interactive sessions.
   directory and its part of `watch/`, so the notice sweep's removal of both is their only
   cleanup. The message itself
   still arrives through `PreInvocation`.
-- `harness-mcp agy` (`mcp_server.py`, `holds.py`): its tool allows only the shared
-  `OUTSIDE_SANDBOX_COMMANDS` grants, startup-catalog `effect="none"` commands and help.
-  Resolve calls with the CLI dispatch grammar before row lookup or subprocess creation;
-  unknown commands and other actions are refused, including in person-started sessions.
-  agy's default shell sandbox makes `~/.meridian` read-only or hidden, so catalog reads
-  need this route too. The hook names `call_mcp_tool`, server `_agy_meridian`, tool
-  `meridian` explicitly: agy loads tools lazily and does not show their descriptions
-  up front. Its escape-command guidance and the server both derive from the shared grants.
-  The server is the only writer of Meridian state for
-  `agy`. It holds one row per primary conversation through `launch/primary_hold.py`, with
-  no runner PID, so the launch lock is the row's liveness. Its stdout is the MCP transport:
-  logging goes to stderr, and each command runs with piped stdio and the identity of
+- `harness-mcp agy` (`mcp_server.py`, `holds.py`): the shared tool in `lib/mcp/server.py`
+  checks the command before row lookup or subprocess creation. agy's default shell sandbox
+  makes `~/.meridian` read-only or hidden, so catalog reads need this route too. The server
+  owns interactive Meridian state for agy. It holds one row per primary conversation
+  through `launch/primary_hold.py`, with no runner PID, so the launch lock is the row's
+  liveness. Stdout is the MCP transport. Each command runs with piped stdio and the identity of
   the calling conversation's row, never the `MERIDIAN_*` session names the server inherited
   from the shell that started `agy` (`call_env`, below).
   Each hold also runs the idle sidecar (`lib/launch/hold_idle.py`: closes the conversation's

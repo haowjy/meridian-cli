@@ -189,12 +189,13 @@ scopes and the signal coordinator. `lib/safety/` holds the budget and guardrail 
 
 ## surfaces
 
-The ways other programs call Meridian besides the CLI. `server/` is an MCP server on stdio,
-`lib/extensions/` is the extension registry and its command surface, and `plugin_api/` is the
-stable surface for outside plugins, kept free of state internals.
+The ways other programs call Meridian besides the CLI. `server/` serves the public MCP API.
+`lib/mcp/` serves the harness tool: it checks the CLI command policy, then runs the allowed
+command outside the harness shell sandbox. `lib/extensions/` is the extension registry and
+`plugin_api/` is the stable surface for outside plugins, kept free of state internals.
 
 - Kind: package
-- Paths: `src/meridian/server`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`
+- Paths: `src/meridian/server`, `src/meridian/lib/mcp`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`
 
 ## runtime
 

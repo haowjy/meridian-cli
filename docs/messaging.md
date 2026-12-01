@@ -252,12 +252,11 @@ that decide whether a call works:
   `--project` and is refused without one; `spawn list` and `session search` take `--global`.
   Commands about the machine itself need neither: `machine`, `inbox`, a message to
   `NAME/inbox`, `skills`, `ext list`, `artifact list`.
-- **What can't go.** Commands that need a terminal or a stream are refused before anything
-  connects: a primary launch (not `--dry-run`), `session browse`, `serve`, `sync run`,
-  `telemetry tail`, and a spawn without `--bg`. Run `meridian spawn wait ID --machine NAME`
-  for a `--bg` one; nothing tells you when it finishes. A call can't reach a third machine,
-  and two machines in one command is an error. `-h` is this build's, `--version` the other
-  machine's.
+- **Waiting across machines.** Detachment follows the receiving project's `spawn.auto_bg`
+  setting unless you pass `--bg`. Run `meridian spawn wait ID --machine NAME` for a detached
+  spawn; nothing tells you when it finishes. A foreground spawn streams back, and a dropped
+  connection cancels it once the machine notices. A call can't reach a third machine, and two
+  machines in one command is an error. `-h` is this build's, `--version` the other machine's.
 - **Limits go with it.** The caller's session kind, spawn depth, `max_depth` and sandbox
   floor apply there. A child session can't `inbox take` there, and a sandboxed caller can't
   start a less sandboxed spawn.

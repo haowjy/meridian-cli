@@ -33,6 +33,14 @@ writes its own shell grants.
 
 See [platform rules](reference/agent-profile.md#platform-rules).
 
+### Spawns detach by default
+
+A `meridian spawn` launch now returns the spawn ID without waiting for the child.
+Use `meridian spawn wait <id>` to collect the result. Scripts that depend on the child's
+exit code or report on stdout must set `[spawn] auto_bg = false` in `meridian.toml` or set
+`MERIDIAN_SPAWN_AUTO_BG=false` in their environment. An explicit `--bg` still detaches.
+See [how to run in the foreground](reference/configuration.md#run-spawns-in-the-foreground).
+
 ## 0.31.0
 
 ### `meridian agy` starts agy in your terminal

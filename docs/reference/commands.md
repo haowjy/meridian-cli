@@ -54,7 +54,7 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 
 | Command | Does |
 | --- | --- |
-| `meridian spawn -a AGENT -p "task"` | Delegate work to a routed agent; `--prompt-file`, `--bg`, `--dry-run`, `-m`, `-f`, `--work`, `--task-dir`, `--desc` |
+| `meridian spawn -a AGENT -p "task"` | Delegate work to a routed agent; detaches by default. `--prompt-file`, `--bg`, `--dry-run`, `-m`, `-f`, `--work`, `--task-dir`, `--desc` |
 | `meridian spawn --continue ID -p "more"` | Resume a spawn with new input; a prompt is required |
 | `meridian spawn --fork [REF]`, `--fork-fresh [REF]`, `--from [REF]` | Fork (identity kept or changeable) or start fresh with prior context, as for a primary |
 | `meridian spawn list` | Running and recently finished spawns |

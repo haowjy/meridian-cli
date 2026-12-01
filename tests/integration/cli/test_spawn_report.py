@@ -77,6 +77,7 @@ def _run_fake_claude_spawn(tmp_path: Path, *, explicit_report: str | None) -> di
             "--harness",
             "claude",
             "spawn",
+            "--no-background",
             "-a",
             "",
             "-m",

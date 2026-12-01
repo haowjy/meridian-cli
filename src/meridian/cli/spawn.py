@@ -27,6 +27,7 @@ from meridian.lib.bootstrap.services import (
     prepare_for_runtime_read,
     prepare_for_runtime_write,
 )
+from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, ALL_SPAWN_STATUSES, SpawnStatus
 from meridian.lib.core.types import harness_names_text
@@ -102,15 +103,12 @@ _ACTIVE_VIEW_STATUSES: tuple[SpawnStatus, ...] = tuple(
     status for status in ALL_SPAWN_STATUSES if status in ACTIVE_SPAWN_STATUSES
 )
 _SPAWN_USAGE_EPILOGUE = (
-    "Launch detached, then track:\n\n"
-    "  meridian spawn --prompt-file PATH --bg    Detach; returns a spawn id\n"
-    "  meridian spawn wait                       Track running and owed spawns\n\n"
-    "Do not block-foreground a long spawn — the harness command timeout will kill\n"
-    "your shell while the spawn keeps running and you lose the thread.\n\n"
-    "Harness command lifecycle ≠ meridian spawn lifecycle. The launch command\n"
-    "returning or dying does not stop the spawn.\n\n"
-    "If the launch was killed, reconcile with `meridian spawn wait` or\n"
-    "`meridian spawn status`.\n"
+    "Spawns detach by default. Launch, then track:\n\n"
+    "  meridian spawn --prompt-file PATH    Launch; returns a spawn ID\n"
+    "  meridian spawn wait ID              Collect the result\n\n"
+    "Set [spawn] auto_bg = false to wait in the foreground and return the child's exit code.\n"
+    "A detached launch survives its terminal closing. If the launch command was killed,\n"
+    "reconcile with `meridian spawn wait` or `meridian spawn status`.\n"
 )
 # Ref forms by what the command does with the target. A chat ID names the run live in
 # that chat now, else the spawn that ran it. `resolve_spawn_target` also accepts
@@ -498,12 +496,12 @@ def _spawn_create(
         ),
     ] = False,
     background: Annotated[
-        bool,
+        bool | None,
         Parameter(
             name=["--background", "--bg"],
-            help="Run detached; returns a spawn ID.",
+            help="Choose detached or foreground execution. Overrides spawn.auto_bg.",
         ),
-    ] = False,
+    ] = None,
     timeout: Annotated[
         float | None,
         Parameter(
@@ -729,12 +727,13 @@ def _spawn_create(
         model=model or "",
         skills=skills,
     )
+    auto_bg = background is None and not dry_run and load_config(resolve_cli_project_root()).auto_bg
     shared_launch_kwargs = _shared_launch_input_kwargs(
         dry_run=dry_run,
         verbose=verbose,
         quiet=quiet,
         stream=stream,
-        background=background,
+        background=auto_bg or background is True,
         project_root=None,
         timeout=timeout,
         resident_rearm_budget=resident_rearm_budget,
@@ -853,6 +852,12 @@ def _spawn_create(
         emit(result.format_text(FormatContext(verbosity=1)))
     else:
         emit(result)
+    if auto_bg and result.status == "running" and result.spawn_id and result.background:
+        wait = result.caller_wait_command or f"meridian spawn wait {result.spawn_id}"
+        current_output_sink().status(
+            f"Detached because spawn.auto_bg is on. Collect with `{wait}`. "
+            "Set spawn.auto_bg = false to run in the foreground."
+        )
     exit_code = _spawn_create_exit_code(result)
     if exit_code != 0:
         raise SystemExit(exit_code)
