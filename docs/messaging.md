@@ -69,7 +69,7 @@ prints a command that uses the message you already wrote:
 $ meridian message p20417 "Rebase and re-run the tests."
 Error: p20417 already finished (succeeded); nothing was sent.
 Use the saved text:
-  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20417/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
 ```
 
 Run the printed command if you want to start work. It continues the same spawn
@@ -79,12 +79,11 @@ conversation. Neither happens automatically, even when the spawn was cancelled.
 If you messaged another machine, run the printed `--machine` command here.
 Meridian reads the saved file here and sends its text with the command.
 
-Meridian writes the text to a private file in its state directory, not in a
-checkout or work item. For a local message the file sits beside the receiving
-launch's starting prompt. For another machine it stays with the sending launch,
-or in the sending project's state when you run from a terminal. Replay does
-not delete the copy; you can remove it once you no longer need it. Archiving a
-spawn includes its saved messages; reclaiming the archived spawn or running
+Meridian saves the text in the sending launch's state, or in the sending
+project's state when you run from a terminal. It writes a private file,
+never in a checkout or work item. Retrying with a saved file reuses it. You can
+delete it once you no longer need it. Archiving the sending spawn includes its
+saved messages; reclaiming the archived spawn or running
 `meridian doctor --prune` on an eligible spawn removes its local copies.
 If Meridian cannot save the message, the printed command shows where to retype it.
 

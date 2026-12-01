@@ -18,8 +18,8 @@ from typing import Annotated, Final
 from cyclopts import Parameter
 
 from meridian.cli.app_tree import message_app
-from meridian.cli.invocation import get_global_options
-from meridian.cli.params import Carried, Stdin, Target
+from meridian.cli.invocation import Forwarding, get_global_options
+from meridian.cli.params import Carried, ForwardInHandler, Stdin, Target
 from meridian.lib.core.caller_boundary import (
     SANDBOX_BLOCKED_SENTENCE,
     SANDBOX_DENIAL_ERRNOS,
@@ -42,6 +42,7 @@ from meridian.lib.machines.caller import (
     MachineCaller,
     build_machine_caller,
     caller_path,
+    is_machine_call,
     machine_call_caller,
     read_parameter_text,
 )
@@ -52,11 +53,12 @@ from meridian.lib.message.address import (
     InboxAddress,
     MachineAddress,
     PersonAddress,
+    is_session_address,
     local_machine_name,
     parse_address,
 )
 from meridian.lib.message.people import deliver_to_person
-from meridian.lib.message.recovery import recover_forwarded, recover_local
+from meridian.lib.message.recovery import plan_retry, recover_for_sender
 from meridian.lib.message.reply import Sender, can_receive_reply, local_sender, machine_sender
 from meridian.lib.message.result import (
     Delivered,
@@ -235,7 +237,6 @@ async def _send_to_session(
     sender_spawn_id: str | None,
     sender_project_root: Path | None,
     wake: bool,
-    save_for_retry: bool,
 ) -> MessageResult:
     """Deliver through a session's control socket.
 
@@ -272,7 +273,7 @@ async def _send_to_session(
         else:
             reason = f"{name} already finished ({record.status})"
         failure = Failed("not_running", f"{reason}; nothing was sent.", receiver)
-        return recover_local(failure, target, record, text) if save_for_retry else failure
+        return plan_retry(failure, target, record)
 
     sandbox = inside_launcher_sandbox()
     socket_path = control_socket_path(runtime_root, spawn_id)
@@ -288,7 +289,7 @@ async def _send_to_session(
         if check_cold:
             check_cold = False
             if (cold := _held_if_cold(runtime_root, record, receiver)) is not None:
-                return recover_local(cold, target, record, text) if save_for_retry else cold
+                return plan_retry(cold, target, record)
         # ``Path.exists()`` reads any OSError as "absent" from Python 3.14 on, which would hide
         # a sandbox's denial; tell the two apart here.
         try:
@@ -505,16 +506,6 @@ def _delivered_or_failed(
     )
 
 
-def forwarded_result(
-    answer: Answered, machine: str, address: str, text: str, *, save_for_retry: bool = True
-) -> MessageResult:
-    receiver = Receiver(address=address, machine=machine)
-    result = _delivered_or_failed(answer, receiver, machine, address)
-    if isinstance(result, Failed) and save_for_retry:
-        return recover_forwarded(result, machine, text)
-    return result
-
-
 async def _send_to_machine(
     machine: SavedMachine,
     address: str,
@@ -523,7 +514,6 @@ async def _send_to_machine(
     receiver: Receiver,
     *,
     caller: MachineCaller,
-    save_for_retry: bool,
 ) -> MessageResult:
     """Deliver through ``machine run`` on a saved machine: that machine's own ``message`` does the
     delivery, so its result is read back, never re-derived here. *address* is the address as
@@ -549,13 +539,7 @@ async def _send_to_machine(
                 receiver,
             )
         case Answered():
-            return forwarded_result(
-                result,
-                machine.name,
-                f"{machine.name}/{address}",
-                text,
-                save_for_retry=save_for_retry,
-            )
+            return _delivered_or_failed(result, receiver, machine.name, f"{machine.name}/{address}")
 
 
 async def send_message(
@@ -566,7 +550,7 @@ async def send_message(
     sender_project_root: Path | None = None,
     wake: bool = False,
     filing: FilingOptions | None = None,
-    save_for_retry: bool = True,
+    forwarding: Forwarding | None = None,
 ) -> MessageResult:
     """Send *message* to the receiver *ref* names and return what happened.
 
@@ -590,7 +574,13 @@ async def send_message(
     if not text:
         return Failed("usage", "message is required", receiver)
     try:
-        target = None if address.startswith("@") else other_machine([address], option_machine=None)
+        target = (
+            forwarding.machine
+            if forwarding is not None
+            else None
+            if address.startswith("@")
+            else other_machine([address], option_machine=None)
+        )
         # Only now is it known which machine the address is on: an unknown one names none.
         receiver = dataclasses.replace(
             receiver, machine=target.name if target is not None else local_machine_name()
@@ -624,14 +614,16 @@ async def send_message(
                 parsed.address, text, receiver, env=starting_env(), cwd=starting_cwd()
             )
         if isinstance(parsed, MachineAddress):
+            flags = list(forwarding.options) if forwarding is not None else []
+            if wake:
+                flags.append("--wake")
             return await _send_to_machine(
                 parsed.machine,
                 parsed.id,
-                ["--wake"] if wake else [],
+                flags,
                 message,
                 receiver,
                 caller=build_machine_caller(),
-                save_for_retry=save_for_retry,
             )
         return await _send_to_session(
             parsed.id,
@@ -640,13 +632,21 @@ async def send_message(
             sender_spawn_id=sender_spawn_id,
             sender_project_root=sender_project_root,
             wake=wake,
-            save_for_retry=save_for_retry,
         )
     except (AddressError, MachineError) as exc:
         return Failed(exc.kind, exc.text, receiver)
     except Exception as exc:
         # Only what happens before a route writes: each route answers its own failures after.
         return Failed("failed", str(exc) or type(exc).__name__, receiver)
+
+
+def _read_message(message: str, saved_message: str | None) -> tuple[str, Path | None]:
+    if saved_message is None:
+        return (sys.stdin.read() if message == "-" else message), None
+    if message:
+        raise ValueError("pass message text or --saved-message, not both")
+    text = read_parameter_text(Carried.SAVED_MESSAGE, saved_message, label="message")
+    return text, Path(saved_message).absolute()
 
 
 def run_message(
@@ -663,12 +663,7 @@ def run_message(
     json_mode = options.output.format == "json"
     result: MessageResult
     try:
-        if saved_message is not None:
-            if message:
-                raise ValueError("pass message text or --saved-message, not both")
-            text = read_parameter_text(Carried.SAVED_MESSAGE, saved_message, label="message")
-        else:
-            text = sys.stdin.read() if message == "-" else message
+        text, saved_path = _read_message(message, saved_message)
     except UnicodeDecodeError as exc:
         result = Failed("usage", f"message is not UTF-8 text: {exc}", Receiver(address=ref.strip()))
     except (OSError, ValueError) as exc:
@@ -683,14 +678,27 @@ def run_message(
                 sender_project_root=caller.project_root if caller is not None else None,
                 wake=wake,
                 filing=filing,
+                forwarding=options.forwarding,
             )
         )
+        if isinstance(result, Failed) and not is_machine_call():
+            result = recover_for_sender(
+                result,
+                text,
+                machine=options.forwarding.machine.name if options.forwarding is not None else None,
+                saved_path=saved_path,
+            )
     raise SystemExit(print_result(result, json_mode=json_mode))
 
 
 @message_app.default
 def cmd_message(
-    ref: Annotated[str, Target, Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP)] = "",
+    ref: Annotated[
+        str,
+        Target,
+        ForwardInHandler(is_session_address),
+        Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP),
+    ] = "",
     message: Annotated[str, Stdin, Parameter(help=MESSAGE_TEXT_HELP)] = "",
     *,
     wake: Annotated[bool, Parameter(name="--wake", help=MESSAGE_WAKE_HELP)] = False,
@@ -729,7 +737,6 @@ __all__ = [
     "MESSAGE_TEXT_HELP",
     "MESSAGE_WAKE_HELP",
     "cmd_message",
-    "forwarded_result",
     "framed_message",
     "run_message",
     "send_message",

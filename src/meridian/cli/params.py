@@ -7,6 +7,8 @@ A marker goes in the parameter's ``Annotated`` metadata beside its ``Parameter``
   for another machine sends the whole command there. A reference the command only resolves
   (``spawn --from``, ``inbox offer``'s session) is plain and has no marker: the command runs
   here.
+- ``ForwardInHandler``: for matching ``Target`` values, the handler sends the remote request
+  and processes its answer, rather than forwarding the whole command.
 - ``Carried.PROMPT`` / ``Carried.REASON``: a file of the caller's text, read before forwarding.
   References carry a fallback copy with ``Carried.REFERENCES``; the receiver prefers its own file.
 - ``Stdin``: the value ``-`` means "read stdin". Sent to another machine, this machine's stdin
@@ -15,6 +17,8 @@ A marker goes in the parameter's ``Annotated`` metadata beside its ``Parameter``
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Final, final
 
 from meridian.lib.machines.caller import Carried
@@ -33,4 +37,11 @@ Target: Final = _Marker("Target")
 Stdin: Final = _Marker("Stdin")
 
 
-__all__ = ["Carried", "Stdin", "Target"]
+@dataclass(frozen=True)
+class ForwardInHandler:
+    """For selected Target values, the handler sends and interprets the remote request."""
+
+    matches: Callable[[str], bool]
+
+
+__all__ = ["Carried", "ForwardInHandler", "Stdin", "Target"]

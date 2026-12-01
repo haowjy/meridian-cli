@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Never, Protocol
 
@@ -22,6 +23,15 @@ from meridian.cli.output import emit as emit_output
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
+from meridian.lib.state.saved_machines import SavedMachine
+
+
+@dataclass(frozen=True)
+class Forwarding:
+    """The peer and its global CLI options, resolved before local project setup."""
+
+    machine: SavedMachine
+    options: tuple[str, ...]
 
 
 class Caller(BaseModel):
@@ -61,6 +71,7 @@ class GlobalOptions(BaseModel):
     """The user named the project, by ``-C`` or ``--project``, whether or not a root is
     installed."""
     caller: Caller | None = None
+    forwarding: Forwarding | None = None
 
 
 class Emitter(Protocol):

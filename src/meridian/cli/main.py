@@ -554,8 +554,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     # An SSH receiver can have a terminal without a person's shell PATH.
     if resolution.command_path != ("machine", "run"):
         _record_typed_path(options.render_mode)
-    # Decide the machine before anything is prepared here: a command that runs on another
-    # machine changes no directory, state or environment of this one.
+    # Decide the machine before local project setup: the sender must not chdir to a remote path.
     with invocation_scope(options), project_named_scope(options.project_named):
         parsed = forward_or_parse(raw_args, resolution, descriptor)
         # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the

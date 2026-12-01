@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+from meridian.lib.core.process_start import starting_cwd, starting_env
 from meridian.lib.core.refs import project_is_named
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.machines.caller import command_for_reader, is_machine_call
@@ -17,7 +18,7 @@ from meridian.lib.ops.reference import resolve_session_reference
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.locking import lock_file
-from meridian.lib.state.caller import caller_identity
+from meridian.lib.state.caller import caller_identity, caller_project_root
 from meridian.lib.state.paths import (
     UNSENT_MESSAGES_DIRNAME,
     LaunchPaths,
@@ -87,12 +88,14 @@ def _write_launch(launch: LaunchPaths, text: str) -> Path:
 
 
 def _write_sender(text: str) -> Path:
-    caller = caller_identity()
+    # A local -C may already have changed cwd and dropped the sending session's environment.
+    env = starting_env()
+    caller = caller_identity(env)
     if caller is not None:
         row = read_derived(caller.runtime_root, caller.spawn_id)
         if row is not None:
             return _write_launch(LaunchPaths.for_row(caller.runtime_root, row), text)
-    project = resolve_project_authority()
+    project = resolve_project_authority(caller_project_root(env) or starting_cwd())
     if project.project_id is None:
         raise ValueError("The sender's project has no state identity")
     root = resolve_project_runtime_root_for_write(project.project_root)
@@ -126,7 +129,7 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     return Recovery(str(path) if path is not None else None, spawn, wake)
 
 
-def recover_local(failure: Failed, target: RunTarget, row: SpawnRecord | None, text: str) -> Failed:
+def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> Failed:
     cold = failure.kind == "cold"
     # A moved chat must not be resumed by its former run's ID, which now names a
     # different conversation. Start from the requested chat instead.
@@ -139,34 +142,27 @@ def recover_local(failure: Failed, target: RunTarget, row: SpawnRecord | None, t
     project = target.project_root
     if remote and (project is None or not project.is_dir()):
         project = resolve_project_authority().project_root
-    retry = Retry(
-        source=source,
-        resume=row.id if row is not None and not cold and _can_continue(target, row) else None,
-        project=str(project) if project is not None and (remote or project_is_named()) else None,
-        wake=(target.chat_id or row.id) if cold and row is not None else None,
+    return replace(
+        failure,
+        retry=Retry(
+            source=source,
+            resume=row.id if row is not None and not cold and _can_continue(target, row) else None,
+            project=str(project)
+            if project is not None and (remote or project_is_named())
+            else None,
+            wake=(target.chat_id or row.id) if cold and row is not None else None,
+        ),
     )
-    if remote:
-        # A forwarded --prompt-file is read on the calling machine.
-        return replace(failure, retry=retry)
-    if row is None or row.record_mode == "historical":
-        return replace(failure, recovery=_render(retry, None))
-    try:
-        path = _write_launch(LaunchPaths.for_row(target.runtime_root, row), text)
-    except (OSError, ValueError, PublishedArtifactUnavailable):
-        return replace(
-            failure,
-            text=f"{failure.text} The message could not be saved.",
-            recovery=_render(retry, None),
-        )
-    return replace(failure, recovery=_render(retry, path))
 
 
-def recover_forwarded(failure: Failed, machine: str, text: str) -> Failed:
+def recover_for_sender(
+    failure: Failed, text: str, *, machine: str | None, saved_path: Path | None
+) -> Failed:
     retry = failure.retry
     if retry is None:
         return failure
     try:
-        path = _write_sender(text)
+        path = saved_path if saved_path is not None else _write_sender(text)
     except (OSError, ValueError, PublishedArtifactUnavailable):
         return replace(
             failure,

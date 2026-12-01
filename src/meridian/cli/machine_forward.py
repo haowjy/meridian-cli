@@ -3,8 +3,8 @@
 ``main`` calls ``forward_or_parse`` once, before anything is prepared here. It reads the resolved
 command without running it, including ``--machine`` and the command's ``Target`` references
 (``cli/params.py``). When they name another machine it sends the command there as typed,
-prints what that machine printed and exits with its status; otherwise it returns the parse
-and the command runs here.
+or invokes a handler that needs to process the answer here. Otherwise it returns the parse
+for local startup and dispatch.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from typing import (
 from cyclopts import Parameter
 
 from meridian.cli.bootstrap import extract_global_options
-from meridian.cli.invocation import get_global_options
-from meridian.cli.params import Carried, Stdin, Target
+from meridian.cli.invocation import Forwarding, get_global_options, invocation_scope
+from meridian.cli.params import Carried, ForwardInHandler, Stdin, Target
 from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error
 from meridian.cli.startup.policy import StartupErrorShape
@@ -43,6 +43,8 @@ from meridian.lib.machines.caller import MachineCaller
 from meridian.lib.machines.resolve import MachineError, other_machine, resolve_machine
 from meridian.lib.machines.results import Answered, Unanswered
 from meridian.lib.state.saved_machines import SavedMachine
+
+_NEAR_OPTIONS = frozenset({"--machine", "--format", "--json", "--no-json"})
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,7 @@ class ParsedCommand:
     parameter_options: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: dict[str, tuple[str, ...]]()
     )
+    handler_forwards: bool = False
 
 
 def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
@@ -75,7 +78,7 @@ def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
     dropped = {
         index
         for name, start, end in parsed.taken
-        if name in {"--machine", "--format", "--json", "--no-json"}
+        if name in _NEAR_OPTIONS
         for index in range(start, end)
     }
     kept = [token for index, token in enumerate(raw_args) if index not in dropped]
@@ -128,6 +131,22 @@ def forward_or_parse(
         refuse(descriptor, exc.kind, exc.text)
     if target is None:
         return parsed
+    if parsed.handler_forwards:
+        command = resolution.command
+        assert command is not None
+        _, globals_ = extract_global_options(
+            raw_args, normalize_output_format=lambda requested, _json: requested or ""
+        )
+        flags = tuple(
+            token
+            for name, start, end in globals_.taken
+            if name not in _NEAR_OPTIONS
+            for token in raw_args[start:end]
+        )
+        options = get_global_options().model_copy(update={"forwarding": Forwarding(target, flags)})
+        with invocation_scope(options):
+            command(**resolution.arguments)
+        raise SystemExit(0)
     _forward(target, raw_args, parsed)
 
 
@@ -143,6 +162,7 @@ def _parse(
     arguments = resolution.arguments
     targets: list[str] = []
     reads_stdin = False
+    handler_forwards = False
     carried: dict[str, Carried] = {}
     options: dict[str, tuple[str, ...]] = {}
     hints = get_type_hints(unwrapped_command(command), include_extras=True)
@@ -158,7 +178,14 @@ def _parse(
                 options[name] = tuple(parameter.name or ("--" + name.replace("_", "-"),))
         if Target in markers:
             values = cast("tuple[object, ...]", value) if isinstance(value, tuple) else (value,)
-            targets += [item for item in values if isinstance(item, str)]
+            refs = [item for item in values if isinstance(item, str)]
+            targets.extend(refs)
+            handler_forwards |= any(
+                marker.matches(ref)
+                for marker in markers
+                if isinstance(marker, ForwardInHandler)
+                for ref in refs
+            )
         if Stdin in markers and value == "-":
             reads_stdin = True
     return ParsedCommand(
@@ -169,6 +196,7 @@ def _parse(
         carried,
         resolution.options.project_named or resolution.project_id is not None,
         options,
+        handler_forwards,
     )
 
 
@@ -189,7 +217,7 @@ def parameter_markers(hint: object) -> list[object]:
             *(
                 item
                 for item in metadata
-                if item is Target or item is Stdin or isinstance(item, Carried)
+                if item is Target or item is Stdin or isinstance(item, (Carried, ForwardInHandler))
             ),
             *parameter_markers(inner),
         ]
@@ -211,8 +239,6 @@ def refuse(descriptor: CommandDescriptor | None, kind: str, text: str) -> Never:
 def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedCommand) -> Never:
     # Imported here: every command passes through `forward_or_parse`, few make a call.
     from meridian.lib.machines.call import (
-        MESSAGE_LIMIT_SECONDS,
-        Buffered,
         CallInterrupted,
         MachineRequest,
         Streamed,
@@ -244,14 +270,8 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
-    buffer_message = (
-        descriptor is not None
-        and descriptor.command_path == ("message",)
-        and descriptor.needs_project(parsed.arguments)
-    )
     terminal = (
-        not buffer_message
-        and not parsed.reads_stdin
+        not parsed.reads_stdin
         and not has_session_env(os.environ)
         and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
     )
@@ -259,15 +279,9 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         result = call_machine(
             target.ssh,
             MachineRequest(
-                request_argv(
-                    raw_args, "json" if buffer_message else get_global_options().output.format
-                ),
-                caller,
-                carried,
+                request_argv(raw_args, get_global_options().output.format), caller, carried
             ),
-            Buffered.for_seconds(MESSAGE_LIMIT_SECONDS, text=stdin)
-            if buffer_message
-            else Terminal()
+            Terminal()
             if terminal
             else Streamed(
                 pass_=not parsed.reads_stdin and descriptor is not None and descriptor.converses,
@@ -308,37 +322,11 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     if failure is not None:
         if terminal and isinstance(result, Unanswered):
             sys.stderr.write("\n")
-        if (
-            not buffer_message
-            and isinstance(result, Unanswered)
-            and get_global_options().output.format == "json"
-        ):
+        if isinstance(result, Unanswered) and get_global_options().output.format == "json":
             # A stream can end mid-object: keep the near-side error on its own line.
             sys.stdout.write("\n")
         fail(target.name, *failure)
     assert isinstance(result, Answered)
-    if buffer_message:
-        from meridian.cli.message import forwarded_result
-        from meridian.lib.message.result import print_result
-
-        sys.stderr.write(result.stderr)
-        if result.exit == 130:
-            raise SystemExit(130)
-        ref = cast("str", parsed.arguments.get("ref", ""))
-        file = cast("str | None", parsed.arguments.get("saved_message"))
-        text = (
-            carried.get("saved_message", {}).get(file, {}).get("text", "")
-            if file is not None
-            else stdin
-            if stdin is not None
-            else cast("str", parsed.arguments.get("message", ""))
-        )
-        raise SystemExit(
-            print_result(
-                forwarded_result(result, target.name, ref, text),
-                json_mode=get_global_options().output.format == "json",
-            )
-        )
     if result.exit not in (0, 130) and get_global_options().output.format != "json":
         _failure_footer(target.name, raw_args, result.home, parsed)
     raise SystemExit(result.exit)

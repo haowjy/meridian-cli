@@ -400,7 +400,6 @@ def cmd_inbox_offer(
                 text,
                 sender_spawn_id=sender.spawn_id if sender else None,
                 sender_project_root=sender.project_root if sender else None,
-                save_for_retry=False,
             )
         )
 
