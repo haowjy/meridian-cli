@@ -16,10 +16,9 @@ from pathlib import Path
 # Heading the static guidance always carries, from ``build_capabilities_prompt``.
 STATIC_HEADING = "# Meridian capabilities"
 _WAIT_RULES = """\
-- Launch spawns with --bg and collect their results with `meridian spawn wait`; with no
-  arg it finds your running and owed spawns. A tool call blocks your turn until it
-  returns and the tool has no background mode, so launch everything first, then wait once.
-  Do not pipe or truncate its output."""
+- Launch spawns with --bg and end your turn. Start the watcher when the Stop hook asks:
+  it wakes you when child results are ready. The next turn delivers them with
+  acknowledgement instructions. Do not block on `meridian spawn wait`."""
 
 
 def _project_root(cwd: Path) -> Path:
@@ -46,7 +45,7 @@ def static_guidance(cwd: Path) -> str:
     project_root = _project_root(cwd)
     contract = build_spawn_usage_contract(
         SpawnUsageContractVariants(
-            intro_line="Launch detached, then wait once.",
+            intro_line="Launch detached, then end your turn.",
             double_wrap_bullet=(
                 "`meridian spawn --bg` detaches itself: call it directly; the tool has no\n"
                 "  background mode to wrap it in."

@@ -30,7 +30,9 @@ ends and dies with your terminal. A `--bg` spawn runs in its own session: closin
 that started it leaves it running. You can launch several, keep working, and wait for them
 together. A primary runs `wait` in its harness's background execution, so it keeps working
 and answering you while it blocks. Do not poll with `spawn show` or `session log`; `wait`
-returns when results are ready.
+returns when results are ready. In [interactive agy](harnesses.md#what-an-interactive-session-can-do),
+launch with `--bg` through the tool and end your turn instead. The watcher wakes the session
+when results are ready.
 
 Pass `--goal "..."` to state the exit condition the spawn must reach. A goal is a
 checkable end state ("`pytest tests/auth` passes"), not a restatement of the task.

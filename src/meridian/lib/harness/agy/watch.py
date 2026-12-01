@@ -1,15 +1,15 @@
 """``meridian harness-watch agy``: the background command that wakes an idle ``agy`` session.
 
 ``agy`` starts a model call when a background command the agent started exits, so the
-agent keeps this one running and it exits when there is a reason to wake the session: a
-message arrived while no turn runs. It runs inside ``agy``'s terminal sandbox, which can
+agent keeps this one running and it exits when a message or child result is ready and
+no turn runs. It runs inside ``agy``'s terminal sandbox, which can
 read only ``state.watch_root()`` (the ``read_file`` grant ``user_settings.py`` keeps in
 ``agy``'s ``settings.json``) and has its own process list on Linux. So it is told its
 process by name, checks no PID, writes nothing, and decides from the busy mark and the
-inbox stamp alone, never the inbox. It holds a read-only ``flock`` on the conversation's
-watch lock for as long as it lives, so the ``Stop`` hook asks for a watcher only when none
-runs. It prints a notice, not the message: the message stays on the ``PreInvocation``
-delivery path.
+inbox and child-result stamps alone, never the inbox or result store. It holds a read-only
+``flock`` on the conversation's watch lock while it lives, so the ``Stop`` hook asks for a
+watcher only when none runs. It prints a notice; the ``PreInvocation`` hook delivers the
+messages and child results.
 
 Imports only ``state.py``: the hook that tests the lock runs at the end of every turn.
 """
@@ -24,6 +24,7 @@ from pathlib import Path
 from meridian.lib.harness.agy.state import (
     agy_root,
     busy_path,
+    child_stamp_path,
     inbox_stamp_path,
     is_safe_id,
     legacy_watch_lock_path,
@@ -94,47 +95,48 @@ def _try_lock(fd: int) -> bool:
     return True
 
 
-def _held(path: Path) -> bool:
-    fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+def _held(path: Path, *, create: bool = False) -> bool:
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags | os.O_CREAT if create else flags, 0o600)
+    except FileNotFoundError:
+        if create:
+            raise
+        return False
     try:
         return not _try_lock(fd)
     finally:
         os.close(fd)  # closing releases a lock taken by the test
 
 
-def watcher_running(proc_dir: Path, conversation: str) -> bool:
+def watcher_running(proc_dir: Path, conversation: str, *, create: bool = True) -> bool:
     """Whether a process holds the conversation's watch lock (for the ``Stop`` hook).
 
-    Creates the lock file, which the sandboxed watcher cannot. A watcher started before the
-    watch subtree holds the old lock, which counts while it exists.
+    At Stop, creates the lock file, which the sandboxed watcher cannot. A watcher started
+    before the watch subtree holds the old lock, which counts while it exists.
     """
 
     path = watch_lock_path(proc_dir, conversation)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    legacy = legacy_watch_lock_path(proc_dir, conversation)
-    return _held(path) or (legacy.exists() and _held(legacy))
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    return _held(path, create=create) or _held(legacy_watch_lock_path(proc_dir, conversation))
 
 
-def _stamp_signature(conversation: str) -> tuple[int, int] | None:
-    """Identity of the inbox stamp, None while the inbox is empty."""
-
+def _stamp_signature(path: Path) -> tuple[int, int] | None:
     try:
-        stat = inbox_stamp_path(conversation).stat()
+        stat = path.stat()
     except OSError:
         return None
     return (stat.st_ino, stat.st_mtime_ns)
 
 
-def _offered(proc_dir: Path, conversation: str, stamp: tuple[int, int]) -> bool:
-    """Whether a model call began after the stamp was written: its ``PreInvocation`` offered
-    the message, so a stamp still there was not claimed (another process held the inbox),
-    and waking for it again could repeat without end. The busy mark's mtime is the last
-    model call's start; ``guard.sh`` rewrites the mark on every ``PreInvocation``."""
+def _offered_stamp(path: Path, started_at_ns: int | None) -> tuple[int, int] | None:
+    """Don't keep waking for a stamp left by a ``PreInvocation`` that couldn't deliver it."""
 
-    try:
-        return busy_path(proc_dir, conversation).stat().st_mtime_ns >= stamp[1]
-    except OSError:
-        return False
+    signature = _stamp_signature(path)
+    if signature is not None and started_at_ns is not None and signature[1] <= started_at_ns:
+        return signature
+    return None
 
 
 def run(process: str, conversation: str) -> int:
@@ -158,21 +160,31 @@ def run(process: str, conversation: str) -> int:
     except OSError:
         print(cannot_watch(_why_no_lock(proc_dir)))
         return 0
-    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
-    while not _try_lock(fd):
-        if time.monotonic() >= deadline:
-            print("A watcher for this conversation already runs; there is nothing to start.")
-            return 0
-        time.sleep(0.05)
+    try:
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                print("A watcher for this conversation already runs; there is nothing to start.")
+                return 0
+            time.sleep(0.05)
+        return _wait_for_wake(proc_dir, conversation, parent)
+    finally:
+        os.close(fd)
 
-    noted = _stamp_signature(conversation)
-    if noted is not None and not _offered(proc_dir, conversation, noted):
-        # Queued after the turn's last model call, so no ``PreInvocation`` has offered it:
-        # an undelivered message, the reason to wake.
-        noted = None
+
+def _wait_for_wake(proc_dir: Path, conversation: str, parent: int) -> int:
+    busy = busy_path(proc_dir, conversation)
+    inbox_stamp = inbox_stamp_path(conversation)
+    child_stamp = child_stamp_path(proc_dir, conversation)
+    try:
+        started_at_ns = busy.stat().st_mtime_ns
+    except OSError:
+        started_at_ns = None
+    offered_inbox = _offered_stamp(inbox_stamp, started_at_ns)
+    offered_children = _offered_stamp(child_stamp, started_at_ns)
     print(
-        "Meridian watcher started. It exits when a Meridian message is waiting for this "
-        "session while you are idle."
+        "Meridian watcher started. It exits when a message or child result is ready for "
+        "this session while you are idle."
     )
     sys.stdout.flush()
     while True:
@@ -181,16 +193,27 @@ def run(process: str, conversation: str) -> int:
         # it could wake nobody and would keep the lock.
         if os.getppid() != parent:
             return 0
-        if busy_path(proc_dir, conversation).exists():
+        if busy.exists():
             continue
-        signature = _stamp_signature(conversation)
-        if signature is None or signature == noted:
+        inbox_signature = _stamp_signature(inbox_stamp)
+        child_signature = _stamp_signature(child_stamp)
+        notices: list[str] = []
+        if inbox_signature is not None and inbox_signature != offered_inbox:
+            notices.append(
+                "A Meridian message arrived for this session. It will arrive in this turn: "
+                "act on it."
+            )
+        if child_signature is not None and child_signature != offered_children:
+            notices.append(
+                "A Meridian child result was ready for this session. Read any results "
+                "delivered in this turn; do not wait for spawns still running."
+            )
+        if not notices:
             continue
-        print(
-            "A Meridian message arrived for this session. "
-            "It will arrive in this turn: act on it.\n\n"
-            f"Then start the watcher again. {start_instructions(process, conversation)}"
+        notices.append(
+            f"Then start the watcher again. {start_instructions(proc_dir.name, conversation)}"
         )
+        print("\n\n".join(notices))
         sys.stdout.flush()
         return 0
 

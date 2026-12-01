@@ -17,6 +17,7 @@ reasons, and what a rewrite could drop.
 | An idle stretch | the push and warning for a quiet session | [idle](../../src/meridian/lib/idle/.context/state-machines.md) |
 | A machine call | ready, request, answer, attached, exited/lost | [machines](../../src/meridian/lib/machines/.context/state-machines.md) |
 | An inbox message | waiting, taken, pruned | [inbox](../../src/meridian/lib/inbox/.context/state-machines.md) |
+| An agy watcher | one background command that wakes an idle agy conversation | [agy](../../src/meridian/lib/harness/agy/.context/state-machines.md) |
 
 A launch's startup phases (`launching_subprocess` to `harness.ready`) are telemetry, not stored
 state, and have no page.

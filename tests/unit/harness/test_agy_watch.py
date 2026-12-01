@@ -93,3 +93,29 @@ def test_watcher_without_its_lock_file_prints_the_notice(
     assert watch.run(proc_dir.name, CONVERSATION) == 0
 
     assert "has not set up the lock" in capsys.readouterr().out
+
+
+def test_child_result_wakes_only_its_own_idle_conversation_and_releases_lock(
+    proc_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from meridian.lib.harness.agy.state import child_stamp_path
+
+    busy = busy_path(proc_dir, CONVERSATION)
+    busy.parent.mkdir(parents=True)
+    busy.touch()
+    watcher = _Watcher(capsys, proc_dir)
+    own_stamp = child_stamp_path(proc_dir, CONVERSATION)
+    own_stamp.parent.mkdir(parents=True)
+    child_stamp_path(proc_dir, "different-conversation").touch()
+    busy.unlink()
+    assert not watcher.wait(0.2)
+
+    busy.touch()
+    own_stamp.touch()
+    assert not watcher.wait(0.2)
+    busy.unlink()
+
+    assert watcher.wait(1)
+    assert watcher.returned == [0]
+    assert "child result was ready" in capsys.readouterr().out
+    assert not watch.watcher_running(proc_dir, CONVERSATION)
