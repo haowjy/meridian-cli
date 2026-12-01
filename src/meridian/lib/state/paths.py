@@ -352,6 +352,7 @@ _BACKGROUND_STDOUT_FILENAME = "background-launcher.stdout.log"
 _BACKGROUND_STDERR_FILENAME = "background-launcher.stderr.log"
 _BG_WORKER_REQUEST_FILENAME = "bg-worker-request.json"
 REAPER_CLEANUP_CLAIM_FILENAME = "reaper_cleanup_claim.json"
+UNSENT_MESSAGES_DIRNAME = "unsent-messages"
 
 
 @dataclass(frozen=True)
@@ -435,7 +436,7 @@ class LaunchPaths:
 
     @property
     def unsent_messages(self) -> Path:
-        return self.dir / "unsent-messages"
+        return self.dir / UNSENT_MESSAGES_DIRNAME
 
     @property
     def system_prompt(self) -> Path:

@@ -156,12 +156,17 @@ def _run_in_named_project(
     from meridian.lib.machines.caller import machine_call_caller
 
     caller = machine_call_caller()
+    descriptor = parsed.descriptor
+    command_path = descriptor.command_path if descriptor is not None else None
+    # An exact continue uses the receiver's recorded task directory, never the caller's.
+    continuation = continue_ref(args) if command_path in {(), ("spawn",)} else None
     if (
         caller is not None
         and caller.task_outside_main
-        and parsed.descriptor is not None
-        and parsed.descriptor.joins_work
+        and descriptor is not None
+        and descriptor.joins_work
         and not parsed.arguments.get("task_dir")
+        and continuation is None
     ):
         refuse(
             parsed.descriptor,
@@ -170,8 +175,6 @@ def _run_in_named_project(
             "Pass --task-dir with a folder on the machine you called; "
             "--task-dir . picks its main checkout on purpose.",
         )
-    descriptor = parsed.descriptor
-    command_path = descriptor.command_path if descriptor is not None else None
     needs_project = (
         is_machine_call()
         and not project_is_named()
@@ -179,9 +182,8 @@ def _run_in_named_project(
     )
     if needs_project:
         refs: Sequence[str] = parsed.targets
-    elif command_path in {(), ("spawn",)}:
-        ref = continue_ref(args)
-        refs = (ref,) if ref is not None else ()
+    elif continuation is not None:
+        refs = (continuation,)
     else:
         return
     try:

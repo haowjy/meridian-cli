@@ -67,7 +67,8 @@ prints a command that uses the message you already wrote:
 
 ```console
 $ meridian message p20417 "Rebase and re-run the tests."
-Error: p20417 already finished (succeeded); nothing was sent. Use the saved text:
+Error: p20417 already finished (succeeded); nothing was sent.
+Use the saved text:
   meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20417/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
 ```
 
@@ -75,13 +76,17 @@ Run the printed command if you want to start work. It continues the same spawn
 when its native session is available. Otherwise it starts a new spawn with
 `--from`, which carries a reference to the previous work without resuming its
 conversation. Neither happens automatically, even when the spawn was cancelled.
-If you messaged another machine, run the command **on that machine**: the saved
-file is there.
+If you messaged another machine, run the printed `--machine` command here.
+Meridian reads the saved file here and sends its text with the command.
 
-Meridian writes the text to a private file beside the receiving launch's starting
-prompt, not in a checkout or work item. It is kept with that spawn: archiving
-includes it, and pruning the spawn removes its local copy. If the spawn's files
-are no longer available or the write fails, there is no saved path or command.
+Meridian writes the text to a private file in its state directory, not in a
+checkout or work item. For a local message the file sits beside the receiving
+launch's starting prompt. For another machine it stays with the sending launch,
+or in the sending project's state when you run from a terminal. Replay does
+not delete the copy; you can remove it once you no longer need it. Archiving a
+spawn includes its saved messages; reclaiming the archived spawn or running
+`meridian doctor --prune` on an eligible spawn removes its local copies.
+If Meridian cannot save the message, the printed command shows where to retype it.
 
 ### A cold session is not woken
 
@@ -94,11 +99,13 @@ second to deliver to the running session despite the cost:
 
 ```bash
 meridian spawn --from c20391 --prompt-file /path/to/saved-message.md
-meridian message c20391 - --wake < /path/to/saved-message.md
+meridian message c20391 --wake --saved-message /path/to/saved-message.md
 ```
 
-`--wake` belongs to session addresses; with an `@` address it is a `usage` error. A session
-that reports no idle state is delivered to as before.
+`--saved-message` accepts only a saved unsent message path. It works without shell
+redirection, including in harnesses that allow only simple Meridian commands.
+`--wake` belongs to session addresses; with an `@` address it is a `usage` error.
+A session that reports no idle state is delivered to as before.
 
 ### `--json`
 
@@ -117,8 +124,9 @@ option, a missing address) is kind `usage`.
 
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
 and `error.command` is the suggested spawn command. A saved `cold` message also
-has `error.wake_command`. For a remote address these paths and commands are for
-the receiving machine.
+has `error.wake_command`. A command that requires retyping has no
+`error.saved_path`. For a remote address, the saved path is local and the
+command includes `--machine`.
 
 | `error.kind` | Meaning |
 | --- | --- |
@@ -269,9 +277,10 @@ meridian message jimyao-minibox/c2041 "the PR is up"
 meridian spawn --bg --prompt-file task.md --machine jimyao-minibox
 ```
 
-What it prints there, and its exit status, come back unchanged. Options mean what they mean
-there: `-C`, `--prompt-file`, `-f` and `--config` are paths on that machine, and a missing
-one says "not found on NAME". `--json` and `--format` are resolved here and sent. Details
+Most commands stream their output back unchanged. A session message waits for
+its answer so it can save unsent text on the sending machine. `-C` and `--config`
+name paths on the other machine; `--prompt-file` and `--saved-message` read text
+here and send it. `--json` and `--format` choose what Meridian prints. Details
 that decide whether a call works:
 
 - **Where it runs.** A command with a spawn or chat ID runs in the project that ID's claim

@@ -211,6 +211,8 @@ def refuse(descriptor: CommandDescriptor | None, kind: str, text: str) -> Never:
 def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedCommand) -> Never:
     # Imported here: every command passes through `forward_or_parse`, few make a call.
     from meridian.lib.machines.call import (
+        MESSAGE_LIMIT_SECONDS,
+        Buffered,
         CallInterrupted,
         MachineRequest,
         Streamed,
@@ -242,8 +244,14 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
+    buffer_message = (
+        descriptor is not None
+        and descriptor.command_path == ("message",)
+        and descriptor.needs_project(parsed.arguments)
+    )
     terminal = (
-        not parsed.reads_stdin
+        not buffer_message
+        and not parsed.reads_stdin
         and not has_session_env(os.environ)
         and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
     )
@@ -251,9 +259,15 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         result = call_machine(
             target.ssh,
             MachineRequest(
-                request_argv(raw_args, get_global_options().output.format), caller, carried
+                request_argv(
+                    raw_args, "json" if buffer_message else get_global_options().output.format
+                ),
+                caller,
+                carried,
             ),
-            Terminal()
+            Buffered.for_seconds(MESSAGE_LIMIT_SECONDS, text=stdin)
+            if buffer_message
+            else Terminal()
             if terminal
             else Streamed(
                 pass_=not parsed.reads_stdin and descriptor is not None and descriptor.converses,
@@ -294,11 +308,37 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     if failure is not None:
         if terminal and isinstance(result, Unanswered):
             sys.stderr.write("\n")
-        if isinstance(result, Unanswered) and get_global_options().output.format == "json":
+        if (
+            not buffer_message
+            and isinstance(result, Unanswered)
+            and get_global_options().output.format == "json"
+        ):
             # A stream can end mid-object: keep the near-side error on its own line.
             sys.stdout.write("\n")
         fail(target.name, *failure)
     assert isinstance(result, Answered)
+    if buffer_message:
+        from meridian.cli.message import forwarded_result
+        from meridian.lib.message.result import print_result
+
+        sys.stderr.write(result.stderr)
+        if result.exit == 130:
+            raise SystemExit(130)
+        ref = cast("str", parsed.arguments.get("ref", ""))
+        file = cast("str | None", parsed.arguments.get("saved_message"))
+        text = (
+            carried.get("saved_message", {}).get(file, {}).get("text", "")
+            if file is not None
+            else stdin
+            if stdin is not None
+            else cast("str", parsed.arguments.get("message", ""))
+        )
+        raise SystemExit(
+            print_result(
+                forwarded_result(result, target.name, ref, text),
+                json_mode=get_global_options().output.format == "json",
+            )
+        )
     if result.exit not in (0, 130) and get_global_options().output.format != "json":
         _failure_footer(target.name, raw_args, result.home, parsed)
     raise SystemExit(result.exit)
@@ -372,18 +412,19 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
         for value in values:
             if not isinstance(value, str) or value == "-":
                 continue
-            path = Path(value)
+            given = Path(value)
             reference = marker.reference
             aliases = parsed.parameter_options[parameter]
             label = aliases[0]
-            if reference and not path.is_absolute():
+            if reference and not given.is_absolute():
                 continue
             why = None
             text = None
-            if not path.is_absolute() and parsed.project_named:
+            if not given.is_absolute() and parsed.project_named:
                 why = "a relative path beside -C/--project is ambiguous; use an absolute path"
             else:
                 try:
+                    path = marker.local_path(value)
                     info = path.stat()
                     if stat.S_ISDIR(info.st_mode):
                         why = "a folder"
@@ -398,7 +439,7 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
                             why, text = "a binary file", None
                 except UnicodeError:
                     why = "not UTF-8 text"
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     why = str(exc)
             entry = (
                 {"text": text}
@@ -406,7 +447,7 @@ def _gather_carried(parsed: ParsedCommand) -> dict[str, dict[str, dict[str, str]
                 else {"none": f"{label} file not read on {machine}: {value} ({why})"}
             )
             if reference:
-                resolved = path.resolve()
+                resolved = given.resolve()
                 for name, root in sorted(
                     roots.items(), key=lambda item: len(item[1].parts), reverse=True
                 ):

@@ -2,24 +2,35 @@
 
 from __future__ import annotations
 
+import re
 import shlex
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
 from meridian.lib.core.refs import project_is_named
 from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.machines.caller import is_machine_call, machine_label
-from meridian.lib.message.result import Failed, Recovery
+from meridian.lib.machines.caller import command_for_reader, is_machine_call
+from meridian.lib.message.result import Failed, Recovery, Retry
 from meridian.lib.ops.locate import RunTarget
 from meridian.lib.ops.reference import resolve_session_reference
+from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
-from meridian.lib.state.paths import LaunchPaths
+from meridian.lib.platform.locking import lock_file
+from meridian.lib.state.caller import caller_identity
+from meridian.lib.state.paths import (
+    UNSENT_MESSAGES_DIRNAME,
+    LaunchPaths,
+    resolve_project_runtime_root_for_write,
+)
 from meridian.lib.state.session_identity import chat_owner_spawn
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_aggregate import (
     PublishedArtifactUnavailable,
     published_artifact_lock,
 )
+from meridian.lib.state.spawn_status import read_derived
+from meridian.lib.state.user_paths import get_user_home, project_lifetime_lock_path
 
 
 def _can_continue(target: RunTarget, row: SpawnRecord) -> bool:
@@ -51,52 +62,116 @@ def _can_continue(target: RunTarget, row: SpawnRecord) -> bool:
         return False
 
 
-def save_unsent(
-    failure: Failed,
-    target: RunTarget,
-    row: SpawnRecord,
-    text: str,
-) -> Failed:
-    """Save before printing a command; a failed write must not change the delivery outcome."""
+def _write_unsent(directory: Path, text: str) -> Path:
+    path = saved_message_path(str(directory / f"{uuid4().hex}.md"))
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    atomic_write_text(path, text, permissions=PRIVATE_FILE_MODE)
+    return path
 
-    launch = LaunchPaths.for_row(target.runtime_root, row)
-    directory = launch.unsent_messages.absolute()
-    path = directory / f"{uuid4().hex}.md"
-    try:
-        with published_artifact_lock(target.runtime_root, target.spawn_id):
-            directory.mkdir(mode=0o700, exist_ok=True)
-            atomic_write_text(path, text, permissions=PRIVATE_FILE_MODE)
-    except (OSError, PublishedArtifactUnavailable):
-        return Failed(
-            failure.kind, f"{failure.text} The message could not be saved.", failure.receiver
-        )
 
-    cold = failure.kind == "cold"
-    remote = is_machine_call()
-    scope = []
+def saved_message_path(value: str) -> Path:
+    """The wake option reads recovery files, not arbitrary files outside the sandbox."""
+    path = Path(value).resolve()
     if (
-        target.project_root is not None
-        and target.project_root.is_dir()
-        and (remote or project_is_named())
+        path.parent.name != UNSENT_MESSAGES_DIRNAME
+        or not path.is_relative_to((get_user_home() / "projects").resolve())
+        or re.fullmatch(r"[0-9a-f]{32}\.md", path.name) is None
     ):
-        scope = ["-C", str(target.project_root)]
+        raise ValueError("--saved-message needs the path printed by meridian message")
+    return path
+
+
+def _write_launch(launch: LaunchPaths, text: str) -> Path:
+    with published_artifact_lock(launch.runtime_root, launch.spawn_id):
+        return _write_unsent(launch.unsent_messages, text)
+
+
+def _write_sender(text: str) -> Path:
+    caller = caller_identity()
+    if caller is not None:
+        row = read_derived(caller.runtime_root, caller.spawn_id)
+        if row is not None:
+            return _write_launch(LaunchPaths.for_row(caller.runtime_root, row), text)
+    project = resolve_project_authority()
+    if project.project_id is None:
+        raise ValueError("The sender's project has no state identity")
+    root = resolve_project_runtime_root_for_write(project.project_root)
+    with lock_file(project_lifetime_lock_path(root), mode="shared", read_only_existing=True):
+        return _write_unsent(root / UNSENT_MESSAGES_DIRNAME, text)
+
+
+def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Recovery:
+    project = Path(retry.project) if retry.project else None
+    route = []
+    if retry.resume:
+        route = ["--continue", retry.resume]
+    elif retry.source:
+        source = f"{machine}/{retry.source}" if machine is not None else retry.source
+        route = ["--from", source]
+    if machine is not None and not retry.resume:
+        route += ["--task-dir", "."]
+
+    def command(argv: list[str]) -> str:
+        rendered = command_for_reader(shlex.join(argv), project=project, machine=machine)
+        if project is not None and machine is None:
+            rendered += " -C " + shlex.quote(str(project))
+        return rendered
+
+    prompt = ["--prompt-file", str(path)] if path is not None else ["--prompt", "<message>"]
+    spawn = command(["meridian", "spawn", *route, *prompt])
+    wake = None
+    if retry.wake is not None:
+        message = ["--saved-message", str(path)] if path is not None else ["<message>"]
+        wake = command(["meridian", "message", retry.wake, "--wake", *message])
+    return Recovery(str(path) if path is not None else None, spawn, wake)
+
+
+def recover_local(failure: Failed, target: RunTarget, row: SpawnRecord | None, text: str) -> Failed:
+    cold = failure.kind == "cold"
     # A moved chat must not be resumed by its former run's ID, which now names a
     # different conversation. Start from the requested chat instead.
-    source = (failure.receiver.chat_id if cold else target.chat_id) or row.id
-    route = (
-        ["--continue", row.id] if not cold and _can_continue(target, row) else ["--from", source]
+    source = (
+        ((failure.receiver.chat_id if cold else target.chat_id) or row.id)
+        if row is not None
+        else None
     )
-    command = shlex.join(["meridian", "spawn", *route, "--prompt-file", str(path), *scope])
-    wake_command = None
-    if cold:
-        wake_command = (
-            shlex.join(["meridian", "message", target.chat_id or row.id, "-", "--wake", *scope])
-            + f" < {shlex.quote(str(path))}"
+    remote = is_machine_call()
+    project = target.project_root
+    if remote and (project is None or not project.is_dir()):
+        project = resolve_project_authority().project_root
+    retry = Retry(
+        source=source,
+        resume=row.id if row is not None and not cold and _can_continue(target, row) else None,
+        project=str(project) if project is not None and (remote or project_is_named()) else None,
+        wake=(target.chat_id or row.id) if cold and row is not None else None,
+    )
+    if remote:
+        # A forwarded --prompt-file is read on the calling machine.
+        return replace(failure, retry=retry)
+    if row is None or row.record_mode == "historical":
+        return replace(failure, recovery=_render(retry, None))
+    try:
+        path = _write_launch(LaunchPaths.for_row(target.runtime_root, row), text)
+    except (OSError, ValueError, PublishedArtifactUnavailable):
+        return replace(
+            failure,
+            text=f"{failure.text} The message could not be saved.",
+            recovery=_render(retry, None),
         )
-    where = f" on {machine_label()}" if remote else ""
-    return Failed(
-        failure.kind,
-        f"{failure.text} Use the saved text{where}:",
-        failure.receiver,
-        Recovery(str(path), command, wake_command),
-    )
+    return replace(failure, recovery=_render(retry, path))
+
+
+def recover_forwarded(failure: Failed, machine: str, text: str) -> Failed:
+    retry = failure.retry
+    if retry is None:
+        return failure
+    try:
+        path = _write_sender(text)
+    except (OSError, ValueError, PublishedArtifactUnavailable):
+        return replace(
+            failure,
+            text=f"{failure.text} The message could not be saved.",
+            recovery=_render(retry, None, machine),
+            retry=None,
+        )
+    return replace(failure, recovery=_render(retry, path, machine), retry=None)

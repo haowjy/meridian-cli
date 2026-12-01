@@ -88,10 +88,12 @@ file: the command runs outside the sandbox, and a repository file is content a
 sandboxed session can write.
 
 Only a known ended session or a cold refusal saves the unsent text; a missing
-route alone is not evidence the session ended. The receiving launch owns the
-private file, including when the command was forwarded to another machine. A
-printed recovery command must run there directly: a forwarded `--prompt-file`
-would read the file on the caller's machine. A chat whose owner moved to another
+route alone is not evidence the session ended. For a local message the receiving
+launch owns the file. For a forwarded message the receiver only describes the
+retry: the forwarding side keeps the text in its own state and renders the
+command, because carried files are read on the caller's machine. Session
+message forwarding buffers the JSON answer for this step; inbox and person
+addresses still use ordinary forwarding. A chat whose owner moved to another
 chat must not be continued by the old owner's spawn ID.
 
 The frame must remain message text so every harness receives it. Claude's
