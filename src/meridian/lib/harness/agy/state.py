@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from meridian.lib.platform import get_home_path
+from meridian.lib.platform import fcntl, get_home_path
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
 
@@ -43,6 +44,23 @@ def delivers_agents(config: MeridianConfig) -> bool:
     from meridian.lib.harness.agy.billing_fallback import billing_fallback
 
     return billing_fallback(config.harness.agy.custom_agent) is not None
+
+
+def conversation_present(conversation: str) -> bool:
+    """A TUI drops its presence lock on /clear. No readable lock means no evidence it left."""
+
+    path = native_store().parent / "presence" / f"{conversation}.lock"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
 
 
 def user_settings_path() -> Path:
@@ -136,6 +154,11 @@ def named_process_dir(name: str) -> Path | None:
     return agy_root() / name if _PROCESS_NAME.fullmatch(name) else None
 
 
+def process_dir_alive(path: Path) -> bool:
+    match = _PROCESS_NAME.fullmatch(path.name)
+    return match is not None and process_birth(int(match[1])) == match[2]
+
+
 def process_dirs(under: Path | None = None) -> list[tuple[Path, bool]]:
     """Every ``agy`` process directory, with whether that process (birth-matched) still runs.
 
@@ -146,7 +169,7 @@ def process_dirs(under: Path | None = None) -> list[tuple[Path, bool]]:
     for path in sorted((under or agy_root()).glob("*-*")):
         match = _PROCESS_NAME.fullmatch(path.name)
         if match and path.is_dir():
-            found.append((path, process_birth(int(match[1])) == match[2]))
+            found.append((path, process_dir_alive(path)))
     return found
 
 
@@ -322,6 +345,7 @@ __all__ = [
     "briefed_path",
     "busy_path",
     "busy_since",
+    "conversation_present",
     "delivers_agents",
     "inbox_path",
     "inbox_stamp_path",
@@ -334,6 +358,7 @@ __all__ = [
     "open_conversations",
     "process_birth",
     "process_dir",
+    "process_dir_alive",
     "process_dirs",
     "process_watch_dir",
     "read_json",
