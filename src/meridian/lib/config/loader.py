@@ -228,13 +228,6 @@ def _env_alias_overrides() -> tuple[dict[str, object], tuple[ConfigValueSource, 
         if raw_value is None:
             continue
 
-        owner: type[ConfigModel] = MeridianConfig
-        for part in option.field_path[:-1]:
-            nested = _nested_model_type(owner.model_fields[part].annotation)
-            assert nested is not None
-            owner = nested
-        if advice := owner.config_deprecated_keys.get(option.field_path[-1]):
-            warn_config(f"Deprecated '{env_name}': {advice}.")
         parsed = parse_env_scalar(
             value_kind=option.value_kind,
             raw_value=raw_value,

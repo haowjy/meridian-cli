@@ -18,7 +18,7 @@
 
 # -- Harness settings ------------------------------------------------------
 # Choose models with -m, an agent's models list or a Mars alias.
-# Per-harness model keys are deprecated and have never selected launch models.
+# Per-harness model keys have been removed; they never selected launch models.
 
 # [harness.pi]
 # Disable Meridian's Pi managed bash/background-tasks extension (bool).

@@ -234,10 +234,10 @@ def launch_primary(
             launch_plan = launch_plan.model_copy(update={"requested_model": request.model})
         # Plugin-held primaries exec without a runner; the CLI needs the command's
         # directory and overlay, not the preview's synthetic session identity.
-        prints = is_plugin_hosted(preview_context.harness.id)
+        plugin_held = is_plugin_hosted(preview_context.harness.id)
         return LaunchResult(
             launch_plan=launch_plan,
-            plugin_hosted_harness=preview_context.harness.id if prints else None,
+            plugin_hosted_harness=preview_context.harness.id if plugin_held else None,
             command=() if launch_plan is not None else preview_context.binding.argv,
             permission_report=preview_context.enforcement_report(),
             exit_code=0,
@@ -246,10 +246,10 @@ def launch_primary(
             warning=warning,
             terminal_surface_mode=(
                 None
-                if prints
+                if plugin_held
                 else preview_context.harness.contract.capabilities.terminal_surface_mode.value
             ),
-            command_cwd=preview_context.binding.child_cwd if prints else None,
+            command_cwd=preview_context.binding.child_cwd if plugin_held else None,
             command_env=(
                 preview_context.harness.project_launch_env(
                     spec=preview_context.binding.spec,
@@ -259,7 +259,7 @@ def launch_primary(
                     env={"MERIDIAN_PROJECT_DIR": preview_context.control_root.as_posix()},
                     primary_mode=prepared.primary_mode,
                 )
-                if prints
+                if plugin_held
                 else {}
             ),
         )

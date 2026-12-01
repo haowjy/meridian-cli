@@ -139,10 +139,6 @@ def _warn_extras(value: object, path: str, file: Path) -> None:
                 warn_config(f"Ignoring '{path}.{key}' in '{file}': {ignored[key]}.")
             elif not silenced:
                 warn_config(f"Ignoring unknown Meridian config key '{path}.{key}' in '{file}'.")
-        if is_config:
-            for name, advice in model.config_deprecated_keys.items():
-                if name in value.model_fields_set:
-                    warn_config(f"Deprecated '{path}.{name}' in '{file}': {advice}.")
         for name in model.model_fields:
             _warn_extras(getattr(value, name), f"{path}.{name}", file)
     elif is_object_sequence(value):

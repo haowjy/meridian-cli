@@ -336,7 +336,7 @@ def _scaffold_template() -> str:
             '# deny_headless_harnesses = ["claude"]',
             "",
             "# Models: use -m, an agent's models list or a Mars alias.",
-            "# Per-harness model keys are deprecated and have never selected launch models.",
+            "# Per-harness model keys have been removed; they never selected launch models.",
             "",
             "# -- Primary agent defaults -------------------------------------------------",
             "[primary]",

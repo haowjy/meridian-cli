@@ -20,11 +20,12 @@ See [agy](harnesses.md#agy-antigravity).
 
 ### Remove per-harness `model` keys
 
-`[harness.<harness>] model` never selected a launch model. In 0.31 it still loads and
-does nothing, but warns once per command; it is removed in 0.32. Set the model with
-`-m`, the agent's `models` list or a Mars alias instead. The old string shorthand
-and `MERIDIAN_HARNESS_MODEL_<H>` environment aliases warn too.
+Delete `model` from every `[harness.<harness>]` table. It never selected a launch
+model and is now an unknown key, ignored with the ordinary config warning.
+The string shorthand and `MERIDIAN_HARNESS_MODEL_<H>` aliases are removed too.
+Set models with `-m`, the agent's `models` list or a Mars alias.
 Plain `meridian agy` with no profile or `-m` uses agy's own default model.
+`[harness.agy] custom_agent` and plugin profile delivery when it is false are unchanged.
 
 ### Mars 0.43.2 is required
 

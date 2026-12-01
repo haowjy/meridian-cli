@@ -82,8 +82,7 @@ class PrimaryLaunchOutput(BaseModel):
     resume_command: str | None = None
     warning: str | None = None
     terminal_surface_mode: str | None = None
-    # A dry run of a harness Meridian prints the command for: where the command runs and
-    # what it sets.
+    # A plugin-held primary's dry-run directory and environment overlay.
     command_cwd: str | None = None
     command_env: dict[str, str] = Field(default_factory=dict)
     launcher_diagnostics_path: Path | None = None

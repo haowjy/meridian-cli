@@ -164,8 +164,8 @@ and `harness_candidates` lists what it tried. Force a harness for one spawn with
 meridian spawn -m MODEL --harness claude -p "task"
 ```
 
-`harness.claude = "..."` in `meridian.toml` sets the default **model** of the Claude harness. It
-does not route a model family to a harness.
+Per-harness `model` keys and their string shorthand were removed: they never selected a
+launch model. Use `-m`, an agent's `models` list or a Mars alias instead.
 
 ## Config not taking effect
 

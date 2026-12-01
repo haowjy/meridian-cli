@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
-from pydantic import ConfigDict, Field, create_model, field_validator, model_validator
+from pydantic import ConfigDict, Field, create_model, field_validator
 from typing_extensions import TypeIs
 
 from meridian.lib.config.catalog import file_alias
@@ -30,33 +30,15 @@ class HarnessIdleConfig(ConfigModel):
 
 
 class HarnessProfileConfig(ConfigModel):
-    """Per-harness wait-yield settings and the deprecated, inert model key."""
+    """Per-harness wait-yield and idle settings."""
 
     model_config = ConfigDict(frozen=True, extra="ignore", strict=True)
 
-    config_deprecated_keys: ClassVar[dict[str, str]] = {
-        "model": "this key has never selected a launch model; set the model with `-m`, "
-        "the agent's `models` list or a Mars alias; removed in 0.32",
-    }
-
-    model: str = ""
     wait_yield_seconds: float | None = None
     idle: HarnessIdleConfig = Field(default_factory=HarnessIdleConfig)
     # Harness-native subagents (Claude built-in Agent types, Codex multi-agent)
     # spawn work Meridian cannot see; Meridian is the orchestrator by default.
     allow_builtin_agents: bool = False
-
-    @model_validator(mode="before")
-    @classmethod
-    def _string_as_model(cls, values: object) -> object:
-        if isinstance(values, str):
-            return {"model": values}
-        return values
-
-    @field_validator("model")
-    @classmethod
-    def _normalize_model(cls, value: str) -> str:
-        return value.strip()
 
     @field_validator("wait_yield_seconds")
     @classmethod
@@ -200,12 +182,10 @@ def harness_profile_model(
     harness_id: str,
     *,
     base: type[HarnessProfileConfig] = HarnessProfileConfig,
-    model_default: str = "",
     idle_defaults: Mapping[str, object] | None = None,
     idle_only: bool = False,
 ) -> type[HarnessProfileConfig]:
-    """A profile model. ``idle_only`` registers just ``[harness.<id>.idle]``, for a harness
-    Meridian does not launch, whose default model and wait yield nothing would read."""
+    """Register idle settings, and wait yield only for runner-owned harnesses."""
 
     idle_model = harness_idle_model(harness_id, defaults=idle_defaults)
     fields: dict[str, Any] = {"idle": (idle_model, Field(default_factory=idle_model))}
@@ -222,23 +202,6 @@ def harness_profile_model(
             ],
             None,
         )
-    if not idle_only and harness_id != "pi":
-        fields["model"] = (
-            Annotated[
-                str,
-                config_field(
-                    f"harness.{harness_id}",
-                    value_kind="str",
-                    file_aliases=(
-                        file_alias(("harness", harness_id), "model"),
-                        file_alias("harness", harness_id),
-                    ),
-                    env_vars=(f"MERIDIAN_HARNESS_MODEL_{harness_id.upper()}",),
-                ),
-            ],
-            model_default,
-        )
-
     display_name = "OpenCode" if harness_id == "opencode" else harness_id.title()
     return create_model(
         f"{display_name}HarnessProfileConfig",
@@ -263,7 +226,6 @@ else:
     OpenCodeHarnessProfileConfig = harness_profile_model(
         "opencode",
         base=OpenCodeHarnessProfileBase,
-        model_default="opencode-go/kimi-k2.6",
     )
     PiHarnessProfileConfig = harness_profile_model("pi", base=PiHarnessProfileBase)
     AgyHarnessProfileConfig = harness_profile_model(
