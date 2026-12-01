@@ -357,14 +357,8 @@ class CallerBoundaryCheck:
                     f" Harness '{harness}' runs sandbox '{requested_sandbox}' as "
                     f"'{child.sandbox}'; route the child to a harness that enforces it."
                 )
-            elif child.sandbox == "default":
-                note = (
-                    " The child sets no sandbox, so its harness chooses one; set "
-                    f"`sandbox: {caller.sandbox}` in its profile. For `meridian spawn`, "
-                    f"you can also pass `--sandbox {caller.sandbox}`."
-                )
             else:
-                note = ""
+                note = f" Pass `--sandbox {caller.sandbox}` or choose a different profile."
             raise ValueError(
                 f"Child spawn refused: sandbox '{child.sandbox}' is weaker than "
                 f"caller floor '{caller.sandbox}'.{note}"
@@ -375,8 +369,9 @@ class CallerBoundaryCheck:
             raise ValueError(
                 "Child spawn refused: effective network "
                 f"'{format_network_policy(child.network)}' is not contained by caller floor "
-                f"'{format_network_policy(caller.network)}'; narrow the child's allowed "
-                "hosts, preserve the caller's denied hosts, or widen the caller policy."
+                f"'{format_network_policy(caller.network)}'. Pass `--network deny`, "
+                "choose a different profile, or narrow the child's allowed hosts and "
+                "preserve the caller's denied hosts."
             )
 
 

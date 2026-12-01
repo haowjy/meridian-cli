@@ -107,6 +107,8 @@ and passes its recomposed prompt, but Claude keeps its own copy.
 So an edit to an agent profile, a skill or the launch config does not reach a continued Claude
 conversation until compaction. To apply the edit now, start fresh, or branch with
 `meridian --fork-fresh REF`, which accepts a changed agent, model or skills.
+If you pass one of those overrides to `meridian --fork REF`, Meridian uses a fresh fork
+and tells you.
 
 ### Messages from other sessions
 

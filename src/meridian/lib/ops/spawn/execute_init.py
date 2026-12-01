@@ -27,6 +27,7 @@ from meridian.lib.spawn.lifecycle import SpawnReservation
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
+from meridian.lib.state.session_identity import TERMINAL_OWNER_CHAT_ID
 from meridian.lib.state.spawn.model import LaunchMode
 from meridian.lib.state.work_state import resolve_work_scratch_dir_for_project
 
@@ -164,7 +165,7 @@ def build_spawn_reservation(
 ) -> SpawnReservation:
     resolved_context = runtime_context(ctx)
     resolved_desc = (desc if desc is not None else payload.desc).strip() or None
-    owner_chat_id = resolve_chat_id(ctx=resolved_context, fallback="c0")
+    owner_chat_id = resolve_chat_id(ctx=resolved_context, fallback=TERMINAL_OWNER_CHAT_ID)
     spawn_session_metadata = PrimarySessionMetadata(
         harness=request.harness or "",
         model=request.model or "",

@@ -18,8 +18,12 @@ provide an invocation scope; the root dispatcher does not fabricate options.
 
 Cyclopts requires a value for optional string parameters, so bare `--fork` and
 `--from` become the synthetic value `__SELF__` before parsing. Argument splitting
-must skip that value. Mars arguments remain verbatim. The CLI's `--fork` identity
-lock is not an ops invariant: programmatic callers may change identity on a fork.
+must skip that value. Mars arguments remain verbatim. After parsing, an identity override
+on `--fork` selects the fresh fork mode. Keep that decision after parsing so target
+resolution and the mutual-exclusion errors use the user's original flag.
+
+Cross-project selection sets the original session aside for cancel authorization only;
+it must not treat unset session variables as permission to act from a terminal.
 
 Help hides generated negation aliases that do not change the default in the
 formatter, preserving those forms in the parser for compatibility.

@@ -49,6 +49,7 @@ class ProvenanceLevel(Enum):
     PROFILE_MODEL_POLICY = "profile-model-policy"
     PROFILE_DEFAULT = "profile-default"
     CONFIG_DEFAULT = "config-default"
+    CALLER_FLOOR = "caller-floor"
     ALIAS_DEFAULT = "alias-default"
     UNSET = "unset"
 

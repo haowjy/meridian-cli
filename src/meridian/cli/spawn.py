@@ -565,7 +565,8 @@ def _spawn_create(
             group=ADVANCED_PARAMS,
             help=(
                 "Sandbox mode passed to harness "
-                "(e.g., read-only, workspace-write). Overrides agent profile."
+                "(e.g., read-only, workspace-write). Overrides agent profile. If unset, "
+                "inherits the caller's floor when present."
             ),
         ),
     ] = None,
@@ -582,7 +583,10 @@ def _spawn_create(
         Parameter(
             name="--network",
             group=ADVANCED_PARAMS,
-            help="Shell network mode. Overrides the profile mode for this launch.",
+            help=(
+                "Shell network mode. Overrides the profile mode for this launch. If unset, "
+                "inherits the caller's floor when present."
+            ),
         ),
     ] = None,
     network_allow: Annotated[
@@ -635,9 +639,8 @@ def _spawn_create(
             name="--fork",
             group=ADVANCED_PARAMS,
             help=(
-                "Fork from a session ref while preserving launch identity "
-                "(agent/model/skills): chat id (c123), spawn id (p123), or raw "
-                "harness session id."
+                "Fork from a chat ID, spawn ID, or native session ID and keep its agent, "
+                "model and skills. With -a, -m or --skills, acts as --fork-fresh."
             ),
         ),
     ] = None,
@@ -725,11 +728,11 @@ def _spawn_create(
         fork_fresh_from=raw_fork_fresh_from,
         continue_from=resolved_continue_from,
         context_from=context_from,
-        agent=agent,
-        model=model or "",
-        skills=skills,
+        changes_identity=agent is not None or model is not None or skills is not None,
     )
     auto_bg = background is None and not dry_run and load_config(resolve_cli_project_root()).auto_bg
+    if fork_resolution.note is not None:
+        current_output_sink().warning(fork_resolution.note)
     shared_launch_kwargs = _shared_launch_input_kwargs(
         dry_run=dry_run,
         verbose=verbose,
@@ -1155,7 +1158,12 @@ def _spawn_cancel(
     spawn_id: Annotated[
         str,
         Target,
-        Parameter(help=(f"Spawn to cancel: {_RUNNING_REF_FORMS}; {_SELECTORS_NOTE}.")),
+        Parameter(
+            help=(
+                f"Spawn to cancel: {_RUNNING_REF_FORMS}; {_SELECTORS_NOTE}. "
+                "A session may cancel only itself or its descendants."
+            )
+        ),
     ],
     force: Annotated[
         bool,
@@ -1175,13 +1183,14 @@ def _spawn_cancel(
         ),
     ] = True,
 ) -> None:
+    displaced_caller = get_global_options().displaced_cancel_caller
     result = spawn_cancel_sync(
         SpawnCancelInput(
             spawn_id=spawn_id,
             force=force,
-            observe=observe,
+            observe=observe and displaced_caller is None,
         ),
-        ctx=resolve_cli_observer_context(observe=observe),
+        ctx=displaced_caller or RuntimeContext.from_environment(),
         sink=current_output_sink(),
         prepared=_prepare_spawn_runtime_write(),
     )
@@ -1396,18 +1405,22 @@ def _spawn_cancel_all(
         bool,
         Parameter(
             name="--include-others",
-            help="Also cancel spawns from other sessions (or when no session context exists).",
+            help=(
+                "Terminal only: cancel across sessions. Inside a session, "
+                "cancel-all targets only the caller and its descendants."
+            ),
         ),
     ] = False,
 ) -> None:
+    displaced_caller = get_global_options().displaced_cancel_caller
     result = spawn_cancel_all_sync(
         SpawnCancelAllInput(
             work=work,
             include_primaries=include_primaries,
             include_others=include_others,
-            observe=True,
+            observe=displaced_caller is None,
         ),
-        ctx=resolve_cli_observer_context(observe=True),
+        ctx=displaced_caller or RuntimeContext.from_environment(),
         sink=current_output_sink(),
         prepared=_prepare_spawn_runtime_write(),
     )

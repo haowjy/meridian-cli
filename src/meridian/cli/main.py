@@ -24,6 +24,7 @@ from meridian.cli.hooks_authority import (
     should_suppress_manual_hook_authority,
 )
 from meridian.cli.invocation import (
+    CANCEL_COMMANDS,
     Caller,
     GlobalOptions,
     invocation_scope,
@@ -52,6 +53,7 @@ from meridian.cli.startup.policy import (
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.env_registry import has_session_env, project_scoped_env_names
+from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.caller_boundary import (
     launcher_boundary,
     sandboxed_state_write_text,
@@ -421,7 +423,9 @@ def _inherited_project_is(project_root: Path) -> bool:
 def _directory_env_scope(
     project_root: Path | None,
     project_named: bool,
-) -> Generator[Caller | None, None, None]:
+    *,
+    cancel_caller: RuntimeContext | None = None,
+) -> Generator[tuple[Caller | None, RuntimeContext | None], None, None]:
     """Set ``MERIDIAN_PROJECT_DIR`` and restore on exit.
 
     If ``-C`` targets a different project than the inherited one, unset every
@@ -430,6 +434,7 @@ def _directory_env_scope(
     spawn, chat, work and task-dir name things in its own project, and no command,
     ops layer or child launched from here may read them as the target's. The dropped
     caller is yielded as a :class:`Caller` so a message frame can still name its sender.
+    Cancel also keeps the original session for authorization, never for attribution.
     """
 
     other_project = (
@@ -453,7 +458,7 @@ def _directory_env_scope(
     if project_root is not None:
         os.environ["MERIDIAN_PROJECT_DIR"] = project_root.as_posix()
     try:
-        yield caller
+        yield caller, cancel_caller if other_project else None
     finally:
         for key in keys:
             prior = saved[key]
@@ -571,6 +576,14 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         with invocation_scope(options), project_named_scope(options.project_named):
             _run_in_named_project(args, cleaned_args, parsed, options)
 
+    cancel_caller = (
+        RuntimeContext.from_environment()
+        if options.project_root is not None
+        and descriptor is not None
+        and descriptor.command_path in CANCEL_COMMANDS
+        else None
+    )
+
     # Like ``git -C``: the -C directory is the process's cwd from here until exit,
     # so no cwd-derived tier (task cwd, relative paths) lands in the shell's directory.
     # Nothing restores the old cwd: the process exits after the command, and the
@@ -617,7 +630,11 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     project_root = (
         bootstrap_project_root if bootstrap_project_root is not None else options.project_root
     )
-    with _directory_env_scope(project_root, options.project_named) as caller:
+    with _directory_env_scope(
+        project_root,
+        options.project_named,
+        cancel_caller=cancel_caller,
+    ) as (caller, displaced_cancel_caller):
         _install_cli_telemetry(
             telemetry_mode=(
                 StartupTelemetryMode.NONE
@@ -651,6 +668,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
                 "project_root": project_root,
                 "sink": active_sink,
                 "caller": caller,
+                "displaced_cancel_caller": displaced_cancel_caller,
             }
         )
         with ExitStack() as invocation_stack:

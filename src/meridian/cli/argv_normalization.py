@@ -10,9 +10,7 @@ from meridian.lib.state.caller import caller_spawn_id
 
 SELF_FORK_REF_SENTINEL = "__SELF__"
 SYNTHETIC_VALUE_TOKENS: frozenset[str] = frozenset({SELF_FORK_REF_SENTINEL})
-FORK_IDENTITY_ERROR = (
-    "--fork preserves launch identity. Use --fork-fresh to change agent, model, or skills."
-)
+_FORK_FRESH_NOTE = "Using --fork-fresh because -a, -m, or --skills was set."
 FORK_INFERENCE_ERROR = (
     "Cannot infer --fork target: not inside a Meridian-managed session, or -C targets "
     "another project. Pass --fork REF explicitly."
@@ -36,9 +34,9 @@ class ForkModeResolution:
 
     fork_ref: str | None
     fork_fresh_ref: str | None
-    is_fork: bool
     is_fresh: bool
-    resolved_context_from: tuple[str, ...] = ()
+    resolved_context_from: tuple[str, ...]
+    note: str | None = None
 
 
 def canonicalize_argv(argv: Sequence[str]) -> list[str]:
@@ -187,9 +185,7 @@ def validate_fork_mode(
     fork_fresh_from: str | None,
     continue_from: str | None,
     context_from: tuple[str, ...] | Sequence[str] = (),
-    agent: str | None = None,
-    model: str = "",
-    skills: str | None = None,
+    changes_identity: bool = False,
 ) -> ForkModeResolution:
     """Validate fork/continue/from mutual exclusions and resolve refs."""
 
@@ -207,11 +203,6 @@ def validate_fork_mode(
     if fork_fresh_from is not None and context_from:
         raise ValueError(_FORK_FRESH_FROM_CONFLICT)
 
-    if fork_from is not None and (
-        (agent is not None and agent.strip()) or model.strip() or skills is not None
-    ):
-        raise ValueError(FORK_IDENTITY_ERROR)
-
     resolved_context_from = (
         tuple(resolve_optional_ref(ref, flag_name="--from") or ref for ref in context_from)
         if context_from
@@ -219,10 +210,14 @@ def validate_fork_mode(
     )
     resolved_fork = resolve_optional_ref(fork_from, flag_name="--fork")
     resolved_fork_fresh = resolve_optional_ref(fork_fresh_from, flag_name="--fork-fresh")
+    note = None
+    if resolved_fork is not None and changes_identity:
+        resolved_fork, resolved_fork_fresh = None, resolved_fork
+        note = _FORK_FRESH_NOTE
     return ForkModeResolution(
         fork_ref=resolved_fork,
         fork_fresh_ref=resolved_fork_fresh,
-        is_fork=resolved_fork is not None or resolved_fork_fresh is not None,
         is_fresh=resolved_fork_fresh is not None,
         resolved_context_from=resolved_context_from,
+        note=note,
     )

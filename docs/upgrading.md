@@ -56,6 +56,19 @@ exit code or report on stdout should pass `--no-bg` or set
 `MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment. An explicit `--bg` still detaches.
 See [how to run in the foreground](reference/configuration.md#run-spawns-in-the-foreground).
 
+### Spawn cancellation follows ownership
+
+Run `meridian spawn cancel-all --include-others` from a terminal with no session
+context. From inside a session, `meridian spawn cancel` and `cancel-all` can only
+stop the calling spawn and its descendants. To stop a sibling, message its owner
+instead. See [End a spawn](spawning.md#end-a-spawn).
+
+### Unattached work show is a successful read
+
+If a script uses a failed `meridian --json work show` to detect an unattached
+session, check for `null` on stdout instead. Looking up an explicit unknown
+slug still fails. See [Work items](work.md).
+
 ## 0.31.0
 
 ### `meridian agy` starts agy in your terminal

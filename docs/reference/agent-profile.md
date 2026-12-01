@@ -591,19 +591,20 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   session and may spawn. A non-empty `subagents:` list supplies spawn capability and
   does not restrict which agent the caller selects. Sessions that cannot spawn can still
   preview a launch (`meridian spawn --dry-run`), send messages, list/read/offer inbox
-  messages, cancel spawns, and prepare a work path. Taking or releasing an inbox
+  messages, cancel themselves or their descendants, and prepare a work path. Taking or releasing an inbox
   claim still requires a primary or a session that can spawn.
 - **Child-spawn guardrail.** A spawn from a `read-only` or `workspace-write` caller is refused if
   the child's resolved sandbox is weaker, or its projected network is not contained by the
-  caller's. An offline child is contained by every caller; otherwise child allows must stay within
+  caller's. A fresh child inherits sandbox and network settings it leaves unset. An offline
+  child is contained by every caller; otherwise child allows must stay within
   caller allows and child denies must preserve caller denies. A Codex spawn with `sandbox` unset
   counts as `read-only` and offline for its children. OpenCode and Pi enforce neither sandbox nor
   network, so they count as `danger-full-access` and online; a child that a sandboxed caller is
   refused because of its harness gets a refusal naming it, and `--harness claude` or
   `--harness codex` (or a model that routes there) keeps such a child. Harness-native passthrough
   arguments after `--` are refused because they can override the resolved sandbox. A network
-  refusal says to narrow the child's allowed hosts, preserve the caller's denied hosts or widen
-  the caller policy. The floor guards against CLI escalation; it does not confine an agent that
+  refusal suggests `--network deny`, a different profile, or narrowing allowed hosts and
+  preserving the caller's denied hosts. The floor guards against CLI escalation; it does not confine an agent that
   writes files, so treat the files a sandboxed agent can change (project hooks, `.venv`, shell
   startup files) as trusted input.
 - **A spawn from sandboxed Bash.** If the Bash process lives in a different sandbox from

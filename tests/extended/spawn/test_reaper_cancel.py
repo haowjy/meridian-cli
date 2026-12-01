@@ -15,8 +15,9 @@ import psutil
 import pytest
 
 import meridian.lib.ops.spawn.control as spawn_control
+from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.types import SpawnId
-from meridian.lib.ops.spawn.models import SpawnCancelInput
+from meridian.lib.ops.spawn.models import SpawnCancelAllInput, SpawnCancelInput
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot
 from meridian.lib.spawn.lifecycle import SpawnLifecycleService
 from meridian.lib.spawn.outcome import ExecutionTerminalFacts
@@ -436,3 +437,61 @@ async def test_complete_execution_cancel_intent_does_not_override_abnormal_exit(
     assert record.status == "cancelled"
     assert record.terminal is not None
     assert record.terminal.exit_code == 143
+
+
+@pytest.mark.parametrize(
+    ("caller_id", "cancelled"),
+    [("p3", True), ("p1", True), ("p4", False), (None, True)],
+    ids=["self", "descendant", "sibling", "terminal"],
+)
+def test_spawn_cancel_ownership(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caller_id: str | None,
+    cancelled: bool,
+) -> None:
+    _patch_spawn_cancel_runtime_resolution(monkeypatch, runtime_root=tmp_path)
+    _start_descendant(tmp_path, "p1")
+    _start_descendant(tmp_path, "p2", parent_id="p1")
+    _start_descendant(tmp_path, "p3", parent_id="p2")
+    _start_descendant(tmp_path, "p4", parent_id="p2")
+    ctx = RuntimeContext(
+        spawn_id=SpawnId(caller_id) if caller_id else None,
+        chat_id="c1" if caller_id else "",
+        runtime_root=tmp_path,
+    )
+    payload = SpawnCancelInput(spawn_id="p3", project_root=tmp_path.as_posix(), force=True)
+    if cancelled:
+        assert spawn_control.spawn_cancel_sync(payload, ctx=ctx).status == "cancelled"
+    else:
+        with pytest.raises(ValueError, match="meridian message p2"):
+            spawn_control.spawn_cancel_sync(payload, ctx=ctx)
+        assert _get_spawn(tmp_path, "p3").status == "running"
+        assert read_cancel_intent(launch_paths(tmp_path, "p3"), _get_spawn(tmp_path, "p3")) is None
+
+
+def test_spawn_cancel_all_cannot_expand_session_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_spawn_cancel_runtime_resolution(monkeypatch, runtime_root=tmp_path)
+    _start_descendant(tmp_path, "p1")
+    _start_descendant(tmp_path, "p2", parent_id="p1")
+    _start_descendant(tmp_path, "p3", parent_id="p1")
+    _start_descendant(tmp_path, "p4", parent_id="p2")
+    ctx = RuntimeContext(spawn_id=SpawnId("p2"), chat_id="c1", runtime_root=tmp_path)
+    whole_project = SpawnCancelAllInput(project_root=tmp_path.as_posix(), include_others=True)
+
+    with pytest.raises(ValueError, match="only available from a terminal"):
+        spawn_control.spawn_cancel_all_sync(whole_project, ctx=ctx)
+
+    scoped = spawn_control.spawn_cancel_all_sync(
+        SpawnCancelAllInput(project_root=tmp_path.as_posix()), ctx=ctx
+    )
+    assert [result.spawn_id for result in scoped.results] == ["p4", "p2"]
+    assert scoped.cancelled_count == 2
+    assert _get_spawn(tmp_path, "p3").status == "running"
+    assert _get_spawn(tmp_path, "p1").status == "running"
+
+    terminal = spawn_control.spawn_cancel_all_sync(whole_project, ctx=RuntimeContext())
+    assert {result.spawn_id for result in terminal.results} == {"p1", "p3"}
+    assert terminal.cancelled_count == 2

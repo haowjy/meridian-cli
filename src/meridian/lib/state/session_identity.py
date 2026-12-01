@@ -14,6 +14,9 @@ from meridian.lib.state.session_store import SessionRecord
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import quarantine_may_observe
 
+# Spawn rows started from a terminal have no real owner chat.
+TERMINAL_OWNER_CHAT_ID = "c0"
+
 
 def spawn_exact_chat_id(row: SpawnRecord) -> str | None:
 
@@ -264,6 +267,7 @@ def spawn_matches_exact_session(row: SpawnRecord, session_chat_id: str) -> bool:
 
 
 __all__ = [
+    "TERMINAL_OWNER_CHAT_ID",
     "chat_owner_spawn",
     "get_session_record_for_spawn",
     "live_observer_for_chat",

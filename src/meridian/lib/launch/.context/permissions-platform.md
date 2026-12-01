@@ -72,8 +72,10 @@ enforces.
 - A Codex spawn with `sandbox` unset has a `read-only`, offline floor, the narrowest Codex may
   choose, which is fail-safe (every shipped profile sets a sandbox). A primary with `sandbox`
   unset has none, because it is the person's session.
-- As a child, a Codex launch with `sandbox` unset counts as weaker than every floor, since Codex
-  may choose up to full access.
+- Fresh children inherit unset sandbox and network settings from the caller's recorded
+  floor before harness projection. They do not replace explicit settings or replayed
+  snapshot policy. Codex's `default` sandbox can still choose up to full access and is weaker
+  than either constrained floor.
 - OpenCode and Pi enforce neither sandbox nor network, so they count as `danger-full-access` and
   online. A caller that counts as `danger-full-access` has no floor.
 - `spawn`, `spawn --continue` and `spawn --fork` (including `--dry-run`) refuse a child whose
