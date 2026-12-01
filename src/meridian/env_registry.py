@@ -204,7 +204,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "MERIDIAN_HARNESS_AGY_CUSTOM_AGENT",
         EnvTier.PUBLIC,
         EnvSubtype.CONFIG_INPUT,
-        "Run a printed `meridian agy` launch's profile as an agy custom agent (`--agent`); "
+        "Run a `meridian agy` launch's profile as an agy custom agent (`--agent`); "
         "on by default. Turn off if custom-agent billing changes.",
         child=True,
     ),
@@ -312,24 +312,29 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _internal_handle(
         "_MERIDIAN_AGY_AGENT",
-        "Agent a printed `meridian agy` command names; the agy hook records it on the row.",
+        "Agent a `meridian agy` launch names; the agy hook records it on the row.",
         child=False,
     ),
     _internal_handle(
         "_MERIDIAN_AGY_DELIVER_PROFILE",
-        "Set by a printed `meridian agy` command that runs agy's default agent: the agy hook "
+        "Set by a `meridian agy` launch that runs agy's default agent: the agy hook "
         "injects the profile `_MERIDIAN_AGY_AGENT` names into a fresh conversation.",
         child=False,
     ),
     _internal_handle(
         "_MERIDIAN_AGY_PROJECT",
-        "Directory a printed `meridian agy` command launches from (the control root); the agy "
+        "Directory a `meridian agy` launch launches from (the control root); the agy "
         "hook records it because agy's payload names only its sorted workspace paths.",
         child=False,
     ),
     _internal_handle(
         "_MERIDIAN_AGY_APPROVAL",
-        "Approval a printed `meridian agy` command names; the agy hook records it on the row.",
+        "Approval a `meridian agy` launch names; the agy hook records it on the row.",
+        child=False,
+    ),
+    _internal_handle(
+        "_MERIDIAN_AGY_CONTINUE",
+        "Row explicitly named by a meridian agy --continue launch; only that row may move.",
         child=False,
     ),
     _public_handle("MERIDIAN_SESSION_ROLE", "Meridian launch role: primary or spawn."),

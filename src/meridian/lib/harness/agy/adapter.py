@@ -1,8 +1,8 @@
 """The ``agy`` launch adapter, registered with launch ports only.
 
-Meridian never runs ``agy``: its plugin hosts the session (``harness/plugin_hosted.py``), so
-there is no extractor, connection or runner. The adapter builds the command Meridian prints
-for the person to run and, as an ``AgyReader``, reads the sessions ``agy`` stores.
+Meridian execs interactive ``agy``; its plugin hosts the session
+(``harness/plugin_hosted.py``), so there is no extractor, connection or runner.
+The adapter builds the command and, as an ``AgyReader``, reads the sessions ``agy`` stores.
 
 Facts the projection rests on (``agy`` 1.5.14, probes in the work item): ``--add-dir`` keeps
 the working directory and the added directory's skills, hooks and MCP servers load and run;
@@ -43,6 +43,7 @@ from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_per
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
+    CONTINUE_ENV,
     DELIVER_PROFILE_ENV,
     PROJECT_ENV,
     launch_script_dir,
@@ -294,6 +295,8 @@ def project_agy_spec_to_cli_args(
         command.append("--dangerously-skip-permissions")
     elif approval == "auto":
         command += ["--mode", "auto"]
+    if spec.permission_policy.sandbox in {"workspace-write", "read-only"}:
+        command.append("--sandbox")
     if spec.permissions is not None and spec.permissions.settings:
         command += ["--settings", spec.permissions.settings]
     for root in _split_roots(spec)[0]:
@@ -316,6 +319,15 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
     if policy.approval in _APPROVAL_LINES:
         status, note = _APPROVAL_LINES[policy.approval]
         reported.append(ReportLine(f"approval: {policy.approval}", status, note))
+    if policy.sandbox in {"workspace-write", "read-only"}:
+        reported.append(
+            ReportLine(
+                f"sandbox: {policy.sandbox}",
+                "partial",
+                "--sandbox confines shell commands; /tmp and the project remain writable; "
+                "file tools are unverified",
+            )
+        )
     assert isinstance(spec, AgyLaunchSpec)
     if spec.permissions is not None:
         reported.extend(spec.permissions.lines)
@@ -356,13 +368,12 @@ _PRINTED = PrintedLaunchPorts(
         "-f": _REFERENCE_REASON,
         "--skills": "agy loads skills from the project's synced plugin, not from the command",
         "--goal": "a goal is a completion contract Meridian's runner enforces",
-        "--sandbox": "agy has no sandbox flag Meridian can set",
         "--network": _NO_NETWORK_REASON,
         "--network-allow": _NO_NETWORK_REASON,
         "--network-deny": _NO_NETWORK_REASON,
         "--autocompact": _NO_COMPACTION_REASON,
         "--autocompact-pct": _NO_COMPACTION_REASON,
-        "--timeout": "Meridian does not run agy, so it cannot stop it",
+        "--timeout": "a plugin-held session has no runner to enforce a timeout",
         "--approval confirm": "no agy --mode asks before every edit (accept-edits, auto, plan)",
     },
     refused_passthrough={
@@ -374,6 +385,7 @@ _PRINTED = PrintedLaunchPorts(
     ),
     script_dir=launch_script_dir,
     before_print=_add_watcher_grant,
+    continue_row_env=CONTINUE_ENV,
 )
 
 register_harness(

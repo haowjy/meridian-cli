@@ -1,11 +1,7 @@
-"""Launches that print the harness command instead of running it.
+"""Read-only startup hints and unsupported options for plugin-held primaries.
 
-Meridian may not exec every harness (``HarnessId.launched_by_meridian``): for a
-plugin-hosted harness (``agy``) it builds the launch the way it does for any harness and
-prints the command. The decision is
-made once, at startup, from what argv names: the pinned harness, or the harness of the chat
-``--continue`` resumes. Startup uses it to keep the command read-only before anything is
-written, and the launch uses it to render the command.
+Startup can recognize a pinned harness or continue target before routing. Execution
+uses the resolved harness instead: these primaries exec without a runner-owned row.
 """
 
 from __future__ import annotations
@@ -13,34 +9,27 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import PrintedLaunchPorts
-
-
-def may_not_exec(harness: str | None) -> bool:
-    """Whether ``harness`` names a harness Meridian builds a command for and never runs."""
-
-    try:
-        return harness is not None and not HarnessId(harness).launched_by_meridian
-    except ValueError:
-        return False
+from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 
 
 def launch_prints(*, harness: str | None, continue_ref: str | None, project_root: Path) -> bool:
-    """Whether a primary launch with these arguments prints its command.
+    """Whether startup can identify a plugin-held primary before routing.
 
     ``--continue`` is resolved read-only. A reference that does not resolve prints nothing
     here; the launch resolves it again and refuses with the real reason.
     """
 
     if harness is not None:
-        return may_not_exec(harness)
+        return is_plugin_hosted(harness)
     if continue_ref is None or not continue_ref.strip():
         return False
     from meridian.lib.ops.reference import resolve_session_reference
 
     try:
-        return may_not_exec(resolve_session_reference(project_root, continue_ref.strip()).harness)
+        return is_plugin_hosted(
+            resolve_session_reference(project_root, continue_ref.strip()).harness
+        )
     except ValueError:
         return False
 
@@ -65,8 +54,9 @@ def refuse_unreachable_options(
     )
     if problems:
         raise ValueError(
-            f"`meridian {harness}` prints a command and cannot honour:\n  " + "\n  ".join(problems)
+            f"`meridian {harness}` uses a plugin-held session and cannot honour:\n  "
+            + "\n  ".join(problems)
         )
 
 
-__all__ = ["launch_prints", "may_not_exec", "refuse_unreachable_options"]
+__all__ = ["launch_prints", "refuse_unreachable_options"]

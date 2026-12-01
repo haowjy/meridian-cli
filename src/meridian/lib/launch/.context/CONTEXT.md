@@ -30,6 +30,19 @@ An initial owned observation conflicting with the assignment or fork source fail
 attempt; later IDs are diagnostic. Only a verified exit chat replaces the entry chat
 for spawn references and resume hints.
 
+## Plugin-held primary exec
+
+After routing, `launch_primary` returns the prepared command and overlay for a
+plugin-hosted primary instead of entering `run_harness_process`. It reserves no row.
+The CLI validates unsupported options, runs the watcher's settings grant, changes
+directory and execs. Startup's argv-only read-only hint is not the execution decision:
+an unpinned route must take the same path.
+
+The plugin's reopen calls `resolve_continue_target` before `begin_continue`, just like
+a launcher. Only an explicit row reference may change kind or caller. An agy launch
+carries the resolved explicitly named row to the plugin in `_MERIDIAN_AGY_CONTINUE`;
+a hand-started `agy --conversation` carries none, so it cannot silently move a spawn.
+
 ## Pre-exec session
 
 `launch/pre_exec_session.py:create_session_before_exec` is the one place a native session

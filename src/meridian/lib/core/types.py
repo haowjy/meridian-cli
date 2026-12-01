@@ -21,8 +21,9 @@ class HarnessId(StrEnum):
 
     @property
     def launched_by_meridian(self) -> bool:
-        """Whether Meridian may exec this harness. False for a plugin-hosted one (``agy``):
-        Meridian reads its sessions and builds its command, and never runs it."""
+        """Whether a Meridian runner can own this harness (including headless spawns).
+
+        Interactive plugin-held sessions exec directly without a runner."""
 
         return self.value not in PLUGIN_HOSTED
 
@@ -50,10 +51,10 @@ def harness_names_text() -> str:
 
 
 def harness_choices_text() -> str:
-    """``harness_names_text`` plus the harnesses whose launch is printed, for ``--harness`` help."""
+    """``harness_names_text`` plus the plugin-held interactive harnesses, for ``--harness`` help."""
 
     printed = [harness.value for harness in HarnessId if not harness.launched_by_meridian]
-    return f"{harness_names_text()}; {', '.join(printed)} prints its command"
+    return f"{harness_names_text()}; {', '.join(printed)} uses its plugin for interactive sessions"
 
 
 class TransportId(StrEnum):

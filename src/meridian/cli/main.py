@@ -266,7 +266,7 @@ def _runs_from_project_environment() -> bool:
 def _launch_prints(
     argv: Sequence[str], *, harness: str | None, command_path: tuple[str, ...] | None
 ) -> bool:
-    """Startup's one decision that a primary launch prints its command (``launch_prints``).
+    """Startup's read-only hint for a plugin-held primary, before routing.
 
     Called inside the invocation scope: ``--continue`` resolves its chat read-only against
     the project root.
@@ -638,7 +638,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         ),
     ):
         if not bootstrap_skipped:
-            # A printed launch writes nothing, so startup treats it like a dry run.
+            # A plugin-held primary needs no runner state; prepare startup read-only.
             prints_launch = _launch_prints(
                 cleaned_args,
                 harness=options.harness,

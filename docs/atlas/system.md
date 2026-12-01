@@ -120,9 +120,10 @@ runtime root before a message can be sent.
 
 ## harness
 
-The harness process: Claude Code, Codex, OpenCode or Pi, started by the launcher. Meridian
-never starts agy itself. agy's own plugin calls `meridian harness-hook agy`, and Meridian adopts
-the session.
+The harness process: Claude Code, Codex, OpenCode, Pi or agy. Meridian execs an interactive
+agy directly, without a runner-owned row. agy's plugin calls `meridian harness-hook agy`
+and registers and holds the session. Captured output retains deprecated command printing
+through 0.31; agy spawns remain unavailable.
 
 - Kind: client
 - Paths: `src/meridian/lib/harness`

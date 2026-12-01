@@ -6,3 +6,7 @@
 - `transcript.py`: Claude compaction setup currently captures the boundary text while the summary lands in the next entry. Once the summary fills the setup slot, narrow the sessions skill's read from two entries to one.
 - `agy/commands.py`: `meridian harness-watch agy --agy-pid` was deprecated in favour of `--process` in 0.29.6 (0.30.0 if the release is minor). Remove it in 0.31.0.
 - `agy/state.py`: `legacy_busy_path` and `legacy_watch_lock_path` (the busy mark and watch lock in the process directory, before `watch/`) are read by `hook.py`, `idle.py` and `watch.watcher_running` for projects whose `.agy/` `guard.sh` predates 0.29.6 and for watchers started before the upgrade. Remove them in 0.31.0.
+
+- 0.32: remove agy compatibility command printing (non-terminal stdout and JSON),
+  `PrintedLaunch`, script spilling and `PrimaryLaunchOutput.printed`. Refuse an agy
+  interactive launch without a terminal; retain `--dry-run`.

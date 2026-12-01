@@ -4,6 +4,20 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 ## 0.31.0
 
+### `meridian agy` starts agy in your terminal
+
+Run `meridian agy ...` directly instead of `eval "$(meridian agy ...)"`. Meridian execs
+the prepared command; the plugin still registers and holds the conversation.
+`--continue` resumes the same way, and `--machine` uses the bridged terminal.
+No launch script is written for terminal exec. agy spawns remain unavailable.
+
+Non-terminal stdout and `--json` retain command printing through 0.31, with a stderr
+deprecation warning; that form is removed in 0.32. `--dry-run` remains a preview.
+`--sandbox workspace-write` and `--sandbox read-only` now pass agy's `--sandbox`;
+the shell is confined, but the project and `/tmp` remain writable.
+See [agy](harnesses.md#agy-antigravity).
+
+
 ### Mars 0.43.2 is required
 
 Meridian requires `mars-agents==0.43.2`, which ships Mars's docs as package files and fixes

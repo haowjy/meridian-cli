@@ -557,7 +557,7 @@ def test_reopened_hold_releases_its_launch_slot_when_the_hold_fails(
     slot = Slot()
     spawn = SimpleNamespace(id="p1")
     reopened = holds._Reopen("c1", SimpleNamespace(slot=slot, spawn=spawn))  # pyright: ignore[reportArgumentType]
-    monkeypatch.setattr(holds, "_reopen", lambda *_: reopened)
+    monkeypatch.setattr(holds, "_reopen", lambda *_, **__: reopened)
 
     def fail(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("hold failed")

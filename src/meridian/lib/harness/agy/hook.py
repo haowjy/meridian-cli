@@ -27,6 +27,7 @@ from meridian.lib.harness.agy.context import Segment, read_segment, scan_since
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
+    CONTINUE_ENV,
     DELIVER_PROFILE_ENV,
     PRINTED_APPROVALS,
     PROJECT_ENV,
@@ -319,6 +320,7 @@ def _register(
         or os.environ.get(AGENT_ENV)
         or None,
         "approval": approval,
+        "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "registered_at": time.time(),
     }
     write_private_json(request_path(proc_dir, conversation), request)

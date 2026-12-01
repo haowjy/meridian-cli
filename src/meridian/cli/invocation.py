@@ -61,7 +61,7 @@ class GlobalOptions(BaseModel):
     """The user named the project, by ``-C`` or ``--project``, whether or not a root is
     installed."""
     caller: Caller | None = None
-    # Startup's decision that a primary launch prints a command (``launch_prints``).
+    # Startup's read-only hint for a plugin-held primary; execution checks the resolved route.
     prints_launch: bool = False
 
 

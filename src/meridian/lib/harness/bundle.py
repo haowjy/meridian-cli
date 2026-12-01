@@ -124,7 +124,7 @@ def _no_event_sinks(launch: LaunchPaths) -> tuple[Callable[[RawHarnessEvent], No
 
 @dataclass(frozen=True)
 class PrintedLaunchPorts:
-    """What printing the launch of a harness Meridian may not exec needs.
+    """Preparation and compatibility printing for a plugin-held primary.
 
     Registered exactly for the plugin-hosted harnesses (``is_plugin_hosted``).
     """
@@ -137,9 +137,11 @@ class PrintedLaunchPorts:
     workspace_note: str
     # Where a command too long for a shell line spills.
     script_dir: Callable[[], Path]
-    # Readies the machine for the command, once per printed launch, just before it prints
+    # Readies the machine for the command, once per launch, before exec or compatibility printing
     # (never for ``--dry-run``); returns warnings to print with it.
     before_print: Callable[[], tuple[str, ...]]
+    # Explicitly named row the plugin may move when reopening a conversation.
+    continue_row_env: str
 
 
 @dataclass(frozen=True)

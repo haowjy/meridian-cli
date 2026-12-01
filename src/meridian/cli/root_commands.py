@@ -410,6 +410,7 @@ def root(
                 goal=goal,
                 launch_anyway=launch_anyway,
                 print_only=options.prints_launch,
+                json_output=options.output.format == "json",
             )
 
         output = launch_or_offer_relocate(

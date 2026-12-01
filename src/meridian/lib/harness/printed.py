@@ -1,4 +1,4 @@
-"""A launch Meridian prints for the person to run, because it may not exec the harness.
+"""Compatibility output for a plugin-held launch captured by a script or requested as JSON.
 
 Stdout is one shell line (``(cd DIR && <harness> ...)``, so ``eval`` leaves the caller's shell
 where it was). A command that is long or holds a newline is written to a private script

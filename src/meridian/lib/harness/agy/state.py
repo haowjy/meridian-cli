@@ -26,6 +26,7 @@ AGENT_ENV = "_MERIDIAN_AGY_AGENT"
 DELIVER_PROFILE_ENV = "_MERIDIAN_AGY_DELIVER_PROFILE"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
+CONTINUE_ENV = "_MERIDIAN_AGY_CONTINUE"
 # The approvals the printed command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
 PRINTED_APPROVALS = frozenset({"auto", "never", "yolo"})
@@ -316,6 +317,7 @@ def is_safe_id(value: object) -> bool:
 __all__ = [
     "AGENT_ENV",
     "APPROVAL_ENV",
+    "CONTINUE_ENV",
     "CONVERSATION_ID_KEY",
     "DELIVER_PROFILE_ENV",
     "PRINTED_APPROVALS",
