@@ -12,6 +12,7 @@ from meridian.cli.command_groups import (
     HIDDEN_ROOT_COMMANDS,
     HUMAN_ROOT_ORDER,
 )
+from meridian.cli.help_docs import root_footer
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.lib.core.types import HarnessId, harness_choices_text
 
@@ -172,6 +173,9 @@ def render_root_help(*, agent_mode: bool) -> str:
             'Run "meridian spawn -h" for subagent usage.\n\n'
             f"Version: {__version__}"
         )
+
+    if footer := root_footer():
+        sections.append(footer)
 
     return "\n\n".join(sections) + "\n"
 

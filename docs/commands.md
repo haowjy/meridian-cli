@@ -2,6 +2,8 @@
 
 Full command surface. Use `--help` on any command for flags and options.
 
+The user docs ship inside the package. `meridian -h` ends with the docs folder and a map from topic to file; each command group's `-h` (and `spawn subagents -h`) ends with a `Docs:` line holding the absolute path of the one page that teaches it, with the section anchor. A source checkout points at its own `docs/`. `meridian mars -h` is Mars's own help and carries no such line.
+
 ## Spawning & Monitoring
 
 | Command | Description |

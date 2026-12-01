@@ -27,6 +27,7 @@ from meridian.cli.command_groups import (
     render_group_help,
 )
 from meridian.cli.cyclopts_internals import assemble_help_panels
+from meridian.cli.help_docs import command_footer
 from meridian.cli.help_tiers import ADVANCED_PARAMS, advanced_params_visibility
 
 if TYPE_CHECKING:
@@ -209,22 +210,21 @@ def leaf_help_rendering_scope(
         return
 
     tokens = _help_tokens(argv)
-    if len(tokens) < 2:
-        yield
-        return
-
-    group_name = tokens[0]
-    group_app = group_apps_for_help(root_app=root_app).get(group_name)
-    if group_app is None:
-        yield
-        return
-
-    saved_epilogue = group_app.help_epilogue
-    group_app.help_epilogue = ""
+    group_app = group_apps_for_help(root_app=root_app).get(tokens[0]) if len(tokens) >= 2 else None
+    saved_epilogue = group_app.help_epilogue if group_app is not None else ""
+    if group_app is not None:
+        group_app.help_epilogue = ""
     try:
         yield
+    except SystemExit as exit_request:
+        # Printed outside Rich so a long path is never wrapped mid-token.
+        is_help = exit_request.code in (0, None) and any(t in {"--help", "-h"} for t in argv)
+        if is_help and (footer := command_footer(tokens)):
+            print(footer)
+        raise
     finally:
-        group_app.help_epilogue = saved_epilogue
+        if group_app is not None:
+            group_app.help_epilogue = saved_epilogue
 
 
 def _visible_subcommands(
@@ -356,6 +356,9 @@ def print_curated_group_help(
         if panel_formatter is None:
             panel_formatter = formatter
         panel_formatter(console, console.options, panel)
+
+    if footer := command_footer(tokens):
+        print(footer)
 
 
 __all__ = [

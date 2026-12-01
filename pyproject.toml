@@ -83,6 +83,7 @@ exclude = ["src/meridian/claude_runtime/*/.claude-plugin/types"]
 [tool.hatch.build.targets.sdist]
 include = [
   "/src",
+  "/docs",
   "/README.md",
   "/LICENSE",
   "/pyproject.toml",
@@ -93,11 +94,17 @@ exclude = [
   "/src/meridian/pi_runtime/package-lock.json",
   "/src/meridian/pi_runtime/bin",
   "/src/meridian/pi_runtime/bin/**",
+  "/docs/atlas",
+  "/docs/releasing.md",
 ]
 
+# The user docs ship at meridian/docs/; the source of truth stays in docs/.
 [tool.hatch.build.targets.wheel]
-packages = ["src/meridian"]
+include = ["/src/meridian", "/docs"]
+sources = { "src" = "", "docs" = "meridian/docs" }
 exclude = [
+  "docs/atlas",
+  "docs/releasing.md",
   "src/meridian/pi_runtime/node_modules",
   "src/meridian/pi_runtime/node_modules/**",
   "src/meridian/pi_runtime/package-lock.json",
