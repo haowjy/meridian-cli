@@ -1,7 +1,7 @@
 # Command reference
 
 One row per command and subcommand. Flags stay in `-h`: run `meridian COMMAND -h` for them. Each
-row links to the page that teaches the task; this page holds the tables and output shapes a script
+section names the page that teaches the task; this page holds the tables and output shapes a script
 reads. Statuses, spawn references (`@latest` and the others) and exit codes are in
 [Delegating work](../spawning.md), and config keys are in [Configuration](configuration.md).
 
@@ -11,55 +11,16 @@ reads. Statuses, spawn references (`@latest` and the others) and exit codes are 
 | --- | --- |
 | `-C, --directory PATH` | Run in the project at that path, as `git -C` does |
 | `--project ID` | Run in the project with that ID, as `-C <the folder this machine holds it in>` would |
-| `--machine NAME` | Run the command on a [saved machine](../messaging.md) as if typed there. Goes after the command words, but before `mars` (`meridian --machine NAME mars list`) |
+| `--machine NAME` | Run the command on a saved machine as if typed there ([Messaging](../messaging.md)). Goes after the command words, but before `mars` (`meridian --machine NAME mars list`) |
 
 ```bash
 meridian work list --project mellow-hollow-brood
-meridian --project mellow-hollow-brood                        # start a session there
 meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
 ```
 
-- Meridian knows a folder once a command that reads or writes the project's state has run in it
-  (`spawn list`, `work list`, `context`, a spawn, a session). It records the folder under
-  `~/.meridian/projects/<id>/roots/`. A recorded folder counts only while it exists and its
-  `meridian.toml` still gives that ID. For a folder Meridian doesn't know yet, run such a command
-  there once, or use `-C`.
-- A folder with no `meridian.toml` (or `mars.toml`) has an ad-hoc ID, `adhoc.<name>.<hash>`
-  (`meridian context` and `meridian doctor` show it). `--project` takes that ID too, and finds the
-  folder in `~/.meridian/projects/<id>/origin.json`. A moved ad-hoc folder is a different project.
-- A git linked worktree is never picked, nor a worktree whose main checkout was moved or deleted.
-  Two clones of one project are refused, both listed, with `error.kind` `ambiguous` in `--json`
-  output: run with `-C <the clone you want>`. A project with no known folder is refused with
-  `not_found`, listing its worktrees and the recorded folders that no longer hold it.
-- When the project you are in already has that ID (you are in one of its linked worktrees, or in a
-  session started from it), nothing moves: relative paths such as `-f notes/x.md` still resolve
-  from where you are. The command still counts as naming its project, as with `-C`: `--continue`
-  of a session from another project is refused rather than moved there.
-- `--project` and `-C` together are a usage error. `--project` after `mars` is Mars's own
-  argument. With `--machine`, the other machine resolves the ID against its own folders.
-- It is not `message inbox --project-id`, which labels a message with the project it is for and
-  needs no checkout of it.
-
-### IDs across projects
-
-A spawn or chat ID is found from any directory, without `-C` (it is looked up in
-`~/.meridian/machine/ids/`, then read from that project's own state). An ID issued before
-machine-wide IDs (before 0.28) counts only inside its project: its "not found" says so, and `-C`
-names the project. A project can hold an older ID with the same number as a new ID issued in
-another project. Run in project A while the new ID belongs to project B:
-
-- A has no session with that number: the command acts on B's.
-- A has one and you named A with `-C` or `--project`: the command acts on A's.
-- A has one and you named no project: the command refuses and asks you to name one.
-
-| Command | With an ID in another project |
-| --- | --- |
-| `spawn show`, `status`, `children`, `report`, `session log`, `export`, `search REF`, `repair` | Read there |
-| `spawn cancel`, `done`, `rearm` | Act there; the project's own hooks run, without the caller's chat, spawn and work variables |
-| `spawn wait` | Watches each target in its own project; nothing is recorded for the caller there |
-| `--continue` | Re-runs the command under `-C <that project>`, as a continue with no parent and the caller's depth. Naming another project is an error, and so is a project directory that is gone |
-| `--from` | Reads the source's report and session there; the new session starts in the current project |
-| `--fork`, `--fork-fresh` | Refused: a fork copies the harness's session, which harnesses keep per directory. Fork from that project |
+`--project` and `-C` together are a usage error. How Meridian finds the folder of a project, what
+it does with two clones, and how an ID issued before 0.28 behaves in another project (with the
+table of what each command does then) is in [Messaging](../messaging.md).
 
 ## Launching a primary session
 
