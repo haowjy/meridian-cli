@@ -1,6 +1,7 @@
 import json
 import os
 import secrets
+import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -28,7 +29,6 @@ from meridian.lib.harness.adapter import (
     RecordConfigDirFn,
     RunPromptPolicy,
     SpawnParams,
-    SpawnUsageContractVariants,
     TranscriptFileFacts,
     WorkspaceRoots,
 )
@@ -80,7 +80,6 @@ from meridian.lib.harness.projections.network_claude import (
 )
 from meridian.lib.harness.projections.permissions_claude import (
     CLAUDE_USER_ALLOWS,
-    CLAUDE_USER_EXCLUDED_COMMANDS,
     compile_claude_permissions,
 )
 from meridian.lib.harness.projections.project_claude import (
@@ -112,6 +111,8 @@ from meridian.lib.launch.launch_types import (
     ResolvedLaunchSpec,
     TerminalSurfaceMode,
 )
+from meridian.lib.platform import get_home_path
+from meridian.lib.platform.python_module import module_argv
 from meridian.lib.state.native_identity import (
     LaunchIntent,
     NativeIdentity,
@@ -126,6 +127,7 @@ from meridian.lib.state.native_identity import (
     PostExit,
 )
 from meridian.lib.state.paths import LAUNCH_FILE_NAMES, LaunchPaths
+from meridian.lib.utils.json_shapes import json_object, loads_json_object
 
 logger = structlog.get_logger(__name__)
 
@@ -231,25 +233,12 @@ def _extract_passthrough_session_id(args: tuple[str, ...]) -> str:
     return ""
 
 
-CLAUDE_SPAWN_USAGE_VARIANTS = SpawnUsageContractVariants(
-    intro_line="Launch detached, then wait — never block the turn or background-wrap.",
-    double_wrap_bullet=(
-        "NEVER wrap `meridian spawn --bg` inside Bash's run_in_background. It\n"
-        "  already detaches — double-wrapping adds nothing and lets the harness kill\n"
-        "  the launcher mid-startup, before it hands off to the detached worker; the\n"
-        "  spawn then fails (recorded and visible, but the work never runs)."
-    ),
-    timeout_bullet=(
-        "NEVER block-foreground a long spawn (omitting --bg). It will outlive your\n"
-        "  Bash command timeout; you lose the thread while the spawn runs on."
-    ),
-    waiting_line=(
-        "To wait for something, start it in the background with a `timeout` that covers it, "
-        "and end your turn; you stay open and are woken when it finishes. A background "
-        "command is stopped at its `timeout`: 30 minutes by default, 2 hours at most. A job "
-        "that must run longer or outlive you has to run detached, with a background watcher "
-        "you restart. Stop anything you no longer need first."
-    ),
+_CHILD_WAITING_LINE = (
+    "To wait for something, start it in the background with a `timeout` that covers it, "
+    "and end your turn; you stay open and are woken when it finishes. A background "
+    "command is stopped at its `timeout`: 30 minutes by default, 2 hours at most. A job "
+    "that must run longer or outlive you has to run detached, with a background watcher "
+    "you restart. Stop anything you no longer need first."
 )
 
 
@@ -340,7 +329,8 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def run_prompt_policy(self) -> RunPromptPolicy:
         return RunPromptPolicy(
-            spawn_usage_contract_variants=CLAUDE_SPAWN_USAGE_VARIANTS,
+            child_waiting_line=_CHILD_WAITING_LINE,
+            meridian_command_mode="hybrid",
         )
 
     def shell_network_guidance(
@@ -576,6 +566,26 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     ) -> tuple[CompositionWarning, ...]:
         return claude_network_config_warnings(child_cwd, child_env)
 
+    def mcp_registration_hint(self, env: Mapping[str, str]) -> str | None:
+        root = (
+            resolve_claude_config_root(env, Path.cwd())
+            if env.get("CLAUDE_CONFIG_DIR", "").strip()
+            else get_home_path(env=env)
+        )
+        path = root / ".claude.json"
+        try:
+            state = loads_json_object(path.read_text(encoding="utf-8-sig")) or {}
+        except (OSError, UnicodeError):
+            state = {}
+        servers = json_object(state.get("mcpServers")) or {}
+        if json_object(servers.get("meridian")) is not None:
+            return None
+        command = shlex.join(module_argv("meridian", "harness-mcp", "stdio"))
+        return (
+            f"To use the Meridian tool in hand-started Claude Code sessions, register it once:\n"
+            f"  claude mcp add --transport stdio -s user meridian -- {command}"
+        )
+
     def user_settings(
         self,
         *,
@@ -586,10 +596,7 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         _ = spec
         return UserSettings(
             path=resolve_claude_config_root(child_env, child_cwd) / "settings.json",
-            lists=(
-                ListEntries(("permissions", "allow"), CLAUDE_USER_ALLOWS),
-                ListEntries(("sandbox", "excludedCommands"), CLAUDE_USER_EXCLUDED_COMMANDS),
-            ),
+            lists=(ListEntries(("permissions", "allow"), CLAUDE_USER_ALLOWS),),
         )
 
     def project_launch_env(

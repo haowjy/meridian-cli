@@ -9,31 +9,24 @@ Every harness applies one precedence: of the rules that match a call, the strict
 A compile never decides that itself: it asks the helpers in `lib/core/tools.py` (`unscoped_action`,
 `could_refuse`, `callable_tools`, `removed_tools`), described in `lib/core/.context/permission-policy.md`. Coverage
 is the rule's `covered_by`, not a missing `native`.
-Meridian's command grants (`meridian spawn done` and the rest) are decided before any rule on
-Pi, Codex and OpenCode; on Claude a deny or ask that matches one still wins, and the report
-says so. Harness limitations can make a grant partial or unsupported.
+Pi and OpenCode decide Meridian shell grants before any rule; on Claude a matching deny
+or ask still wins. Claude's shell grants cover reads, waits and completion signals only.
+Claude and Codex run other Meridian commands through the MCP tool. A shell rule does not
+apply to a tool call; the CLI still enforces spawn capability and the child policy floor.
 
 ## User settings
 
-Every real launch of Claude or OpenCode V2 adds allows for `USER_WIDE_COMMANDS`
-(`launch/permissions.py`: every command any launch may be granted) to the harness's user
-settings, so a session Meridian didn't start runs them without asking. The adapter names the
-file and entries (`user_settings`); `launch/context.py` warns at bind when the file can't take
-them, and `materialize_launch_context` writes them through `lib/harness/user_settings.py`.
-The splice appends what is missing and keeps every other byte (line endings, a BOM, comments),
-since these are the person's own files; a file it can't parse is left alone. Nothing removes
-the entries. A launch keeps its own per-launch grants as the floor, so it never depends on that
-file; user settings matter for sessions Meridian didn't start. Claude merges user
-`permissions.allow` and `sandbox.excludedCommands` into `--settings` (probed on 2.1.332), so
-the user entries also reach Meridian's launches: a launch whose profile was not given
-`meridian spawn` gets past Claude's check, so the CLI refuses it and every other command the
-launch rules grant only to a session that may spawn (`needs_spawn_capability` in
-`launch/permissions.py`, from the boundary record's `spawn`). OpenCode's entries are skipped where the person's list
-already has a rule for the same resource, so their rule stands; its launch's own grants come
-after a profile's denies in the reserved agent. `OPENCODE_CONFIG` names a file read in
-addition to the user config, so it is not edited. Pi has no permission file and asks
-for nothing, so it gets none; its extension still grants the commands where a profile
-restricts the shell.
+Claude appends the MCP tool allow and per-command shell allows to `settings.json`.
+OpenCode V2 adds allows for `USER_WIDE_COMMANDS` (`launch/permissions.py`), except where
+the person's list already has a rule for the same resource. `OPENCODE_CONFIG` names
+a file read in addition to the user config, so it is not edited. Pi has no permission file.
+
+The adapter names the file and entries. `launch/context.py` warns at bind when the file
+can't take them; `materialize_launch_context` appends missing entries through
+`lib/harness/user_settings.py` without changing other bytes. A launch carries its own
+grants, independent of this file. Meridian never cleans up older grants or writes
+`~/.claude.json` or `$CODEX_HOME/config.toml`: `meridian doctor` prints one-time setup
+instructions for hand-started sessions.
 
 | Report status | Meaning |
 |---|---|
@@ -66,29 +59,24 @@ user, project and local settings; their allows are reported when a gate or allow
 present. `autoAllowBashIfSandboxed` must be explicitly false for gates, allowlists and
 ask: otherwise sandbox auto-approval can bypass them.
 
-`OUTSIDE_SANDBOX_COMMANDS` in `core/permission_policy.py` is the single list of
-escaping grants: spawn, message, inbox, notify and the named work-store mutations.
-Launch policy selects grants by spawn capability; work lifecycle and notify are
-available to every launch. Claude excludes each selected command with a trailing
-` *`; user settings exclude the full list for every session. That space keeps
-`meridian work startx` from matching `meridian work start *`. No `meridian work *`
-exclusion is emitted. Matching standalone commands run outside the sandbox;
-compound commands stay inside, and spawn refuses a different PID namespace when
-procfs is readable. Root launches and Mars sync/check are not escaping grants.
+Each launch uses inline `--mcp-config` to start Meridian's stdio server with the
+current interpreter, sets `alwaysLoad: true`, and allows `mcp__meridian__meridian`
+in `--settings`. Do not put the server in `--settings`: Claude ignores it there.
+Claude's sandbox and network projections apply to Bash, not to the MCP process.
+A spawn attempted in a different PID namespace refuses before creating state.
 
 Claude's finite network rules (an explicit allowlist, rather than unrestricted
 network access) use domain allow and deny lists. Local binding and Unix
 sockets are explicitly disabled unless localhost is allowed, so wider user settings do
 not survive. Enabling either is partial because the switches are coarse; Linux host
-localhost also requires the sandbox proxy. Spawn's sandbox escape has host network access
-and remains visible in the report.
+localhost also requires the sandbox proxy.
 
 ## Codex
 
 Unscoped web and image rules use process switches; the strictest unscoped rule that
 concerns a switch decides it (`web: deny` beside `web_search: allow` turns search off). Shell rules (every `bash` deny or ask,
-and scoped rules beside them) use a Meridian `PreToolUse` hook, not `shell_tool=false`, which
-would also disable Meridian's own commands; a `bash` allow needs nothing. Scoped ask and
+and scoped rules beside them) use a Meridian `PreToolUse` hook; the shell stays on for
+file reads. A `bash` allow needs nothing. Scoped ask and
 other scoped capabilities have no carrier.
 The hook cannot ask, so unscoped ask becomes deny. Codex silently skips untrusted hooks
 and fails open on hook failures: the launcher verifies the enabled, trusted hook and its
@@ -107,30 +95,24 @@ as model, sandbox and approval. The removed `sandbox_workspace_write.network_acc
 key is rejected on fresh launches and ignored in replayed snapshots so their stored
 network policy remains authoritative.
 
-Codex network restrictions apply only under `workspace-write`; proxy-based restrictions
-are partial because local services remain reachable. `read-only` stays offline. Unset
-network denies access in constrained Claude and Codex sandboxes. Pi and OpenCode
-report restrictions unenforced. Every Codex launch, whatever its policy, writes the
-Meridian-owned user rules files (`RULES_FILES`), derived from `OUTSIDE_SANDBOX_COMMANDS`.
-The original `meridian.rules` (`meridian spawn`, including `spawn done` and `rearm`),
-`meridian-message.rules` and `meridian-inbox.rules` stay byte-identical. Each later
-command gets its own `meridian-<command>.rules` file. A released file's bytes never
-change. Codex matches token prefixes, so `work startx` cannot match `work start`. Codex
-has no per-launch rule, so each file reaches every session using that Codex home whichever
-launch wrote it; choosing per launch would narrow nothing. A write failure is reported
-without blocking launch, and Meridian removes no rules file, including the
-`meridian-spawn-done.rules` and `meridian-spawn-rearm.rules` that 0.29.3 wrote. The runner
-declares completion signals only when `meridian.rules` is in place. What bounds the grant is
-the CLI: the caller boundary (spawn capability and the floor) and the caller scope of
-`done` and `rearm`, not the sandbox.
+Codex network restrictions are for shell calls. Proxy-based restrictions are partial
+because local services remain reachable. `read-only` stays offline. The MCP server
+runs outside the shell sandbox and uses the same caller boundary as Claude.
 
-That is why a Codex spawn with no sandbox set has a floor. Codex then picks the sandbox
+All Codex launch surfaces pass one `-c mcp_servers.meridian=…` override. Bind captures
+the final child environment's variable names (not values), because Codex drops all
+but a small default set unless named in `env_vars`. The server timeout is the resolved
+wait timeout plus one minute. `tools.meridian.approval_mode="approve"` is required even
+under `approval_policy="never"`: otherwise Codex refuses this unannotated tool.
+The server is enabled per launch even if the user disabled their separate copy.
+
+A Codex spawn with no sandbox set still has a floor. Codex then picks the sandbox
 from its `config.toml` and the project's trust, which Meridian doesn't read, so
 `effective_codex_policy` gives two bounds: `widest` counts the launch as `default` (weaker
 than every floor) when it is a child; `floor` is `read-only` and offline, the narrowest
 Codex may pick. A spawn records `floor`, which is fail-safe, and every shipped profile sets
 a sandbox anyway. A primary records `widest`, so one with no sandbox set has no floor: it is
-the person's session, and a plain `codex` can already spawn through `meridian.rules`. The
+the person's session, and a hand-started `codex` can spawn if the user registered the tool. The
 choice is made once, in `launch/context.py`, for every harness. Reading Codex's own inputs
 instead would mean following its config layering, profiles and worktree trust across
 releases, and a misread would widen one side.

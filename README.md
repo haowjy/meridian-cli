@@ -140,23 +140,24 @@ everywhere below. Steps 1 to 7 need the `meridian` command, so do them before st
    that project, so ask before deleting it. Skip this step for a project that keeps
    using Mars.
 
-4. Harness rules. Delete the files named meridian*.rules in ~/.codex/rules/, and in the
-   rules/ folder of any other CODEX_HOME I use. Each one lets every Codex session run a
-   `meridian` command outside its sandbox. Leave default.rules and every other file there
-   alone: they are Codex's or mine.
+4. MCP registration, if I set it up for hand-started sessions. Use
+   `claude mcp remove --scope user meridian` and `codex mcp remove meridian` for the
+   matching registrations; repeat for any other CLAUDE_CONFIG_DIR or CODEX_HOME I use.
+   Only remove the Meridian registrations. Meridian-launched sessions don't need
+   this cleanup: their registration was per-launch.
    In ~/.gemini/antigravity-cli/settings.json (Antigravity's settings), remove the one
    entry `read_file(<Meridian home>/agy/watch)` from `permissions.allow`, where <Meridian
-   home> is ~/.meridian written out in full. It lets every agy sandbox read that folder.
-   Edit only that entry and keep the file valid JSON.
+   home> is ~/.meridian written out in full. Keep the file valid JSON.
 
-5. Harness user settings. Meridian adds entries that let every session run its commands
-   without asking. In settings.json in ~/.claude (or $CLAUDE_CONFIG_DIR): the entries of
-   permissions.allow that start with "Bash(meridian " and the entries of
-   sandbox.excludedCommands that start with "meridian ". In opencode.json and
-   opencode.jsonc in ~/.config/opencode (or $XDG_CONFIG_HOME/opencode, or
-   $OPENCODE_CONFIG_DIR): the entries of "permissions" whose action is "shell" and whose
-   resource starts with "meridian". Show me the entries and delete only those; keep every
-   other entry, key and comment in each file.
+5. Harness user settings. In settings.json in ~/.claude (or $CLAUDE_CONFIG_DIR), remove
+   the `mcp__meridian__meridian` allow and the entries of `permissions.allow` that start
+   with `Bash(meridian `. Pre-0.32 launches also wrote `sandbox.excludedCommands` entries
+   starting with `meridian ` and files named `meridian*.rules` under ~/.codex/rules/
+   (or $CODEX_HOME/rules/). Remove those legacy grants if present, not `default.rules`.
+   In opencode.json and opencode.jsonc in ~/.config/opencode (or
+   $XDG_CONFIG_HOME/opencode, or $OPENCODE_CONFIG_DIR), remove entries of `permissions`
+   whose action is `shell` and whose resource starts with `meridian`. Show me the
+   entries and delete only those; keep every other entry, key and comment.
 
 6. Shell completion, if `meridian completion install` ever ran. The script is at
    ~/.local/share/bash-completion/completions/meridian, ~/.zsh/completions/_meridian,

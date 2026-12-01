@@ -167,7 +167,7 @@ def test_primary_surface_denies_agent_but_not_task(
         "meridian work task-dir -h",
     ):
         assert f"Bash({command})" in allowed
-    assert "Bash(meridian notify *)" in allowed
+    assert "Bash(meridian notify *)" not in allowed
     for command in (
         "meridian kg graph",
         "meridian mars models list",
@@ -177,7 +177,7 @@ def test_primary_surface_denies_agent_but_not_task(
         assert f"Bash({command})" in allowed
         assert f"Bash({command} *)" in allowed
     assert "Bash(meridian work path *)" not in allowed
-    assert "Bash(meridian work task-dir *)" in allowed
+    assert "Bash(meridian work task-dir *)" not in allowed
     assert _TASK_DENIES.isdisjoint(disallowed)
 
 

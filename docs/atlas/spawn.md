@@ -136,6 +136,10 @@ The child's harness process, with the composed prompt and Meridian's environment
 (`MERIDIAN_SPAWN_ID`, `MERIDIAN_CHAT_ID`, the work directory). Its native session stays in the
 harness's own store and can be resumed without Meridian.
 
+Claude and Codex launch their own Meridian stdio MCP server. Its tool calls reach the
+same CLI dispatch as a shell call, outside the harness's shell sandbox; child launches
+still pass the caller boundary before creating state.
+
 - Kind: client
 
 ## finish

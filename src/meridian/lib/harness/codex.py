@@ -16,6 +16,7 @@ from meridian.lib.harness.adapter import (
     HarnessCapabilities,
     HarnessContract,
     PreExecSessionRequest,
+    RunPromptPolicy,
     SpawnParams,
     TranscriptFileFacts,
     WorkspaceRoots,
@@ -39,8 +40,10 @@ from meridian.lib.harness.codex_rollout import (
     materialize_fork_rollout,
     resolve_codex_home,
 )
-from meridian.lib.harness.codex_rules import ensure_codex_meridian_rules
-from meridian.lib.harness.codex_settings import codex_network_config_warnings
+from meridian.lib.harness.codex_settings import (
+    codex_mcp_registration_hint,
+    codex_network_config_warnings,
+)
 from meridian.lib.harness.common import extract_codex_thread_id
 from meridian.lib.harness.connections.base import (
     PrimaryRuntimeEventSurface,
@@ -89,6 +92,7 @@ from meridian.lib.launch.composition import (
 )
 from meridian.lib.launch.constants import DRY_RUN_REPORT_PATH
 from meridian.lib.launch.launch_types import (
+    CodexRuntimeResolution,
     CompositionWarning,
     ResolvedLaunchSpec,
     TerminalSurfaceMode,
@@ -97,18 +101,6 @@ from meridian.lib.state.native_identity import LaunchIntent, NativeSessionEviden
 from meridian.lib.state.paths import LaunchPaths
 
 logger = logging.getLogger(__name__)
-
-
-def materialize_codex_spec(
-    spec: ResolvedLaunchSpec,
-    env: Mapping[str, str],
-    child_cwd: Path,
-) -> ResolvedLaunchSpec:
-    """Project Meridian's execpolicy rules for a real Codex launch."""
-
-    return spec.model_copy(
-        update={"codex_runtime": ensure_codex_meridian_rules(env, child_cwd=child_cwd)}
-    )
 
 
 def _fork_rollout_path(*, source_path: Path, source_session_id: str, new_session_id: str) -> Path:
@@ -418,6 +410,15 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         report = DRY_RUN_REPORT_PATH if dry_run else launch.report.as_posix()
         return spec.model_copy(update={"report_output_path": report})
 
+    def run_prompt_policy(self) -> RunPromptPolicy:
+        return RunPromptPolicy(
+            meridian_command_mode="via_tool",
+            meridian_tool_note=(
+                "The tool stops waiting after the configured `spawn wait` timeout plus "
+                "one minute, even if you pass a longer `--timeout`."
+            ),
+        )
+
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None
         return ResolvedLaunchSpec(
@@ -437,6 +438,9 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             developer_instructions=run.appended_system_prompt,
             user_turn_content=run.user_turn_content,
         )
+
+    def mcp_registration_hint(self, env: Mapping[str, str]) -> str | None:
+        return codex_mcp_registration_hint(env)
 
     def launch_environment_warnings(
         self,
@@ -708,6 +712,20 @@ CODEX_SEMANTICS = _CodexSemantics(
     scope_id_resolver=extract_codex_thread_id,
 )
 
+
+def _bind_codex_runtime(
+    spec: ResolvedLaunchSpec, env: Mapping[str, str], wait_timeout_minutes: float
+) -> ResolvedLaunchSpec:
+    return spec.model_copy(
+        update={
+            "codex_runtime": CodexRuntimeResolution(
+                mcp_env_vars=tuple(sorted(env)),
+                mcp_tool_timeout_sec=wait_timeout_minutes * 60 + 60,
+            )
+        }
+    )
+
+
 register_harness(
     LaunchPorts(
         harness_id=HarnessId.CODEX,
@@ -717,7 +735,7 @@ register_harness(
             subprocess_cli_args=project_codex_spec_to_cli_args,
             permission_report=lambda spec: compile_codex_permissions(spec)[1],
             effective_policy=effective_codex_policy,
-            materialize_spec=materialize_codex_spec,
+            bind_runtime=_bind_codex_runtime,
             managed_primary=ManagedPrimaryProjectionPorts(
                 backend_command=project_codex_spec_to_appserver_command,
                 bootstrap_payload=project_codex_spec_to_thread_request_for_project,

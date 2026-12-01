@@ -166,8 +166,8 @@ moves. The task path resolves from an execution pin, then its work item, then th
 project root. Pin only a checkout the store cannot recompute: explicit task-dir, an
 outside-project launch, or an inherited pin read from the launcher's spawn scope.
 Do not inherit `MERIDIAN_TASK_DIR` itself: in a managed run it names the launcher's
-link. A checkout derived from an item follows later work switches. Restricted shells
-need literal paths because they cannot expand variables or run compound `cd` calls.
+link. A checkout derived from an item follows later work switches. Pass literal paths to the
+Meridian MCP tool; it does not expand shell variables or follow a shell's working directory.
 
 An item's task directory that is not a folder here (deleted, or recorded on another
 machine; `work_store.task_dir_here`) resolves exactly as if none were set, plus the reader's

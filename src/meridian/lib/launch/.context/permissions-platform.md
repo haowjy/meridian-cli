@@ -39,30 +39,16 @@ are not on it. Work lifecycle commands change Meridian's work store, not project
 notification hooks, like other command hooks, load only from user config. A project can still
 redirect the work store outside Meridian's state directory (known gap, issue #1168).
 
-- **Claude.** The per-launch `sandbox.excludedCommands` excludes each granted command with a
-  trailing ` *`; the user settings exclude the whole list for every session. The space separates
-  the subcommand from its arguments: `work startx` does not match `work start *`. In a sandbox
-  Meridian enables, `allowUnsandboxedCommands: false` keeps other calls inside. With a
-  user-enabled sandbox Claude defaults that setting to true, so allowed calls may be retried
-  outside it.
-- **Codex.** One user rules file per command under `$CODEX_HOME/rules/`. `prefix_rule` matches
-  argv tokens, not character prefixes: `work startx` does not match `["meridian", "work",
-  "start"]`. No broad `meridian work` grant is made. The first three files remain
-  `meridian.rules`, `meridian-message.rules` and `meridian-inbox.rules`; each later grant has a
-  new `meridian-<command>.rules` file. Released files' bytes never change and files are never
-  removed, so old and new builds can share a home. These rules reach every session that uses
-  that home.
-- **agy.** The MCP tool matches resolved catalog command paths on token boundaries and also
-  permits catalog read-only commands and help. Matching calls run wholly outside the sandbox,
-  with host filesystem and network access.
-
-The CLI still checks spawn capability and the caller's floor; completion takes only the caller's
-own spawns. An escaping command has to run on its own, not behind `cd`, pipes or an environment
-assignment.
+Claude and Codex register the shared stdio server per launch; agy gets it from Mars.
+The server uses the CLI dispatch grammar, also allows help and reads, and runs calls
+outside shell confinement. Claude keeps per-command Bash allows for reads, waits and
+completion signals, so waits can run in the background. Codex uses the tool for those
+too because a read-only shell cannot write wait observations or completion signals.
+The CLI still checks spawn capability and the caller's floor.
 
 ## Spawn capability in the command
 
-Grants in a harness's user settings reach every session of that harness, so the command decides.
+The MCP tool and a harness's command grants are not tied to an individual profile, so the command decides.
 A Meridian-launched session whose record says it may not spawn is refused `meridian spawn`
 (create, `--continue`, `--fork`, `--dry-run`), `spawn cancel`, `spawn cancel-all`,
 `spawn message`, `work path` and, unless it is a primary, `message` and `inbox`. The profile
@@ -110,11 +96,11 @@ The floor guards against CLI escalation, not against an agent that writes files.
 sandbox alone does not confine an adversarial agent. On Codex a sandbox plus spawn capability
 does not either: the escaped process reads runtime requests, session state, project hooks,
 workspace and context configuration, shell startup files and executables that some sandboxed
-callers can modify. Codex's rule is user-wide, so a Codex session Meridian did not launch has no
-floor even though the rule may let its standalone `meridian spawn ...` command escape. Real
+callers can modify. A hand-started session has no floor even if the user registered the MCP
+tool or kept a legacy shell grant. Real
 confinement work is tracked in issue #747.
 
-## Compound shell calls
+## Spawns attempted from sandboxed Bash
 
 Meridian records the harness launcher's sandbox identity: its PID namespace on Linux, whether
 Seatbelt confines it on macOS. A child launch attempted from a different identity stops with an

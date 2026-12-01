@@ -30,7 +30,7 @@ def _prefix(command: str) -> PlatformCommand:
 # spawn id targets it). A child without these commands cannot reject a premature completion; it
 # closes only when its completion window runs out. They write only the spawn's runtime state,
 # which a launch's sandbox can write wherever its harness can make the runtime roots writable;
-# Codex lets them out of its sandbox with its ``meridian spawn`` rules file.
+# Codex runs them through the Meridian MCP tool.
 _COMPLETION_COMMANDS: tuple[PlatformCommand, ...] = (
     _prefix("meridian spawn done"),
     _prefix("meridian spawn rearm"),
@@ -115,6 +115,8 @@ _READ_ONLY_COMMANDS: tuple[PlatformCommand, ...] = (
     _prefix("meridian work show"),
 )
 
+MERIDIAN_SHELL_COMMANDS = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS)
+
 # Preparing a delegated brief is part of spawn capability. ``work path`` may create parent
 # directories beneath the active work directory, so it is intentionally not a general read grant.
 _SPAWN_WORK_PATH_COMMAND = next(
@@ -140,12 +142,12 @@ def _covered(command: PlatformCommand, by: tuple[PlatformCommand, ...]) -> bool:
 
 
 def _user_wide_commands() -> tuple[PlatformCommand, ...]:
-    every = (
-        *_COMPLETION_COMMANDS,
-        *_READ_ONLY_COMMANDS,
-        *OUTSIDE_SANDBOX_COMMANDS,
-    )
+    every = (*MERIDIAN_SHELL_COMMANDS, *OUTSIDE_SANDBOX_COMMANDS)
     return tuple(command for command in every if not _covered(command, every))
+
+
+# Used by OpenCode's user settings, where grants apply to hand-started sessions too.
+USER_WIDE_COMMANDS: tuple[PlatformCommand, ...] = _user_wide_commands()
 
 
 def _grants(command: PlatformCommand, invoked: str) -> bool:
@@ -183,13 +185,6 @@ def needs_spawn_capability(invoked: str, *, primary: bool) -> bool:
     return any(_grants(command, invoked) for command in with_spawn) and not any(
         _grants(command, invoked) for command in (*without_spawn, *_OWN_CHILDREN_COMMANDS)
     )
-
-
-# What a harness's user settings grant every session of it, Meridian's or not: every command
-# any launch may be granted, without those another prefix in the set already covers. A
-# session's own profile no longer narrows these where a harness reads them (Claude); the
-# CLI's caller check still holds each launch to its own spawn capability.
-USER_WIDE_COMMANDS: tuple[PlatformCommand, ...] = _user_wide_commands()
 
 
 def _native_subagent_capabilities(
@@ -260,7 +255,7 @@ def launch_permission_rules(
     rules: list[PlatformRule] = []
     if not allow_builtin_agents:
         rules.append(PlatformRule(kind="builtin-agents"))
-    commands = (*_COMPLETION_COMMANDS, *_READ_ONLY_COMMANDS, *_STATE_COMMANDS)
+    commands = (*MERIDIAN_SHELL_COMMANDS, *_STATE_COMMANDS)
     if has_spawn_capability:
         commands = (*commands, _SPAWN_WORK_PATH_COMMAND, SPAWN_PLATFORM_COMMAND)
     if primary or has_spawn_capability:
@@ -270,6 +265,7 @@ def launch_permission_rules(
 
 
 __all__ = [
+    "MERIDIAN_SHELL_COMMANDS",
     "USER_WIDE_COMMANDS",
     "launch_permission_rules",
     "needs_spawn_capability",

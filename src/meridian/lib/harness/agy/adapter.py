@@ -21,6 +21,7 @@ from meridian.lib.harness.adapter import (
     BootstrapMode,
     HarnessCapabilities,
     HarnessContract,
+    RunPromptPolicy,
     SpawnParams,
     WorkspaceRoots,
 )
@@ -238,6 +239,11 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             workspace_roots=run.workspace_roots,
             interactive=run.interactive,
         )
+
+    def run_prompt_policy(self) -> RunPromptPolicy:
+        from meridian.lib.harness.agy.guidance import TOOL_NOTE
+
+        return RunPromptPolicy(meridian_command_mode="via_tool", meridian_tool_note=TOOL_NOTE)
 
     def project_content(
         self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None

@@ -89,7 +89,10 @@ def test_claude_projection_drops_passthrough_agent_when_native_agents_disabled()
         extra_args=("--allowedTools", "Agent,Agent(custom),Bash(meridian spawn *)"),
     )
 
-    assert _settings_permission_entries(spec, "allow") == ("Bash(meridian spawn *)",)
+    assert _settings_permission_entries(spec, "allow") == (
+        "mcp__meridian__meridian",
+        "Bash(meridian spawn *)",
+    )
 
 
 @pytest.mark.parametrize("origin", [None, PROJECT_ORIGIN])
@@ -165,6 +168,7 @@ def test_claude_projection_keeps_passthrough_agent_when_native_agents_enabled() 
     )
 
     assert _settings_permission_entries(spec, "allow") == (
+        "mcp__meridian__meridian",
         "Agent",
         "Agent(custom)",
         "Bash(meridian spawn *)",
@@ -187,6 +191,7 @@ def test_claude_projection_passthrough_allowed_tools_cannot_readd_denied_agent()
 
     assert _settings_permission_entries(spec, "allow") == (
         "Bash",
+        "mcp__meridian__meridian",
         "Bash(meridian spawn *)",
     )
     assert "Agent" in _tool_flag_entries(command, "--disallowedTools")
@@ -207,6 +212,7 @@ def test_claude_projection_spells_exact_and_prefix_meridian_commands() -> None:
     )
 
     assert _settings_permission_entries(spec, "allow") == (
+        "mcp__meridian__meridian",
         "Bash(meridian task-dir)",
         "Bash(meridian spawn list)",
         "Bash(meridian spawn list *)",
@@ -253,7 +259,7 @@ def test_claude_meridian_report_distinguishes_command_precedence() -> None:
     assert "Bash(meridian spawn cancel-all *)" in permissions.settings.deny
     line = next(item for item in report if item.element.startswith("platform: allow Meridian"))
     assert line.status == "partial"
-    assert "Bash(meridian spawn cancel-all *)" in line.note
+    assert "Bash(meridian spawn done private *)" in line.note
     assert "the grant does not hold" in line.note
 
 
@@ -270,11 +276,8 @@ def test_claude_projection_defaults_sandboxed_network_to_deny() -> None:
     )
 
     settings = _settings(spec)
-    assert settings["sandbox"]["excludedCommands"] == ["meridian spawn *"]
     assert settings["sandbox"]["network"] == _STRICT_OFFLINE_NETWORK
     _, report = compile_claude_permissions(spec)
-    sandbox_line = next(item for item in report if item.element == "sandbox: workspace-write")
-    assert "runs fully outside the sandbox" in sandbox_line.note
     network_line = next(item for item in report if item.element == "network: deny")
     assert network_line.status == "partial"
     assert _effective_network(spec) == "deny"
@@ -453,7 +456,7 @@ def test_claude_projection_strips_raw_tool_flags_from_passthrough() -> None:
 
     allowed = _settings_permission_entries(spec, "allow")
     disallowed = _tool_flag_entries(command, "--disallowedTools")
-    assert allowed == ("Bash", "Bash(meridian spawn *)")
+    assert allowed == ("Bash", "mcp__meridian__meridian", "Bash(meridian spawn *)")
     assert _settings_permission_entries(spec, "ask") == ("WebSearch",)
     assert "WebSearch" not in allowed
     assert "Agent" in disallowed
@@ -485,7 +488,7 @@ def test_claude_projection_default_deny_agent_allow_still_denies_builtins() -> N
     command = project_claude_spec_to_cli_args(spec, base_command=("claude",))
 
     assert _tool_flag_entries(command, "--tools") == ("Agent",)
-    assert _settings_permission_entries(spec, "allow") == ("Agent",)
+    assert _settings_permission_entries(spec, "allow") == ("Agent", "mcp__meridian__meridian")
     disallowed = _tool_flag_entries(command, "--disallowedTools")
     assert "Agent" not in disallowed
     assert "Agent(Explore)" in disallowed

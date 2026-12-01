@@ -108,12 +108,10 @@ class ClaudeRuntimeResolution:
 
 @dataclass(frozen=True)
 class CodexRuntimeResolution:
-    """Per-launch result of projecting Meridian's Codex execpolicy rule."""
+    """Per-launch stdio MCP environment and wait budget."""
 
-    rules_file_path: str | None = None
-    rules_file_error: str | None = None
-    # Names of the rules files in place after the launch's write, written or already current.
-    rules_files_in_place: tuple[str, ...] = ()
+    mcp_env_vars: tuple[str, ...] = ()
+    mcp_tool_timeout_sec: float | None = None
 
 
 class ResolvedLaunchSpec(BaseModel):

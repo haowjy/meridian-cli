@@ -1,3 +1,5 @@
+import os
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +16,7 @@ from meridian.lib.core.depth import is_root_side_effect_process
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.plugin_hosted import holds_row
+from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.hooks.config import load_hooks_config_report
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.config_surface import build_config_surface
@@ -100,6 +103,7 @@ class DoctorOutput(BaseModel):
     lock_gc: LockGcStats = LockGcStats()
     telemetry_cleanup: TelemetryCleanupStats | None = None
     warnings: tuple["DoctorWarning", ...] = ()
+    mcp_setup: tuple[str, ...] = ()
     repaired: tuple[str, ...] = ()
     killed_orphan_spawns: tuple[str, ...] = ()
     # The sync daemon, when this project has git contexts.
@@ -150,6 +154,8 @@ class DoctorOutput(BaseModel):
         result = kv_block(pairs)
         for warning in self.warnings:
             result += f"\nwarning: {warning.code}: {warning.message}"
+        for hint in self.mcp_setup:
+            result += f"\n\n{hint}"
         for candidate in self.adhoc_project_dirs:
             result += (
                 f"\nadhoc_project: {candidate.project_id}"
@@ -707,6 +713,15 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
     autosync_status, autosync_problems = doctor_findings(project_root)
     warnings.extend(DoctorWarning(code=code, message=text) for code, text in autosync_problems)
 
+    mcp_setup: list[str] = []
+    registry = get_default_harness_registry()
+    for harness_id, program in registry.programs().items():
+        if shutil.which(program) is None:
+            continue
+        hint = registry.get(harness_id).mcp_registration_hint(os.environ)
+        if hint is not None:
+            mcp_setup.append(hint)
+
     repaired = {*local_report.repaired, *global_report.repaired}
     if payload.prune and is_root_side_effect_process():
         from meridian.lib.autosync.state import prune_leftovers
@@ -736,6 +751,7 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
         lock_gc=local_report.lock_gc,
         telemetry_cleanup=local_report.telemetry_cleanup,
         warnings=tuple(warnings),
+        mcp_setup=tuple(mcp_setup),
         repaired=repaired,
         killed_orphan_spawns=local_report.killed_orphan_spawns,
         autosync=autosync_status,

@@ -145,32 +145,22 @@ class PlatformCommand(BaseModel):
 
     command: str
     match: CommandMatch
-    runs_outside_sandbox: bool = False
 
 
-SPAWN_PLATFORM_COMMAND = PlatformCommand(
-    command="meridian spawn", match="prefix", runs_outside_sandbox=True
-)
+SPAWN_PLATFORM_COMMAND = PlatformCommand(command="meridian spawn", match="prefix")
 # `meridian message` reaches control sockets, ssh and the people program, all out of a
 # sandbox's reach; a harness matches the first words, so it needs a grant of its own.
-MESSAGE_PLATFORM_COMMAND = PlatformCommand(
-    command="meridian message", match="prefix", runs_outside_sandbox=True
-)
+MESSAGE_PLATFORM_COMMAND = PlatformCommand(command="meridian message", match="prefix")
 # The machine inbox is under `~/.meridian/machine/`, outside every project's runtime root,
 # and `inbox offer` sends as `meridian message` does.
-INBOX_PLATFORM_COMMAND = PlatformCommand(
-    command="meridian inbox", match="prefix", runs_outside_sandbox=True
-)
-# The action grants that escape confinement. agy also exposes catalog read-only commands
-# through its MCP tool because its sandbox cannot read Meridian state.
+INBOX_PLATFORM_COMMAND = PlatformCommand(command="meridian inbox", match="prefix")
+# The action grants that the Meridian MCP server may run outside shell confinement.
 OUTSIDE_SANDBOX_COMMANDS: tuple[PlatformCommand, ...] = (
     SPAWN_PLATFORM_COMMAND,
     MESSAGE_PLATFORM_COMMAND,
     INBOX_PLATFORM_COMMAND,
     *(
-        PlatformCommand(
-            command=f"meridian work {subcommand}", match="prefix", runs_outside_sandbox=True
-        )
+        PlatformCommand(command=f"meridian work {subcommand}", match="prefix")
         for subcommand in (
             "start",
             "switch",
@@ -184,7 +174,7 @@ OUTSIDE_SANDBOX_COMMANDS: tuple[PlatformCommand, ...] = (
             "path",
         )
     ),
-    PlatformCommand(command="meridian notify", match="prefix", runs_outside_sandbox=True),
+    PlatformCommand(command="meridian notify", match="prefix"),
 )
 
 
@@ -249,24 +239,11 @@ class PermissionPolicy(BaseModel):
         return network_policy_to_wire(value)
 
     @property
-    def outside_sandbox_commands(self) -> tuple[PlatformCommand, ...]:
-        """Platform commands whose harness projection escapes native confinement."""
-
-        return tuple(
-            command
-            for rule in self.platform_rules
-            for command in rule.commands
-            if command.runs_outside_sandbox
-        )
-
-    @property
     def has_spawn_capability(self) -> bool:
         """Whether this policy carries the canonical child-launch command grant."""
 
         return any(
-            command.command == "meridian spawn"
-            and command.match == "prefix"
-            and command.runs_outside_sandbox
+            command == SPAWN_PLATFORM_COMMAND
             for rule in self.platform_rules
             if rule.kind == "meridian-commands"
             for command in rule.commands

@@ -11,7 +11,7 @@ from meridian.lib.context.resolver import (
     context_env_key,
     resolve_context_paths,
 )
-from meridian.lib.harness.adapter import SpawnUsageContractVariants
+from meridian.lib.harness.adapter import MeridianCommandMode
 from meridian.lib.launch.composition import (
     CAPABILITIES_BLOCK_NAME,
     CompositionBlock,
@@ -64,7 +64,7 @@ when the caller asks or the work needs more depth or a capability the defaults
 lack. To get more depth, change the model, not the agent."""
 
 _PRIMARY_WAIT_BULLET = """\
-- Launch spawns with --bg and collect their results with
+- Collect spawn results with
   `meridian spawn wait`; with no arg it finds your running and owed spawns.
   Run the wait in your harness's background execution, so you keep working
   and can reply while it blocks; re-invoke it to keep waiting. If your
@@ -73,7 +73,7 @@ _PRIMARY_WAIT_BULLET = """\
   output."""
 
 _CHILD_WAIT_BULLET = """\
-- To wait for --bg spawns, end your turn. You stay open while they run,
+- To wait for detached spawns, end your turn. You stay open while they run,
   and when they have all finished Meridian wakes you with each spawn and
   its report path. You can't act until then, so if you need a result in
   this turn use no-arg `meridian spawn wait`; do not pipe or truncate
@@ -128,16 +128,6 @@ def _task_link_line(task_link: Path, *, detail: str = "", note: str = "", env: b
     )
 
 
-_TOOL_INTRO = (
-    "Run Meridian through the `meridian` tool: `args` is the command after `meridian`, "
-    'for example `["task-dir"]`. Make one command per call: the tool has no shell, so '
-    "pipes, `cd ... &&`, `$()` and `VAR=1` do not work.",
-    "Every command has `-h`; if one is refused, tell your caller or the human—do "
-    "not work around it. If the tool cannot be reached, say so and carry on "
-    "without Meridian instead of trying the shell.",
-)
-
-
 def _chat_lines(chat_id: str | None, project_root: Path, *, env: bool = True) -> list[str]:
     resolved_chat_id = (chat_id or "").strip()
     if not resolved_chat_id:
@@ -168,13 +158,16 @@ def build_capabilities_prompt(
     task_link: Path | None = None,
     work_link: Path | None = None,
     paths_in_user_turn: bool = False,
+    session_facts_follow: bool = False,
     chat_id: str | None = None,
     context_config: ContextConfig | None = None,
     resolved_context: ResolvedContextPaths | None = None,
-    via_tool: bool = False,
+    mode: MeridianCommandMode = "shell",
+    tool_note: str | None = None,
 ) -> str:
-    """``via_tool``: the session has no shell and runs Meridian through one tool whose
-    ``args`` list is the command, so shell guidance and the shell cwd are left out."""
+    """Describe how this session runs Meridian and where its context lives."""
+
+    via_tool = mode == "via_tool"
 
     # Per-launch facts belong in the user turn so sibling prompts share a cache prefix.
 
@@ -185,19 +178,31 @@ def build_capabilities_prompt(
             context_config = load_context_config(project_root) or ContextConfig()
         resolved_context = resolve_context_paths(project_root, context_config)
 
-    lines = (
-        ["# Meridian capabilities", "", *_TOOL_INTRO, ""]
-        if via_tool
-        else [
-            "# Meridian capabilities",
-            "",
-            "Run each Meridian command as its own shell call, for example `meridian task-dir`.",
-            "Restricted shells refuse `cd ... && meridian ...`, pipes, `$()`, `VAR=1`, and "
-            "`$VAR` expansion.",
+    lines = ["# Meridian capabilities", ""]
+    if mode == "shell":
+        lines.append("Run Meridian commands in your shell, for example `meridian task-dir`.")
+    elif via_tool:
+        lines.append("Run all Meridian commands through the `meridian` MCP tool, not the shell.")
+    else:
+        lines.append(
+            "Use the `mcp__meridian__meridian` tool to launch or cancel spawns, use "
+            "`message` or `inbox`, change work items, or send notifications. Load it with "
+            "ToolSearch if deferred. Use Bash for reads and for `meridian spawn wait`, "
+            "`meridian spawn done` and `meridian spawn rearm`, so waits can run in the background."
+        )
+    if mode != "shell":
+        lines.append(
+            'Pass the words after `meridian` as `args`, for example `["spawn","list"]`. '
+            "Use absolute paths: the tool does not follow your shell's cwd."
+        )
+    if tool_note is not None:
+        lines.append(tool_note)
+    lines.extend(
+        (
             "Every command has `-h`; if one is refused, tell your caller or the human—do "
             "not work around it.",
             "",
-        ]
+        )
     )
     if spawn_capable:
         lines.append(_spawn_capabilities(via_tool=via_tool))
@@ -229,9 +234,8 @@ def build_capabilities_prompt(
         if spawn_capable
         else ""
     )
-    if via_tool:
-        # The tool runs in the session's cwd and has no shell to cd in; the session's
-        # own links arrive in its `# Meridian session` message once its row exists.
+    if session_facts_follow:
+        # The agy hook sends the session facts once its row exists.
         lines.append(
             "- Your work directory and source checkout are the links the `# Meridian "
             "session` message names; write those literal paths, never the directories "
@@ -359,21 +363,25 @@ def build_session_facts_prompt(
     )
 
 
-def build_spawn_usage_contract(
-    variants: SpawnUsageContractVariants, *, kind: SpawnKind, wait_rules: str | None = None
-) -> str:
-    """``wait_rules`` replaces the wait bullets for a harness whose waiting differs."""
-
-    if wait_rules is None:
+def build_spawn_usage_contract(*, kind: SpawnKind, mode: MeridianCommandMode) -> str:
+    if kind != "primary":
+        wait_rules = f"{_CHILD_WAIT_BULLET}\n{_CHILD_CLOSE_BULLET}"
+    elif mode == "via_tool":
+        wait_rules = (
+            "- Collect results with `meridian spawn wait`. With no arguments it finds "
+            "your running and owed spawns. The tool call blocks your turn, so launch "
+            "everything first, then wait once."
+        )
+    else:
         wait_rules = _PRIMARY_WAIT_BULLET
-        if kind != "primary":
-            wait_rules = f"{_CHILD_WAIT_BULLET}\n{_CHILD_CLOSE_BULLET}"
+    background_note = (
+        "" if mode == "via_tool" else " Do not wrap the launch in another background command."
+    )
     return f"""\
 # Meridian spawn rules
 
 - Launch each agent `meridian spawn subagents` lists with `meridian spawn -a NAME`.
-- {variants.double_wrap_bullet}
-- {variants.timeout_bullet}
+- Spawns detach by default.{background_note}
 {wait_rules}"""
 
 

@@ -24,7 +24,6 @@ from meridian.lib.core.permission_policy import (
     NetworkProjection,
     PermissionPolicy,
     ReportLine,
-    ReportStatus,
     SandboxMode,
     complete_report,
     network_policy_element,
@@ -32,11 +31,6 @@ from meridian.lib.core.permission_policy import (
     rule_element,
 )
 from meridian.lib.core.tools import PLATFORM_ORIGIN, ToolRule, could_refuse, unscoped_action
-from meridian.lib.harness.codex_rules import (
-    ESCAPING_COMMANDS_TEXT,
-    RULES_FILES,
-    RULES_FILES_TEXT,
-)
 from meridian.lib.harness.projections.compaction import compaction_report
 from meridian.lib.harness.projections.native_config import (
     project_codex_native_config,
@@ -45,7 +39,6 @@ from meridian.lib.harness.projections.tool_extension_policy import (
     ExtensionPolicy,
     ExtensionRule,
     bash_fails_closed,
-    command_grants,
     extension_rules,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
@@ -230,18 +223,15 @@ def _compile_tool_hook(policy: PermissionPolicy) -> ExtensionPolicy | None:
     an ``ask``, scoped or not, is carried as ``deny``: carrying nothing would let the command
     run.
 
-    Codex has no shell switch worth using: ``features.shell_tool=false`` would also disable
-    Meridian's own commands. So the hook is installed whenever any shell rule could refuse a
-    command (a deny or an ask, including ``*: deny``): it then refuses every command no allow
-    or Meridian command grant matches, reads included, since Codex reads files through the
-    shell. A rule Mars covered arrives with no native names and is not carried; the rule that
-    covers it is.
+    Since Codex reads files through the shell, keep the shell on and install the hook
+    whenever a shell rule could refuse a command. Meridian's MCP tool is not a shell call.
+    A rule Mars covered arrives with no native names and is not carried; the rule that covers
+    it is.
     """
 
     if not could_refuse(policy.rules, "bash"):
         return None
     carried = [rule for rule in extension_rules(policy.rules) if _hook_carries(rule)]
-    commands = command_grants(policy)
     rules: list[ExtensionRule] = []
     for rule in carried:
         if rule.action == "ask":
@@ -251,7 +241,6 @@ def _compile_tool_hook(policy: PermissionPolicy) -> ExtensionPolicy | None:
         rules.append(rule)
     return ExtensionPolicy(
         rules=tuple(rules),
-        meridian_commands=commands,
         bash_fail_closed=bash_fails_closed(tuple(rules)),
     )
 
@@ -333,10 +322,6 @@ def _codex_report(
     native_config_report: EnforcementReport,
 ) -> EnforcementReport:
     lines: list[ReportLine] = []
-    rules_error = spec.codex_runtime.rules_file_error
-    rules_path = spec.codex_runtime.rules_file_path
-    # Without a sandbox the rules files change nothing for this launch.
-    unconfined = policy.sandbox == "danger-full-access"
     for rule in policy.rules:
         switch = _tool_switch(rule)
         if (
@@ -410,81 +395,20 @@ def _codex_report(
                 )
             )
         elif platform.kind == "meridian-commands":
-            commands = ", ".join(
-                f"{command.match} {command.command!r}" for command in platform.commands
-            )
-            if unconfined:
-                others = "out of the sandbox of every other Codex session of this user"
-                where = (
-                    f"Meridian could not write its Codex rules files ({rules_error})"
-                    if rules_error is not None
-                    else f"a real launch writes {RULES_FILES_TEXT} under $CODEX_HOME/rules/, "
-                    f"which let {ESCAPING_COMMANDS_TEXT} {others}"
-                    if rules_path is None
-                    else f"the Meridian-owned user rules files {RULES_FILES_TEXT} let "
-                    f"{ESCAPING_COMMANDS_TEXT} {others}"
-                )
-                note = (
-                    "Codex runs this launch without a sandbox, so the requested matches run as "
-                    f"ordinary shell calls, subject to its approval policy ({commands}); {where}"
-                )
-            elif rules_error is not None:
-                note = (
-                    "Meridian could not write its Codex rules file, so commands remain subject "
-                    f"to the sandbox ({rules_error}); requested matches: {commands}"
-                )
-            elif rules_path is None:
-                note = (
-                    f"a real launch would write {RULES_FILES_TEXT} under $CODEX_HOME/rules/ so "
-                    f"{ESCAPING_COMMANDS_TEXT} can run outside Codex's sandbox; other requested "
-                    f"matches remain ordinary shell calls ({commands})"
-                )
-            else:
-                note = (
-                    f"the Meridian-owned user rules files {RULES_FILES_TEXT} let "
-                    f"{ESCAPING_COMMANDS_TEXT} run outside Codex's sandbox for every Codex "
-                    "session of this user; other requested "
-                    f"matches remain ordinary shell calls ({commands})"
-                )
-            escapes = rules_error is None and not unconfined
-            status: ReportStatus = "partial" if escapes else "unsupported"
-            if permissions.tool_hook is not None:
-                note += "; the shell hook lets them past the profile's shell rules"
-                status = "platform" if status == "unsupported" else status
             lines.append(
                 ReportLine(
                     platform_element(platform),
-                    status,
-                    note,
+                    "platform",
+                    "the `meridian` MCP tool runs outside the shell sandbox, with the "
+                    "launch's spawn capability and child policy floor still enforced",
                 )
             )
     if permissions.sandbox_mode is not None:
-        sandbox_note = f"sandbox_mode={permissions.sandbox_mode}"
-        sandbox_status = "native"
-        if not unconfined:
-            if rules_error is not None:
-                sandbox_status = "partial"
-                sandbox_note += (
-                    "; Meridian could not write "
-                    f"{rules_path or '$CODEX_HOME/rules/' + RULES_FILES[0].name}, so "
-                    f"{ESCAPING_COMMANDS_TEXT} remain inside Codex's sandbox: {rules_error}"
-                )
-            elif rules_path is None:
-                sandbox_note += (
-                    f"; a real launch would write {RULES_FILES_TEXT} under $CODEX_HOME/rules/ "
-                    f"so {ESCAPING_COMMANDS_TEXT} can run outside Codex's sandbox"
-                )
-            else:
-                sandbox_note += (
-                    f"; {ESCAPING_COMMANDS_TEXT} run outside Codex's sandbox via "
-                    f"{RULES_FILES_TEXT} in {rules_path.rsplit('/', 1)[0]}, for every Codex "
-                    "session of this user"
-                )
         lines.append(
             ReportLine(
                 f"sandbox: {policy.sandbox}",
-                sandbox_status,
-                sandbox_note,
+                "native",
+                f"sandbox_mode={permissions.sandbox_mode}",
             )
         )
     network_element = network_policy_element(policy.network)
@@ -513,22 +437,11 @@ def _codex_report(
                 )
             )
         else:
-            escaped = rules_error is None
             lines.append(
                 ReportLine(
                     network_element,
-                    "partial" if escaped or network.effective != policy.network else "native",
-                    (
-                        "-c sandbox_workspace_write.network_access=false"
-                        + (
-                            "; a Meridian-owned user rules file in $CODEX_HOME/rules, "
-                            "this launch's or another's, still lets its command "
-                            f"({ESCAPING_COMMANDS_TEXT}) run outside the "
-                            "sandbox with network access"
-                            if escaped
-                            else ""
-                        )
-                    ),
+                    "native",
+                    "-c sandbox_workspace_write.network_access=false",
                 )
             )
     elif policy.sandbox == "read-only":

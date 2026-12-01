@@ -9,6 +9,7 @@ from meridian.lib.harness.projections.native_config import (
     CODEX_CONFIG_APPROVAL_POLICY_KEY,
     CODEX_CONFIG_APPROVALS_REVIEWER_KEY,
     CODEX_CONFIG_FEATURES_PREFIX,
+    CODEX_CONFIG_MERIDIAN_MCP_KEY,
     CODEX_CONFIG_NETWORK_ACCESS_KEY,
     CODEX_CONFIG_SANDBOX_MODE_KEY,
     CODEX_CONFIG_TOOLS_WEB_SEARCH_KEY,
@@ -17,7 +18,8 @@ from meridian.lib.harness.projections.native_config import (
     codex_toml_literal,
 )
 from meridian.lib.harness.projections.permissions_codex import CodexPermissions
-from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.launch.launch_types import CodexRuntimeResolution, ResolvedLaunchSpec
+from meridian.lib.platform.python_module import module_argv
 
 # Codex 0.162: disabling v2 falls back to v1, whose tools survive `--disable multi_agent`;
 # only a zero spawn depth removes them. Config overrides, not `--disable`: Codex rejects
@@ -153,9 +155,24 @@ def project_codex_tool_switch_flags(permissions: CodexPermissions) -> tuple[str,
     return tuple(projected)
 
 
+def project_codex_meridian_mcp_args(runtime: CodexRuntimeResolution) -> tuple[str, str]:
+    command, *args = module_argv("meridian", "harness-mcp", "stdio")
+    server: dict[str, object] = {
+        "command": command,
+        "args": args,
+        "enabled": True,
+        "env_vars": runtime.mcp_env_vars,
+        "tools": {"meridian": {"approval_mode": "approve"}},
+    }
+    if runtime.mcp_tool_timeout_sec is not None:
+        server["tool_timeout_sec"] = runtime.mcp_tool_timeout_sec
+    return ("-c", f"{CODEX_CONFIG_MERIDIAN_MCP_KEY}={codex_toml_literal(server)}")
+
+
 __all__ = [
     "CODEX_DISABLE_BUILTIN_AGENT_FLAGS",
     "CodexSandboxProjection",
+    "project_codex_meridian_mcp_args",
     "project_codex_sandbox",
     "project_codex_tool_switch_flags",
 ]

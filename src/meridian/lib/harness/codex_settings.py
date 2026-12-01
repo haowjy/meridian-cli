@@ -8,7 +8,10 @@ from typing import cast
 import structlog
 
 from meridian.lib.harness.codex_rollout import resolve_codex_home
+from meridian.lib.harness.projections.native_config import codex_toml_literal
 from meridian.lib.launch.launch_types import CompositionWarning
+from meridian.lib.platform.python_module import module_argv
+from meridian.lib.utils.json_shapes import json_object
 
 logger = structlog.get_logger(__name__)
 
@@ -103,3 +106,40 @@ def codex_network_config_warnings(
 
 
 __all__ = ["codex_network_config_warnings"]
+
+
+def codex_mcp_registration_hint(env: Mapping[str, str]) -> str | None:
+    path = resolve_codex_home(env) / "config.toml"
+    try:
+        with path.open("rb") as handle:
+            config = cast("dict[str, object]", tomllib.load(handle))
+    except (OSError, ValueError):
+        config = {}
+    servers = json_object(config.get("mcp_servers")) or {}
+    server = json_object(servers.get("meridian"))
+    if server is not None and server.get("enabled", True) is True:
+        return None
+
+    command, *args = module_argv("meridian", "harness-mcp", "stdio")
+    names = (
+        "ANTHROPIC_API_KEY",
+        "CODEX_HOME",
+        "MERIDIAN_CONFIG",
+        "MERIDIAN_HOME",
+        "OPENAI_API_KEY",
+        "SSH_AUTH_SOCK",
+        "VIRTUAL_ENV",
+    )
+    return (
+        "To use the Meridian tool in hand-started Codex sessions, add or replace "
+        f"this server in {path}:\n"
+        "[mcp_servers.meridian]\n"
+        f"command = {codex_toml_literal(command)}\n"
+        f"args = {codex_toml_literal(args)}\n"
+        "enabled = true\n"
+        f"env_vars = {codex_toml_literal(names)}\n"
+        "\n[mcp_servers.meridian.tools.meridian]\n"
+        'approval_mode = "approve"\n'
+        "Add any other environment variable names the server needs to env_vars; "
+        "do not add MERIDIAN_SECRET_*."
+    )

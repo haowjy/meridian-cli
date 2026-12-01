@@ -263,7 +263,7 @@ async def _prepare_execution_handoff(
             harness_registry=runtime.harness_registry,
             plan_overrides=run_env_overrides,
         )
-        launch_context = materialize_launch_context(launch_context)
+        materialize_launch_context(launch_context)
         try:
             _write_params_json(
                 launch,

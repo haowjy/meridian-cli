@@ -11,6 +11,7 @@ from meridian.lib.harness.projections._prompt_arg import check_prompt_argument
 from meridian.lib.harness.projections.compaction import project_claude_autocompact_args
 from meridian.lib.harness.projections.permissions_claude import compile_claude_permissions
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.platform.python_module import module_argv
 
 logger = logging.getLogger(__name__)
 
@@ -100,9 +101,8 @@ def project_claude_settings_json(spec: ResolvedLaunchSpec) -> str | None:
     if settings.sandbox is not None:
         sandbox_settings = settings.sandbox
         sandbox: dict[str, object] = {}
-        if sandbox_settings.enabled is not None:
-            sandbox["enabled"] = sandbox_settings.enabled
-        if sandbox_settings.enabled is True:
+        sandbox["enabled"] = sandbox_settings.enabled
+        if sandbox_settings.enabled:
             sandbox["allowUnsandboxedCommands"] = False
             sandbox["autoAllowBashIfSandboxed"] = sandbox_settings.auto_allow_bash
             if sandbox_settings.deny_write:
@@ -121,8 +121,6 @@ def project_claude_settings_json(spec: ResolvedLaunchSpec) -> str | None:
                 network["allowLocalBinding"] = network_settings.allow_local_binding
                 network["allowAllUnixSockets"] = network_settings.allow_all_unix_sockets
                 sandbox["network"] = network
-        if sandbox_settings.excluded_commands:
-            sandbox["excludedCommands"] = list(sandbox_settings.excluded_commands)
         payload["sandbox"] = sandbox
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
@@ -179,6 +177,20 @@ def project_claude_spec_to_cli_args(
     )
 
     command.extend(passthrough_tail)
+    executable, *args = module_argv("meridian", "harness-mcp", "stdio")
+    command.extend(
+        (
+            "--mcp-config",
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "meridian": {"command": executable, "args": args, "alwaysLoad": True}
+                    }
+                },
+                separators=(",", ":"),
+            ),
+        )
+    )
 
     # Permission projection comes after passthrough. Rules and projected roots ride a file
     # in the launch directory, not argv: `pkill -f` matches the whole command line. Claude

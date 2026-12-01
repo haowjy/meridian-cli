@@ -45,9 +45,9 @@ from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
 from meridian.lib.core.types import HarnessId, ModelId, SpawnId
 from meridian.lib.harness.adapter import SpawnParams, SubprocessHarness
 from meridian.lib.harness.bundle import (
+    bind_launch_runtime,
     bind_launch_spec,
     get_launch_ports,
-    materialize_launch_spec,
     project_effective_policy,
 )
 from meridian.lib.harness.user_settings import (
@@ -810,6 +810,7 @@ def _project_content_at_bind(
             updated_payload = replace(updated_payload, user_turn_content=user_turn)
         return (user_turn or composed_prompt), updated_payload, projected_content
 
+    prompt_policy = harness.run_prompt_policy()
     capabilities = build_capabilities_prompt(
         spawn_capable=spawn_capable,
         project_root=project_root,
@@ -819,6 +820,8 @@ def _project_content_at_bind(
         work_link=work_link,
         paths_in_user_turn=paths_in_user_turn,
         chat_id=chat_id,
+        mode=prompt_policy.meridian_command_mode,
+        tool_note=prompt_policy.meridian_tool_note,
     )
     refreshed_guidance = replace_capabilities_block(
         composed_content.guidance_blocks,
@@ -954,8 +957,10 @@ def _build_shared_composition(
     kind: SpawnKind,
     inbox_line: str | None = None,
 ) -> tuple[CompositionBlock, ...]:
-    variants = policy.adapter.run_prompt_policy().spawn_usage_contract_variants
-    spawn_usage_contract = build_spawn_usage_contract(variants, kind=kind)
+    prompt_policy = policy.adapter.run_prompt_policy()
+    spawn_usage_contract = build_spawn_usage_contract(
+        kind=kind, mode=prompt_policy.meridian_command_mode
+    )
     network = policy.execution_policy.network
     assert network is not None
     profile = policy.profile
@@ -973,7 +978,7 @@ def _build_shared_composition(
             network=network,
             native_config=policy.execution_policy.native_config,
         ),
-        waiting_line=variants.waiting_line if kind == "child" else None,
+        waiting_line=prompt_policy.child_waiting_line if kind == "child" else None,
         inbox_line=inbox_line,
     )
 
@@ -1933,6 +1938,9 @@ def bind_launch_context(
             primary_mode=prepared.primary_mode,
         )
     )
+    spec = bind_launch_runtime(
+        harness.id, spec, env=env, wait_timeout_minutes=launch_config.wait_timeout_minutes
+    )
     environment = ResolvedLaunchEnvironment.build(
         child_context_env=child_context_env,
         plan_env=dict(bindings.plan_overrides),
@@ -1993,7 +2001,7 @@ def _user_settings_warnings(settings: UserSettings | None) -> tuple[CompositionW
     )
 
 
-def materialize_launch_context(context: LaunchContext) -> LaunchContext:
+def materialize_launch_context(context: LaunchContext) -> None:
 
     ensure_project_lifetime_lock(context.runtime_root)
     binding = context.binding
@@ -2003,15 +2011,6 @@ def materialize_launch_context(context: LaunchContext) -> LaunchContext:
     )
     if settings is not None:
         ensure_user_settings(settings)
-    spec = materialize_launch_spec(
-        context.harness.id,
-        binding.spec,
-        env=binding.environment.final_env,
-        child_cwd=binding.child_cwd,
-    )
-    if spec is binding.spec:
-        return context
-    return replace(context, binding=replace(binding, spec=spec))
 
 
 __all__ = [

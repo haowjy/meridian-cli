@@ -34,6 +34,21 @@ Sections: [a spawn failed or crashed](#a-spawn-failed-or-crashed) |
 [workspace findings](#workspace-findings) | [stale state](#stale-state-in-meridian) |
 [files](#where-a-spawns-files-live) | [index](#the-history-index-wont-build).
 
+## The Meridian MCP tool is missing
+
+`meridian claude` and `meridian codex` register the tool for each launch. Start a new
+session if the running one predates the upgrade. For sessions you start with plain
+`claude` or `codex`, run this from a terminal:
+
+```bash
+meridian doctor --format text
+```
+
+Follow the Claude command or Codex config snippet if doctor reports missing setup.
+Meridian does not edit these registration files. In a new session, ask the agent to
+call the `meridian` MCP tool with `{"args":["work","show"]}` to check that it can reach
+your work. See [using the tool after an upgrade](upgrading.md#claude-code-and-codex-run-meridian-through-mcp).
+
 ## A spawn failed or crashed
 
 `meridian spawn show ID` gives the status:

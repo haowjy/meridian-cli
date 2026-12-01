@@ -19,6 +19,7 @@ from meridian.lib.harness.projections.permissions_codex import compile_codex_per
 from meridian.lib.harness.projections.project_codex_common import (
     CODEX_DISABLE_BUILTIN_AGENT_FLAGS,
     project_codex_approval_args,
+    project_codex_meridian_mcp_args,
     project_codex_sandbox,
     project_codex_tool_switch_flags,
 )
@@ -32,6 +33,7 @@ _APP_SERVER_ARG_FIELDS: frozenset[str] = frozenset(
     {
         "permission_policy",
         "native_config",
+        "codex_runtime",
         "extra_args",
         "projected_roots",
         "report_output_path",
@@ -84,7 +86,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "agent_name",
         "agents_payload",
         "claude_runtime",
-        "codex_runtime",
         "appended_system_prompt",
         "harness",
         "pi_extension_entrypoints",
@@ -167,6 +168,7 @@ def project_codex_spec_to_appserver_command(
     command.extend(sandbox.appserver_args())
 
     command.extend(project_codex_approval_args(permissions))
+    command.extend(project_codex_meridian_mcp_args(spec.codex_runtime))
 
     command.extend(project_codex_tool_switch_flags(permissions))
 

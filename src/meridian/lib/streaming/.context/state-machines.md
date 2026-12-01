@@ -37,6 +37,8 @@ stateDiagram-v2
   a Meridian nudge, a heartbeat or a user message doesn't. Otherwise a chatty idle child could
   keep itself alive forever.
 - **A running turn outdates the candidate.** Later evidence must never publish an old reply.
+- Codex delivers `spawn done` and `spawn rearm` through the Meridian MCP tool. Claude
+  delivers them through Bash; the same completion transitions apply to either route.
 - **A parent is woken** for unread child results on a ready tree, naming each owed launch
   once, and only after the ask or wake is delivered.
 - `hold.json` (a checkpoint between turns) and `rearms.jsonl` (rearms granted) are side files
