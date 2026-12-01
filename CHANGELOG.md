@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.31.2] - 2026-12-01
+
+### Fixed
+- Antigravity shell commands that can read Meridian state now act as the registered session, including when sending messages or reading the inbox.
+- `work start` and `work switch` now warn when the item is ready but no session was attached.
+
 ## [0.31.1] - 2026-12-01
 
 ### Fixed
