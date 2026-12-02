@@ -32,7 +32,7 @@ nightly schedule.
 
 `release-on-merge.yml` runs on every push to `main` (including merged PR commits),
 and creates a release commit/tag for the triggering merge unless that PR is
-`release:skip` or has no associated PR.
+labeled `release:skip`.
 
 - `release:patch` or `release:stable` creates the next stable patch release.
 - `release:minor` / `release:major` creates the next stable minor/major release.
@@ -45,9 +45,13 @@ and creates a release commit/tag for the triggering merge unless that PR is
 - Missing `release:*` label defaults to RC release.
 - Direct pushes to `main` skip release because there is no PR label to inspect.
 - `release:skip` in the pushed head commit message also skips release.
-- The workflow queries associated PRs via GitHub API and fails immediately if that API call fails.
-- PR selection is deterministic: prefer merged PRs targeting `main` whose `merge_commit_sha` equals the trigger SHA; if none, fall back to merged PRs targeting `main`.
-- If PR selection remains ambiguous (more than one merged candidate), the workflow fails instead of guessing labels.
+- The trigger and notes walk use the same lookup: list closed PRs targeting
+  `main` in most recently updated order, then match merged PRs by
+  `merge_commit_sha`. The list can match the merge before GitHub's
+  commit-to-PR index catches up. The lookup stops once PR updates predate the
+  oldest commit in the lookup.
+- The workflow fails on API errors, conflicting matches, or a merge commit
+  whose subject starts with `Merge pull request #N` but has no matching PR.
 - The trigger's labels control skip and RC-to-stable promotion in the duplicate
   guard. The release bump and kind come from every PR in the collected range,
   including PRs whose queued runs were cancelled.
@@ -57,10 +61,10 @@ and creates a release commit/tag for the triggering merge unless that PR is
 When release is enabled, the workflow:
 
 1. Collects the `## Changelog` section of every merged PR since the last release
-   commit (including `release:skip` merges, deduplicated by PR number, skipping
-   direct pushes), with their labels, before preflight;
-   above 200 commits it fails instead of dropping entries, because the walk
-   spends one API call per commit. A range that large is cut with
+   commit (including `release:skip` merges), with their labels, before preflight.
+   Only the resulting tip of a rebase merge matches its PR, so its notes
+   appear once. Direct pushes add no notes. Above 200 commits the walk fails
+   instead of dropping entries. A range that large is cut with
    `scripts/manually-release.sh <version> --no-collect --notes-file PATH`, which
    does not walk.
 2. Runs `scripts/preflight.sh full`.

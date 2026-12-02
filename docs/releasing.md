@@ -121,13 +121,18 @@ belongs to the release job, so no PR needs to touch it.
 
 On push to `main`, `.github/workflows/release-on-merge.yml`:
 
-- Reads the selected merged PR label for the pushed commit to decide whether to
-  start a release and whether an existing RC may be promoted to stable
-- Skips the release when the triggering PR is `release:skip` or its commit has no associated PR; a merged PR with no `release:*` label defaults to RC. A `release:skip` merge's notes are not lost: the next release, automatic or manual, collects them.
-- Collects the `## Changelog` section of every merged PR since the last release
-  commit, including `release:skip` merges, deduplicated by PR number (a rebase
-  merge owns several commits), and skips direct pushes; the walk is capped at 200
-  commits and fails above that rather than dropping entries
+- Matches the pushed commit to a merged PR targeting `main` by its
+  `merge_commit_sha`. The PR's label decides whether to start a release and
+  whether an existing RC may be promoted to stable. A merge commit titled
+  `Merge pull request #N ...` with no matching PR fails the job; check the
+  named PR and re-run the job rather than assuming it was released.
+- Skips direct pushes and PRs labeled `release:skip`. A merged PR with no
+  `release:*` label defaults to RC. A `release:skip` merge's notes are
+  collected by the next release, automatic or manual.
+- Uses the same lookup to collect the `## Changelog` section of every
+  merged PR since the last release commit, including `release:skip` merges.
+  Only the resulting tip of a rebase merge matches its PR, so its notes
+  appear once. The walk fails above 200 commits rather than dropping entries.
 - Reads labels from that same collection: `release:major` outranks `release:minor`,
   then `release:patch` / `release:stable`, then RC. Missing, unknown, RC and skip
   labels do not lower a stable bump elsewhere in the range. With no stable label,
