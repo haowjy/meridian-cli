@@ -77,7 +77,7 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
 
 ## agy ownership
 
-Meridian execs interactive Antigravity; its plugin owns the row, not a Meridian runner.
+Meridian launches interactive Antigravity; its MCP server owns the row, not a Meridian runner.
 `core/types.PLUGIN_HOSTED` lists harnesses with this interactive ownership. Headless
 agy spawns have ordinary runner-owned rows and process ports. Row readers ask
 `plugin_hosted.holds_row` for cancel and busy wording; a harness name alone cannot
@@ -90,14 +90,14 @@ validates options and execs in its directory with the adapter's environment over
 The plugin registers the conversation, including new conversations from `/clear`.
 
 `meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
-workspace note, watcher setup and the explicit continue-row environment handle.
+workspace note, user config setup and the explicit continue-row environment handle.
 `project_launch_env` carries the project, agent, profile-delivery and approval handles.
 An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
 copies it to the request and `holds._reopen` checks `resolve_continue_target` before
 acquiring a hold. Without that exact row handle a chat may not change kind or caller.
 
 A root is not added when its pointer resolves to an existing plugin or `.agents/`
-holds skills, agents or MCP config. A dangling pointer alone loads nothing. The hook copies the overlay into the request
+holds skills, agents or loose plugin files. A dangling pointer alone loads nothing. The hook copies the overlay into the request
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
 
@@ -148,11 +148,13 @@ posted mid-turn. Meridian children use the shared descendant hold and wake-up pa
 in runner-owned processes; it must not reach a nested Meridian launch. An agy started
 directly from that model's shell inherits the handle and remains untracked.
 
-agy 1.5.21 rejects `mcpServers` in per-session `--settings` and has no MCP config
-flag. Runner-owned spawns in synced checkouts get the shared tool through the plugin's
-existing `harness-mcp agy` entry. That mode uses the runner's inherited identity and
-never adopts or registers a row. Unsynced checkouts have no plugin server. agy's default
-shell sandbox makes Meridian writes read-only even without `--sandbox`.
+Keep the `meridian` MCP server in agy's user-wide `~/.gemini/config/mcp_config.json`,
+not in the Mars plugin: agy 1.5.22 adds plugin tools only on turn two, which
+invalidates the prompt cache. Per-launch `--settings` rejects MCP config. The server
+is available outside synced projects but refuses interactive calls without a
+hook-registered conversation. Runner-owned spawns use the same server with the
+runner's inherited identity; they never adopt or register a row. agy's default shell
+sandbox makes Meridian writes read-only even without `--sandbox`.
 
 The first stdin message carries guidance and task context. A native agent file carries
 the profile when available and enabled; otherwise the profile joins that first message.
@@ -233,7 +235,10 @@ same transcript reader as interactive sessions.
   1.5.20), so a rule the hook adds applies from the next start, and `meridian agy` adds it
   too, before starting agy (`PluginPrimaryPorts.before_launch`, which runs once per
   launch and never for `--dry-run`). A file that doesn't parse is left alone and logged
-  (the hook) or warned about (`meridian agy`). A watcher that cannot see `watch/` or
+  (the hook) or warned about (`meridian agy`). Both call
+  `agy/user_settings.ensure_user_config`, which updates the watcher rule and the
+  user-wide MCP entry independently, writing through symlinks. Neither entry is
+  removed or overwritten. A watcher that cannot see `watch/` or
   open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
   also read the busy mark and lock at their old places in the process directory, for a
   project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.

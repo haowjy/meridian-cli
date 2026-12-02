@@ -2,6 +2,31 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.33.1
+
+### Antigravity loads the Meridian tool from user config
+
+The Meridian MCP server moved from each project's agy plugin to
+`~/.gemini/config/mcp_config.json`. agy 1.5.22 adds plugin tools on turn two,
+invalidating the prompt cache. With the user-wide registration, the tool is
+available from turn one as `mcp_meridian_meridian`.
+
+After installing, run `meridian mars sync` in every project where you synced an
+agy plugin with the previous release. This removes the old Meridian server from
+`.agy/mcp_config.json` and keeps the project hooks. Without the sync, agy can show
+both tools and still miss the cache on turn two.
+
+Next, close any open agy sessions and start `meridian agy` once to add the
+user-wide entry before agy starts. If you start plain `agy` in a synced project
+instead, the registration hook adds the entry, but the tool won't be available
+until you restart agy. Update any agy permissions that name the old tool to
+use `mcp_meridian_meridian`. No session or transcript data changes.
+See [Antigravity setup](harnesses.md#agy-antigravity).
+
+To roll back to 0.33.0, close agy, run `agy mcp remove meridian` to remove the
+entry added by Meridian, and run `meridian mars sync` again with 0.33.0 in each
+affected project before restarting agy. That restores the plugin registration.
+
 ## 0.33.0
 
 ### An omitted agent mode follows the launch

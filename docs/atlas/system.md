@@ -122,11 +122,10 @@ runtime root before a message can be sent.
 
 The harness process: Claude Code, Codex, OpenCode, Pi or agy. For interactive agy,
 Meridian starts the process in the foreground terminal job and waits for it. The plugin
-calls `meridian harness-hook agy` and registers and holds the row. Meridian reads that
-row on exit for the resume command; no runner owns it.
+calls `meridian harness-hook agy` to register the conversation. The user-wide
+MCP server holds its row, which Meridian reads on exit for the resume command.
 agy spawns instead have a Meridian runner, which owns their row and exchanges stream-json
-messages with `agy -p`. The plugin does not adopt runner-owned rows or inject hooks; in a
-synced checkout its MCP tool still runs, using the runner's session identity.
+messages with `agy -p`. They skip the project hooks and use the runner's identity for MCP calls.
 
 - Kind: client
 - Paths: `src/meridian/lib/harness`
@@ -140,7 +139,7 @@ harness's. Every harness specific in Meridian lives in `lib/harness/`, one adapt
 What Meridian puts inside a harness so the harness reports to it: Claude Code plugins
 (`meridian-idle`, `meridian-spawn-watch`, `meridian-session-boundary`,
 `meridian-first-turn`), Pi extensions, the tool-policy evaluator shared by Pi and Codex, and the
-agy hook and MCP server shipped as a Mars package.
+agy hook shipped as a Mars package.
 
 - Kind: module
 - Paths: `src/meridian/claude_runtime`, `src/meridian/pi_runtime`, `src/meridian/tool_policy_runtime`, `src/meridian/mars`

@@ -137,7 +137,7 @@ The child's harness process, with the composed prompt and Meridian's environment
 harness's own store and can be resumed without Meridian.
 
 Claude and Codex register Meridian's stdio MCP server per launch. agy loads the same tool
-from the synced project plugin, with no row adoption in runner-owned spawns. Tool calls reach the
+from its user-wide MCP config, with no row adoption in runner-owned spawns. Tool calls reach the
 same CLI dispatch as a shell call, outside the harness's shell sandbox. The command
 catalog provides its route and caller tier. A child launch still passes the caller's
 sandbox floor before creating state. A tool-routed wait can checkpoint early to

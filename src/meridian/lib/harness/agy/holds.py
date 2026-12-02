@@ -150,9 +150,8 @@ class ConversationHolds:
         hold = self._adopt(conversation)
         if hold is None:
             raise HoldError(
-                f"Meridian has no session for Antigravity conversation {conversation}: its "
-                "SessionStart hook did not register it, so nothing ran. Check that "
-                "`meridian mars sync` installed the plugin's hooks, then send another prompt."
+                "This agy conversation is not registered as a Meridian session, so nothing ran. "
+                "In a Meridian project, run `meridian mars sync` and restart agy to load its hooks."
             )
         hold.ready.wait(_ADOPT_WAIT_SECONDS)
         if hold.row is None:

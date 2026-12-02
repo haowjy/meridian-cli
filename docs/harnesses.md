@@ -358,10 +358,11 @@ meridian mars sync                      # installs the plugin and Meridian's ski
 meridian agy -a reviewer                # starts agy in your terminal
 ```
 
-Meridian starts `agy` in your terminal and waits for it to exit. The agy plugin
-registers and holds the session; no Meridian runner owns it. It needs a terminal on
-stdin and stdout and refuses without one (`--dry-run` works anywhere). `meridian mars link agy` needs a project Mars root; in a fresh project,
-`meridian init --link .agy` initializes the project and links the target.
+Meridian starts `agy` in your terminal and waits for it to exit. The project's agy
+plugin registers the session, and the Meridian MCP server holds it; no Meridian
+runner owns it. The launch requires a terminal on stdin and stdout (`--dry-run`
+works anywhere). `meridian mars link agy` needs a project Mars root. In a fresh
+project, `meridian init --link .agy` initializes the project and links the target.
 
 A dry run prints `agy`, the working directory and the `_MERIDIAN_AGY_*` environment the command
 sets, then a permission report distinguishing native, partial and unsupported fields.
@@ -385,7 +386,7 @@ What Meridian maps for you:
   your default model otherwise.
 - **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`
   and `--work`'s directory become `--add-dir`, except roots that would load another plugin,
-  skills, agents or MCP config. A pointer to an absent plugin does not exclude a worktree.
+  skills or agents. A pointer to an absent plugin does not exclude a worktree.
   Skipped roots stay reachable by absolute path but may not be writable under `--sandbox`.
 - **Approval.** No `--approval` adds no flag. `--approval auto` adds `--mode auto`;
   `--approval never` and `--yolo` add `--dangerously-skip-permissions`. `--approval confirm` is
@@ -428,19 +429,16 @@ an empty success. Scoped `ask` rules become denies so the model can report the r
 `approval: never` skips permission prompts, but does not bypass deny rules.
 agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project
 and `/tmp` writes remain possible, but Meridian writes under `~/.meridian` fail
-read-only. To use the Meridian MCP tool from a headless agy spawn, sync the checkout
-the spawn runs in first:
+read-only. To use the Meridian MCP tool from a headless agy spawn, start
+`meridian agy` once on the machine to install the user-wide registration, then exit
+it and run:
 
 ```bash
-meridian mars sync --root "$PWD"
-meridian spawn -m neon -p 'Use the Meridian MCP tool to run spawn list.'
+meridian spawn -m neon -p 'Use mcp_meridian_meridian to run spawn list.'
 ```
 
-The plugin's tool uses the spawn's own Meridian identity. If the tool is not listed,
-use `call_mcp_tool` with server `_agy_meridian`, tool `meridian`, and arguments
-`{"args":["spawn","list"]}`. Sync the task checkout too if you launch into a different
-worktree: agy has no per-session MCP configuration flag, so an unsynced checkout
-does not get the plugin's tool.
+The tool uses the spawn's own Meridian identity even in an unsynced checkout.
+It takes arguments such as `{"args":["spawn","list"]}`.
 Whole-tool denies need the native agent's tools list; the permission report checks that
 file and warns when it is stale. Platform command grants and built-in-agent denies are
 not enforced on agy.
@@ -473,12 +471,19 @@ agents again.
 
 ### What an interactive session can do
 
-The plugin gives the `agy` session one tool, `meridian`, which takes the arguments after
-`meridian` (`["spawn", "-m", "...", "-p", "..."]`, `["spawn", "wait", "p1"]`). It allows `spawn`,
-`message`, `inbox`, the granted work lifecycle commands, `notify`, help and read-only
-commands. Config writes, root launches and other ungranted actions are refused.
-The hook tells the model to use `call_mcp_tool` with server `_agy_meridian`, tool
-`meridian`, and an `args` list, even when the lazy tool is absent from its tool list.
+`meridian agy` adds the server `meridian` to agy's user-wide
+`~/.gemini/config/mcp_config.json` before launch. The project's registration hook
+also adds it if you start plain `agy`. Since agy reads the file at startup, restart
+agy to pick up an entry the hook added. Meridian leaves existing server entries
+alone. If the config is malformed, Meridian leaves it untouched and warns on
+launch (the hook logs to `agy/hook-errors.log` under Meridian's state directory).
+Once registered, the tool is listed from the first turn. A plain agy session
+without the project hooks can see it, but it cannot run Meridian commands.
+
+The model calls `mcp_meridian_meridian` with the arguments after `meridian` in
+`args` (for example, `{"args":["work","show"]}`). It allows `spawn`, `message`,
+`inbox`, the granted work lifecycle commands, `notify`, help and read-only commands.
+Config writes, root launches and other ungranted actions are refused.
 These commands go through the tool on the first attempt, not through a shell or
 `BypassSandbox`. The first call in a conversation asks you. On the first hook call the session also
 gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool;
@@ -486,8 +491,8 @@ its own chat and spawn IDs arrive one message later, so the first prompt lacks t
 
 A model's shell command recognizes the registered conversation when it receives the
 conversation ID and can read Meridian's state. For example, `meridian work show` shows the
-session's attached item. The default terminal sandbox can hide that state, so use the
-`meridian` tool there: `["work", "show"]` shows the item without changing shell permissions.
+session's attached item. The default terminal sandbox can hide that state, so use
+`mcp_meridian_meridian` there: `["work", "show"]` shows the item without changing shell permissions.
 Antigravity's typed `!` shell does not pass a conversation ID, so it does not pick up the
 session's attached item. If that shell can read Meridian's state, pass the item name to
 `meridian work show`.
@@ -511,7 +516,7 @@ session's attached item. If that shell can read Meridian's state, pass the item 
   budget. Use `spawn show` if you need the rest of a truncated report. The session
   does not need to block on `spawn wait`. A result already collected by `spawn wait`
   is not delivered again.
-- **The one rule Meridian writes into agy's settings.** The watcher runs in `agy`'s terminal
+- **The watcher's sandbox grant.** The watcher runs in `agy`'s terminal
   sandbox, which hides `~/.meridian`. So `meridian agy` (and the plugin, when a conversation
   registers) adds `read_file(<home>/.meridian/agy/watch)` to `permissions.allow` in
   `~/.gemini/antigravity-cli/settings.json`. That folder holds only lock and timestamp files:

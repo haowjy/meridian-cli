@@ -42,7 +42,7 @@ from meridian.lib.harness.agy.state import (
     read_json,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
-from meridian.lib.harness.agy.user_settings import SettingsRefused, ensure_watcher_grant
+from meridian.lib.harness.agy.user_settings import ensure_user_config
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -135,10 +135,7 @@ def _split_roots(spec: ResolvedLaunchSpec) -> tuple[list[Path], list[Path]]:
 
 def _has_customizations(root: Path) -> bool:
     agents = root / ".agents"
-    if any(
-        (agents / name).exists()
-        for name in ("skills", "agents", "mcp_config.json", "plugin.json", "hooks.json")
-    ):
+    if any((agents / name).exists() for name in ("skills", "agents", "plugin.json", "hooks.json")):
         return True
     pointer = agents / "plugins.json"
     try:
@@ -386,7 +383,7 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
         reported.extend(spec.permissions.lines)
     reported.append(
         meridian_tool_report(
-            note="available when the project has the Meridian MCP plugin; caller limits still apply"
+            note="uses agy's user MCP config; interactive sessions also need the project hooks"
         )
     )
     return complete_report(policy, reported, harness="agy")
@@ -397,24 +394,6 @@ _FORK_REASON = "a fork starts a conversation Meridian would have to create"
 _REFERENCE_REASON = "reference files are not passed to the launch command"
 _NO_NETWORK_REASON = "agy has no network flag Meridian can set"
 _NO_COMPACTION_REASON = "agy has no compaction flag"
-
-
-def _add_watcher_grant() -> tuple[str, ...]:
-    """Put the watcher's grant in agy's ``settings.json`` before the launch command runs.
-
-    The hook adds it too, but ``agy`` reads the file only at start, so only a write before
-    the command reaches the session it starts. A refusal is a warning: the command still
-    works, without a watcher.
-    """
-
-    try:
-        ensure_watcher_grant()
-    except (SettingsRefused, OSError) as exc:
-        return (
-            f"{exc}. Without its rule in agy's settings.json, the message watcher of the "
-            "session this command starts can't see Meridian's state in agy's sandbox.",
-        )
-    return ()
 
 
 def _resume_chats(pid: int) -> tuple[str, ...]:
@@ -452,7 +431,7 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
         "--work and --task-dir do not move the session: it starts in the project directory "
         "and is not attached to the work item."
     ),
-    before_launch=_add_watcher_grant,
+    before_launch=ensure_user_config,
     resume_chats=_resume_chats,
     continue_row_env=CONTINUE_ENV,
 )

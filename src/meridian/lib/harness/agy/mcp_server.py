@@ -1,4 +1,4 @@
-"""``meridian harness-mcp agy``: the one-tool MCP server an ``agy`` plugin starts.
+"""``meridian harness-mcp agy``: the one-tool server registered in agy's user MCP config.
 
 ``agy`` starts one server per ``agy`` process and closes its stdin when it exits, so the
 server's parent is the ``agy`` process whose conversations it will serve. The server holds
@@ -77,9 +77,8 @@ def _build_held_server(holds: ConversationHolds | None) -> FastMCP[Any]:
             raise ToolError("agy sent no conversation ID with this call, so nothing ran.")
         if holds is None:
             raise ToolError(
-                "Meridian could not find the agy process that started this server (its "
-                "SessionStart hook did not run), so nothing ran. Check that `meridian mars "
-                "sync` installed the plugin's hooks."
+                "This agy process has no Meridian session, so nothing ran. In a Meridian "
+                "project, run `meridian mars sync` and restart agy to load its hooks."
             )
         try:
             row = await asyncio.to_thread(holds.row_for, root)

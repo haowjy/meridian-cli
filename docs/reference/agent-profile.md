@@ -408,7 +408,7 @@ project automatic outside-sandbox command grants there. Use another harness for 
 that must work without the model requesting a bypass. See agy's
 [terminal sandbox documentation](https://antigravity.google/docs/sandbox?tab=cli).
 
-Interactive agy sessions run without a runner and use the plugin's MCP tool; see
+Interactive agy sessions run without a runner and use agy's user-wide Meridian MCP tool; see
 [harnesses.md](../harnesses.md#agy-antigravity).
 
 ### Capability names
