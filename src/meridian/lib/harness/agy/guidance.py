@@ -5,8 +5,8 @@ on the call that registers the conversation, and the session's own facts
 (chat ID, links) once the server holds its row. Imports are local: only a hook that has
 something to say pays for the launch stack.
 
-The static part is the same for every profile: the session is treated as able to spawn (it was
-given the tool for that, and ``meridian spawn subagents`` lists what it may start).
+The static part is the same for every profile. It points to ``meridian spawn subagents``
+without making assumptions about the profile's list.
 """
 
 from __future__ import annotations
@@ -62,8 +62,9 @@ def static_guidance(cwd: Path) -> str:
     project_root = _project_root(cwd)
     policy = run_prompt_policy()
     contract = build_spawn_usage_contract(kind="primary", policy=policy)
+    offer = "declared"
     capabilities = build_capabilities_prompt(
-        spawn_capable=True,
+        offer=offer,
         project_root=project_root,
         control_root=project_root,
         task_dir=project_root,
@@ -72,7 +73,7 @@ def static_guidance(cwd: Path) -> str:
     )
     blocks = replace_capabilities_block(
         build_guidance_blocks(
-            spawn_capable=True,
+            offer=offer,
             lead=True,
             loaded_skills=frozenset(),
             excluded_skills=frozenset({"prompt-authoring__meridian", "handoff__meridian"}),

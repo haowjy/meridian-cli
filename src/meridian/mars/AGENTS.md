@@ -1,6 +1,6 @@
 # Content Meridian ships for Mars
 
-Mars reads this directory in place; nothing copies it into a project's `.mars/`.
+Mars uses this directory for profile lookup and as a sync host layer.
 
 - Lookups (launch bundles, `mars agents`, `mars skills`) get it as `--provided-root <this
   directory>`, the last layer of every by-name lookup (`mars_content_args` in
@@ -12,7 +12,8 @@ Mars reads this directory in place; nothing copies it into a project's `.mars/`.
   layer, installed only into targets hosted by its plugin, today `.agy`.
 
 `agents/` holds profiles only; any other `*.md` there, an `AGENTS.md` included, would be read as
-an agent.
+an agent. The model-less `explorer`, `session-miner` and `web-researcher` profiles are
+spawn defaults when there is no declared list. `inbox-router` is for meridian-comms.
 
 - Pass this directory, never its parent. A sync's host layer is what this directory holds, so
   moving or emptying a subdirectory retracts it from every project's `.agy` on the next sync;

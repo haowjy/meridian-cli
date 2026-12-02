@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 
 def run_stdio_command(args: Sequence[str]) -> None:
+    from meridian.lib.core.caller_boundary import launcher_may_spawn
     from meridian.lib.mcp.server import build_server, serve_stdio
 
     match list(args):
@@ -18,4 +19,9 @@ def run_stdio_command(args: Sequence[str]) -> None:
         case _:
             raise SystemExit("Usage: meridian harness-mcp stdio [codex|claude]")
 
-    serve_stdio(build_server(tool_timeout_seconds=timeout))
+    serve_stdio(
+        build_server(
+            tool_timeout_seconds=timeout,
+            may_spawn=launcher_may_spawn(),
+        )
+    )

@@ -23,7 +23,7 @@ NAME` prints the installed file without overlays; the dry run shows the launch.
 ## What a Caller Sees
 
 A caller routes from `meridian spawn subagents`, which prints one line per agent in its
-own `subagents:` list:
+own `subagents:` list, or one per built-in subagent if it can spawn but has no list:
 
 ```
 - reviewer: DESCRIPTION
@@ -48,15 +48,14 @@ skill covers, such as past sessions and notify, are named only in its trigger.
 A spawn is told its final message is the report its caller reads, with a default list of
 what that holds; a primary is told it is talking to the user.
 
-Two fields change that guidance:
+A launch can spawn if its effective mode is primary or its `subagents:` list is non-empty,
+unless `harness-overrides.meridian-cli.capabilities.spawn` says otherwise. Explicit `mode`
+applies at any launch. With no mode set, `meridian -a NAME` chooses primary and
+`meridian spawn -a NAME` chooses subagent. Set `mode: subagent` for a worker that should
+stay in subagent mode even at a root launch.
 
-- A non-empty `subagents:` makes the agent spawn-capable: it gets the pointer to
-  `meridian spawn subagents`, briefing guidance, the rules for launching and collecting
-  spawns, and permission to run `meridian spawn`. The list scopes that command's default
-  view; it does not stop the agent from launching an unlisted agent by name.
-- `mode: primary` marks a lead. The triggers for Meridian's lead-only skills, such as
-  handoff and notification, reach every root launch, and a spawn only when its profile is
-  primary-mode. Leave workers on the default `subagent`, so they report to their caller instead.
+Spawners get briefing and collection guidance and permission to use `meridian spawn`.
+Lead-only skill triggers reach every root launch and spawns with `mode: primary`.
 
 Bodies and skills don't restate any of this. They say what to delegate, what to pass,
 and what the report holds when it differs from the default; Meridian supplies the how,
@@ -102,7 +101,7 @@ Meridian instead gives one line per loaded skill naming `/NAME` and the path to 
 - `approval` is the fallback for calls `tools` doesn't decide; it never widens `tools`,
   and the same value means different things per harness.
 - Meridian grants its own read and completion commands on every launch, and
-  `meridian spawn` to spawn-capable profiles; don't list them in `tools`.
+  `meridian spawn` to spawn-capable sessions; don't list them in `tools`.
 
 Trust the dry run's `Permissions:` report over the frontmatter: it names each rule the
 chosen harness enforces, approximates, or drops. Meridian's

@@ -59,14 +59,11 @@ launch bundle for the same reason. Every by-name call to Mars sends `mars_conten
 `--fork`, configured default) and carries Mars's message; Meridian adds only a hint that
 holds for every layer. Meridian never words its own guess at which layer was searched.
 
-Built-in profiles (`meridian/mars/agents/`, today `inbox-router`) come from that provided
-layer, which answers a name only when no installed agent claims it; a name Mars renamed on
-a collision stays its `agent_renamed` error. They are read in place, never installed
-into a store: an installed copy could go missing whenever another sync held the lock, or be a
-stale one from another Meridian version. Meridian's skills likewise: `meridian skills` reads the
-wheel only, launches read the bundle through `--provided-root`, and every passthrough command
-in `MARS_SYNCING_COMMANDS` (Mars's list of commands that sync) hands the bundle to Mars as a
-sync's host layer, for `.agy`.
+Built-in profiles (`meridian/mars/agents/`) come from the provided layer, which answers a name
+only when no higher-precedence agent claims it. A name Mars renamed on a collision stays its
+`agent_renamed` error. Launches and catalog calls supply the wheel's profiles through
+`--provided-root`; syncing commands also hand them to Mars as a host layer for native delivery
+to `.agy`. `meridian skills` reads from the wheel rather than the sync output.
 
 ## The environment Mars runs with
 

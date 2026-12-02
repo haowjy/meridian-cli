@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.lib.bundled_skills import list_bundled_skills
-from meridian.lib.catalog.agent import AgentProfile
+from meridian.lib.catalog.agent import DEFAULT_BUILTIN_SUBAGENTS
 from meridian.lib.config.context_config import ContextConfig
 from meridian.lib.context.resolver import (
     ResolvedContextPaths,
@@ -21,22 +22,44 @@ from meridian.lib.launch.composition import (
 from meridian.lib.state.machine_ids import claim_root
 from meridian.plugin_api.types import SpawnKind
 
+if TYPE_CHECKING:
+    from meridian.lib.launch.policies import SpawnOffer
+
 # Capabilities a bundled `*__meridian` skill covers are named only in the
 # `# Meridian skills` list, so each appears once. Lead-only skills (work items,
 # notify) leave subagents without those pointers on purpose.
 _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
 
-def _spawn_capabilities() -> str:
-    return (
+def _spawn_capabilities(*, offer: SpawnOffer) -> str:
+    delegate = (
         "- Delegate with `meridian spawn --bg`: write the brief under the work directory's "
         "`prompts/` with `meridian work path` and pass its absolute path to `--prompt-file`, "
         "or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its checkout with `--task-dir`, or override its model with `-m` "
-        "(an agent's models to pick from: `meridian spawn subagents NAME`).\n"
-        "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
-        "before delegating."
+        "(an agent's models to pick from: `meridian spawn subagents NAME`)."
+    )
+    if offer == "declared":
+        return (
+            f"{delegate}\n"
+            "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
+            "before delegating."
+        )
+    descriptions = (
+        "read-only file and history fact-finding",
+        "quoting past Meridian sessions",
+        "external web and docs lookup",
+    )
+    agents = ", ".join(
+        f"`{name}` ({description})"
+        for name, description in zip(DEFAULT_BUILTIN_SUBAGENTS, descriptions, strict=True)
+    )
+    return (
+        f"{delegate}\n"
+        f"- Built-in subagents: {agents}. Omit `-a` for a general bounded task. "
+        "Run `meridian spawn subagents --all` for other installed agents, "
+        "or `meridian spawn subagents NAME` for an agent's models."
     )
 
 
@@ -147,7 +170,7 @@ def _chat_lines(chat_id: str | None, project_root: Path, *, env: bool = True) ->
 
 def build_capabilities_prompt(
     *,
-    spawn_capable: bool,
+    offer: SpawnOffer | None,
     project_root: Path,
     control_root: Path,
     task_dir: Path,
@@ -203,10 +226,10 @@ def build_capabilities_prompt(
             "",
         )
     )
-    if spawn_capable:
-        lines.append(_spawn_capabilities())
+    if offer is not None:
+        lines.append(_spawn_capabilities(offer=offer))
     lines.extend(_GENERAL_CAPABILITIES)
-    if not spawn_capable:
+    if offer is None:
         lines.append("- You can preview a child launch with `meridian spawn --dry-run`.")
 
     if work_link is not None:
@@ -228,7 +251,7 @@ def build_capabilities_prompt(
     spawn_suffix = (
         "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
         "checkout with `meridian spawn --task-dir`"
-        if spawn_capable
+        if offer is not None
         else ""
     )
     task_env = _env_ref("MERIDIAN_TASK_DIR", shown=shell_env)
@@ -381,17 +404,9 @@ def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> s
 {wait_rules}"""
 
 
-def has_spawn_capability(profile: AgentProfile | None) -> bool:
-    if profile is None:
-        return False
-    if profile.meridian_capabilities is not None and profile.meridian_capabilities.spawn is False:
-        return False
-    return len(profile.subagents) > 0
-
-
 def build_guidance_blocks(
     *,
-    spawn_capable: bool,
+    offer: SpawnOffer | None,
     lead: bool,
     loaded_skills: frozenset[str],
     spawn_usage_contract: str,
@@ -430,7 +445,7 @@ def build_guidance_blocks(
         blocks.append(
             CompositionBlock("inbox", GuidancePhase.GUIDANCE, 6, f"# Inbox\n\n{inbox_line}")
         )
-    if spawn_capable:
+    if offer is not None:
         blocks.append(
             CompositionBlock("spawn-prompting", GuidancePhase.GUIDANCE, 7, _SPAWN_PROMPTING)
         )
@@ -458,5 +473,4 @@ __all__ = [
     "build_launch_facts_prompt",
     "build_session_facts_prompt",
     "build_spawn_usage_contract",
-    "has_spawn_capability",
 ]

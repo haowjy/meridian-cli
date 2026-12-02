@@ -303,7 +303,7 @@ that decide whether a call works:
   start a less sandboxed spawn.
 - **Inside a harness sandbox**, only `meridian spawn ...`, `meridian message` and
   `meridian inbox` reach another machine (`ssh` is blocked), and `spawn ...` only for a
-  session whose profile may spawn. Anything else fails with kind `sandboxed`. From a
+  session with [spawn capability](reference/agent-profile.md#platform-rules). Anything else fails with kind `sandboxed`. From a
   sandboxed session, read another machine with `meridian spawn show NAME/ID` or
   `meridian spawn list --global --machine NAME`.
 - **A failed call** says why in `--json`: `{"ok": false, "machine": ..., "error": {"kind":

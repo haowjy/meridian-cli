@@ -30,11 +30,12 @@ project doesn't link or that isn't installed) and its backup `haiku` replaces it
 `(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
 one only when nobody will steer it.
 
-Without `--all`, called from a session that has an agent, the command lists the agents in that
-agent's [`subagents`](reference/agent-profile.md#frontmatter-fields) list. Called from a plain
-shell there is no calling agent: it prints `No calling agent to filter by` and points at `--all`,
-which lists every installed agent, including `model-invocable: false` ones. The list is advice: `meridian spawn -a NAME` launches any
-installed agent.
+Without `--all`, a session that can spawn sees its profile's
+[`subagents`](reference/agent-profile.md#frontmatter-fields) list, or the
+[built-ins](spawning.md#choose-the-agent-and-model) if it has no list. A plain shell also sees the
+built-ins. The list is advice: a spawner can launch any installed agent with
+`meridian spawn -a NAME`. Use `--all` to inspect every installed agent, including
+`model-invocable: false` ones, even from a session that cannot spawn.
 
 Name one agent to see its whole list of models:
 

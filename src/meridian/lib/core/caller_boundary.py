@@ -206,12 +206,17 @@ def launcher_boundary() -> CallerBoundary | None:
         return None
 
 
+def launcher_may_spawn() -> bool:
+    boundary = launcher_boundary()
+    return not (boundary is not None and boundary.refuses_spawning)
+
+
 def spawn_refusal_text(command: str) -> str:
     """What a session that may not spawn is told when it runs *command*."""
 
     return (
-        f"`{command}` refused: this session's agent profile may not spawn, and only a session "
-        "that may spawn can run it. Run it from a terminal or a session whose profile may spawn."
+        f"`{command}` refused: this session may not spawn. "
+        "Run it from a terminal or a session that can spawn."
     )
 
 
@@ -304,7 +309,7 @@ class CallerBoundaryCheck:
         # Before the sandbox check: leaving the sandbox wouldn't help this caller.
         if not dry_run and caller.refuses_spawning:
             raise ValueError(
-                "`meridian spawn` refused: this session's agent profile may not spawn. "
+                "`meridian spawn` refused: this session may not spawn. "
                 "Use `meridian spawn --dry-run` to preview a launch without starting it."
             )
         if not dry_run and caller.pid_namespace:
@@ -383,6 +388,7 @@ __all__ = [
     "boundary_from_caller",
     "inside_launcher_sandbox",
     "launcher_boundary",
+    "launcher_may_spawn",
     "sandbox_identity",
     "sandboxed_state_write_text",
     "spawn_refusal_text",
