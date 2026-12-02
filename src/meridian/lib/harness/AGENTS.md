@@ -155,6 +155,11 @@ hook-registered conversation. Runner-owned spawns use the same server with the
 runner's inherited identity; they never adopt or register a row. agy's default shell
 sandbox makes Meridian writes read-only even without `--sandbox`.
 
+Both of agy's user files sit under the OS home, while the watcher grant names a path under
+`MERIDIAN_HOME`. A test run with a scratch `MERIDIAN_HOME` but the real `HOME` writes a grant
+for its scratch watch directory into the person's real agy settings, where it outlives the
+directory. Give a live agy test its own `HOME` too.
+
 The first stdin message carries guidance and task context. A native agent file carries
 the profile when available and enabled; otherwise the profile joins that first message.
 Content projection receives the bound launch spec, never raw environment or mutable
