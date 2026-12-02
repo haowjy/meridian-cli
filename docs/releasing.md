@@ -45,7 +45,10 @@ ships joins that branch; patches still merge to `main` on their own.
 
 1. Create the branch from `main` if it doesn't exist. Once the first part merges, open its PR to
    `main` with the release label and the combined changelog and upgrade notes. Open it ready for
-   review: CI skips changelog checks on drafts.
+   review: CI skips changelog checks on drafts. Its body follows the PR template like any PR: one
+   Changes row per part PR and per fix made on the release branch, Examples and Design decisions
+   for the release as a whole (point to the part PRs for detail), and the whole-release review
+   and live checks under Verification.
 2. Point each part's PR at the release branch, with no release label, and merge it yourself
    once its review and CI pass. Copy its `## Changelog` into the release PR's: the release job
    reads only `main`'s first-parent history, so a part never renders on its own.
