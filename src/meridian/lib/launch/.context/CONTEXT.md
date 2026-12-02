@@ -33,15 +33,22 @@ An initial owned observation conflicting with the assignment or fork source fail
 attempt; later IDs are diagnostic. Only a verified exit chat replaces the entry chat
 for spawn references and resume hints.
 
-## Plugin-held primary exec
+## Plugin-held primaries
 
 After routing, `launch_primary` returns the prepared command and overlay for a
 plugin-hosted primary instead of entering `run_harness_process`. It reserves no row.
-The CLI validates unsupported options, runs the watcher's settings grant, drains
-telemetry, changes directory and execs. Startup is shared with runner-owned primaries;
-only the resolved harness decides who owns the session. Explicit `--work` is
-materialized through the ordinary primary path, though the plugin-held row is not
-attached to that item.
+The CLI validates unsupported options, requires a terminal, runs the watcher's settings
+grant and drains telemetry. It starts the harness in the prepared directory with
+`inherit_child_env` and no descriptors beyond stdio. Both processes stay in the shell's
+foreground job. The TUI owns Ctrl-C; the parent waits through it and forwards HUP or TERM
+to its own unreaped child, not to the shared group.
+
+The launcher reads the plugin's exit chat before reaping the child, since the notice
+sweep can remove its process directory as soon as the PID/birth disappears. The CLI
+uses that chat for the normal resume line and returns the harness's status. Startup is
+shared with runner-owned primaries; only the resolved harness decides who owns the row.
+Explicit `--work` is materialized through the ordinary primary path, though the
+plugin-held row is not attached to that item.
 
 The plugin's reopen calls `resolve_continue_target` before `begin_continue`, just like
 a launcher. Only an explicit row reference may change kind or caller. An agy launch

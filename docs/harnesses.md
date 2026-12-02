@@ -358,8 +358,8 @@ meridian mars sync                      # installs the plugin and Meridian's ski
 meridian agy -a reviewer                # starts agy in your terminal
 ```
 
-Meridian starts `agy` in your terminal by replacing itself with the prepared command.
-Its plugin registers and holds the session; no Meridian runner owns it. It needs a terminal on
+Meridian starts `agy` in your terminal and waits for it to exit. The agy plugin
+registers and holds the session; no Meridian runner owns it. It needs a terminal on
 stdin and stdout and refuses without one (`--dry-run` works anywhere). `meridian mars link agy` needs a project Mars root; in a fresh project,
 `meridian init --link .agy` initializes the project and links the target.
 
@@ -372,8 +372,11 @@ meridian agy --continue c12     # starts the resume; keeps the chat's model, age
 meridian agy --dry-run          # preview argv, cwd, env and permissions
 ```
 
-Run `meridian agy` directly in a terminal. `--dry-run` previews the command without
-starting agy. On `--machine`, agy execs inside the bridged terminal.
+After you send a prompt and exit, copy the printed `meridian --continue <chat>`
+command to return to the conversation. There is no Meridian resume command if
+the plugin never registered a chat or if it registered more than one in the same run.
+On `--machine`, agy runs inside the bridged terminal and the printed command names
+the machine to resume on.
 
 What Meridian maps for you:
 

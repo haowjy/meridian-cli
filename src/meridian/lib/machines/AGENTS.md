@@ -124,7 +124,7 @@ Calls to other machines over plain SSH.
   worktree. A folder in no project, or a subfolder of a main checkout, is not refused; it is
   never compared with the typed project.
   A `joins_work` launch other than an exact continue needs a typed `--task-dir` when true, so it cannot silently edit this checkout.
-- A plugin-held primary execs inside the bridged terminal. Reader-facing labels use
-  `machine_label`; a source-tree lint guards literals.
+- A plugin-held primary inherits the bridged terminal and stays in the bridge's
+  foreground job. Reader-facing labels use `machine_label`; a source-tree lint guards literals.
 - Check a change on two real machines with a scratch overlay on each:
   [.context/live-checks.md](.context/live-checks.md).

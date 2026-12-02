@@ -45,7 +45,8 @@ goes in the request, so the receiver can say who wrote, how to answer, and wheth
 change the inbox. Its limits go too: every variable `env_registry` marks a caller limit (its
 spawn depth, its `max_depth` and its caller boundary). The command's current project ID
 travels separately from the session's project; its resolved task folder contributes only
-the bit that says whether it is outside the main checkout, never its path. An interactive agy launch execs inside the terminal bridge.
+the bit that says whether it is outside the main checkout, never its path. An interactive agy
+launch stays in the terminal bridge's foreground job.
 
 - Kind: client
 

@@ -85,15 +85,13 @@ slug still fails. See [Work items](work.md).
 
 ### `meridian agy` starts agy in your terminal
 
-Run `meridian agy ...` directly instead of `eval "$(meridian agy ...)"`. Meridian execs
-the prepared command; the plugin still registers and holds the conversation.
+Run `meridian agy ...` directly instead of `eval "$(meridian agy ...)"`. Meridian starts
+agy; the plugin still registers and holds the conversation.
 `--continue` resumes the same way, and `--machine` uses the bridged terminal.
-No launch script is written for terminal exec. agy runs with Meridian's child environment
+Meridian does not print a launch script. agy runs with Meridian's child environment
 (no `MERIDIAN_SECRET_*`, no caller session variables), and `meridian agy` refuses when
 stdin or stdout is not a terminal. Use `meridian spawn` for headless work.
 
-`eval "$(meridian agy ...)"` no longer works: `meridian agy` always execs agy,
-including when stdout is captured or `--json` is supplied. Run it directly.
 `--dry-run` remains a preview. `--sandbox workspace-write` and `--sandbox read-only`
 now pass agy's `--sandbox`; the shell is confined, but the project and `/tmp` remain writable.
 See [agy](harnesses.md#agy-antigravity).

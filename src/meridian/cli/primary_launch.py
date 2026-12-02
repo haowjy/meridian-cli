@@ -38,9 +38,9 @@ from meridian.lib.launch.continue_replay import (
 )
 from meridian.lib.launch.fork import require_replayed_agent
 from meridian.lib.launch.plugin_primary import (
-    exec_plugin_primary,
     refuse_unreachable_options,
     require_terminal,
+    run_plugin_primary,
 )
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
@@ -266,6 +266,8 @@ def run_primary_launch(
                 return "Fork dry-run."
             return "Launch dry-run."
         if exit_code == 0:
+            if launch_result.plugin_hosted_harness is not None and continue_chat_id is None:
+                return "Session ended without a Meridian resume command."
             if resume_target is not None:
                 if turn_observed is False:
                     return "Session ended without a new turn."
@@ -630,7 +632,7 @@ def run_primary_launch(
             note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
             warnings = (
                 tuple(item for item in (continue_warning, launch_result.warning, note) if item)
-                + plugin_ports.before_exec()
+                + plugin_ports.before_launch()
             )
             env = dict(launch_result.command_env)
             if continue_source is not None and parse_ref(normalized_continue_ref).kind in {
@@ -640,12 +642,17 @@ def run_primary_launch(
                 env[plugin_ports.continue_row_env] = continue_source.id
             for warning in warnings:
                 print(f"warning: {warning}", file=sys.stderr)
-            exec_plugin_primary(
+            exit_code, chat_id = run_plugin_primary(
                 launch_result.plugin_hosted_harness,
                 launch_result.command,
                 cwd=Path(launch_result.command_cwd),
                 overlay=env,
+                resume_chat=plugin_ports.resume_chat,
             )
+            launch_result = launch_result.model_copy(
+                update={"exit_code": exit_code, "continue_chat_id": chat_id, "warning": None}
+            )
+            continue_warning = None
 
     continue_chat_id = launch_result.continue_chat_id
     row = None
@@ -662,7 +669,7 @@ def run_primary_launch(
             history_warning = session_stop_maintenance(project_root, launch_result.primary_spawn_id)
         except ImportError as exc:
             history_warning = f"Session close maintenance failed: {exc}"
-    return PrimaryLaunchOutput(
+    output = PrimaryLaunchOutput(
         boundary_summary=(
             run_boundary_summary(row, include_unverified=False)
             if not dry_run and launch_result.primary_spawn_id and row
@@ -693,7 +700,13 @@ def run_primary_launch(
             launch_result.warning,
         ),
         terminal_surface_mode=getattr(launch_result, "terminal_surface_mode", None),
-        command_cwd=launch_result.command_cwd.as_posix() if launch_result.command_cwd else None,
-        command_env=launch_result.command_env,
+        command_cwd=(
+            launch_result.command_cwd.as_posix() if dry_run and launch_result.command_cwd else None
+        ),
+        command_env=launch_result.command_env if dry_run else {},
         launcher_diagnostics_path=launch_result.launcher_diagnostics_path,
     )
+    # A disconnected terminal can neither show the result nor flush it at shutdown.
+    if not dry_run and launch_result.plugin_hosted_harness is not None and not sys.stdout.isatty():
+        raise SystemExit(output.shell_status)
+    return output
