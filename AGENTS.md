@@ -110,6 +110,5 @@ profile format, files under `~/.meridian/`, the harness adapter seam, the Mars p
 contract) needs Jimmy's approval before it starts. Before opening a PR or merging, read
 [docs/releasing.md](docs/releasing.md).
 
-Patch changes merge to `main` on their own once the checks pass. A minor or major change
-lands its parts on the release branch. Its release PR opens ready for review; you decide when
-the release is complete, tell Jimmy, and he merges it.
+Patch changes merge to `main` once the checks pass. A minor or major change collects on its
+release branch; you decide when the release is complete, and Jimmy merges it.
