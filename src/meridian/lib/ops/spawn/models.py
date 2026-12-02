@@ -1516,7 +1516,10 @@ class SpawnSubagentsOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     agents: tuple[SpawnSubagentEntry, ...] = ()
-    # The would-be source determines `empty`: cannot spawn, empty declared list, or no built-ins.
+    # Tell the caller about --all instead of showing nothing:
+    # no_current_agent: no built-in agent is available.
+    # no_declared_agents: the session's `subagents:` list names no installed agent.
+    # cannot_spawn: the session may not spawn.
     empty: Literal["no_current_agent", "no_declared_agents", "cannot_spawn"] | None = None
     source: Literal["declared", "builtin"] | None = None
     # The project listed, for the commands a reader on another machine runs.

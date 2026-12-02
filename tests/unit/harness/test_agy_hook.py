@@ -504,7 +504,7 @@ def test_tool_call_runs_as_its_root_conversations_row() -> None:
     assert root_conversation({"antigravity.google/conversation_id": "solo"}) == "solo"
     assert root_conversation({"antigravity.google/root_conversation_id": "../x"}) is None
 
-    row = HeldRow("p4", "c4", Path("/proj"), Path("/runtime"), Path("/proj"))
+    row = HeldRow("p4", "c4", Path("/proj"), Path("/runtime"), Path("/proj"), may_spawn=True)
     env = call_env(row)
     assert (env["MERIDIAN_SPAWN_ID"], env["MERIDIAN_CHAT_ID"]) == ("p4", "c4")
     assert env["MERIDIAN_PROJECT_DIR"] == "/proj"

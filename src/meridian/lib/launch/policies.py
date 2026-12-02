@@ -181,6 +181,10 @@ class SpawnAccess:
     offer: SpawnOffer | None
 
     @property
+    def primary(self) -> bool:
+        return self.mode == "primary"
+
+    @property
     def may_spawn(self) -> bool:
         return self.offer is not None
 

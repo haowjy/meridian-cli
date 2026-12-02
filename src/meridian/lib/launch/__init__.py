@@ -262,7 +262,7 @@ def launch_primary(
                             Path(runtime.runtime_root)
                         ).system_prompt,
                         env=preview_context.binding.environment.final_env,
-                        primary_mode=prepared.spawn_access.mode == "primary",
+                        primary_mode=prepared.spawn_access.primary,
                     ),
                 }
                 if plugin_held

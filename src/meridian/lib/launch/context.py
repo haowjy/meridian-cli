@@ -1226,7 +1226,7 @@ def prepare_launch_surface(
             kind=kind,
             offer=spawn_access.offer,
             # A root launch is the session the user steers, whatever its profile says.
-            lead=kind == "primary" or spawn_access.mode == "primary",
+            lead=kind == "primary" or spawn_access.primary,
             # Fresh launch only, so every continue recomposes the same bytes.
             inbox_line=launch_line(Path(runtime.runtime_root), datetime.now(UTC))
             if kind == "primary" and session_mode == "fresh"
@@ -1927,7 +1927,7 @@ def bind_launch_context(
             spec=spec,
             system_prompt_path=system_prompt_path,
             env=env,
-            primary_mode=prepared.spawn_access.mode == "primary",
+            primary_mode=prepared.spawn_access.primary,
         )
     )
     spec = bind_launch_runtime(harness.id, spec, env=env)

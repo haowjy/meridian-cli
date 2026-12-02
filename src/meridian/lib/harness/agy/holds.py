@@ -65,7 +65,7 @@ class HeldRow:
     project_root: Path
     runtime_root: Path
     cwd: Path
-    may_spawn: bool = True
+    may_spawn: bool
 
 
 def call_env(row: HeldRow) -> dict[str, str]:
