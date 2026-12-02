@@ -63,56 +63,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRIGGER_SHA: ${{ github.sha }}
-          REPOSITORY: ${{ github.repository }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          prs_json="$(gh api \
-            -H "Accept: application/vnd.github+json" \
-            "/repos/${REPOSITORY}/commits/${TRIGGER_SHA}/pulls")"
-
-          exact_candidates="$(jq --arg trigger_sha "${TRIGGER_SHA}" '
-            [ .[]
-              | select(
-                  .merged_at != null
-                  and .base.ref == "main"
-                  and .merge_commit_sha == $trigger_sha
-                )
-            ]
-          ' <<<"${prs_json}")"
-          candidate_count="$(jq 'length' <<<"${exact_candidates}")"
-          selected_candidates="${exact_candidates}"
-          selection_reason="exact merge_commit_sha match"
-
-          if [[ "${candidate_count}" -eq 0 ]]; then
-            fallback_candidates="$(jq '
-              [ .[]
-                | select(
-                    .merged_at != null
-                    and .base.ref == "main"
-                  )
-              ]
-            ' <<<"${prs_json}")"
-            candidate_count="$(jq 'length' <<<"${fallback_candidates}")"
-            selected_candidates="${fallback_candidates}"
-            selection_reason="merged PR targeting main fallback"
-          fi
-
-          if [[ "${candidate_count}" -eq 0 ]]; then
+          prs_json="$(scripts/resolve-release-prs.sh "${TRIGGER_SHA}")"
+          if [[ "$(jq 'length' <<<"${prs_json}")" -eq 0 ]]; then
             echo "should_release=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No associated PR found; skipping auto-release. Push a v* tag manually for backfill release."
             exit 0
           fi
 
-          if [[ "${candidate_count}" -gt 1 ]]; then
-            echo "::error::Ambiguous merged PR selection for trigger ${TRIGGER_SHA}. Found ${candidate_count} candidates after ${selection_reason}."
-            jq -r '.[] | "- #\(.number) \(.html_url) (merge_commit_sha=\(.merge_commit_sha // "null"))"' <<<"${selected_candidates}"
-            exit 1
-          fi
+          selected_pr_number="$(jq -r '.[0].number' <<<"${prs_json}")"
+          echo "::notice::Selected PR #${selected_pr_number} via exact merge_commit_sha match."
 
-          selected_pr="$(jq '.[0]' <<<"${selected_candidates}")"
-          selected_pr_number="$(jq -r '.number' <<<"${selected_pr}")"
-          echo "::notice::Selected PR #${selected_pr_number} via ${selection_reason}."
-
-          labels="$(jq -r '.labels[]?.name' <<<"${selected_pr}" | sort -u)"
+          labels="$(jq -r '.[0].labels[]' <<<"${prs_json}")"
           if grep -qx 'release:skip' <<<"${labels}"; then
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             echo "::notice::release:skip label present; skipping release."
