@@ -615,9 +615,8 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 system_prompt_path.with_name(LAUNCH_FILE_NAMES.starting_prompt)
             )
         if not spec.interactive and not primary_mode:
-            # The profile's mode, not the session surface: a primary-mode profile can be
-            # spawned non-interactively. Such an agent idles past five minutes waiting on
-            # children, so it keeps the session's own TTL instead of forcing a short one.
+            # A non-interactive launch can still have an effective mode of primary.
+            # It may wait more than five minutes for children, so keep its own TTL.
             overrides["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "5m"
         if spec.autocompact_pct is not None:
             overrides["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(spec.autocompact_pct)

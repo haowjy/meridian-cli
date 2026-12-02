@@ -443,7 +443,7 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
     ) -> dict[str, str]:
         """Env overrides that deliver the bound prompt, model, roots and permissions.
 
-        ``primary_mode`` says the launched agent's profile declares ``mode: primary``;
+        ``primary_mode`` says the launch's effective mode is primary;
         adapters that key policy off agent lifetime read it, others ignore it.
 
         ``system_prompt_path`` is where the appended prompt is written, after bind and

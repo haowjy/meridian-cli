@@ -17,7 +17,8 @@ registry marks `child=False`. Bind supplies the new session's handles; a harness
 by a machine call is a local session, not another forwarded command.
 
 Bind replaces the inherited caller boundary with the new process's sandbox,
-spawn capability (the profile's; a primary with no profile may) and network policy in
+the [resolved spawn capability](permissions-platform.md#command-routing-and-spawn-capability),
+and network policy in
 the child environment. Before that, a spawn's bind (not a primary's) refuses a child
 whose sandbox or network is weaker than the boundary it inherited: every spawn launch
 binds (`spawn`, its background worker, `streaming serve`), so this is the one place

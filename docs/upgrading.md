@@ -2,6 +2,36 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.33.0
+
+### An omitted agent mode follows the launch
+
+A profile with no `mode:` now runs in primary mode with `meridian -a NAME` and in subagent mode
+with `meridian spawn -a NAME`. The same rule applies with no profile. To keep a profile in subagent
+mode when run directly, set `mode: subagent`. Explicit `mode:` and `capabilities.spawn:` settings
+still take precedence over their defaults.
+
+If you continue a session started before the upgrade with a profile that had no `mode:`, it keeps
+its recorded subagent mode. A fresh launch follows the new rule.
+You can roll back to 0.32.1 and continue a session started with no `mode:` on 0.33.0: 0.32.1
+reads the saved profile and runs it in subagent mode.
+
+`meridian spawn subagents` now offers built-ins when a session can spawn but has no
+`subagents:` list. Scripts can read `source` (`declared`, `builtin` or `null`); the default list
+returns `empty: "cannot_spawn"` when the launch cannot spawn. Use `--all` to inspect installed
+agents regardless of spawn capability. See [delegating work](spawning.md#choose-the-agent-and-model).
+
+Restart open agy windows to pick up the shared `meridian` tool's spawn check. The
+tool checks the named profile when agy opens or resumes a conversation. Use
+`meridian agy --continue REF` to reopen one from the terminal.
+
+### Mars 0.45.1 is required
+
+Meridian requires `mars-agents==0.45.1`. Meridian's built-in `explorer`, `session-miner` and
+`web-researcher` give way to an installed package's agent of the same name, as
+`meridian-base` and `meridian-dev-workflow` provide. Mars 0.45.1 reports that as an `info` line
+in `meridian mars validate` and `meridian mars sync --verbose` instead of a warning on every sync.
+
 ## 0.32.0
 
 ### Claude Code and Codex run Meridian through MCP

@@ -11,7 +11,9 @@ overlay. `meridian mars list` shows the installed agents and skills (`--json` fo
 Mars looks a name up in the project's `.mars/agents/` (a sync fills it from the project's packages
 and your user-level ones), or outside a project in the Mars user level's store, then among the
 profiles built into Meridian. A package or project agent with a built-in profile's name replaces
-it. The one built-in profile is `inbox-router`, which the
+it. The built-in subagents are `explorer`, `session-miner` and `web-researcher`; see
+[when to use each](../spawning.md#choose-the-agent-and-model).
+The separate `inbox-router` profile is what the
 [meridian-comms](https://github.com/haowjy/meridian-comms) router starts to decide where an inbox
 message goes. It cannot spawn and is not offered to other agents (`model-invocable: false`):
 `meridian spawn subagents --all` lists it with scope `provided`. Its model, harness and effort are
@@ -45,9 +47,9 @@ You summarize documents. Be concise. Return only the summary.
 | `model` | str | none | The older spelling of the first entry of `models`: an alias or concrete ID. A profile that sets `models` sets no `model` |
 | `model-policies` | list | `[]` | Per-model override rules. With `models`, only glob rules belong here. See [`model-policies`](#model-policies) |
 | `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (agy supports headless spawns and plugin-held interactive sessions) |
-| `mode` | str | `subagent` | `primary` or `subagent`; see [`mode`](#mode) |
+| `mode` | str | launch decides | `primary` or `subagent`; see [`mode`](#mode) |
 | `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
-| `subagents` | list[str] | `[]` | The agents this one may delegate to. A non-empty list makes the agent spawn-capable: it is told to run `meridian spawn subagents` first, and that command lists these names. The list is advisory; `meridian spawn -a NAME` launches any installed agent |
+| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-ins. The list is advisory; a spawner can launch any installed agent by name |
 | `skills` | list[str] or `{load, available}` | `[]` | Skills loaded into the system prompt; the mapping form also lists skills the agent may load itself. See [Skills](#skills) |
 | `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)` or `mcp(server/tool)`. See [Permissions by harness](#permissions-by-harness) |
 | `sandbox` | str | none | `default`, `read-only`, `workspace-write` or `danger-full-access` |
@@ -65,10 +67,17 @@ You summarize documents. Be concise. Return only the summary.
 
 ```yaml
 mode: primary    # top-level orchestrators, primary sessions
-mode: subagent   # spawned workers (default)
+mode: subagent   # bounded workers, even when launched directly
 ```
 
-`meridian spawn subagents` tags primary-mode agents `(primary)`. A root launch (the session you
+An explicit mode applies regardless of how you launch the profile. If `mode` is omitted or
+there is no profile, `meridian` (including `meridian -a NAME`) runs in primary mode, and
+`meridian spawn` runs in subagent mode. Set `mode: subagent` when you want the profile to stay
+a subagent even when you run it directly.
+
+`meridian spawn subagents` tags explicit primary-mode agents `(primary)`. Mars's static views
+still list a profile without `mode` as `subagent`; they don't know how you'll launch it.
+A root launch (the session you
 steer) receives the lead-only bundled skill triggers whatever its profile's mode, and so does a
 primary-mode profile launched as a spawn. On Claude, a primary-mode spawn gets no five-minute TTL
 override from Meridian: its cache lifetime comes from the session's environment or Claude's own
@@ -260,7 +269,7 @@ Meridian reads it from the installed profile.
 | Key | Type | Default | Purpose |
 |---|---|---|---|
 | `resident-rearm-budget` | int | none | Maximum `spawn rearm` grants; omitted means unlimited |
-| `capabilities` | map | none | Meridian runtime capabilities. `spawn: false` withholds spawning even when `subagents:` is non-empty |
+| `capabilities` | map | none | Meridian runtime capabilities. `spawn: false` withholds spawning even from a primary or an agent with a list; `spawn: true` allows it even for a subagent with no list |
 
 ```yaml
 harness-overrides:
@@ -586,10 +595,10 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   a call to the MCP tool. Meridian still checks spawn capability and the child policy
   floor, and accepts completion signals only from the spawn or an ancestor in the same
   project.
-- **Spawn capability.** Only a session that may spawn can start a child, including with
-  `--continue` or `--fork`. A primary started with no profile is the person's own
-  session and may spawn. A non-empty `subagents:` list supplies spawn capability and
-  does not restrict which agent the caller selects. Sessions that cannot spawn can still
+- **Spawn capability.** An explicit `capabilities.spawn` overrides the default. Otherwise,
+  a launch can spawn if its effective [mode](#mode) is primary or its profile has a non-empty
+  `subagents:` list. The list does not restrict which agent the caller selects. Spawning
+  includes `--continue` and `--fork`. Sessions that cannot spawn can still
   preview a launch (`meridian spawn --dry-run`), send messages, list/read/offer inbox
   messages, cancel themselves or their descendants, and prepare a work path. Taking or releasing an inbox
   claim still requires a primary or a session that can spawn.

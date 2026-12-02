@@ -65,16 +65,18 @@ class HeldRow:
     project_root: Path
     runtime_root: Path
     cwd: Path
+    may_spawn: bool
 
 
 def call_env(row: HeldRow) -> dict[str, str]:
-    """The environment of one command: the session's identity, call by call.
+    """The environment of one command: the session's identity and spawn access.
 
-    The server's own environment belongs to whoever started ``agy``, so identity comes
-    only from the conversation's row; the config set in that shell stays.
+    The server's own environment belongs to whoever started ``agy``, so session facts
+    come only from the conversation's row; the config set in that shell stays.
     """
 
     from meridian.lib.context.resolved import ResolvedContext
+    from meridian.lib.core.caller_boundary import CALLER_BOUNDARY_ENV, CallerBoundary
     from meridian.lib.core.types import SpawnId
 
     env = session_free_env(os.environ)
@@ -86,6 +88,15 @@ def call_env(row: HeldRow) -> dict[str, str]:
             chat_id=row.chat_id,
         ).child_env_overrides(increment_depth=False)
     )
+    if not row.may_spawn:
+        # This MCP call runs outside agy's shell sandbox; it gets no sandbox floor.
+        env[CALLER_BOUNDARY_ENV] = CallerBoundary(
+            pid_namespace=None,
+            sandbox="danger-full-access",
+            network=None,
+            has_spawn_capability=False,
+            primary=True,
+        ).to_env_value()
     return env
 
 
@@ -205,6 +216,21 @@ class ConversationHolds:
             logger.warning("agy conversation %s was not held: %s", hold.conversation, error)
 
 
+def _may_spawn(project_root: Path, agent: str) -> bool:
+    from meridian.lib.catalog.agent import parse_agent_profile
+    from meridian.lib.launch.policies import resolve_spawn_access
+    from meridian.lib.ops.mars import mars_resolve_agent
+
+    profile = None
+    if agent:
+        try:
+            path = mars_resolve_agent(project_root, agent)
+            profile = parse_agent_profile(path)
+        except (OSError, ValueError) as exc:
+            logger.warning("agy spawn access for %r: using no profile (%s)", agent, exc)
+    return resolve_spawn_access(profile, kind="primary").may_spawn
+
+
 def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     # Imported here: the hook shares this package and must not load the launch stack.
     from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
@@ -234,6 +260,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     )
     cwd = Path(str(request.get("cwd") or Path.home()))
     project_root = resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
+    may_spawn = _may_spawn(project_root, agent)
     runtime_root = resolve_runtime_root(project_root)
     service = build_spawn_application_service_from_roots(project_root, runtime_root)
     resumed = _reopen(
@@ -277,7 +304,14 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
             conversation, harness="agy", policy=policy, observed_model=model or None
         )
         service.lifecycle.bootstrap_from_disk(str(launch.spawn_id))
-        held = HeldRow(str(launch.spawn_id), primary.chat_id, project_root, runtime_root, cwd)
+        held = HeldRow(
+            str(launch.spawn_id),
+            primary.chat_id,
+            project_root,
+            runtime_root,
+            cwd,
+            may_spawn=may_spawn,
+        )
         # A launched primary gets its links from launch preparation; this one has none, and
         # its hook names them to the model.
         republish_chat_links(project_root, runtime_root, held.chat_id, spawn_id=held.spawn_id)

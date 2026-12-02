@@ -248,8 +248,12 @@ same transcript reader as interactive sessions.
   server holds one row per primary conversation
   through `launch/primary_hold.py`, with no runner PID, so the launch lock is the row's
   liveness. Stdout is the MCP transport. Each command runs with piped stdio and the identity of
-  the calling conversation's row, never the `MERIDIAN_*` session names the server inherited
-  from the shell that started `agy` (`call_env`, below).
+  the calling conversation's row, never the session environment the server inherited
+  from the shell that started `agy`. On adoption (including after `--continue`), the
+  server asks Mars for the named profile and resolves spawn access as a root launch.
+  Without a resolvable profile, it uses the profileless default. The server keeps
+  the decision in memory, not in the published row file. `call_env` carries a denial
+  to the CLI without adding a sandbox, network or PID namespace restriction.
   A shell without Meridian IDs can recover that same spawn and chat from its own
   `ANTIGRAVITY_CONVERSATION_ID` (`agy/shell_session.py`). The published hold must match the
   shell's source project and live spawn, and a released TUI presence lock rules out a conversation

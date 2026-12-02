@@ -4,8 +4,9 @@ import logging
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 
-from meridian.lib.catalog.agent import AgentProfile, parse_agent_profile
+from meridian.lib.catalog.agent import AgentMode, AgentProfile, parse_agent_profile
 from meridian.lib.catalog.catalog_session import CatalogSession
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.catalog.model_aliases import AliasEntry
@@ -32,6 +33,7 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.ops.mars import MarsAgentInventory
+from meridian.plugin_api.types import SpawnKind
 
 from . import bundle_adapter
 from .bundle_adapter import LoadedSkillEntry
@@ -168,6 +170,37 @@ class ResolvedLaunchPolicy:
 
 
 ResolvedPolicies = ResolvedLaunchPolicy
+
+
+SpawnOffer = Literal["declared", "builtin"]
+
+
+@dataclass(frozen=True)
+class SpawnAccess:
+    mode: AgentMode
+    offer: SpawnOffer | None
+
+    @property
+    def primary(self) -> bool:
+        return self.mode == "primary"
+
+    @property
+    def may_spawn(self) -> bool:
+        return self.offer is not None
+
+
+def resolve_spawn_access(profile: AgentProfile | None, *, kind: SpawnKind) -> SpawnAccess:
+    mode = profile.mode if profile is not None else None
+    if mode is None:
+        mode = "primary" if kind == "primary" else "subagent"
+    has_declared = profile is not None and bool(profile.subagents)
+    capabilities = profile.meridian_capabilities if profile is not None else None
+    may_spawn = capabilities.spawn if capabilities is not None else None
+    if may_spawn is None:
+        may_spawn = mode == "primary" or has_declared
+    if not may_spawn:
+        return SpawnAccess(mode=mode, offer=None)
+    return SpawnAccess(mode=mode, offer="declared" if has_declared else "builtin")
 
 
 def _policy_warnings(

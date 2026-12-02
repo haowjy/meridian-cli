@@ -257,29 +257,29 @@ def _persisted_agent_profile(
     profile: AgentProfile | None,
     request: SpawnRequest,
 ) -> dict[str, object] | None:
-    if profile is not None:
-        return profile.model_dump(mode="json")
+    if profile is None:
+        agent = (request.agent or "").strip()
+        if not agent:
+            return None
 
-    agent = (request.agent or "").strip() or None
-    if agent is None:
-        return None
-
-    metadata = request.agent_metadata
-    description = (metadata.get("session_agent_description") or "").strip()
-    body = metadata.get("session_agent_profile_body") or ""
-    path_str = (metadata.get("session_agent_path") or "").strip()
-    profile_path = (
-        Path(path_str).expanduser().resolve()
-        if path_str
-        else Path(".mars") / "agents" / f"{agent}.md"
-    )
-    return AgentProfile(
-        name=agent,
-        description=description,
-        body=body,
-        path=profile_path,
-        raw_content=body,
-    ).model_dump(mode="json")
+        metadata = request.agent_metadata
+        description = (metadata.get("session_agent_description") or "").strip()
+        body = metadata.get("session_agent_profile_body") or ""
+        path_str = (metadata.get("session_agent_path") or "").strip()
+        profile_path = (
+            Path(path_str).expanduser().resolve()
+            if path_str
+            else Path(".mars") / "agents" / f"{agent}.md"
+        )
+        profile = AgentProfile(
+            name=agent,
+            description=description,
+            body=body,
+            path=profile_path,
+            raw_content=body,
+        )
+    # v0.32.1 accepts an absent mode (defaulting to subagent), but rejects null.
+    return profile.model_dump(mode="json", exclude={"mode"} if profile.mode is None else None)
 
 
 def _snapshot_profile(
