@@ -290,13 +290,11 @@ same transcript reader as interactive sessions.
   the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar
   (`idle/keepwarm.py`; in-memory record, none after a restart), one lead after
   each non-return turn end. The sensor remembers the ids it sent; a turn whose steps carry one
-  is reported with `IdleEvent.prompt_replies`, from which core reads the choice. The ping turn
-  is not kept read-only: `PreToolUse` carries no read-only flag, a known gap.
-  A person's `/compact` closes the stretch and arms none. A standalone checkpoint
-  or Meridian's own `/compact` ends the prompts without arming or recording a return.
-  A normal turn with an automatic checkpoint still arms; its `compacted` flag ends
-  that stretch's prompts. `/clear` writes nothing to the
-  old conversation and starts another, so the sensor reads the TUI's `flock` on
+  is reported with `IdleEvent.prompt_replies` for the sidecar's `Keepwarm` to parse.
+  Ping turns can use tools: `PreToolUse` carries no read-only flag. See
+  [agy's state machines](agy/.context/state-machines.md) for compaction turn accounting.
+  `/clear` writes nothing to the old conversation and starts another, so the sensor reads
+  the TUI's `flock` on
   `~/.gemini/antigravity-cli/presence/<conversation>.lock` (dropped on `/clear` and on exit; a
   missing file or failed probe counts as held), reports `user_prompt` once when it is gone, and reports
   no turn end until it is held again. Without that, the old conversation's watcher keeps
@@ -305,7 +303,9 @@ same transcript reader as interactive sessions.
   environment through `env_registry.session_free_env` (injected handles and hook payload
   dropped, config inputs kept) plus the row's identity (its spawn ID, chat ID, project root
   and runtime root), and `_MERIDIAN_HARNESS=agy`; the result is
-  `SidecarContext.env`, which `IdleService` and notice delivery read. agy has a built-in TTL of 1800 s (`harness_models.py` `idle_defaults`, `idle/deadline.py`; Google publishes no window; the cache was observed to hold across 25-minute idle gaps, seen 23 Nov 2026), so the warning lands 20 min after a turn at the global lead. `holds._run_loop`
+  `SidecarContext.env`, which `IdleService` and notice delivery read. Meridian assumes an
+  agy cache TTL of 1800 s (`harness_models.py` `idle_defaults`, `idle/deadline.py`), so by
+  default the warning lands 20 min after a turn. `holds._run_loop`
   runs each hold's coroutine on its own `new_event_loop()` and closes it without joining the
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving

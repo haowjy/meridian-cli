@@ -47,25 +47,31 @@ stateDiagram-v2
 
 ## State reminder compaction
 
-The hook records the terminal address when it registers a conversation, from inherited
-environment only. In tmux inside herdr the pane is the target, not the outer terminal.
-Old requests with no terminal still get a reminder without the choice.
+At registration the hook writes `terminal` in the process's `requests/<conversation>.json`.
+The address comes from inherited `HC_TERMINAL_ID` for herdr or `TMUX_PANE` and the socket
+path in `TMUX` for tmux. In tmux inside herdr the pane is the target, not the outer
+terminal. Without a `terminal` field, the sensor can still send a reminder but cannot
+offer `compact-now`.
 
 The sensor offers `compact-now` only when the address resolves to the registered agy
 process: the process birth matches, it is at or below the terminal's reported process,
 its TTY matches, and its job is in the foreground. A launcher can be above agy even when
 agy owns the screen (`meridian agy` keeps a parent). Before typing, the sensor checks
-ownership again and requires the agy footer and an empty prompt box. It also needs the
-conversation's presence lock and an unchanged transcript since the reminder's reply.
-Before typing or pressing Enter in tmux, the sensor reads the pane's mode and
-skips if one is active. It types `/compact` without Enter, then reads the box again
-and presses Enter only if agy's slash menu is visible and the input line shows
-exactly `> /compact`. It never erases or retries an input or sends Enter after the
-deadline. A terminal snapshot cannot lock out simultaneous keystrokes from the person.
+ownership again and checks for the `? for shortcuts` footer and an empty prompt box:
+a bare `>` or agy's `> Auto mode: …` placeholder. It also needs the conversation's
+presence lock and an unchanged transcript since the reminder's reply. Before typing
+or pressing Enter in tmux, it checks `pane_in_mode` and skips if copy mode or another
+pane mode is active. It types `/compact` without Enter, then reads the prompt box again
+and presses Enter only if agy's slash menu is visible and the prompt line shows exactly
+`> /compact`. A keystroke that changes the prompt box between typing and that re-read
+can leave `/compact` in the person's prompt box: Meridian sends no Enter and does not
+erase or retry. The re-read and Enter are not atomic. Meridian sends no Enter after
+the deadline.
 
 The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
-command's exit code. A standalone checkpoint or Meridian's `/compact` ends the
-prompts without arming or recording a return. A checkpoint within a normal turn
-ends prompts too, but the turn still arms the idle schedule. The sidecar logs the
-outcome in the launch's `debug.jsonl`.
+command's exit code. A person's `/compact` counts as a return and closes the idle
+stretch without arming. A standalone checkpoint or Meridian's `/compact` ends the
+prompts without arming or recording a return. For a checkpoint within a normal turn,
+the turn still arms the idle schedule and its `compacted` flag ends the stretch's
+prompts. The sidecar logs the compaction outcome in the launch's `debug.jsonl`.
