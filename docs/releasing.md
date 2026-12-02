@@ -46,7 +46,7 @@ branch, so users get one release with one set of upgrade notes. Patch-level chan
 merge to `main` on their own.
 
 1. If `release/v<X>.<Y>.0` doesn't exist yet, create it from `main` and push it. Open its PR
-   to `main` as a draft once the first part has merged (GitHub refuses a PR with no
+   to `main`, ready for review, once the first part has merged (GitHub refuses a PR with no
    changes). That PR carries the `release:minor`/`release:major` label, the combined
    changelog and upgrade notes, and the whole-change review.
 2. Point each part's PR at the release branch, not `main`. Merging into it releases
@@ -55,15 +55,13 @@ merge to `main` on their own.
    renderer, so part PRs merged into the release branch never render on their own.
 3. The agent leading the release merges its part PRs into the release branch once each
    passes its own review and CI, without asking.
-4. Leave the release PR as a draft until the person running the release says the set
-   of parts is complete. Other minor and major changes may still be in flight toward the
-   branch; do not mark it ready just because one part PR has merged, and do not decide on
-   your own that the part you landed is the last. Once the release is confirmed complete
-   and the combined change passes the full gate, mark the release PR ready and merge it;
-   CI releases everything once. If other merges race with that job, the release
-   still uses the release PR's minor/major label and combined notes. Range-wide
-   label selection does not authorize marking a draft ready or merging it before
-   Jimmy says the release is complete; part PRs remain outside the main range.
+4. Merging the release PR releases, so it stays open and unmerged until the agent leading
+   the release asks Jimmy to release it and he agrees. Until then other minor and major
+   changes may still join the branch. Once he agrees and the combined change passes the full
+   gate, merge it; CI releases everything once. If other merges race with that job, the
+   release still uses the release PR's minor/major label and combined notes. Range-wide
+   label selection does not authorize merging the release PR before Jimmy agrees; part PRs
+   remain outside the main range.
 
 Work that must ship separately (for example, a part another release depends on) gets its
 own release. Decide that when the work is planned, not at merge time.
@@ -122,8 +120,8 @@ JSON output field.
 
 On ready-for-review pull requests, `.github/workflows/pr-body.yml` validates the
 `## Changelog` section whenever the body or branch changes and fails when it is
-missing or malformed. Drafts are skipped; the integration PR is opened as a
-draft, so it is validated when marked ready. The same step compares the branch's
+missing or malformed. Drafts are skipped, so the release PR is opened ready for review and
+validated from the start. The same step compares the branch's
 `CHANGELOG.md` with the base branch's and `main`'s copies and fails when the PR adds content
 under `## [Unreleased]` or a release heading (`## [X]`, including a second
 `## [Unreleased]`) that neither carries; a typo fix inside a released section passes, and so
