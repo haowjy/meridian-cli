@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from meridian.lib.catalog.agent import AgentProfile, parse_agent_profile
+from meridian.lib.catalog.agent import AgentMode, AgentProfile, parse_agent_profile
 from meridian.lib.catalog.catalog_session import CatalogSession
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.catalog.model_aliases import AliasEntry
@@ -32,6 +32,7 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.ops.mars import MarsAgentInventory
+from meridian.plugin_api.types import SpawnKind
 
 from . import bundle_adapter
 from .bundle_adapter import LoadedSkillEntry
@@ -168,6 +169,19 @@ class ResolvedLaunchPolicy:
 
 
 ResolvedPolicies = ResolvedLaunchPolicy
+
+
+def resolve_effective_mode(profile: AgentProfile | None, *, kind: SpawnKind) -> AgentMode:
+    if profile is not None and profile.mode is not None:
+        return profile.mode
+    return "primary" if kind == "primary" else "subagent"
+
+
+def resolve_spawn_capability(profile: AgentProfile | None, *, effective_mode: AgentMode) -> bool:
+    capabilities = profile.meridian_capabilities if profile is not None else None
+    if capabilities is not None and capabilities.spawn is not None:
+        return capabilities.spawn
+    return effective_mode == "primary" or (profile is not None and bool(profile.subagents))
 
 
 def _policy_warnings(

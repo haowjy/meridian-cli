@@ -2,6 +2,22 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.33.0
+
+### An omitted agent mode follows the launch
+
+A profile with no `mode:` now runs in primary mode with `meridian -a NAME` and in subagent mode
+with `meridian spawn -a NAME`. The same rule applies with no profile. To keep a profile in subagent
+mode when run directly, set `mode: subagent`. Explicit `mode:` and `capabilities.spawn:` settings
+still take precedence over their defaults.
+
+`meridian spawn subagents` now offers built-ins when a session can spawn but has no
+`subagents:` list. Scripts can read `source` (`declared`, `builtin` or `null`); the default list
+returns `empty: "cannot_spawn"` when the launch cannot spawn. Use `--all` to inspect installed
+agents regardless of spawn capability. See [delegating work](spawning.md#choose-the-agent-and-model).
+
+In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
+
 ## 0.32.0
 
 ### Claude Code and Codex run Meridian through MCP

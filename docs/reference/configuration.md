@@ -277,6 +277,13 @@ these keys; `config set/get/reset` take the canonical names. Commands and behavi
 | `history.archive.max_records` | 256 | Records selected per pass | |
 | `history.archive.max_uncompressed_bytes` | 1073741824 | Bundle target per pass (one oversized record may stand alone) | |
 
+### Built-in agents
+
+Meridian ships `explorer`, `session-miner` and `web-researcher` for delegation without a
+package. They use `default_model` or the harness's default, unless you set a model for that
+agent. See [choosing the agent and model](../spawning.md#choose-the-agent-and-model) for a
+per-agent overlay example.
+
 ### The inbox router
 
 `inbox-router` is an agent built into Meridian; its profile runs on OpenCode with

@@ -5,7 +5,7 @@ Hand a task to another agent, keep working, and read what it found.
 ```bash
 meridian work path prompts/review.md      # prints the absolute path; creates parent dirs
 # write the brief to the printed path, then paste that path literally:
-meridian spawn -a subagent --prompt-file /abs/work/path/prompts/review.md
+meridian spawn --prompt-file /abs/work/path/prompts/review.md
 meridian spawn wait p12                   # the spawn ID printed above
 ```
 
@@ -45,13 +45,38 @@ checkable end state ("`pytest tests/auth` passes"), not a restatement of the tas
 ## Choose the agent and model
 
 ```bash
-meridian spawn subagents              # the agents this session may spawn
+meridian spawn subagents              # recommended agents for this session
 meridian spawn subagents explorer     # what one runs on now, and its other models
-meridian spawn -a explorer -m opus --prompt-file brief.md --dry-run
+meridian spawn -a explorer -p "Find where this project loads its config" --dry-run
 ```
 
-`-a AGENT` picks a profile, `-m MODEL` overrides its model for this spawn, and `-a ""`
-runs with no profile. [agents.md](agents.md) covers choosing and changing both.
+A plain `meridian` session with no profile can delegate. If your session can spawn,
+`meridian spawn subagents` shows its profile's `subagents:` list, or these built-ins when
+there's no list:
+
+- `explorer` finds facts in workspace files, docs and history.
+- `session-miner` finds and quotes what the user said in past Meridian sessions.
+- `web-researcher` checks external docs, changelogs and upstream issues.
+
+Run `meridian spawn subagents --all` to see other installed profiles, including ones from
+packages. A package or project profile with the same name replaces the built-in.
+
+Omit `-a` for a general bounded task; the child runs with no profile and cannot spawn.
+Use `-a AGENT` to pick a profile and `-m MODEL` to override its model for one spawn.
+The built-ins don't pin a model. Set `default_model` under `[settings]` in `mars.toml` to
+pick your default rather than inheriting the harness's. Set a Mars `[agents.explorer]`
+overlay to pick a cheaper model for just that agent:
+
+```toml
+# mars.toml, if haiku runs on a harness you have set up
+[agents.explorer]
+model = "haiku"
+```
+
+[Agents](agents.md) covers choosing and changing models. See [spawn capability](reference/agent-profile.md#platform-rules)
+for which launches may delegate.
+
+In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
 
 ## Preview with `--dry-run`
 

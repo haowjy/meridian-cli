@@ -3,13 +3,14 @@
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal
 
 from meridian.lib.bootstrap.services import (
     RuntimeReadContext,
 )
+from meridian.lib.catalog.agent import DEFAULT_BUILTIN_SUBAGENTS
 from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
+from meridian.lib.core.caller_boundary import launcher_boundary
 from meridian.lib.core.domain import (
     ACTIVE_SPAWN_STATUSES,
     ALL_SPAWN_STATUSES,
@@ -629,15 +630,19 @@ def spawn_subagents_sync(
     sink: OutputSink | None = None,
     prepared: RuntimeReadContext | None = None,
 ) -> SpawnSubagentsOutput | SpawnSubagentOutput:
-    _ = sink
     project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,
         prepared=prepared,
     )
-    # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
-    excluded = load_config(project_root).deny_headless_harnesses
     if payload.name is not None and payload.all:
         raise ValueError("Pass `--all` or an agent NAME, not both.")
+    if payload.name is None and not payload.all:
+        boundary = launcher_boundary()
+        if boundary is not None and boundary.refuses_spawning:
+            return SpawnSubagentsOutput(empty="cannot_spawn", project_root=project_root)
+
+    # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
+    excluded = load_config(project_root).deny_headless_harnesses
     if payload.name is not None:
         row, warnings = mars_agent_view(project_root, payload.name, excluded)
         _warn_all(sink, warnings)
@@ -662,10 +667,21 @@ def spawn_subagents_sync(
     inventory = mars_agent_inventory(project_root, excluded)
     _warn_all(sink, inventory.warnings)
     catalog = inventory.agents
-    caller = next((entry for entry in catalog if entry.name == agent), None)
-    # The caller's `subagents:` list is advisory: the default view, with `--all` showing
-    # what lies outside it.
+    by_name = {entry.name: entry for entry in catalog}
+    caller = by_name.get(agent) if agent is not None else None
     declared = frozenset(caller.subagents) if caller is not None else frozenset[str]()
+    if payload.all:
+        entries = catalog
+    elif declared:
+        entries = tuple(
+            entry for entry in catalog if entry.name in declared and entry.model_invocable
+        )
+    else:
+        entries = tuple(
+            by_name[name]
+            for name in DEFAULT_BUILTIN_SUBAGENTS
+            if name in by_name and by_name[name].model_invocable
+        )
     agents = tuple(
         SpawnSubagentEntry(
             name=entry.name,
@@ -674,17 +690,20 @@ def spawn_subagents_sync(
             mode=entry.mode,
             model_invocable=entry.model_invocable,
             native=harness in entry.native_harnesses,
-            declared=agent is None or entry.name in declared,
+            declared=not declared or entry.name in declared,
             default=entry.default,
         )
-        for entry in catalog
-        if payload.all or (entry.name in declared and entry.model_invocable)
+        for entry in entries
     )
-    empty: Literal["no_current_agent", "no_declared_agents"] | None = None
-    if not agents and not payload.all:
-        empty = "no_current_agent" if agent is None else "no_declared_agents"
+    if payload.all:
+        return SpawnSubagentsOutput(agents=agents, project_root=project_root)
+    if not agents:
+        return SpawnSubagentsOutput(
+            empty="no_current_agent" if agent is None else "no_declared_agents",
+            project_root=project_root,
+        )
     return SpawnSubagentsOutput(
         agents=agents,
-        empty=empty,
+        source="declared" if declared else "builtin",
         project_root=project_root,
     )

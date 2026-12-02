@@ -1,9 +1,10 @@
 from pathlib import Path
-from typing import Literal, cast
+from typing import Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict
 
 AgentMode = Literal["primary", "subagent"]
+DEFAULT_BUILTIN_SUBAGENTS: Final[tuple[str, ...]] = ("explorer", "session-miner", "web-researcher")
 
 
 class MeridianCapabilities(BaseModel):
@@ -21,7 +22,7 @@ class AgentProfile(BaseModel):
 
     name: str
     description: str
-    mode: AgentMode = "subagent"
+    mode: AgentMode | None = None
     subagents: tuple[str, ...] = ()
     meridian_capabilities: MeridianCapabilities | None = None
     model_invocable: bool = True
@@ -112,14 +113,12 @@ def parse_agent_profile(path: Path) -> AgentProfile:
     profile_name = str(name_value).strip() if name_value is not None else path.stem
     load_skills, available_skills = _parse_skills(frontmatter.get("skills"))
     model_invocable = model_invocable_value if isinstance(model_invocable_value, bool) else True
-    mode = str(mode_value).strip() if mode_value is not None else "subagent"
-    if mode not in {"primary", "subagent"}:
-        mode = "subagent"
+    mode = str(mode_value).strip() if mode_value is not None else None
 
     return AgentProfile(
         name=profile_name,
         description=str(description_value).strip() if description_value is not None else "",
-        mode=cast("AgentMode", mode),
+        mode=mode if mode == "primary" or mode == "subagent" else None,
         subagents=_normalize_string_list(frontmatter.get("subagents")),
         meridian_capabilities=_parse_meridian_capabilities(meridian_overrides.get("capabilities")),
         model_invocable=model_invocable,

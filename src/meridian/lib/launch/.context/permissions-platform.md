@@ -56,11 +56,21 @@ catalog grants the `spawn` route to everyone so they can request a preview.
 Messaging, inbox list/read/offer, work-path preparation, cancellation, and spawn
 dry runs do not require spawn capability. Inbox take/release still use the primary
 or spawner tier. Own-child collection and acknowledgment are not gated by spawn
-capability. A primary started with no profile can spawn. An older record without `primary` keeps
-the primary tier; an older record without known spawn capability is not refused.
+capability. An older record without `primary` keeps the primary tier; an older record without
+known spawn capability is not refused.
 
-A non-empty `subagents:` list supplies spawn capability but does not restrict which
-agent name the caller selects (issue #742).
+`prepare_launch_surface` resolves mode and spawn capability once, after profile opt-out.
+`resolve_effective_mode` uses the profile's mode if set, else primary for a root launch
+and subagent for a child. `resolve_spawn_capability` uses the explicit capability override
+if set, else grants spawning to effective primaries and profiles with a non-empty `subagents:`
+list. Guidance, shell grants and the caller boundary use the same result. A root still gets
+lead-only skills even if its profile sets `mode: subagent`.
+
+A `subagents:` list limits recommendations, not which name the caller can select (issue #742).
+Spawn-capable sessions without a list get recommendations from `DEFAULT_BUILTIN_SUBAGENTS`,
+filtered through the same Mars catalog as declared names.
+
+In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
 
 ## Child-spawn guardrail
 

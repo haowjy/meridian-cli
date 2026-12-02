@@ -169,7 +169,7 @@ def _direct_prepared_surface(
         ),
         profile_tool_rules=(),
         primary_mode=False,
-        profiled=False,
+        has_profile_subagents=False,
         has_spawn_capability=False,
         model_selection=None,
         native_agent_copy=False,
@@ -329,5 +329,5 @@ def assert_task_cwd_instruction(system_prompt: str, task_dir: Path | str) -> Non
     assert "shell cwd is" in system_prompt
     assert "absolute paths" in system_prompt
     assert '`cd "$MERIDIAN_TASK_DIR"`' not in system_prompt
-    assert "`meridian work task-dir`" not in system_prompt
-    assert "`meridian spawn --task-dir`" not in system_prompt
+    assert "set the work item's checkout with `meridian work task-dir`" in system_prompt
+    assert "`meridian spawn --task-dir`" in system_prompt

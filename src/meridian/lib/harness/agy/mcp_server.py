@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from mcp.server.fastmcp.exceptions import ToolError
 
+from meridian.lib.core.caller_boundary import launcher_boundary
 from meridian.lib.harness.agy.holds import ConversationHolds, HoldError, call_env
 from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
@@ -102,8 +103,13 @@ def run_server() -> None:
     """Serve until ``agy`` closes stdin; then end this process's rows before SIGKILL arrives."""
 
     if os.environ.get(RUNNER_ENV):
+        boundary = launcher_boundary()
         serve_stdio(
-            build_server(tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS, resolve_call=_runner_location)
+            build_server(
+                tool_timeout_seconds=_TOOL_TIMEOUT_SECONDS,
+                resolve_call=_runner_location,
+                may_spawn=boundary is None or not boundary.refuses_spawning,
+            )
         )
         return
     proc_dir = process_dir(os.getppid())

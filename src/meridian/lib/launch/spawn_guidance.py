@@ -5,7 +5,7 @@ from pathlib import Path
 
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.lib.bundled_skills import list_bundled_skills
-from meridian.lib.catalog.agent import AgentProfile
+from meridian.lib.catalog.agent import DEFAULT_BUILTIN_SUBAGENTS
 from meridian.lib.config.context_config import ContextConfig
 from meridian.lib.context.resolver import (
     ResolvedContextPaths,
@@ -27,16 +27,35 @@ from meridian.plugin_api.types import SpawnKind
 _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
 
-def _spawn_capabilities() -> str:
-    return (
+def _spawn_capabilities(*, has_profile_subagents: bool) -> str:
+    delegate = (
         "- Delegate with `meridian spawn --bg`: write the brief under the work directory's "
         "`prompts/` with `meridian work path` and pass its absolute path to `--prompt-file`, "
         "or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its checkout with `--task-dir`, or override its model with `-m` "
-        "(an agent's models to pick from: `meridian spawn subagents NAME`).\n"
-        "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
-        "before delegating."
+        "(an agent's models to pick from: `meridian spawn subagents NAME`)."
+    )
+    if has_profile_subagents:
+        return (
+            f"{delegate}\n"
+            "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
+            "before delegating."
+        )
+    descriptions = (
+        "read-only file and history fact-finding",
+        "quoting past Meridian sessions",
+        "external web and docs lookup",
+    )
+    agents = ", ".join(
+        f"`{name}` ({description})"
+        for name, description in zip(DEFAULT_BUILTIN_SUBAGENTS, descriptions, strict=True)
+    )
+    return (
+        f"{delegate}\n"
+        f"- Built-in subagents: {agents}. Omit `-a` for a general bounded task. "
+        "Run `meridian spawn subagents --all` for other installed agents, "
+        "or `meridian spawn subagents NAME` for an agent's models."
     )
 
 
@@ -148,6 +167,7 @@ def _chat_lines(chat_id: str | None, project_root: Path, *, env: bool = True) ->
 def build_capabilities_prompt(
     *,
     spawn_capable: bool,
+    has_profile_subagents: bool,
     project_root: Path,
     control_root: Path,
     task_dir: Path,
@@ -204,7 +224,7 @@ def build_capabilities_prompt(
         )
     )
     if spawn_capable:
-        lines.append(_spawn_capabilities())
+        lines.append(_spawn_capabilities(has_profile_subagents=has_profile_subagents))
     lines.extend(_GENERAL_CAPABILITIES)
     if not spawn_capable:
         lines.append("- You can preview a child launch with `meridian spawn --dry-run`.")
@@ -381,14 +401,6 @@ def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> s
 {wait_rules}"""
 
 
-def has_spawn_capability(profile: AgentProfile | None) -> bool:
-    if profile is None:
-        return False
-    if profile.meridian_capabilities is not None and profile.meridian_capabilities.spawn is False:
-        return False
-    return len(profile.subagents) > 0
-
-
 def build_guidance_blocks(
     *,
     spawn_capable: bool,
@@ -458,5 +470,4 @@ __all__ = [
     "build_launch_facts_prompt",
     "build_session_facts_prompt",
     "build_spawn_usage_contract",
-    "has_spawn_capability",
 ]

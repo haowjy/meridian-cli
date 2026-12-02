@@ -27,10 +27,9 @@ _ACTION_GROUPS = ", ".join(
     )
 )
 _ALLOWED_COMMANDS = f"reads, help, and selected actions under {_ACTION_GROUPS}"
-TOOL_DESCRIPTION = (
+_TOOL_DESCRIPTION_PREFIX = (
     f"Run Meridian outside the harness sandbox. Allowed: {_ALLOWED_COMMANDS}. "
     'Pass the argument list after `meridian`; start with ["-h"]. '
-    "Pass --bg when you spawn. Returns stdout, stderr and exit code."
 )
 _OUTPUT_LIMIT = 256 * 1024
 
@@ -117,6 +116,7 @@ async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path) ->
 def build_server(
     *,
     tool_timeout_seconds: float,
+    may_spawn: bool = True,
     resolve_call: Callable[[ToolContext], Awaitable[CallLocation]] = _stdio_location,
     lifespan: Callable[[FastMCP[Any]], AbstractAsyncContextManager[Any]] | None = None,
 ) -> FastMCP[Any]:
@@ -127,7 +127,12 @@ def build_server(
         env, cwd = await resolve_call(ctx)
         return await run_meridian(command, env=env, cwd=cwd)
 
-    server.add_tool(meridian, name="meridian", description=TOOL_DESCRIPTION)
+    spawn_hint = "Pass --bg when you spawn. " if may_spawn else ""
+    server.add_tool(
+        meridian,
+        name="meridian",
+        description=f"{_TOOL_DESCRIPTION_PREFIX}{spawn_hint}Returns stdout, stderr and exit code.",
+    )
     return server
 
 

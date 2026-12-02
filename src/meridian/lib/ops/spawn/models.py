@@ -1517,7 +1517,8 @@ class SpawnSubagentsOutput(BaseModel):
 
     agents: tuple[SpawnSubagentEntry, ...] = ()
     # Why the default view is empty, so the caller learns `--all` instead of seeing nothing.
-    empty: Literal["no_current_agent", "no_declared_agents"] | None = None
+    empty: Literal["no_current_agent", "no_declared_agents", "cannot_spawn"] | None = None
+    source: Literal["declared", "builtin"] | None = None
     # The project listed, for the commands a reader on another machine runs.
     project_root: Path | None = Field(default=None, exclude=True)
 
@@ -1526,16 +1527,13 @@ class SpawnSubagentsOutput(BaseModel):
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
-        if self.empty == "no_current_agent":
+        if self.empty == "cannot_spawn":
             return (
-                f"No calling agent to filter by; run `{self._all_command()}` "
-                "to list every installed agent."
+                f"This session may not spawn; run `{self._all_command()}` "
+                "to inspect installed agents."
             )
-        if self.empty == "no_declared_agents":
-            return (
-                "Your `subagents:` list names no agent to offer; run "
-                f"`{self._all_command()}` to list every installed agent."
-            )
+        if self.empty is not None:
+            return f"No agents to offer; run `{self._all_command()}` to list every installed agent."
         lines: list[str] = []
         for agent in self.agents:
             markers: list[str] = []
@@ -1559,6 +1557,11 @@ class SpawnSubagentsOutput(BaseModel):
             )
         if any(a.mode == "primary" or a.native for a in self.agents):
             lines.append(_LAUNCH_RULE_FOOTER)
+        if self.source == "builtin":
+            lines.append(
+                f"Omit -a for a general bounded task. Run `{self._all_command()}` "
+                "to list every installed agent."
+            )
         return "\n".join(lines)
 
 
