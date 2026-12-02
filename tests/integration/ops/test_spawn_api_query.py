@@ -8,6 +8,7 @@ spawn_create_sync tests live in test_spawn_api_create.py.
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,7 +18,9 @@ from meridian.lib.ops.spawn.models import (
     SpawnWaitInput,
 )
 from meridian.lib.state import spawn_store
+from meridian.lib.state.launch_lock import acquire, lock_path
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
+from tests.support.fakes import FakeClock
 from tests.support.launch_paths import launch_paths
 
 
@@ -89,3 +92,39 @@ def _write_primary_meta(
         + "\n",
         encoding="utf-8",
     )
+
+
+def test_tool_wait_budget_checkpoints_an_explicit_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_root = tmp_path / "repo"
+    project_root.mkdir()
+    runtime_root = _state_root(project_root)
+    spawn_id = spawn_store.start_spawn(
+        runtime_root,
+        chat_id="c-tool-wait",
+        model="test",
+        agent="coder",
+        harness="pi",
+        prompt="running",
+    ).spawn_id
+    clock = FakeClock()
+    monkeypatch.setattr(
+        spawn_wait,
+        "time",
+        SimpleNamespace(monotonic=clock.monotonic, time=clock.time, sleep=clock.advance),
+    )
+    lock_path(runtime_root, spawn_id).touch()
+    with acquire(runtime_root, spawn_id):
+        result = spawn_wait.spawn_wait_sync(
+            SpawnWaitInput(
+                project_root=str(project_root),
+                spawn_ids=(str(spawn_id),),
+                timeout=10,
+                timeout_explicit=True,
+                tool_wait_budget_secs=2,
+            )
+        )
+    assert result.checkpoint
+    assert result.checkpoint_pending_ids == (str(spawn_id),)
+    assert result.checkpoint_elapsed_secs == 2

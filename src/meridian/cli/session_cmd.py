@@ -257,11 +257,11 @@ def _session_log(
     tail: Annotated[
         list[int] | None,
         Parameter(
-            name="--tail",
+            name=["--tail", "--last", "-n"],
             consume_multiple=True,
             help=(
                 "Tail view over entries/chunks. Use `--tail` for last 5 entries, "
-                "or `--tail N` for last N entries."
+                "or `--tail N`, `--last N`, or `-n N` for last N entries."
             ),
         ),
     ] = None,

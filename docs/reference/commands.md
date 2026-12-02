@@ -34,7 +34,7 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | `meridian agy [-m MODEL] [-a AGENT] [-p TEXT] [-- AGY_ARGS]` | Start Antigravity in your terminal; its plugin registers the session. `meridian agy --continue c12` resumes it. Requires a terminal; use `--dry-run` for a preview |
 
 | `meridian --continue REF` | Resume a prior primary session from a chat (`c123`), spawn (`p123`) or raw harness session ID. Bare `--continue` opens `session browse` |
-| `meridian --fork [REF]` | New primary session forked from `REF`, keeping its agent, model and skills |
+| `meridian --fork [REF]` | New primary session forked from `REF`, keeping its agent, model and skills unless `-a`, `-m` or `--skills` makes it a fresh fork |
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |
 | `meridian --from [REF]` | Fresh primary session with `REF`'s context as reference material only (`<machine>/<id>` reads a saved machine's session) |
 | `meridian --task-dir PATH` | Override the source-edit directory for this launch only. Rejected with `--continue`; use `--fork --task-dir` |
@@ -54,7 +54,7 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 
 | Command | Does |
 | --- | --- |
-| `meridian spawn -a AGENT -p "task"` | Delegate work to a routed agent; `--prompt-file`, `--bg`, `--dry-run`, `-m`, `-f`, `--work`, `--task-dir`, `--desc` |
+| `meridian spawn -a AGENT -p "task"` | Delegate work to a routed agent; detaches by default. `--prompt-file`, `--bg`, `--dry-run`, `-m`, `-f`, `--work`, `--task-dir`, `--desc` |
 | `meridian spawn --continue ID -p "more"` | Resume a spawn with new input; a prompt is required |
 | `meridian spawn --fork [REF]`, `--fork-fresh [REF]`, `--from [REF]` | Fork (identity kept or changeable) or start fresh with prior context, as for a primary |
 | `meridian spawn list` | Running and recently finished spawns |
@@ -64,8 +64,8 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn collect` | Collect unconsumed background spawn results |
 | `meridian spawn children [ID]` | Direct children of a spawn (default: this one) |
 | `meridian spawn subagents [NAME]` | The agents this session may spawn and what each runs on; `NAME` shows one; `--all` lists every installed agent (an error with a `NAME`) |
-| `meridian spawn cancel ID` | Cancel a running spawn (`--force` for a primary) |
-| `meridian spawn cancel-all` | Cancel the running spawns of this chat, or of the calling spawn's subtree; `--work SLUG`, `--include-primaries`, `--include-others` |
+| `meridian spawn cancel ID` | Cancel a running spawn (`--force` for a primary); inside a session, only itself or its descendants |
+| `meridian spawn cancel-all` | Cancel running descendants without cancelling the caller; `--work SLUG`, `--include-primaries`, terminal-only `--include-others` |
 | `meridian spawn done [ID]` | Inside a child: close when its turn ends |
 | `meridian spawn rearm --reason "..." [ID]` | Inside a child: stay open; `--long`, `--reason-file PATH` |
 | `meridian spawn stats` | Totals: runs, successes, failures, cost, duration |
@@ -158,7 +158,7 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 | Command | Does |
 | --- | --- |
 | `meridian session browse [--status active\|archived] [--sort updated\|created]` | Browse sessions (Space opens a transcript, `l` the fork and `--from` lineage, Tab the Status and Sort filters); `/` searches the bound native transcripts of the rows the Status view shows, never ZIP contents |
-| `meridian session log REF` | Read a chat, spawn, harness session or ZIP-backed history UUID; `--tools`, `--full`, `--segment`, `--from`, `--limit`, `--tail`, `--global`, `--no-truncate` |
+| `meridian session log REF` | Read a chat, spawn, harness session or ZIP-backed history UUID; `--tools`, `--full`, `--segment`, `--from`, `--limit`, `--tail` (aliases: `--last`, `-n`), `--global`, `--no-truncate` |
 | `meridian session search "query" [REF]` | Search one session or a corpus (`--workspace`, `--global`, `--work`); includes bound archived chats, never runner history |
 | `meridian session export REF` | A full transcript as clean markdown |
 | `meridian session index status` | Metadata and native-search coverage, without rebuilding |
@@ -282,7 +282,7 @@ Teaching: [Messaging](../messaging.md).
 
 | Command | Does |
 | --- | --- |
-| `meridian message ADDRESS "text" [-C REPO]` | Send to a running session (spawn or chat ID, `<machine>/<id>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). `--wake` delivers to a cold session; text `-` reads stdin. Put `-C` after the address |
+| `meridian message ADDRESS "text" [-C REPO]` | Send to a running session (spawn or chat ID, `<machine>/<id>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). `--wake` delivers to a cold session; text `-` reads stdin. `--prompt-file PATH` sends the file's text instead of the text argument. Put `-C` after the address |
 | `meridian message inbox "text"` | File a message in this machine's inbox and print its ID; `--reply-to`, `--via-program`, `--via-ref`, `--via-sender`, `--project-id` |
 | `meridian inbox list [--taken] [--all]` | Waiting messages, oldest first |
 | `meridian inbox read ID [--all]` | Print one message and the command that answers it; changes nothing |
@@ -354,7 +354,7 @@ Teaching: [Organizing work](../work.md).
 | `meridian work` | Dashboard: active work items and spawns |
 | `meridian work start LABEL [--task-dir PATH]` | Create a work item if missing, or switch to it; optionally set its source checkout |
 | `meridian work list [--done] [--all] [-n N]` | List work items; `--done` shows done and archived ones (10 by default) |
-| `meridian work show [SLUG]` | One item, its directory, its active spawns, a count of finished ones and the `spawn list --work` command that lists them. In `--json`, `spawns` holds active spawns and `spawn_counts` the totals by status |
+| `meridian work show [SLUG]` | One item, its directory, its active spawns, a count of finished ones and the `spawn list --work` command that lists them. In `--json`, `spawns` holds active spawns and `spawn_counts` the totals by status. No attached item: exit 0 and JSON `null` |
 | `meridian work current` | The active work directory (a primary's attached item, otherwise its launch-bound or ambient scope) |
 | `meridian work path RELPATH` | Materialize a path under the active scope and print its absolute path |
 | `meridian work root` | The configured work root |

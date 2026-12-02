@@ -70,8 +70,6 @@ class _IdleResidentBackend:
 
 
 class _ReportThenHangConnection:
-    completion_signals_available = True
-
     def __init__(self, request_handler: object | None = None) -> None:
         _ = request_handler
         self.state = "created"
@@ -178,7 +176,6 @@ class _OpenCodeTerminalWithScopeConnection:
     harness = HarnessId.OPENCODE
     terminal_event_type = "session.idle"
     terminal_payload_session_key = "sessionID"
-    completion_signals_available = True
 
     def __init__(self, request_handler: object | None = None) -> None:
         _ = request_handler
@@ -329,7 +326,6 @@ class _CodexTerminalWithScopeConnection(_OpenCodeTerminalWithScopeConnection):
 class _ResidentDeadlineConnection:
     starts = 0
     resident_deadlines: ClassVar[list[float]] = []
-    completion_signals_available = True
 
     def __init__(self, request_handler: object | None = None) -> None:
         _ = request_handler

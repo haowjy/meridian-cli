@@ -22,7 +22,11 @@ cannot consume the primary's child. Cross-project CLI reads do not observe resul
 A failed observation must not replace a result already shown.
 
 Cancel and destructive operations select stored status, not the derived display
-status: a dead launch still needs its outcome persisted before cleanup.
+status: a dead launch still needs its outcome persisted before cleanup. Cancel, done,
+and rearm use the same ownership rule: a session controls itself and its descendants
+(or its own chat's spawns when it has only a chat ID). Only a terminal can cancel across
+sessions. Bulk cancellation selects authorized IDs from one scan of the local runtime
+and stops the caller last if it is also a target.
 
 Native-ID continuation preserves the supplied native ID and its harness namespace;
 the chat's newest spawn can refer to a different native session. Exact continuation

@@ -12,7 +12,7 @@ from meridian.lib.core.delivery import MessageSender
 from meridian.lib.harness.agy import inbox
 from meridian.lib.harness.agy.holds import HeldRow, call_env
 from meridian.lib.harness.agy.hook import run_hook
-from meridian.lib.harness.agy.mcp_server import format_result, root_conversation
+from meridian.lib.harness.agy.mcp_server import root_conversation
 from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
     agy_root,
@@ -25,6 +25,7 @@ from meridian.lib.harness.agy.state import (
     watch_lock_path,
     write_private_json,
 )
+from meridian.lib.mcp.server import format_result
 from meridian.lib.platform import fcntl
 
 
@@ -243,7 +244,8 @@ def test_stop_asks_for_the_watcher_once_a_turn_then_ends_the_turn(agy_home: Path
     reply = json.loads(_stop_after_turn(agy_home, "c1") or "")
 
     assert reply["decision"] == "continue"
-    assert f"meridian harness-watch agy --process {proc.name} --conversation c1" in reply["reason"]
+    assert "/usr/bin/perl" in reply["reason"]
+    assert f"{proc.name} c1" in reply["reason"]
     assert "Bypass" not in reply["reason"]
     assert busy_path(proc, "c1").exists()  # the turn goes on
     assert asked_path(proc, "c1").exists()

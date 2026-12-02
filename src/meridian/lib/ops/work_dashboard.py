@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
@@ -13,7 +13,11 @@ from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import resolve_roots_for_read
-from meridian.lib.ops.work_attachment import resolve_work_id_argument
+from meridian.lib.ops.work_attachment import (
+    CURRENT_WORK_ID,
+    resolve_work_id_argument,
+    resolve_work_reference,
+)
 from meridian.lib.ops.work_membership import (
     active_session_work_ids,
     active_spawns,
@@ -519,27 +523,32 @@ def work_list_sync(
     )
 
 
+class WorkShowResult(RootModel[WorkShowOutput | None]):
+    model_config = ConfigDict(frozen=True)
+
+
 def work_show_sync(
     payload: WorkShowInput,
     ctx: RuntimeContext | None = None,
-) -> WorkShowOutput:
+) -> WorkShowResult:
     _ = ctx
     roots = resolve_roots_for_read(payload.project_root)
     if roots is None:
         requested = payload.work_id.strip()
-        if not requested:
-            raise ValueError("Work ID is required.")
+        if not requested or requested == CURRENT_WORK_ID:
+            return WorkShowResult(root=None)
         raise ValueError(f"Work item '{requested}' not found")
     project_root = roots.project_root
     project_state_dir = roots.project_state_dir
     runtime_state_root = roots.runtime_root
 
-    resolved_work_id = resolve_work_id_argument(
+    resolved_work_id = resolve_work_reference(
         payload.work_id,
-        usage="meridian work show <work_id>",
         project_root=project_root,
         runtime_root=runtime_state_root,
     )
+    if resolved_work_id is None:
+        return WorkShowResult(root=None)
     item = work_store.get_work_item(project_state_dir, resolved_work_id)
     if item is None:
         raise ValueError(f"Work item '{resolved_work_id}' not found")
@@ -558,27 +567,29 @@ def work_show_sync(
         wt_exists = Path(wt_path).is_dir()
     task_dir = work_store.task_dir_here(item)
 
-    return WorkShowOutput(
-        project_root=project_root,
-        name=item.name,
-        status=item.display_status,
-        goal=item.goal,
-        description=item.description,
-        created_at=item.created_at,
-        work_dir=work_dir_display(project_root, project_state_dir, item.name),
-        task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
-        warning=task_dir.note(project_root, project=project_root),
-        spawns=tuple(active_rows),
-        spawn_counts=dict(sorted(spawn_counts.items())),
-        sessions=_work_sessions_for_work_id(
-            project_root,
-            runtime_state_root,
-            item.name,
-            include_all=False,
-        ),
-        worktree_path=wt_path,
-        worktree_exists=wt_exists,
-        worktree_pending=item.worktree_pending,
+    return WorkShowResult(
+        root=WorkShowOutput(
+            project_root=project_root,
+            name=item.name,
+            status=item.display_status,
+            goal=item.goal,
+            description=item.description,
+            created_at=item.created_at,
+            work_dir=work_dir_display(project_root, project_state_dir, item.name),
+            task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
+            warning=task_dir.note(project_root, project=project_root),
+            spawns=tuple(active_rows),
+            spawn_counts=dict(sorted(spawn_counts.items())),
+            sessions=_work_sessions_for_work_id(
+                project_root,
+                runtime_state_root,
+                item.name,
+                include_all=False,
+            ),
+            worktree_path=wt_path,
+            worktree_exists=wt_exists,
+            worktree_pending=item.worktree_pending,
+        )
     )
 
 
@@ -634,6 +645,7 @@ __all__ = [
     "WorkSessionsOutput",
     "WorkShowInput",
     "WorkShowOutput",
+    "WorkShowResult",
     "work_dashboard_sync",
     "work_dir_display",
     "work_list_sync",

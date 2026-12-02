@@ -105,11 +105,19 @@ class OwedSnapshot:
     pending_keys: tuple[LaunchKey, ...]
     unavailable_keys: tuple[LaunchKey, ...]
 
+    @property
+    def finished_rows(self) -> tuple[SpawnRecord, ...]:
+        return tuple(row for row in self.rows if is_terminal_spawn_status(row.status))
+
 
 def delivery_details(
-    *, project_root: Path, runtime_root: Path, rows: Sequence[SpawnRecord]
+    *,
+    project_root: Path,
+    runtime_root: Path,
+    rows: Sequence[SpawnRecord],
+    inline_reports: bool = False,
 ) -> tuple[SpawnDetailOutput, ...]:
-    """Rows' details for ``render_delivery``, a past run carrying its report, in one byte budget.
+    """Rows' details for ``render_delivery``, with inline reports sharing one byte budget.
 
     Once a continue starts the next launch, ``spawn show`` and ``spawn report show`` describe
     that one, so a delivered earlier launch carries its own report.
@@ -117,16 +125,17 @@ def delivery_details(
 
     details: list[SpawnDetailOutput] = []
     for row in rows:
-        moved = (current := read_derived(runtime_root, row.id)) is not None and (
-            current.launch_number != row.launch_number
+        include_report = inline_reports or (
+            (current := read_derived(runtime_root, row.id)) is not None
+            and current.launch_number != row.launch_number
         )
         detail = detail_from_row(
             project_root=project_root,
             row=row,
-            include_report_body=moved,
+            include_report_body=include_report,
             runtime_root=runtime_root,
         )
-        if moved and detail.report_body is None:
+        if include_report and detail.report_body is None:
             detail = detail.model_copy(update={"report_body": "(no report was written)"})
         details.append(detail)
     return bound_delivery_reports(details)
@@ -328,34 +337,68 @@ def collect_owed_sync(
             continue
         if not snapshot.rows and not snapshot.pending_keys:
             return _EMPTY
-        terminal = [row for row in snapshot.rows if is_terminal_spawn_status(row.status)]
+        terminal = snapshot.finished_rows
         if wait_for_batch is None:
             wait_for_batch = not terminal
         if terminal and not (wait_for_batch and snapshot.pending_keys):
-            delivered_rows = select_delivery_rows(terminal)
-            delivered_details = delivery_details(
-                project_root=project_root, runtime_root=runtime_root, rows=delivered_rows
+            delivery = deliver_owed_results(
+                project_root=project_root,
+                runtime_root=runtime_root,
+                caller_spawn_id=current_spawn_id,
+                parent_ids=scope.parent_ids,
+                rows=terminal,
             )
-            text = render_delivery(delivered_details)
-            # An explicit wait or ack may have taken a result meanwhile.
-            taken = owed_consumed_ids(runtime_root, scope.parent_ids) | leased_launches(
-                runtime_root, scope.parent_ids
-            )
-            keys = tuple(LaunchKey.of(row) for row in delivered_rows)
-            if any(str(key) in taken for key in keys):
-                continue
-            delivered: dict[str, list[int]] = {}
-            for key in keys:
-                delivered.setdefault(key.spawn_id, []).append(key.n)
-            # Fail closed: `spawn ack` consumes what this record names, so a delivery that
-            # cannot be recorded is not made. Nothing was shown yet; retry next poll.
-            if _record_best_effort(runtime_root, current_spawn_id, delivered_set=delivered):
-                return SpawnCollectOutput(kind="delivery", ids=tuple(delivered), text=text)
+            if delivery is not None:
+                return delivery
         time.sleep(_COLLECT_POLL_INTERVAL_SECS)
     return _EMPTY
 
 
-def _record_best_effort(runtime_root: Path, caller_spawn_id: str | None, **changes: Any) -> bool:
+def deliver_owed_results(
+    *,
+    project_root: Path,
+    runtime_root: Path,
+    caller_spawn_id: str,
+    parent_ids: tuple[str, ...],
+    rows: Sequence[SpawnRecord],
+    lock_timeout: float = _OBSERVATION_LOCK_TIMEOUT_SECS,
+    inline_reports: bool = False,
+) -> SpawnCollectOutput | None:
+    """Render and record a finished batch for acknowledgement. None means retry later."""
+
+    delivered_rows = select_delivery_rows(rows)
+    text = render_delivery(
+        delivery_details(
+            project_root=project_root,
+            runtime_root=runtime_root,
+            rows=delivered_rows,
+            inline_reports=inline_reports,
+        ),
+        inline_reports=inline_reports,
+    )
+    # An explicit wait or ack may have taken a result meanwhile.
+    taken = owed_consumed_ids(runtime_root, parent_ids) | leased_launches(runtime_root, parent_ids)
+    delivered: dict[str, list[int]] = {}
+    for row in delivered_rows:
+        key = LaunchKey.of(row)
+        if str(key) in taken:
+            return None
+        delivered.setdefault(key.spawn_id, []).append(key.n)
+    # An ack must be able to read the delivered launch numbers.
+    if not _record_best_effort(
+        runtime_root, caller_spawn_id, lock_timeout=lock_timeout, delivered_set=delivered
+    ):
+        return None
+    return SpawnCollectOutput(kind="delivery", ids=tuple(delivered), text=text)
+
+
+def _record_best_effort(
+    runtime_root: Path,
+    caller_spawn_id: str | None,
+    *,
+    lock_timeout: float = _OBSERVATION_LOCK_TIMEOUT_SECS,
+    **changes: Any,
+) -> bool:
     """Write to the caller's ledger; whether it was written.
 
     Consumption writes may fail: that costs a repeated delivery, never a lost one. The
@@ -366,7 +409,7 @@ def _record_best_effort(runtime_root: Path, caller_spawn_id: str | None, **chang
         recorded = record_spawn_observation(
             runtime_root=runtime_root,
             parent_spawn_id=caller_spawn_id,
-            lock_timeout=_OBSERVATION_LOCK_TIMEOUT_SECS,
+            lock_timeout=lock_timeout,
             **changes,
         )
     except OSError as exc:
@@ -507,6 +550,7 @@ __all__ = [
     "ack_owed_sync",
     "collect_owed_sync",
     "consume_result_if_shown",
+    "deliver_owed_results",
     "delivery_details",
     "discover_owed_scope",
     "owed_consumed_ids",

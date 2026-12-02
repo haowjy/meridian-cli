@@ -152,39 +152,17 @@ class HarnessContract(BaseModel):
     forbidden_child_env_prefixes: tuple[str, ...] = ()
 
 
-class SpawnUsageContractVariants(BaseModel):
-    """Harness-specific phrasing for the shared spawn-usage contract template."""
-
-    model_config = ConfigDict(frozen=True)
-
-    intro_line: str
-    double_wrap_bullet: str
-    timeout_bullet: str
-    # Only where the harness reports its own work: elsewhere a child is not woken.
-    waiting_line: str | None = None
-
-
-GENERIC_SPAWN_USAGE_VARIANTS = SpawnUsageContractVariants(
-    intro_line="Launch detached, then wait — never block the turn or double-background.",
-    double_wrap_bullet=(
-        "NEVER wrap `meridian spawn --bg` in your harness's background execution.\n"
-        "  It already detaches — double-wrapping adds nothing and lets the harness kill\n"
-        "  the launcher mid-startup, before it hands off to the detached worker;\n"
-        "  the spawn then fails (recorded and visible, but the work never runs)."
-    ),
-    timeout_bullet=(
-        "NEVER block-foreground a long spawn (omitting --bg). It will outlive your\n"
-        "  command timeout; you lose the thread while the spawn runs on."
-    ),
-)
-
-
 class RunPromptPolicy(BaseModel):
     """Adapter-owned policy for composing one run prompt."""
 
     model_config = ConfigDict(frozen=True)
 
-    spawn_usage_contract_variants: SpawnUsageContractVariants = GENERIC_SPAWN_USAGE_VARIANTS
+    meridian_tool_name: str | None = None
+    meridian_wait_in_shell: bool = True
+    meridian_shell_env: bool = True
+    meridian_tool_note: str | None = None
+    primary_waiting_line: str | None = None
+    child_waiting_line: str | None = None
 
 
 class SpawnParams(BaseModel):
@@ -557,6 +535,8 @@ class SubprocessHarness(HarnessAdapter[ResolvedLaunchSpec], NativeStoreReader, P
         env: Mapping[str, str],
         primary_mode: bool,
     ) -> dict[str, str]: ...
+
+    def mcp_registration_hint(self, env: Mapping[str, str]) -> str | None: ...
 
     def blocked_child_env_vars(self) -> frozenset[str]:
         """Names kept from this harness's own children only.

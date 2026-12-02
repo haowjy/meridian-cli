@@ -24,7 +24,6 @@ from meridian.cli.hooks_authority import (
     should_suppress_manual_hook_authority,
 )
 from meridian.cli.invocation import (
-    Caller,
     GlobalOptions,
     invocation_scope,
 )
@@ -52,6 +51,7 @@ from meridian.cli.startup.policy import (
 from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.env_registry import has_session_env, project_scoped_env_names
+from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.context.shell import shell_session_scope
 from meridian.lib.core.caller_boundary import (
     launcher_boundary,
@@ -61,13 +61,12 @@ from meridian.lib.core.caller_boundary import (
 from meridian.lib.core.depth import is_managed_meridian_session, is_root_side_effect_process
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.refs import RefNotFound, project_is_named, project_named_scope
-from meridian.lib.launch.permissions import needs_spawn_capability
 from meridian.lib.machines.caller import (
     is_machine_call,
     machine_label,
     project_needed_text,
 )
-from meridian.lib.state.caller import caller_spawn_id
+from meridian.lib.state.caller import caller_project_root, caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.telemetry import emit_telemetry
@@ -157,12 +156,17 @@ def _run_in_named_project(
     from meridian.lib.machines.caller import machine_call_caller
 
     caller = machine_call_caller()
+    descriptor = parsed.descriptor
+    command_path = descriptor.command_path if descriptor is not None else None
+    # An exact continue uses the receiver's recorded task directory, never the caller's.
+    continuation = continue_ref(args) if command_path in {(), ("spawn",)} else None
     if (
         caller is not None
         and caller.task_outside_main
-        and parsed.descriptor is not None
-        and parsed.descriptor.joins_work
+        and descriptor is not None
+        and descriptor.joins_work
         and not parsed.arguments.get("task_dir")
+        and continuation is None
     ):
         refuse(
             parsed.descriptor,
@@ -171,8 +175,6 @@ def _run_in_named_project(
             "Pass --task-dir with a folder on the machine you called; "
             "--task-dir . picks its main checkout on purpose.",
         )
-    descriptor = parsed.descriptor
-    command_path = descriptor.command_path if descriptor is not None else None
     needs_project = (
         is_machine_call()
         and not project_is_named()
@@ -180,9 +182,8 @@ def _run_in_named_project(
     )
     if needs_project:
         refs: Sequence[str] = parsed.targets
-    elif command_path in {(), ("spawn",)}:
-        ref = continue_ref(args)
-        refs = (ref,) if ref is not None else ()
+    elif continuation is not None:
+        refs = (continuation,)
     else:
         return
     try:
@@ -420,34 +421,9 @@ def _inherited_project_is(project_root: Path) -> bool:
 
 
 @contextmanager
-def _directory_env_scope(
-    project_root: Path | None,
-    project_named: bool,
-) -> Generator[Caller | None, None, None]:
-    """Set ``MERIDIAN_PROJECT_DIR`` and restore on exit.
-
-    If ``-C`` targets a different project than the inherited one, unset every
-    project-scoped variable (``env_registry``): a runtime override survives ``-C`` only
-    when the inherited ``MERIDIAN_PROJECT_DIR`` is that same project. The caller's
-    spawn, chat, work and task-dir name things in its own project, and no command,
-    ops layer or child launched from here may read them as the target's. The dropped
-    caller is yielded as a :class:`Caller` so a message frame can still name its sender.
-    """
-
-    other_project = (
-        project_named and project_root is not None and not _inherited_project_is(project_root)
-    )
-    dropped = project_scoped_env_names(os.environ) if other_project else []
-    caller_spawn = caller_spawn_id()
-    caller_root = os.environ.get("MERIDIAN_PROJECT_DIR", "").strip()
-    caller = (
-        Caller(
-            spawn_id=str(caller_spawn),
-            project_root=Path(caller_root) if other_project else None,
-        )
-        if caller_spawn
-        else None
-    )
+def _directory_env_scope(project_root: Path | None, *, displaces_caller: bool) -> Generator[None]:
+    """Install the target project without letting it inherit another project's state."""
+    dropped = project_scoped_env_names(os.environ) if displaces_caller else []
     keys = ["MERIDIAN_PROJECT_DIR", *dict.fromkeys(dropped)]
     saved = {key: os.environ.get(key) for key in keys}
     for key in keys[1:]:
@@ -455,7 +431,7 @@ def _directory_env_scope(
     if project_root is not None:
         os.environ["MERIDIAN_PROJECT_DIR"] = project_root.as_posix()
     try:
-        yield caller
+        yield
     finally:
         for key in keys:
             prior = saved[key]
@@ -539,7 +515,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
             if (
                 boundary is not None
                 and boundary.refuses_spawning
-                and needs_spawn_capability(invoked, primary=boundary.primary is not False)
+                and descriptor.needs_spawn_capability(primary=boundary.primary is not False)
             ):
                 refuse(descriptor, "refused", spawn_refusal_text(invoked))
 
@@ -557,8 +533,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
     # An SSH receiver can have a terminal without a person's shell PATH.
     if resolution.command_path != ("machine", "run"):
         _record_typed_path(options.render_mode)
-    # Decide the machine before anything is prepared here: a command that runs on another
-    # machine changes no directory or state on this one.
+    # Decide the machine before local project setup: the sender must not chdir to a remote path.
     with invocation_scope(options), project_named_scope(options.project_named):
         parsed = forward_or_parse(raw_args, resolution, descriptor)
         # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
@@ -577,6 +552,19 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
         with invocation_scope(options), project_named_scope(options.project_named):
             _run_in_named_project(args, cleaned_args, parsed, options)
 
+    displaces_caller = (
+        options.project_named
+        and options.project_root is not None
+        and not _inherited_project_is(options.project_root)
+    )
+    if displaces_caller and (
+        caller_spawn_id() is not None or os.environ.get("MERIDIAN_CHAT_ID", "").strip()
+    ):
+        # With no inherited project, the caller's CWD still belongs to the source.
+        options = options.model_copy(
+            update={"caller": RuntimeContext.from_environment(project_root=caller_project_root())}
+        )
+
     # Like ``git -C``: the -C directory is the process's cwd from here until exit,
     # so no cwd-derived tier (task cwd, relative paths) lands in the shell's directory.
     # Nothing restores the old cwd: the process exits after the command, and the
@@ -586,7 +574,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
 
     if resolution.kind == "mars":
         _emit_usage_command_invoked(cleaned_args)
-        with _directory_env_scope(options.project_root, options.project_named):
+        with _directory_env_scope(options.project_root, displaces_caller=displaces_caller):
             run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
 
     startup_class = (
@@ -623,7 +611,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
     project_root = (
         bootstrap_project_root if bootstrap_project_root is not None else options.project_root
     )
-    with _directory_env_scope(project_root, options.project_named) as caller:
+    with _directory_env_scope(project_root, displaces_caller=displaces_caller):
         _install_cli_telemetry(
             telemetry_mode=(
                 StartupTelemetryMode.NONE
@@ -656,7 +644,6 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
             update={
                 "project_root": project_root,
                 "sink": active_sink,
-                "caller": caller,
             }
         )
         with ExitStack() as invocation_stack:

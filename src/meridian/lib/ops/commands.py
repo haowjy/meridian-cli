@@ -332,7 +332,7 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
     OpDeclaration(
         extension_id="meridian.spawn",
         command_id="cancelAll",
-        summary="Cancel all running spawns, optionally scoped to one work item.",
+        summary="Cancel running descendants without cancelling the caller.",
         handler="meridian.lib.ops.spawn.control:spawn_cancel_all_sync",
         input_type="meridian.lib.ops.spawn.models:SpawnCancelAllInput",
         output_type="meridian.lib.ops.spawn.models:SpawnCancelAllOutput",
@@ -525,7 +525,7 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
         ),
         handler="meridian.lib.ops.work_dashboard:work_show_sync",
         input_type="meridian.lib.ops.work_dashboard:WorkShowInput",
-        output_type="meridian.lib.ops.work_dashboard:WorkShowOutput",
+        output_type="meridian.lib.ops.work_dashboard:WorkShowResult",
         cli_group="work",
         cli_name="show",
         surfaces=frozenset({ExtensionSurface.CLI}),

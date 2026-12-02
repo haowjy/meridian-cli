@@ -27,6 +27,7 @@ from meridian.lib.bootstrap.services import (
     prepare_for_runtime_read,
     prepare_for_runtime_write,
 )
+from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, ALL_SPAWN_STATUSES, SpawnStatus
 from meridian.lib.core.types import harness_names_text
@@ -102,15 +103,12 @@ _ACTIVE_VIEW_STATUSES: tuple[SpawnStatus, ...] = tuple(
     status for status in ALL_SPAWN_STATUSES if status in ACTIVE_SPAWN_STATUSES
 )
 _SPAWN_USAGE_EPILOGUE = (
-    "Launch detached, then track:\n\n"
-    "  meridian spawn --prompt-file PATH --bg    Detach; returns a spawn id\n"
-    "  meridian spawn wait                       Track running and owed spawns\n\n"
-    "Do not block-foreground a long spawn — the harness command timeout will kill\n"
-    "your shell while the spawn keeps running and you lose the thread.\n\n"
-    "Harness command lifecycle ≠ meridian spawn lifecycle. The launch command\n"
-    "returning or dying does not stop the spawn.\n\n"
-    "If the launch was killed, reconcile with `meridian spawn wait` or\n"
-    "`meridian spawn status`.\n"
+    "Spawns detach by default. Launch, then track:\n\n"
+    "  meridian spawn --prompt-file PATH    Launch; returns a spawn ID\n"
+    "  meridian spawn wait ID              Collect the result\n\n"
+    "Pass --no-bg to wait in the foreground and return the child's exit code.\n"
+    "A detached launch survives its terminal closing. If the launch command was killed,\n"
+    "reconcile with `meridian spawn wait` or `meridian spawn status`.\n"
 )
 # Ref forms by what the command does with the target. A chat ID names the run live in
 # that chat now, else the spawn that ran it. `resolve_spawn_target` also accepts
@@ -494,16 +492,18 @@ def _spawn_create(
     stream: Annotated[
         bool,
         Parameter(
-            name="--stream", help="Stream raw harness output to terminal (debug only).", show=False
+            name="--stream",
+            help="Stream raw foreground harness output (debug only; use --no-bg).",
+            show=False,
         ),
     ] = False,
     background: Annotated[
-        bool,
+        bool | None,
         Parameter(
             name=["--background", "--bg"],
-            help="Run detached; returns a spawn ID.",
+            help="Detach by default. Pass --no-bg for the foreground. Overrides spawn.auto_bg.",
         ),
-    ] = False,
+    ] = None,
     timeout: Annotated[
         float | None,
         Parameter(
@@ -565,7 +565,8 @@ def _spawn_create(
             group=ADVANCED_PARAMS,
             help=(
                 "Sandbox mode passed to harness "
-                "(e.g., read-only, workspace-write). Overrides agent profile."
+                "(e.g., read-only, workspace-write). Overrides agent profile. If unset, "
+                "inherits the caller's floor when present."
             ),
         ),
     ] = None,
@@ -582,7 +583,10 @@ def _spawn_create(
         Parameter(
             name="--network",
             group=ADVANCED_PARAMS,
-            help="Shell network mode. Overrides the profile mode for this launch.",
+            help=(
+                "Shell network mode. Overrides the profile mode for this launch. If unset, "
+                "the sandbox's network default is capped by the caller's policy."
+            ),
         ),
     ] = None,
     network_allow: Annotated[
@@ -635,9 +639,8 @@ def _spawn_create(
             name="--fork",
             group=ADVANCED_PARAMS,
             help=(
-                "Fork from a session ref while preserving launch identity "
-                "(agent/model/skills): chat id (c123), spawn id (p123), or raw "
-                "harness session id."
+                "Fork from a chat ID, spawn ID, or native session ID and keep its agent, "
+                "model and skills. With -a, -m or --skills, acts as --fork-fresh."
             ),
         ),
     ] = None,
@@ -725,16 +728,17 @@ def _spawn_create(
         fork_fresh_from=raw_fork_fresh_from,
         continue_from=resolved_continue_from,
         context_from=context_from,
-        agent=agent,
-        model=model or "",
-        skills=skills,
+        changes_identity=agent is not None or model is not None or skills is not None,
     )
+    auto_bg = background is None and not dry_run and load_config(resolve_cli_project_root()).auto_bg
+    if fork_resolution.note is not None:
+        current_output_sink().warning(fork_resolution.note)
     shared_launch_kwargs = _shared_launch_input_kwargs(
         dry_run=dry_run,
         verbose=verbose,
         quiet=quiet,
         stream=stream,
-        background=background,
+        background=auto_bg or background is True,
         project_root=None,
         timeout=timeout,
         resident_rearm_budget=resident_rearm_budget,
@@ -1154,7 +1158,12 @@ def _spawn_cancel(
     spawn_id: Annotated[
         str,
         Target,
-        Parameter(help=(f"Spawn to cancel: {_RUNNING_REF_FORMS}; {_SELECTORS_NOTE}.")),
+        Parameter(
+            help=(
+                f"Spawn to cancel: {_RUNNING_REF_FORMS}; {_SELECTORS_NOTE}. "
+                "A session may cancel only itself or its descendants."
+            )
+        ),
     ],
     force: Annotated[
         bool,
@@ -1174,13 +1183,14 @@ def _spawn_cancel(
         ),
     ] = True,
 ) -> None:
+    displaced_caller = get_global_options().caller
     result = spawn_cancel_sync(
         SpawnCancelInput(
             spawn_id=spawn_id,
             force=force,
-            observe=observe,
+            observe=observe and displaced_caller is None,
         ),
-        ctx=resolve_cli_observer_context(observe=observe),
+        ctx=displaced_caller or RuntimeContext.from_environment(),
         sink=current_output_sink(),
         prepared=_prepare_spawn_runtime_write(),
     )
@@ -1208,7 +1218,7 @@ def _spawn_wait(
         float | None,
         Parameter(
             name="--timeout",
-            help="Hard timeout in minutes. Overrides checkpoint behavior.",
+            help="Hard timeout in minutes. Overrides the wait yield; MCP waits can return early.",
         ),
     ] = None,
     yield_after_secs: Annotated[
@@ -1263,6 +1273,7 @@ def _spawn_wait(
             ),
         ),
     ] = True,
+    tool_wait_budget_secs: Annotated[float | None, Parameter(show=False)] = None,
 ) -> None:
     output_format = get_global_options().output.format
     include_report_body = full if full is not None else output_format != "json"
@@ -1273,6 +1284,7 @@ def _spawn_wait(
                 timeout=timeout,
                 yield_after_secs=yield_after_secs,
                 timeout_explicit=timeout is not None,
+                tool_wait_budget_secs=tool_wait_budget_secs,
                 fail_fast=fail_fast,
                 verbose=verbose,
                 quiet=quiet,
@@ -1393,18 +1405,20 @@ def _spawn_cancel_all(
         bool,
         Parameter(
             name="--include-others",
-            help="Also cancel spawns from other sessions (or when no session context exists).",
+            help="Terminal only: cancel across sessions.",
         ),
     ] = False,
 ) -> None:
+    """Cancel running descendants without cancelling the calling spawn."""
+    displaced_caller = get_global_options().caller
     result = spawn_cancel_all_sync(
         SpawnCancelAllInput(
             work=work,
             include_primaries=include_primaries,
             include_others=include_others,
-            observe=True,
+            observe=displaced_caller is None,
         ),
-        ctx=resolve_cli_observer_context(observe=True),
+        ctx=displaced_caller or RuntimeContext.from_environment(),
         sink=current_output_sink(),
         prepared=_prepare_spawn_runtime_write(),
     )

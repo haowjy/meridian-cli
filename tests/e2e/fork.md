@@ -116,24 +116,19 @@ PY
 
 ## Representative identity policy check
 
-The automated suite owns the full override/conflict matrix. Keep one CLI-visible
-identity rejection and one `--fork-fresh` override preview.
+A fork with an explicit agent override uses the same mode as `--fork-fresh`.
 
 ```bash
-if uv run meridian spawn --fork "$SOURCE_SPAWN_ID" --agent architect \
-  -p "Identity override." --dry-run > "$FORK_OUTPUT/identity-error.txt" 2>&1; then
-  echo 'FAIL: identity-preserving fork accepted an agent override'; false
-fi
-grep -q -- '--fork preserves launch identity. Use --fork-fresh' "$FORK_OUTPUT/identity-error.txt"
-uv run meridian --json spawn --fork-fresh "$SOURCE_SPAWN_ID" --agent architect \
-  -p "Fresh identity." --dry-run > "$FORK_OUTPUT/fresh.json"
+uv run meridian --json spawn --fork "$SOURCE_SPAWN_ID" --agent architect \
+  -p "Fresh identity." --dry-run > "$FORK_OUTPUT/fresh.json" 2> "$FORK_OUTPUT/fresh-notice.txt"
+grep -q -- 'Using --fork-fresh' "$FORK_OUTPUT/fresh-notice.txt"
 uv run python - <<'PY'
 import json
 import os
 from pathlib import Path
 doc = json.loads((Path(os.environ['FORK_OUTPUT']) / 'fresh.json').read_text())
 assert doc['status'] == 'dry-run' and doc['agent'] == 'architect'
-print('PASS: fork locks identity; fork-fresh permits a new agent')
+print('PASS: fork with an override chooses a fresh identity')
 PY
 ```
 

@@ -145,47 +145,11 @@ class PlatformCommand(BaseModel):
 
     command: str
     match: CommandMatch
-    runs_outside_sandbox: bool = False
 
-
-SPAWN_PLATFORM_COMMAND = PlatformCommand(
-    command="meridian spawn", match="prefix", runs_outside_sandbox=True
-)
-# `meridian message` reaches control sockets, ssh and the people program, all out of a
-# sandbox's reach; a harness matches the first words, so it needs a grant of its own.
-MESSAGE_PLATFORM_COMMAND = PlatformCommand(
-    command="meridian message", match="prefix", runs_outside_sandbox=True
-)
-# The machine inbox is under `~/.meridian/machine/`, outside every project's runtime root,
-# and `inbox offer` sends as `meridian message` does.
-INBOX_PLATFORM_COMMAND = PlatformCommand(
-    command="meridian inbox", match="prefix", runs_outside_sandbox=True
-)
-# The action grants that escape confinement. agy also exposes catalog read-only commands
-# through its MCP tool because its sandbox cannot read Meridian state.
-OUTSIDE_SANDBOX_COMMANDS: tuple[PlatformCommand, ...] = (
-    SPAWN_PLATFORM_COMMAND,
-    MESSAGE_PLATFORM_COMMAND,
-    INBOX_PLATFORM_COMMAND,
-    *(
-        PlatformCommand(
-            command=f"meridian work {subcommand}", match="prefix", runs_outside_sandbox=True
+    def matches(self, invoked: str) -> bool:
+        return invoked == self.command or (
+            self.match == "prefix" and invoked.startswith(f"{self.command} ")
         )
-        for subcommand in (
-            "start",
-            "switch",
-            "done",
-            "rename",
-            "task-dir",
-            "update",
-            "delete",
-            "reopen",
-            "clear",
-            "path",
-        )
-    ),
-    PlatformCommand(command="meridian notify", match="prefix", runs_outside_sandbox=True),
-)
 
 
 class PlatformRule(BaseModel):
@@ -193,11 +157,9 @@ class PlatformRule(BaseModel):
 
     Ordinary agent/task denies are ``ToolRule`` values named by Mars. ``builtin-agents``
     controls harness mechanisms that cannot be expressed as such a rule. The
-    ``meridian-commands`` carries the shell commands Meridian itself makes available under
-    any profile rule: completion signals, read operations, and child launch commands when
-    the profile can spawn. A harness that decides them itself (Pi, Codex, OpenCode) allows
-    them before it reads a rule; Claude checks its denies and asks first. A harness spells exact and
-    prefix matches in its own syntax.
+    ``meridian-commands`` carries Meridian's shell grants. Pi and OpenCode apply them before
+    profile rules; Claude checks denies and asks first. A harness spells exact and prefix
+    matches in its own syntax. The MCP server admits commands separately.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -247,30 +209,6 @@ class PermissionPolicy(BaseModel):
     @field_serializer("network")
     def _serialize_network(self, value: NetworkPolicy) -> dict[str, object]:
         return network_policy_to_wire(value)
-
-    @property
-    def outside_sandbox_commands(self) -> tuple[PlatformCommand, ...]:
-        """Platform commands whose harness projection escapes native confinement."""
-
-        return tuple(
-            command
-            for rule in self.platform_rules
-            for command in rule.commands
-            if command.runs_outside_sandbox
-        )
-
-    @property
-    def has_spawn_capability(self) -> bool:
-        """Whether this policy carries the canonical child-launch command grant."""
-
-        return any(
-            command.command == "meridian spawn"
-            and command.match == "prefix"
-            and command.runs_outside_sandbox
-            for rule in self.platform_rules
-            if rule.kind == "meridian-commands"
-            for command in rule.commands
-        )
 
     @property
     def is_allowlist(self) -> bool:
@@ -354,9 +292,7 @@ def command_in_scope(command: PlatformCommand, pattern: str | None) -> bool:
     Reaches means the rule matches the grant's command, or lies wholly inside it.
     """
 
-    if pattern is None or pattern == command.command:
-        return True
-    if command.match == "prefix" and pattern.startswith(f"{command.command} "):
+    if pattern is None or command.matches(pattern):
         return True
     return re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), command.command) is not None
 
@@ -592,6 +528,15 @@ def resolve_network_policy(
     return policy
 
 
+def intersect_network_policies(first: NetworkPolicy, second: NetworkPolicy) -> NetworkPolicy:
+    """Allow only hosts permitted by both policies."""
+    deny = first.deny | second.deny
+    if isinstance(first, Allow):
+        return Allow(deny=deny) if isinstance(second, Allow) else Hosts(second.allow, deny)
+    allow = first.allow if isinstance(second, Allow) else first.allow & second.allow
+    return Hosts(allow, deny)
+
+
 def network_policy_name(policy: NetworkPolicy) -> Literal["allow", "deny", "allowlist"]:
     """Name a policy without expanding or interpreting host wildcards."""
 
@@ -675,11 +620,7 @@ def build_permission_policy(
 
 __all__ = [
     "CONSTRAINED_SANDBOX_MODES",
-    "INBOX_PLATFORM_COMMAND",
-    "MESSAGE_PLATFORM_COMMAND",
-    "OUTSIDE_SANDBOX_COMMANDS",
     "SANDBOX_MODE_WEAKNESS",
-    "SPAWN_PLATFORM_COMMAND",
     "UNENFORCED_NETWORK",
     "UNENFORCED_POLICY",
     "Allow",

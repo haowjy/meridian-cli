@@ -6,8 +6,10 @@ Calls to other machines over plain SSH.
   explicit refusal; `Unanswered` means a request may have run. The fd handshake owns
   ready → request → answer; attachments own bytes after acceptance. Forwarded commands
   stream, or attach a terminal when a person types at three terminal fds without session
-  variables; `Stdin` `-` forces a stream. Internally issued reads and messages buffer
-  with a cap and deadline. The attachment alone binds stdin and terminal values. See
+  variables; `Stdin` `-` rules out a terminal. Internally issued reads and session
+  messages buffer with a cap and deadline; a forwarded session message needs its
+  answer here to save unsent text on the sending machine. The attachment alone
+  binds stdin and terminal values. See
   [.context/state-machines.md](.context/state-machines.md).
 - An `ssh` that exits 255 before the ready line gets its kind and text from
   `ssh.not_connected`, for the call and for discovery. It is the one place that reports a
@@ -121,7 +123,7 @@ Calls to other machines over plain SSH.
   project holding that folder (the folder or its nearest ancestor with a marker) is a linked
   worktree. A folder in no project, or a subfolder of a main checkout, is not refused; it is
   never compared with the typed project.
-  A `joins_work` launch needs a typed `--task-dir` when true, so it cannot silently edit this checkout.
+  A `joins_work` launch other than an exact continue needs a typed `--task-dir` when true, so it cannot silently edit this checkout.
 - A plugin-held primary execs inside the bridged terminal. Reader-facing labels use
   `machine_label`; a source-tree lint guards literals.
 - Check a change on two real machines with a scratch overlay on each:

@@ -244,7 +244,7 @@ def run_primary_launch(
     reference_files: tuple[str, ...] = (),
     reference_copies: dict[str, dict[str, str]] | None = None,
     prompt: str | None = None,
-    skills: tuple[str, ...] = (),
+    skills: tuple[str, ...] | None = None,
     goal: str | None = None,
     supplemental_prompt_documents: tuple[PromptDocument, ...] = (),
     include_bootstrap_documents: bool = False,
@@ -257,7 +257,6 @@ def run_primary_launch(
         print(f"warning: {MODEL_OVERRIDE_WARNING}", file=sys.stderr)
         if not model.strip():
             raise ValueError("--model requires a non-empty model id or alias.")
-    model = model or ""
 
     def _result_message(*, exit_code: int, turn_observed: bool | None) -> str:
         if dry_run:
@@ -304,10 +303,9 @@ def run_primary_launch(
         fork_fresh_from=fork_fresh_target_requested,
         continue_from=resume_target,
         context_from=context_from_requested,
-        agent=agent,
-        model=model,
-        skills=",".join(skills) if skills else None,
+        changes_identity=agent is not None or model is not None or skills is not None,
     )
+    model = model or ""
     fork_target = fork_resolution.fork_ref
     fork_fresh_target = fork_resolution.fork_fresh_ref
     selected_fork_target = fork_target if fork_target is not None else fork_fresh_target
@@ -336,7 +334,7 @@ def run_primary_launch(
     requested_model: str | None = model
     requested_agent: str | None = agent_launch.agent
     agent_opt_out = agent_launch.agent_opt_out
-    requested_skills: tuple[str, ...] = skills
+    requested_skills = skills or ()
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
     # A continued conversation keeps the goal it launched with, the way a continued
@@ -482,7 +480,7 @@ def run_primary_launch(
                 "not recognized by any harness. "
                 "Use --harness to specify which harness owns this session."
             )
-        continue_warning = resolved_fork.warning
+        continue_warning = _merge_warnings(fork_resolution.note, resolved_fork.warning)
         continue_fork = True
         forked_from_chat_id = resolved_fork.source_chat_id
         forked_from_history_id = resolved_fork.source_history_id

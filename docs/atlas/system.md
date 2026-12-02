@@ -77,8 +77,8 @@ in a launcher process (`launcher`).
 - See: [Code](code.md)
 - Docs: [commands](../reference/commands.md)
 
-An agent calls it from inside a harness. The command line starts with `meridian`, which is what
-a harness's sandbox lets out. An agent can't ask what a flag means, so the command's `-h` and
+An agent calls it from the shell or through the `meridian` MCP tool, depending on the harness
+and command. An agent can't ask what a flag means, so the command's `-h` and
 its `--json` output are its contract with every script and tool that calls it.
 
 ## mars
@@ -124,7 +124,8 @@ The harness process: Claude Code, Codex, OpenCode, Pi or agy. Meridian execs an 
 agy directly, without a runner-owned row. agy's plugin calls `meridian harness-hook agy`
 and registers and holds the session. agy primaries require a terminal and exec directly.
 agy spawns instead have a Meridian runner, which owns their row and exchanges stream-json
-messages with `agy -p`; the plugin stands down in that process.
+messages with `agy -p`. The plugin does not adopt runner-owned rows or inject hooks; in a
+synced checkout its MCP tool still runs, using the runner's session identity.
 
 - Kind: client
 - Paths: `src/meridian/lib/harness`

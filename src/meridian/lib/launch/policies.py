@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.catalog.model_aliases import AliasEntry
 from meridian.lib.config.agent_routing import configured_agent_routing
 from meridian.lib.config.models import MeridianConfig
+from meridian.lib.core.caller_boundary import CallerBoundaryCheck
 from meridian.lib.core.domain import AvailableSkillEntry, SkillContent, SkillDeliveryMode
 from meridian.lib.core.overrides import (
     EXECUTION_POLICY_FIELDS,
@@ -21,6 +23,8 @@ from meridian.lib.core.overrides import (
 from meridian.lib.core.permission_policy import (
     CONSTRAINED_SANDBOX_MODES,
     SandboxDerivedNetwork,
+    format_network_policy,
+    intersect_network_policies,
     resolve_network_policy,
 )
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
@@ -457,10 +461,30 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     )
     final_sandbox = resolved_execution_policy_overrides.sandbox
     network_input = bundle_result.network
-    resolved_network = resolve_network_policy(
-        network_input,
-        final_sandbox or "default",
+    caller = (
+        CallerBoundaryCheck.recorded(os.environ).caller
+        if surface.surface == LaunchCompositionSurface.SPAWN_PREPARE
+        else None
     )
+    inherited: list[str] = []
+    if final_sandbox is None and caller is not None:
+        final_sandbox = caller.sandbox
+        inherited.append(f"sandbox {final_sandbox}")
+        execution_policy_provenance_overrides["sandbox_source"] = ProvenanceLevel.CALLER_FLOOR.value
+
+    resolved_network = resolve_network_policy(network_input, final_sandbox)
+    if (
+        caller is not None
+        and caller.network is not None
+        and network_input == SandboxDerivedNetwork()
+    ):
+        capped_network = intersect_network_policies(resolved_network, caller.network)
+        if capped_network != resolved_network:
+            resolved_network = capped_network
+            inherited.append(f"network {format_network_policy(resolved_network)}")
+            execution_policy_provenance_overrides["network_source"] = (
+                ProvenanceLevel.CALLER_FLOOR.value
+            )
     surface.harness_registry.get_subprocess_harness(resolved_harness).reject_removed_native_config(
         bundle_result.execution_policy.native_config
     )
@@ -493,6 +517,13 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             model_warning=bundle_model_warning,
         )
     )
+    if inherited:
+        policy_warnings.append(
+            CompositionWarning(
+                code="caller_floor_inherited",
+                message=f"Inherited caller floor: {', '.join(inherited)}.",
+            )
+        )
     if (
         isinstance(network_input, SandboxDerivedNetwork)
         and final_sandbox in CONSTRAINED_SANDBOX_MODES

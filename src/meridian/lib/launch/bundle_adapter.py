@@ -828,6 +828,7 @@ def _map_provenance_level(value: str | None) -> ProvenanceLevel:
         "config": ProvenanceLevel.CONFIG_DEFAULT,
         "project": ProvenanceLevel.CONFIG_DEFAULT,
         "config-default": ProvenanceLevel.CONFIG_DEFAULT,
+        "caller-floor": ProvenanceLevel.CALLER_FLOOR,
         "provider": ProvenanceLevel.ALIAS_DEFAULT,
         "alias-default": ProvenanceLevel.ALIAS_DEFAULT,
         "unset": ProvenanceLevel.UNSET,

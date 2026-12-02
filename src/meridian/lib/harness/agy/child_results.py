@@ -1,0 +1,148 @@
+"""Project owed results to a sandbox-readable wake stamp, then deliver through the hook."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from contextlib import suppress
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from meridian.lib.harness.agy.state import busy_since, child_stamp_path, read_json, row_path
+from meridian.lib.harness.agy.watch import POLL_SECONDS, watcher_running
+from meridian.lib.ops.spawn.owed import (
+    OwedSpawnScope,
+    deliver_owed_results,
+    discover_owed_scope,
+    read_owed_snapshot,
+    select_delivery_rows,
+)
+from meridian.lib.platform.atomic import atomic_write_text
+from meridian.lib.state.history_changes import HistoryChanges
+from meridian.lib.state.history_index import HistoryIndexIncomplete
+from meridian.lib.state.paths import observed_launches_path
+from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.spawn.repository import SpawnStateQuarantined
+from meridian.lib.state.spawn_observations import LaunchKey
+
+if TYPE_CHECKING:
+    from meridian.lib.harness.agy.holds import HeldRow
+
+# Neither lock contention nor an unfinished index may hold a model call open.
+_READ_SECONDS = 0.1
+# Lease expiry and writes by another index version do not touch our marker queue.
+_RECHECK_SECONDS = 30.0
+logger = logging.getLogger(__name__)
+
+
+def _ready(
+    runtime_root: Path, chat_id: str, spawn_id: str
+) -> tuple[OwedSpawnScope, tuple[SpawnRecord, ...]] | None:
+    scope = discover_owed_scope(
+        runtime_root=runtime_root,
+        chat_id=chat_id,
+        caller_spawn_id=spawn_id,
+        require_primary=True,
+        deadline=time.monotonic() + _READ_SECONDS,
+    )
+    snapshot = read_owed_snapshot(runtime_root=runtime_root, scope=scope)
+    if snapshot.unavailable_keys:
+        return None
+    return scope, snapshot.finished_rows
+
+
+async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> None:
+    """Signal only new results, not the same batch at each watcher re-arm."""
+
+    stamp = child_stamp_path(proc_dir, conversation)
+    signaled: frozenset[LaunchKey] = frozenset()
+    pending = HistoryChanges(row.runtime_root).directory
+    observations = observed_launches_path(row.runtime_root, row.spawn_id)
+    last_pending: int | None = None
+    last_observations: int | None = None
+    recheck_at = 0.0
+
+    def mtime(path: Path) -> int | None:
+        try:
+            return path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return None
+
+    def update() -> bool:
+        nonlocal signaled
+        try:
+            ready = _ready(row.runtime_root, row.chat_id, row.spawn_id)
+        except ValueError:
+            return False
+        if ready is None or busy_since(proc_dir, conversation) is not None:
+            return False
+        keys = frozenset(LaunchKey.of(child) for child in select_delivery_rows(ready[1]))
+        if not keys:
+            stamp.unlink(missing_ok=True)
+        elif keys - signaled:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(stamp, "", durable=False)
+        signaled = keys
+        return True
+
+    try:
+        while True:
+            # No new signal on an incomplete read; the next poll tries again.
+            with suppress(HistoryIndexIncomplete, OSError, SpawnStateQuarantined):
+                if busy_since(proc_dir, conversation) is None and watcher_running(
+                    proc_dir, conversation, create=False
+                ):
+                    # Read the write-ahead marker directory before catching up, so
+                    # a concurrent publish cannot be mistaken for a covered change.
+                    pending_change = mtime(pending)
+                    observation_change = mtime(observations)
+                    if (
+                        pending_change != last_pending
+                        # An acknowledgement can expose another batch. Otherwise
+                        # the ledger's wait-lease renewals need not wake this poll.
+                        or (signaled and observation_change != last_observations)
+                        or time.monotonic() >= recheck_at
+                    ) and await asyncio.to_thread(update):
+                        last_pending = pending_change
+                        last_observations = observation_change
+                        recheck_at = time.monotonic() + _RECHECK_SECONDS
+            await asyncio.sleep(POLL_SECONDS)
+    except Exception:
+        # As with idle notices, a failed watcher must not end the conversation's hold.
+        logger.exception("agy conversation %s stopped watching for child results", conversation)
+
+
+def collect_for_turn(proc_dir: Path, conversation: str) -> str | None:
+    """Use the hook's own conversation identity and never wait for a child to finish."""
+
+    stamp = child_stamp_path(proc_dir, conversation)
+    if not stamp.exists() or (row := read_json(row_path(proc_dir, conversation))) is None:
+        return None
+    runtime_root = Path(row["runtime_root"])
+    ready = _ready(runtime_root, row["chat_id"], row["spawn_id"])
+    if ready is None:
+        return None
+    scope, rows = ready
+    if not rows:
+        stamp.unlink(missing_ok=True)
+        return None
+    delivery = deliver_owed_results(
+        project_root=Path(row["project_root"]),
+        runtime_root=runtime_root,
+        caller_spawn_id=row["spawn_id"],
+        parent_ids=scope.parent_ids,
+        rows=rows,
+        lock_timeout=_READ_SECONDS,
+        inline_reports=True,
+    )
+    if delivery is None:
+        return None
+    stamp.unlink(missing_ok=True)
+    ack = json.dumps(["spawn", "ack", *delivery.ids])
+    return (
+        f"{delivery.text}\n\n"
+        "Acknowledge these delivered results via the `meridian` MCP tool with "
+        f"`args: {ack}`. Do not wait for spawns still running."
+    )

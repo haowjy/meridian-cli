@@ -37,6 +37,7 @@ from meridian.lib.harness.agy.state import (
     asked_path,
     briefed_path,
     busy_path,
+    child_stamp_path,
     is_safe_id,
     legacy_busy_path,
     process_dir,
@@ -121,6 +122,16 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         texts.extend(entry.render() for entry in inbox.claim(conversation, transcript))
     except Exception:
         _log_error("inbox")
+    if event == "PreInvocation" and child_stamp_path(proc_dir, conversation).exists():
+        try:
+            from meridian.lib.core.logging import configure_logging
+            from meridian.lib.harness.agy.child_results import collect_for_turn
+
+            configure_logging()
+            if (delivery := collect_for_turn(proc_dir, conversation)) is not None:
+                texts.append(delivery)
+        except Exception:
+            _log_error("child results")
     return inject_reply(texts) if texts else None
 
 
@@ -180,7 +191,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                             "decision": "continue",
                             "reason": (
                                 "Meridian: before you end this turn, start this session's "
-                                "message watcher, so Meridian messages can wake you while you "
+                                "watcher, so messages and finished spawns can wake you while you "
                                 f"are idle. {start_instructions(proc_dir.name, conversation)}"
                             ),
                         }

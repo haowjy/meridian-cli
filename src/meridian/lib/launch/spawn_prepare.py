@@ -140,7 +140,7 @@ async def prepare_spawn(
         runtime=runtime,
         harness_registry=harness_registry,
     )
-    launch_ctx = await asyncio.to_thread(materialize_launch_context, launch_ctx)
+    await asyncio.to_thread(materialize_launch_context, launch_ctx)
     resolved_request = launch_ctx.resolved_request
     resolved_model = (resolved_request.model or "").strip()
     resolved_harness = (resolved_request.harness or "").strip()

@@ -5,19 +5,19 @@ Hand a task to another agent, keep working, and read what it found.
 ```bash
 meridian work path prompts/review.md      # prints the absolute path; creates parent dirs
 # write the brief to the printed path, then paste that path literally:
-meridian spawn -a subagent --prompt-file /abs/work/path/prompts/review.md --bg
-meridian spawn wait p12                   # the ID --bg printed
+meridian spawn -a subagent --prompt-file /abs/work/path/prompts/review.md
+meridian spawn wait p12                   # the spawn ID printed above
 ```
 
 `work path` needs a work scope, which a session has (a person in a bare terminal gets
 `No active work scope is resolvable`; write the file anywhere and pass its path).
-`--bg` prints the spawn ID (`p12`); `spawn wait p12` waits for it and prints its report. An
+`meridian spawn` detaches by default and prints the spawn ID (`p12`); `spawn wait p12` waits for it and prints its report. An
 agent inside a session can run `spawn wait` with no ID: it waits for every spawn that session
 started and prints each report as it ends. At your own terminal that form refuses. Read a
 finished spawn again with `meridian spawn show p12`, and its whole conversation with
 `meridian session log p12`.
 
-## Why a prompt file and `--bg` plus `wait`
+## Why a prompt file and a separate wait
 
 **A file beats `-p`.** A brief of any length has no shell quoting to survive. The file in the
 work directory outlives your context: after a compaction or a restart you can reread what you
@@ -25,12 +25,19 @@ asked for, and the next agent can too. Use `-p` for a sentence, and for follow-u
 spawn. `--prompt-file -` reads stdin. Write the file after your last `work switch`, because the
 work path follows the current work item ([work.md](work.md)).
 
-**`--bg` plus `wait` beats a foreground spawn.** A foreground spawn blocks your turn until it
-ends and dies with your terminal. A `--bg` spawn runs in its own session: closing the terminal
-that started it leaves it running. You can launch several, keep working, and wait for them
+**Detached spawns survive their terminal.** A foreground spawn blocks your turn until it
+ends and dies with your terminal. A detached spawn runs in its own session: closing the
+terminal that started it leaves it running. You can launch several, keep working, and wait for them
 together. A primary runs `wait` in its harness's background execution, so it keeps working
 and answering you while it blocks. Do not poll with `spawn show` or `session log`; `wait`
-returns when results are ready.
+returns when results are ready. In [interactive agy](harnesses.md#what-an-interactive-session-can-do),
+launch with `--bg` through the tool and end your turn instead. The watcher wakes the session
+when results are ready.
+
+If a script needs the child's exit code, pass `--no-bg` for that invocation or set
+`MERIDIAN_SPAWN_AUTO_BG=false` in the script's environment. A detached launch reports
+whether submission succeeded, not whether the child succeeded. An agent passes `--bg`
+so the launch detaches even when automatic detachment is off.
 
 Pass `--goal "..."` to state the exit condition the spawn must reach. A goal is a
 checkable end state ("`pytest tests/auth` passes"), not a restatement of the task.
@@ -65,10 +72,17 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn children [ID]` | Direct children |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
 | `meridian session log REF` | The conversation: the last 5 entries of user messages and assistant replies |
+| `meridian session log REF --last 20` | The last 20 entries; `-n 20` and `--tail 20` do the same |
 | `meridian session log REF --tools` | Also tool calls, their output and injected messages |
 | `meridian session log REF --full` | The whole segment; add `--no-truncate` for untruncated replies |
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
 | `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts |
+
+When you call `{"args":["spawn","wait","p12"]}` through the Meridian MCP tool,
+the wait may return a **Still pending** checkpoint before your harness's tool
+timeout. Re-run the wait with the same ID to collect the result. This cap also
+applies if you ask for a longer `--yield-after-secs` or `--timeout`; a shorter
+explicit `--timeout` still fails as it does in a shell. Shell waits are unchanged.
 
 `spawn wait` takes `--metadata` for model, cost, tokens and duration inline; `spawn show`,
 `status` and `wait` take `--verbose` for internals. `--format json` is for scripts. Fields of the JSON output (`idle`, `activity`,
@@ -92,11 +106,8 @@ Four flags start a spawn from earlier work. Each takes a spawn ID (`p12`), a cha
 | `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
 
 `--continue` needs a prompt; without one it exits 1, because resending the original prompt
-would redo the task. `--fork` rejects `-m`, `-a` and `--skills`:
-
-```text
---fork preserves launch identity. Use --fork-fresh to change agent, model, or skills.
-```
+would redo the task. If you type `--fork p12 -a reviewer` (or supply `-m` or `--skills`),
+Meridian notes that it is using `--fork-fresh` and takes the new settings.
 
 If the forked spawn's agent profile no longer exists, `--fork` fails and names
 `--fork-fresh REF -a <agent>`; `--continue` warns and goes on.
@@ -142,11 +153,15 @@ So `--from` for context never pulls a spawn out of the item you are in.
 ## End a spawn
 
 ```bash
-meridian spawn cancel p12          # a running spawn; a primary needs --force
-meridian spawn cancel-all          # this chat's spawns (a nested spawn: its subtree)
+meridian spawn cancel p12          # inside a session: your own spawn or one below it
+meridian spawn cancel-all          # your descendants, excluding primaries
 ```
 
-`cancel-all` takes `--work SLUG`, `--include-primaries` and `--include-others`.
+If a sibling or ancestor owns the target, Meridian names the owner to message. From a terminal
+with no session context, you can cancel a managed spawn across sessions or on another machine. To cancel a live
+primary, add `--force`. Bulk cancellation takes `--work SLUG` to narrow the set and
+`--include-primaries` to include primaries. To cancel across sessions, run
+`meridian spawn cancel-all --include-others` from a terminal with no session context.
 
 Two commands are for the agent inside a spawn that stays open between turns to wait for
 something:
@@ -188,3 +203,10 @@ A harness that ends itself with SIGTERM also gives `143`; tell the two apart by 
 spawn only ([work.md](work.md)). `--approval`, `--sandbox`, `--network`, `--yolo` set
 permissions for one launch; [reference/agent-profile.md](reference/agent-profile.md) says which
 harness honors which. `meridian spawn -h --advanced` lists every flag.
+
+A child inherits the caller's sandbox when it leaves the sandbox unset. If it leaves
+network unset, Meridian takes the stricter of the caller's network policy and the
+network default for the child's final sandbox. For example, a read-only session can run `meridian spawn -a "" -m MODEL -p "Review this
+file"` to start a profile-free child that stays read-only. Meridian prints what the child
+inherited. An explicitly weaker policy is refused; pass `--sandbox read-only` or choose a
+profile that fits the caller's floor.

@@ -25,6 +25,7 @@ CODEX_CONFIG_WEB_SEARCH_KEY = "web_search"
 CODEX_CONFIG_TOOLS_WEB_SEARCH_KEY = "tools.web_search"
 CODEX_CONFIG_FEATURES_PREFIX = "features"
 CODEX_CONFIG_AGENTS_PREFIX = "agents"
+CODEX_CONFIG_MERIDIAN_MCP_KEY = "mcp_servers.meridian"
 
 # These values are projected by Meridian's Codex process flags, app-server flags, or
 # thread request. Native passthrough may add siblings, but never replace these owners.
@@ -47,6 +48,7 @@ CODEX_RESERVED_NATIVE_CONFIG_KEYS: frozenset[str] = frozenset(
 CODEX_RESERVED_NATIVE_CONFIG_PREFIXES: tuple[str, ...] = (
     CODEX_CONFIG_FEATURES_PREFIX,
     CODEX_CONFIG_AGENTS_PREFIX,
+    CODEX_CONFIG_MERIDIAN_MCP_KEY,
 )
 
 

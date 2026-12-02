@@ -20,6 +20,7 @@ classifiers = [
 dependencies = [
   "ag-ui-protocol>=0.1",
   "aiohttp>=3.11",
+  "anyio>=4.0",
   "coolname>=4.0.0",
   "cyclopts>=3.0",
   "fastapi>=0.115",

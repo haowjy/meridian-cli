@@ -273,7 +273,10 @@ def execute_spawn_background(
 
         initial_execution_cwd = execution_contract.execution_cwd.as_posix()
         if payload.stream:
-            logger.warning("--stream requires --foreground; output goes to spawn log files.")
+            logger.warning(
+                "--stream requires a foreground spawn; use --no-background. "
+                "Output goes to spawn log files."
+            )
         spawn_id_text = str(context.spawn.spawn_id)
         execution_cwd_str = initial_execution_cwd
         parent_launch_cwd_str = execution_contract.control_root.as_posix()

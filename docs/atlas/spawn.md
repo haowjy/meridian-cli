@@ -136,6 +136,13 @@ The child's harness process, with the composed prompt and Meridian's environment
 (`MERIDIAN_SPAWN_ID`, `MERIDIAN_CHAT_ID`, the work directory). Its native session stays in the
 harness's own store and can be resumed without Meridian.
 
+Claude and Codex register Meridian's stdio MCP server per launch. agy loads the same tool
+from the synced project plugin, with no row adoption in runner-owned spawns. Tool calls reach the
+same CLI dispatch as a shell call, outside the harness's shell sandbox. The command
+catalog provides its route and caller tier. A child launch still passes the caller's
+sandbox floor before creating state. A tool-routed wait can checkpoint early to
+return before its client's deadline.
+
 - Kind: client
 
 ## finish
@@ -154,8 +161,9 @@ and a continue ends the dead launch with `finish_last_launch`.
 ## wait
 
 `meridian spawn wait` (`spawn_wait_sync` in `lib/ops/spawn/wait.py`) blocks until each named or owed child is terminal, and prints its report.
-In Claude Code the `meridian-spawn-watch` plugin tells the parent when a child it owes finishes,
-so the parent need not block.
+Claude Code's `meridian-spawn-watch` plugin tells the parent when a child it owes finishes.
+An interactive agy parent can also stay idle: its sandboxed watcher wakes it and the hook
+delivers the finished results with bounded reports.
 
 - Kind: module
-- Paths: `src/meridian/lib/ops/spawn/wait.py`, `src/meridian/lib/ops/spawn/owed.py`, `src/meridian/claude_runtime/meridian-spawn-watch`
+- Paths: `src/meridian/lib/ops/spawn/wait.py`, `src/meridian/lib/ops/spawn/owed.py`, `src/meridian/claude_runtime/meridian-spawn-watch`, `src/meridian/lib/harness/agy/child_results.py`

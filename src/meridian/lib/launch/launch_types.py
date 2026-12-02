@@ -49,6 +49,7 @@ class ProvenanceLevel(Enum):
     PROFILE_MODEL_POLICY = "profile-model-policy"
     PROFILE_DEFAULT = "profile-default"
     CONFIG_DEFAULT = "config-default"
+    CALLER_FLOOR = "caller-floor"
     ALIAS_DEFAULT = "alias-default"
     UNSET = "unset"
 
@@ -108,12 +109,9 @@ class ClaudeRuntimeResolution:
 
 @dataclass(frozen=True)
 class CodexRuntimeResolution:
-    """Per-launch result of projecting Meridian's Codex execpolicy rule."""
+    """Per-launch stdio MCP environment."""
 
-    rules_file_path: str | None = None
-    rules_file_error: str | None = None
-    # Names of the rules files in place after the launch's write, written or already current.
-    rules_files_in_place: tuple[str, ...] = ()
+    mcp_env_vars: tuple[str, ...]
 
 
 class ResolvedLaunchSpec(BaseModel):
@@ -163,7 +161,7 @@ class ResolvedLaunchSpec(BaseModel):
     report_output_path: str | None = None
     base_instructions: str | None = None
     developer_instructions: str | None = None
-    codex_runtime: CodexRuntimeResolution = CodexRuntimeResolution()
+    codex_runtime: CodexRuntimeResolution | None = None
 
     skills: tuple[str, ...] = ()
     # Using Any for reference_items to avoid circular import with ReferenceItem.

@@ -107,6 +107,8 @@ and passes its recomposed prompt, but Claude keeps its own copy.
 So an edit to an agent profile, a skill or the launch config does not reach a continued Claude
 conversation until compaction. To apply the edit now, start fresh, or branch with
 `meridian --fork-fresh REF`, which accepts a changed agent, model or skills.
+If you pass one of those overrides to `meridian --fork REF`, Meridian uses a fresh fork
+and tells you.
 
 ### Messages from other sessions
 
@@ -413,7 +415,7 @@ A runner owns each spawn and starts `agy -p ''` with stream-json input and outpu
 Messages sent mid-turn are queued as later turns; the runner waits for their results.
 Background Meridian children hold the spawn open and wake it with their reports.
 `spawn done`, `spawn rearm`, cancellation and timeouts use the shared runner lifecycle.
-The plugin stands down in this process: no duplicate primary row, MCP tools or watcher.
+The plugin does not register a primary row, run an idle watcher, or send notices for these spawns.
 `spawn show` reports the native conversation ID, final response and this launch's usage;
 `session log` reads agy's native transcript. A continue keeps the conversation and model.
 
@@ -423,9 +425,19 @@ an empty success. Scoped `ask` rules become denies so the model can report the r
 `approval: never` skips permission prompts, but does not bypass deny rules.
 agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project
 and `/tmp` writes remain possible, but Meridian writes under `~/.meridian` fail
-read-only. Spawns have no MCP escape: `--settings` rejects `mcpServers` and agy has
-no per-session MCP configuration flag
-([tracked limitation](https://github.com/haowjy/meridian-cli/issues/1204)).
+read-only. To use the Meridian MCP tool from a headless agy spawn, sync the checkout
+the spawn runs in first:
+
+```bash
+meridian mars sync --root "$PWD"
+meridian spawn -m neon -p 'Use the Meridian MCP tool to run spawn list.'
+```
+
+The plugin's tool uses the spawn's own Meridian identity. If the tool is not listed,
+use `call_mcp_tool` with server `_agy_meridian`, tool `meridian`, and arguments
+`{"args":["spawn","list"]}`. Sync the task checkout too if you launch into a different
+worktree: agy has no per-session MCP configuration flag, so an unsynced checkout
+does not get the plugin's tool.
 Whole-tool denies need the native agent's tools list; the permission report checks that
 file and warns when it is stale. Platform command grants and built-in-agent denies are
 not enforced on agy.
@@ -478,14 +490,24 @@ session's attached item. If that shell can read Meridian's state, pass the item 
 `meridian work show`.
 
 - **A row in `meridian spawn list --primary`.** The first prompt registers the conversation;
-  children it spawns are its children, and `spawn wait` with no argument works.
+  it owns the children it spawns.
 - **Messages.** `meridian message <spawn or chat> "..."` prints `queued`: `agy` cannot take a
   push, so the message reaches the model at its next model call. The plugin confirms it by finding
   it in `agy`'s transcript and queues it again if it is missing, up to three sends.
-- **Waking for messages.** An idle session wakes about a second after a message arrives while its
-  watcher runs. The watcher is a background `meridian harness-watch agy` command that the model
-  starts when the plugin's `Stop` hook asks at the end of a turn; the TUI shows it as `1 task(s)`.
-  It is not asked in `agy -p`. If you or the model decline twice, it asks less often.
+- **Waking for messages and child results.** An idle session wakes when a message or a child
+  result is ready while its watcher runs. At the end of a turn the plugin asks the model
+  to start a background command in agy's default sandbox. It uses system Perl, not
+  `meridian` inside the sandbox, and the TUI shows it as `1 task(s)`.
+  The plugin never asks in `agy -p`. If you or the model decline twice, it asks less often.
+
+  For example, to have an interactive agy session send a task to a configured `coder`, ask
+  it to run `["spawn","-a","coder","--bg","-p","Review the latest commit for regressions."]` through
+  the tool and end its turn. Let it start the watcher if asked. The session can answer other
+  prompts while the coder works. When the coder finishes, the next turn gets the result and
+  instructions to acknowledge it. Reports are included up to a shared 64 KiB delivery
+  budget. Use `spawn show` if you need the rest of a truncated report. The session
+  does not need to block on `spawn wait`. A result already collected by `spawn wait`
+  is not delivered again.
 - **The one rule Meridian writes into agy's settings.** The watcher runs in `agy`'s terminal
   sandbox, which hides `~/.meridian`. So `meridian agy` (and the plugin, when a conversation
   registers) adds `read_file(<home>/.meridian/agy/watch)` to `permissions.allow` in
@@ -504,7 +526,8 @@ woken in the middle of a turn.
 
 ### Limits
 
-- A message to a session whose watcher is not running waits until you type.
+- A message to a session whose watcher is not running waits until you type. Child results
+  stay available through `spawn wait` if you cannot run the watcher.
 - After you cancel a turn with Esc, `agy` waits for you to type before it acts on a finished
   background command, so a message sent after Esc waits too. The idle push and cache warning
   still go out.

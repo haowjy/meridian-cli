@@ -3,7 +3,7 @@
 ## Startup and parsing
 
 `meridian.command_resolution.resolve_invocation` owns argv-to-dispatch resolution for
-both `main` and agy's outside-sandbox tool: global options, passthrough, advanced help,
+both `main` and the shared outside-sandbox MCP tool: global options, passthrough, advanced help,
 validation, selective registration and the parsed handler and arguments. Machine forwarding
 uses that parse rather than resolving argv again. Mars stays a passthrough even when its argv
 contains help or version flags; only Mars decides what those flags mean. Keep root
@@ -18,8 +18,15 @@ provide an invocation scope; the root dispatcher does not fabricate options.
 
 Cyclopts requires a value for optional string parameters, so bare `--fork` and
 `--from` become the synthetic value `__SELF__` before parsing. Argument splitting
-must skip that value. Mars arguments remain verbatim. The CLI's `--fork` identity
-lock is not an ops invariant: programmatic callers may change identity on a fork.
+must skip that value. Mars arguments remain verbatim. After parsing, an identity override
+on `--fork` selects the fresh fork mode. Keep that decision after parsing so target
+resolution and the mutual-exclusion errors use the user's original flag.
+
+Before forwarding or selecting another project, the CLI recovers a plugin-held shell
+session if Meridian IDs are absent. Cross-project selection captures that caller the same
+way it captures an inherited caller: it keeps the source identity in `GlobalOptions.caller`
+for sender attribution and cancel authorization, but clears the source session from the
+target environment.
 
 Help hides generated negation aliases that do not change the default in the
 formatter, preserving those forms in the parser for compatibility.
@@ -34,6 +41,12 @@ and `lib/mars_launch.py`'s module-level imports stdlib-only for the same reason;
 this one included, takes its environment from `mars_launch.mars_env`: a variable Meridian
 passes Mars goes there. A value that needs the Meridian config (`MERIDIAN_DELIVERS_AGENTS`)
 is a `mars_env` argument the caller computes, so `mars_launch` never imports the loader.
+
+`meridian harness-mcp stdio` also enters through the fast path. It serves one tool using
+the inherited session identity; stdout belongs to MCP. `meridian harness-mcp agy` enters
+through the plugin-hosted dispatch because it still owns interactive rows.
+The tool passes its wait budget along as an internal argument, not an environment
+override: a machine-forwarded wait needs the same cap after crossing the CLI boundary.
 
 The passthrough runs Mars in the working directory and lets Mars choose the root.
 It adds `--root` only as the walk-up start when Meridian's project is one the
@@ -60,6 +73,11 @@ full-screen application runs.
 
 ## Spawn output and messages
 
+The root `spawn` handler resolves an omitted background flag from `[spawn] auto_bg`
+in the running project's config. Resolve it here, after machine forwarding, so shell
+and MCP calls behave alike and the receiving project decides for a remote launch.
+Programmatic spawn operations still take an explicit mode.
+
 New spawn subcommands default to JSON unless they surface content agents need
 to read directly. The hidden `spawn collect` and `spawn ack` output shapes are
 a protocol with the Claude runtime mod in
@@ -69,8 +87,7 @@ its parser and these output shapes together.
 `meridian message` frames the message as
 text with the sender and, when available, a reply command: recipients otherwise
 cannot tell who sent it or how to reply. The reply begins `meridian message`, with
-`-C` after the address only for a sender whose ID is not machine-wide: a harness
-lets a command out of its sandbox by its first words. The reply uses the sender's
+`-C` after the address only for a sender whose ID is not machine-wide. The reply uses the sender's
 current chat so it survives `/clear`; its control
 socket must exist for a reply route to be offered. A Claude primary binds that
 socket only after Claude publishes its inbox; bare or pre-2.1.224 primaries have
@@ -86,6 +103,13 @@ resends a message that arrived. Startup errors print the same object under
 the program in `[message] people` of the user's `config.toml`, read from no other
 file: the command runs outside the sandbox, and a repository file is content a
 sandboxed session can write.
+
+Only a known ended session or a cold refusal saves the unsent text; a missing
+route alone is not evidence the session ended. The sending side keeps the text
+and renders the command. A remote receiver only describes the retry. The
+session-address handler buffers that JSON answer before printing it; inbox and
+person addresses still use ordinary forwarding. A chat whose owner moved to
+another chat must not be continued by the old owner's spawn ID.
 
 The frame must remain message text so every harness receives it. Claude's
 peer-message envelope carries `from` and `from-mode`, which Meridian does not

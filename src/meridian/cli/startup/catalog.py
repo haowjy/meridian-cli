@@ -24,6 +24,10 @@ def _never(_arguments: Mapping[str, object]) -> bool:
     return False
 
 
+type AgentRoute = Literal["shell", "tool", "shell-only", "none"]
+type AgentTier = Literal["every", "primary-or-spawner", "spawner"]
+
+
 @dataclass(frozen=True)
 class CommandDescriptor:
     """Import-cheap metadata needed to classify a CLI command before dispatch."""
@@ -36,14 +40,15 @@ class CommandDescriptor:
     default_output_mode: str
     root_source: RootSource = RootSource.CWD
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY
-    # What a call to another machine that got no whole answer may have done. ``none`` only
-    # for a command that changes nothing in any form, set by hand: a ``_read_*`` startup class
-    # says what startup prepares, not what the command does (``message``, ``spawn wait`` and
-    # ``hooks run`` act). Its lost answer is ``unreachable``; any other's is
-    # ``maybe_delivered``. ``none`` also permits a command through agy's tool outside
-    # its sandbox, so it grants access beyond remote-call error handling.
+    # A read changes nothing in any form. Consuming an observation still counts
+    # as an effect for lost machine answers, even if it is safe in the tool.
     effect: Literal["none", "acts"] = "acts"
+    agent_route: AgentRoute | None = None
+    agent_tier: AgentTier = "every"
+    tool_excluded_options: tuple[str, ...] = ()
     joins_work: bool = False
+    authorizes_caller: bool = False
+    """Session callers must prove ownership using local state; do not forward them."""
     # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
     # "Check there before running it again."
     repeat: str | None = None
@@ -55,6 +60,28 @@ class CommandDescriptor:
     # from another machine with no ``-C``, the current directory is that machine's home, so
     # such a form runs in the project its ``Target`` IDs' claims name, or is refused.
     needs_project: Callable[[Mapping[str, object]], bool] = _always
+
+    @property
+    def route(self) -> AgentRoute | None:
+        if self.agent_route == "none":
+            return None
+        return self.agent_route or ("shell" if self.effect == "none" else None)
+
+    @property
+    def tool_allowed(self) -> bool:
+        return self.route in {"shell", "tool"}
+
+    def grant_for(self, *, primary: bool, spawner: bool) -> bool:
+        return self.route is not None and (
+            self.agent_tier == "every"
+            or spawner
+            or (primary and self.agent_tier == "primary-or-spawner")
+        )
+
+    def needs_spawn_capability(self, *, primary: bool) -> bool:
+        return self.grant_for(primary=primary, spawner=True) and not self.grant_for(
+            primary=primary, spawner=False
+        )
 
 
 class CommandCatalog:
@@ -108,6 +135,8 @@ def _descriptor(
     root_source: RootSource = RootSource.CWD,
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    agent_route: AgentRoute | None = None,
+    agent_tier: AgentTier = "every",
     needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     bootstrap_plan = BootstrapPlan(
@@ -123,6 +152,8 @@ def _descriptor(
         root_source=root_source,
         startup_error=startup_error,
         effect=effect,
+        agent_route=agent_route,
+        agent_tier=agent_tier,
         needs_project=needs_project,
     )
 
@@ -149,6 +180,8 @@ def _read_rootless(
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    agent_route: AgentRoute | None = None,
+    agent_tier: AgentTier = "every",
     needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     """Path- or user-level read commands that do not require a Meridian project."""
@@ -162,6 +195,8 @@ def _read_rootless(
         summary,
         startup_error=startup_error,
         effect=effect,
+        agent_route=agent_route,
+        agent_tier=agent_tier,
         needs_project=needs_project,
     )
 
@@ -173,6 +208,8 @@ def _write_rootless(
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    agent_route: AgentRoute | None = None,
+    agent_tier: AgentTier = "every",
     needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     """Path- or user-level write commands that do not require a Meridian project."""
@@ -186,6 +223,8 @@ def _write_rootless(
         summary,
         startup_error=startup_error,
         effect=effect,
+        agent_route=agent_route,
+        agent_tier=agent_tier,
         needs_project=needs_project,
     )
 
@@ -227,6 +266,8 @@ def _read_runtime(
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    agent_route: AgentRoute | None = None,
+    agent_tier: AgentTier = "every",
     needs_project: Callable[[Mapping[str, object]], bool] = _always,
 ) -> CommandDescriptor:
     return _descriptor(
@@ -238,6 +279,8 @@ def _read_runtime(
         summary,
         startup_error=startup_error,
         effect=effect,
+        agent_route=agent_route,
+        agent_tier=agent_tier,
         needs_project=needs_project,
     )
 
@@ -249,6 +292,8 @@ def _write_runtime(
     default_output_mode: str = "text",
     startup_error: StartupErrorShape = StartupErrorShape.LEGACY,
     effect: Literal["none", "acts"] = "acts",
+    agent_route: AgentRoute | None = None,
+    agent_tier: AgentTier = "every",
 ) -> CommandDescriptor:
     return _descriptor(
         path,
@@ -259,6 +304,8 @@ def _write_runtime(
         summary,
         startup_error=startup_error,
         effect=effect,
+        agent_route=agent_route,
+        agent_tier=agent_tier,
     )
 
 
@@ -333,6 +380,17 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "text",
         "Forward arguments to the bundled mars CLI.",
     ),
+    _read_rootless(("mars", "models"), "Show Mars model commands."),
+    _read_rootless(("mars", "list"), "List Mars-managed items.", effect="none"),
+    _read_rootless(("mars", "models", "list"), "List Mars models.", effect="none"),
+    # Keep the existing shell lookup; only the listed Mars commands are exposed by MCP.
+    _read_rootless(
+        ("mars", "models", "prompting"),
+        "Show model prompting guidance.",
+        effect="none",
+        agent_route="shell-only",
+    ),
+    _read_rootless(("mars", "check"), "Validate a Mars source package.", effect="none"),
     _descriptor(
         ("models",),
         StartupClass.TRIVIAL,
@@ -404,6 +462,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
             TelemetryMode.NONE,
             "text",
             "Create a spawn via spawn default route.",
+            agent_route="tool",
         ),
         joins_work=True,
     ),
@@ -416,43 +475,57 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     ),
     # `show`, `status --full`, `wait` and `report show` consume the result they show.
     replace(
-        _read_runtime(("spawn", "show"), "Show spawn details.", default_output_mode="text"),
+        _read_runtime(("spawn", "show"), "Show spawn details.", agent_route="shell"),
         repeat=_REPEAT_CONSUMES,
     ),
     replace(
         _read_runtime(
             ("spawn", "status"),
             "Show spawn status details without report body by default.",
-            default_output_mode="text",
+            agent_route="shell",
         ),
         repeat=_REPEAT_CONSUMES,
     ),
     replace(
-        _read_runtime(("spawn", "wait"), "Wait for spawns.", default_output_mode="text"),
+        _read_runtime(("spawn", "wait"), "Wait for spawns.", agent_route="shell"),
         repeat=_REPEAT_CONSUMES,
     ),
     _read_runtime(
         ("spawn", "collect"),
         "Collect unconsumed background spawn results.",
         default_output_mode="json",
+        agent_route="tool",
     ),
     _read_runtime(
         ("spawn", "ack"),
         "Acknowledge delivered background spawn results.",
         default_output_mode="json",
+        agent_route="tool",
+    ),
+    replace(
+        _write_runtime(
+            ("spawn", "cancel"),
+            "Cancel a spawn.",
+            default_output_mode="text",
+            agent_route="tool",
+        ),
+        authorizes_caller=True,
+    ),
+    replace(
+        _write_runtime(
+            ("spawn", "cancel-all"),
+            "Cancel running descendants without cancelling the caller.",
+            default_output_mode="text",
+            agent_route="tool",
+        ),
+        authorizes_caller=True,
     ),
     _write_runtime(
-        ("spawn", "cancel"),
-        "Cancel a spawn.",
-        default_output_mode="text",
+        ("spawn", "done"), "Confirm that a held child spawn is finished.", agent_route="shell"
     ),
     _write_runtime(
-        ("spawn", "cancel-all"),
-        "Cancel all spawns.",
-        default_output_mode="text",
+        ("spawn", "rearm"), "Stay open: the next check comes after going idle.", agent_route="shell"
     ),
-    _write_runtime(("spawn", "done"), "Confirm that a held child spawn is finished."),
-    _write_runtime(("spawn", "rearm"), "Stay open: the next check comes after going idle."),
     _read_runtime(
         ("spawn", "children"),
         "List child spawns.",
@@ -469,9 +542,10 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("spawn", "context"),
         "Internal: what `--from` carries, for another machine's `--from`.",
         effect="none",
+        agent_tier="spawner",
     ),
     replace(
-        _read_runtime(("spawn", "report", "show"), "Show a spawn report."),
+        _read_runtime(("spawn", "report", "show"), "Show a spawn report.", agent_route="shell"),
         repeat=_REPEAT_CONSUMES,
     ),
     _read_runtime(("spawn", "report", "search"), "Search spawn reports.", effect="none"),
@@ -513,22 +587,25 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _write_runtime(
         ("work", "path"),
         "Materialize a path under the active work scope.",
+        agent_route="tool",
     ),
     _read_runtime(("work", "root"), "Show work root.", effect="none"),
     _write_runtime(
         ("work", "start"),
         "Start work item.",
+        agent_route="tool",
     ),
-    _write_runtime(("work", "switch"), "Switch current work."),
-    _write_runtime(("work", "done"), "Mark work done."),
-    _write_runtime(("work", "reopen"), "Reopen work item."),
-    _write_runtime(("work", "update"), "Update work item."),
-    _write_runtime(("work", "delete"), "Delete work item."),
-    _write_runtime(("work", "rename"), "Rename work item."),
-    _write_runtime(("work", "clear"), "Clear current work."),
+    _write_runtime(("work", "switch"), "Switch current work.", agent_route="tool"),
+    _write_runtime(("work", "done"), "Mark work done.", agent_route="tool"),
+    _write_runtime(("work", "reopen"), "Reopen work item.", agent_route="tool"),
+    _write_runtime(("work", "update"), "Update work item.", agent_route="tool"),
+    _write_runtime(("work", "delete"), "Delete work item.", agent_route="tool"),
+    _write_runtime(("work", "rename"), "Rename work item.", agent_route="tool"),
+    _write_runtime(("work", "clear"), "Clear current work.", agent_route="tool"),
     _write_runtime(
         ("work", "task-dir"),
         "Print or set the active work item's source-code edit directory.",
+        agent_route="tool",
     ),
     _read_rootless(("config", "show"), "Show resolved config.", effect="none"),
     _read_rootless(("config", "get"), "Get config value.", effect="none"),
@@ -543,14 +620,24 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     ),
     _author_project(("config", "reset"), "Reset config value."),
     _read_project(("context",), "Show context paths.", effect="none"),
-    _read_rootless(("doctor",), "Run doctor checks."),
+    replace(
+        _read_rootless(("doctor",), "Run doctor checks.", agent_route="tool"),
+        tool_excluded_options=("prune", "global_", "kill_orphans"),
+    ),
     _read_runtime(
         ("telemetry", "status"),
         "Show telemetry status.",
         effect="none",
         needs_project=_unless_global,
     ),
-    _read_runtime(("telemetry", "tail"), "Tail telemetry events.", needs_project=_unless_global),
+    # The tool buffers output until exit, so it cannot deliver a live tail.
+    _read_runtime(
+        ("telemetry", "tail"),
+        "Tail telemetry events.",
+        effect="none",
+        agent_route="shell-only",
+        needs_project=_unless_global,
+    ),
     _read_runtime(
         ("telemetry", "query"),
         "Query telemetry events.",
@@ -558,7 +645,13 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         needs_project=_unless_global,
     ),
     _write_project(("init",), "Initialize meridian in a project.", root_source=RootSource.ARGV),
-    _read_runtime(("ext",), "List extension commands.", effect="none", needs_project=_never),
+    _read_runtime(
+        ("ext",),
+        "List extension commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
+    ),
     _read_rootless(("ext", "list"), "List extensions.", effect="none", needs_project=_never),
     _read_runtime(("ext", "show"), "Show extension.", effect="none", needs_project=_never),
     _read_rootless(
@@ -573,10 +666,12 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _write_runtime(
         ("task-dir", "set"),
         "Set spawn-scope source-edit directory.",
+        agent_route="tool",
     ),
     _write_runtime(
         ("task-dir", "clear"),
         "Clear spawn-scope source-edit directory override.",
+        agent_route="tool",
     ),
     _read_rootless(("sync", "run"), "Run the sync daemon in the foreground.", needs_project=_never),
     _read_project(("sync", "now"), "Sync this project's git contexts now."),
@@ -642,10 +737,13 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _write_rootless(
         ("artifact", "gc"), "Garbage-collect expired artifact serves.", needs_project=_never
     ),
-    _write_rootless(("notify",), "Send a notification through its hook routes."),
+    _write_rootless(
+        ("notify",), "Send a notification through its hook routes.", agent_route="tool"
+    ),
     _read_runtime(
         ("message",),
         "Send a message to a running session or a person.",
+        agent_route="tool",
         startup_error=StartupErrorShape.MESSAGE,
         needs_project=_message_needs_project,
     ),
@@ -674,6 +772,8 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         _write_rootless(
             ("inbox", "take"),
             "Claim an inbox message.",
+            agent_route="tool",
+            agent_tier="primary-or-spawner",
             startup_error=StartupErrorShape.MESSAGE,
             needs_project=_never,
         ),
@@ -683,6 +783,8 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         _write_rootless(
             ("inbox", "release"),
             "Give an inbox claim back.",
+            agent_route="tool",
+            agent_tier="primary-or-spawner",
             startup_error=StartupErrorShape.MESSAGE,
             needs_project=_never,
         ),
@@ -696,13 +798,18 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         _write_rootless(
             ("inbox", "offer"),
             "Tell a running session an inbox message looks like its own.",
+            agent_route="tool",
             startup_error=StartupErrorShape.MESSAGE,
             needs_project=_never,
         ),
         repeat="Run it again: a repeat sends the notice again.",
     ),
     _read_rootless(
-        ("machine",), "Machines this one can reach.", effect="none", needs_project=_never
+        ("machine",),
+        "Machines this one can reach.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
     ),
     _write_rootless(("machine", "add"), "Save a machine.", needs_project=_never),
     _read_rootless(
@@ -728,6 +835,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         default_output_mode="json",
         startup_error=StartupErrorShape.IDLE,
         effect="none",
+        agent_route="none",
     ),
     _read_rootless(
         ("idle", "config"),
@@ -804,6 +912,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "text",
         "Show help for test and demo commands.",
         effect="none",
+        agent_route="none",
     ),
     _descriptor(
         ("bootstrap",),
@@ -814,25 +923,76 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Bootstrap an agent runtime.",
     ),
     _read_rootless(
-        ("completion",), "Show completion commands.", effect="none", needs_project=_never
+        ("completion",),
+        "Show completion commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
     ),
     _read_rootless(
-        ("config",), "Show configuration commands.", effect="none", needs_project=_never
+        ("config",),
+        "Show configuration commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
     ),
-    _read_rootless(("session",), "Show session commands.", effect="none", needs_project=_never),
     _read_rootless(
-        ("spawn", "log"), "Removed: use meridian session log.", effect="none", needs_project=_never
+        ("session",),
+        "Show session commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
+    ),
+    # Keep the removal notice reachable through MCP without advertising it to Bash.
+    _read_rootless(
+        ("spawn", "log"),
+        "Removed: use meridian session log.",
+        effect="none",
+        agent_route="tool",
+        needs_project=_never,
     ),
     _read_rootless(
-        ("spawn", "report"), "Show report commands.", effect="none", needs_project=_never
+        ("spawn", "report"),
+        "Show report commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
     ),
-    _read_rootless(("streaming",), "Show streaming commands.", effect="none", needs_project=_never),
-    _read_rootless(("sync",), "Show context sync commands.", effect="none", needs_project=_never),
     _read_rootless(
-        ("sync", "service"), "Show sync service commands.", effect="none", needs_project=_never
+        ("streaming",),
+        "Show streaming commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
     ),
-    _read_rootless(("telemetry",), "Show telemetry commands.", effect="none", needs_project=_never),
-    _read_rootless(("workspace",), "Show workspace commands.", effect="none", needs_project=_never),
+    _read_rootless(
+        ("sync",),
+        "Show context sync commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
+    ),
+    _read_rootless(
+        ("sync", "service"),
+        "Show sync service commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
+    ),
+    _read_rootless(
+        ("telemetry",),
+        "Show telemetry commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
+    ),
+    _read_rootless(
+        ("workspace",),
+        "Show workspace commands.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
+    ),
 )
 
 COMMAND_CATALOG = CommandCatalog(_COMMAND_DESCRIPTORS)

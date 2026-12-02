@@ -420,6 +420,11 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
         _ = launch, dry_run
         return spec
 
+    def mcp_registration_hint(self, env: Mapping[str, str]) -> str | None:
+        """One-time user setup for the Meridian tool in a hand-started session."""
+
+        return None
+
     def blocked_child_env_vars(self) -> frozenset[str]:
         return frozenset()
 

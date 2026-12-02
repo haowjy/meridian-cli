@@ -66,12 +66,11 @@ def bound_delivery_reports(
     return tuple(bounded)
 
 
-def render_delivery(rows: Sequence["SpawnDetailOutput"]) -> str:
-    """Render header-only notifications for terminal child details.
+def render_delivery(rows: Sequence["SpawnDetailOutput"], *, inline_reports: bool = False) -> str:
+    """Render terminal child details with any inline reports already fitted.
 
-    A detail that carries ``report_body`` is a run the spawn has since moved past, so
-    ``spawn show`` would describe the next run: its report goes inline instead, already
-    fitted by :func:`bound_delivery_reports`.
+    By default only past runs carry a body, since ``spawn show`` would describe
+    the next run. A caller requesting inline reports can also attach current bodies.
     """
 
     rendered: list[str] = []
@@ -96,7 +95,11 @@ def render_delivery(rows: Sequence["SpawnDetailOutput"]) -> str:
         if row.report_body is None:
             lines.append(command_for_reader(f"meridian spawn show {row.spawn_id}"))
         else:
-            lines.append("Report of this run (the spawn has since continued):")
+            lines.append(
+                "Report:"
+                if inline_reports
+                else "Report of this run (the spawn has since continued):"
+            )
             lines.append(row.report_body)
         rendered.append("\n".join(lines))
     return "\n\n".join(rendered)
@@ -1703,6 +1706,7 @@ class SpawnWaitInput(BaseModel):
     timeout: float | None = None
     yield_after_secs: float | None = None
     timeout_explicit: bool = False
+    tool_wait_budget_secs: float | None = None
     poll_interval_secs: float | None = None
     fail_fast: bool = False
     verbose: bool = False

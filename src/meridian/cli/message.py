@@ -18,8 +18,8 @@ from typing import Annotated, Final
 from cyclopts import Parameter
 
 from meridian.cli.app_tree import message_app
-from meridian.cli.invocation import get_global_options
-from meridian.cli.params import Stdin, Target
+from meridian.cli.invocation import Forwarding, get_global_options
+from meridian.cli.params import Carried, ForwardInHandler, Stdin, Target
 from meridian.lib.core.caller_boundary import (
     SANDBOX_BLOCKED_SENTENCE,
     SANDBOX_DENIAL_ERRNOS,
@@ -41,7 +41,10 @@ from meridian.lib.machines.call import (
 from meridian.lib.machines.caller import (
     MachineCaller,
     build_machine_caller,
+    caller_path,
+    is_machine_call,
     machine_call_caller,
+    read_parameter_text,
 )
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
@@ -50,25 +53,29 @@ from meridian.lib.message.address import (
     InboxAddress,
     MachineAddress,
     PersonAddress,
+    is_session_address,
     local_machine_name,
     parse_address,
 )
 from meridian.lib.message.people import deliver_to_person
+from meridian.lib.message.recovery import plan_retry, recover_for_sender
 from meridian.lib.message.reply import Sender, can_receive_reply, local_sender, machine_sender
 from meridian.lib.message.result import (
-    COLD_ADVICE,
     Delivered,
     Failed,
     Filed,
     MessageResult,
     Receiver,
+    Recovery,
+    Retry,
     delivery_kind,
     error_kind,
     print_result,
 )
-from meridian.lib.ops.locate import locate_run, run_is_live
+from meridian.lib.ops.locate import locate_run
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
+from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -93,7 +100,8 @@ MESSAGE_ADDRESS_HELP: Final = (
 MESSAGE_WAKE_HELP: Final = (
     "Deliver to a session whose prompt cache has gone cold. Without it, a message to a session "
     "that is idle past its cache's expiry is held and fails with kind `cold`: waking it "
-    "re-reads the whole conversation. Best effort: a session that reports no idle state is "
+    "re-reads the whole conversation. Use the printed command to wake it with the saved text. "
+    "Best effort: a session that reports no idle state is "
     "never held. Not valid with an `@` address or with `inbox`."
 )
 MESSAGE_TEXT_HELP: Final = (
@@ -122,7 +130,7 @@ MESSAGE_VIA_REF_HELP: Final = (
 MESSAGE_VIA_SENDER_HELP: Final = f"Who that program says wrote the message. {_INBOX_ONLY}"
 
 
-def _held_if_cold(runtime_root: Path, spawn_id: str, receiver: Receiver) -> Failed | None:
+def _held_if_cold(runtime_root: Path, record: SpawnRecord, receiver: Receiver) -> Failed | None:
     """``Failed("cold")`` when the session is idle past its cache's expiry, else ``None``.
 
     The same ``idle`` ``spawn list --json`` shows; a session with no idle data is not cold,
@@ -130,9 +138,6 @@ def _held_if_cold(runtime_root: Path, spawn_id: str, receiver: Receiver) -> Fail
     Runs before any byte is sent, so ``cold`` always means nothing was delivered.
     """
 
-    record = read_derived(runtime_root, spawn_id)
-    if record is None:
-        return None
     idle = row_idle(runtime_root, record)
     if idle is None or idle.warm_until is None:
         return None
@@ -142,13 +147,11 @@ def _held_if_cold(runtime_root: Path, spawn_id: str, receiver: Receiver) -> Fail
     idle_for = _duration_text((now - datetime.fromisoformat(idle.since)).total_seconds())
     cost = record.total_usage.total_cost_usd
     cost_text = f"${cost:.2f}" if cost else "nothing recorded"
-    chat = receiver.chat_id or record.continue_chat_id or spawn_id
-    receiver = dataclasses.replace(receiver, chat_id=chat if chat != spawn_id else None)
     return Failed(
         "cold",
-        f"spawn {spawn_id} is cold: idle for {idle_for}, past its prompt cache's expiry. "
+        f"spawn {record.id} is cold: idle for {idle_for}, past its prompt cache's expiry. "
         f"Model {record.model or 'unknown'}; cost so far {cost_text}. Waking it re-reads the whole "
-        f"conversation. Nothing was sent. {COLD_ADVICE} `--from {chat}`.",
+        "conversation. Nothing was sent.",
         receiver,
     )
 
@@ -255,51 +258,48 @@ async def _send_to_session(
         return Failed("usage", str(exc), receiver)
     runtime_root = target.runtime_root
     spawn_id = str(target.spawn_id)
-    if target.chat_id is not None and not run_is_live(target):
-        return Failed("not_running", f"chat {target.chat_id} has no running session", receiver)
     receiver = dataclasses.replace(receiver, spawn_id=spawn_id, chat_id=target.chat_id)
 
-    if not wake and (cold := _held_if_cold(runtime_root, spawn_id, receiver)) is not None:
-        return cold
+    def ended(record: SpawnRecord | None) -> Failed | None:
+        name = f"chat {target.chat_id}" if target.chat_id is not None else spawn_id
+        if record is None:
+            reason = f"{name} is no longer available"
+        elif target.is_live(record):
+            return None
+        elif is_active_spawn_status(record.status):
+            reason = (
+                f"{name} no longer has a running session "
+                f"({spawn_id} moved to {record.current_chat_id})"
+            )
+        else:
+            reason = f"{name} already finished ({record.status})"
+        failure = Failed("not_running", f"{reason}; nothing was sent.", receiver)
+        return plan_retry(failure, target, record)
 
     sandbox = inside_launcher_sandbox()
-    remote = machine_call_caller()
-    if remote is not None:
-        sender = machine_sender(remote)
-    else:
-        sender = _local_sender(
-            sender_spawn_id,
-            sender_root=(
-                resolve_runtime_root_for_read(sender_project_root)
-                if sender_project_root is not None
-                else current_root
-            ),
-            runtime_root=runtime_root,
-            reply_project=sender_project_root or project_root,
-        )
-    framed = framed_message(text, sender)
-
     socket_path = control_socket_path(runtime_root, spawn_id)
     discovery_deadline = time.monotonic() + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
+    check_cold = not wake
     while True:
         record = read_derived(runtime_root, spawn_id)
-        if record is None or not is_active_spawn_status(record.status):
-            return Failed(
-                "not_running", f"spawn not running: {spawn_id} has no control endpoint", receiver
-            )
-        if receiver.chat_id is None and record.continue_chat_id:
+        if record is not None and receiver.chat_id is None:
             receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
+        if (failure := ended(record)) is not None:
+            return failure
+        assert record is not None
+        if check_cold:
+            check_cold = False
+            if (cold := _held_if_cold(runtime_root, record, receiver)) is not None:
+                return plan_retry(cold, target, record)
         # ``Path.exists()`` reads any OSError as "absent" from Python 3.14 on, which would hide
         # a sandbox's denial; tell the two apart here.
         try:
             os.stat(socket_path)
         except FileNotFoundError:
-            visible = False
+            pass
         except PermissionError:
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         else:
-            visible = True
-        if visible:
             break
         if sandbox is True:
             # A sandbox with a private /tmp hides the socket file; waiting would end in no_route.
@@ -317,6 +317,22 @@ async def _send_to_session(
                 no_route += f"; {SANDBOX_BLOCKED_SENTENCE}"
             return Failed("no_route", no_route, receiver)
         await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
+
+    remote = machine_call_caller()
+    if remote is not None:
+        sender = machine_sender(remote)
+    else:
+        sender = _local_sender(
+            sender_spawn_id,
+            sender_root=(
+                resolve_runtime_root_for_read(sender_project_root)
+                if sender_project_root is not None
+                else current_root
+            ),
+            runtime_root=runtime_root,
+            reply_project=sender_project_root or project_root,
+        )
+    framed = framed_message(text.strip(), sender)
 
     # The server limit applies to the encoded line (JSON escapes non-ASCII to 6 bytes).
     request: dict[str, object] = {"type": "user_message", "text": framed}
@@ -347,6 +363,8 @@ async def _send_to_session(
     except PermissionError:
         return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
     except (ConnectionRefusedError, FileNotFoundError) as exc:
+        if (failure := ended(read_derived(runtime_root, spawn_id))) is not None:
+            return failure
         if sandbox is True:
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         text_ = (
@@ -391,11 +409,7 @@ async def _send_to_session(
         # delivery that may have arrived; the only safe reading is the second.
         error_value = parsed.get("error")
         error_text = error_value.strip() if isinstance(error_value, str) else ""
-        return Failed(
-            error_kind(parsed.get("kind"), unknown="maybe_delivered"),
-            error_text or "unknown error",
-            receiver,
-        )
+        kind = error_kind(parsed.get("kind"), unknown="maybe_delivered")
     except TimeoutError:
         return may_have_arrived(f"timed out waiting for response from spawn {spawn_id}")
     except (ConnectionResetError, BrokenPipeError):
@@ -403,6 +417,13 @@ async def _send_to_session(
     except Exception as exc:
         # Includes a reply over asyncio's 64 KiB line limit and one that isn't JSON.
         return may_have_arrived(f"no usable answer from spawn {spawn_id} ({exc})")
+
+    if (
+        kind == "not_running"
+        and (failure := ended(read_derived(runtime_root, spawn_id))) is not None
+    ):
+        return failure
+    return Failed(kind, error_text or "unknown error", receiver)
 
 
 def _delivered_or_failed(
@@ -451,10 +472,38 @@ def _delivered_or_failed(
         )
     error = json_object(parsed.get("error")) or {}
     text = error.get("text")
+    kind = error_kind(error.get("kind"), unknown="maybe_delivered")
+    recovery = None
+    retry = None
+    if kind in {"not_running", "cold"}:
+        path, command, wake_command = (
+            error.get(k) for k in ("saved_path", "command", "wake_command")
+        )
+        if isinstance(command, str) and (path is None or isinstance(path, str)):
+            recovery = Recovery(
+                path, command, wake_command if isinstance(wake_command, str) else None
+            )
+        if (plan := json_object(error.get("retry"))) is not None:
+
+            def session_id(name: str, *, chat: bool = True) -> str | None:
+                value = plan.get(name)
+                if isinstance(value, str) and (is_spawn_id(value) or (chat and is_chat_id(value))):
+                    return value
+                return None
+
+            project = plan.get("project")
+            retry = Retry(
+                source=session_id("source"),
+                resume=session_id("resume", chat=False),
+                project=caller_path(project) if isinstance(project, str) else None,
+                wake=session_id("wake") if kind == "cold" else None,
+            )
     return Failed(
-        error_kind(error.get("kind"), unknown="maybe_delivered"),
+        kind,
         text.strip() if isinstance(text, str) and text.strip() else "unknown error",
         receiver,
+        recovery,
+        retry,
     )
 
 
@@ -502,6 +551,7 @@ async def send_message(
     sender_project_root: Path | None = None,
     wake: bool = False,
     filing: FilingOptions | None = None,
+    forwarding: Forwarding | None = None,
 ) -> MessageResult:
     """Send *message* to the receiver *ref* names and return what happened.
 
@@ -525,7 +575,13 @@ async def send_message(
     if not text:
         return Failed("usage", "message is required", receiver)
     try:
-        target = None if address.startswith("@") else other_machine([address], option_machine=None)
+        target = (
+            forwarding.machine
+            if forwarding is not None
+            else None
+            if address.startswith("@")
+            else other_machine([address], option_machine=None)
+        )
         # Only now is it known which machine the address is on: an unknown one names none.
         receiver = dataclasses.replace(
             receiver, machine=target.name if target is not None else local_machine_name()
@@ -559,17 +615,20 @@ async def send_message(
                 parsed.address, text, receiver, env=starting_env(), cwd=starting_cwd()
             )
         if isinstance(parsed, MachineAddress):
+            flags = list(forwarding.options) if forwarding is not None else []
+            if wake:
+                flags.append("--wake")
             return await _send_to_machine(
                 parsed.machine,
                 parsed.id,
-                ["--wake"] if wake else [],
-                text,
+                flags,
+                message,
                 receiver,
                 caller=build_machine_caller(),
             )
         return await _send_to_session(
             parsed.id,
-            text,
+            message,
             receiver,
             sender_spawn_id=sender_spawn_id,
             sender_project_root=sender_project_root,
@@ -582,8 +641,23 @@ async def send_message(
         return Failed("failed", str(exc) or type(exc).__name__, receiver)
 
 
+def _read_message(message: str, prompt_file: str | None) -> tuple[str, Path | None]:
+    if prompt_file is None:
+        return (sys.stdin.read() if message == "-" else message), None
+    if message:
+        raise ValueError("pass message text or --prompt-file, not both")
+    if prompt_file == "-":
+        return sys.stdin.read(), None
+    return read_parameter_text(Carried.PROMPT, prompt_file, label="prompt"), Path(prompt_file)
+
+
 def run_message(
-    ref: str, message: str, wake: bool = False, filing: FilingOptions | None = None
+    ref: str,
+    message: str,
+    wake: bool = False,
+    filing: FilingOptions | None = None,
+    *,
+    prompt_file: str | None = None,
 ) -> None:
     """The body of ``meridian message``."""
 
@@ -591,30 +665,55 @@ def run_message(
     json_mode = options.output.format == "json"
     result: MessageResult
     try:
-        text = sys.stdin.read() if message == "-" else message
+        text, prompt_path = _read_message(message, prompt_file)
     except UnicodeDecodeError as exc:
-        result = Failed("usage", f"stdin is not UTF-8 text: {exc}", Receiver(address=ref.strip()))
+        result = Failed("usage", f"message is not UTF-8 text: {exc}", Receiver(address=ref.strip()))
+    except (OSError, ValueError) as exc:
+        result = Failed("usage", str(exc), Receiver(address=ref.strip()))
     else:
         caller = options.caller
         result = asyncio.run(
             send_message(
                 ref,
                 text,
-                sender_spawn_id=caller.spawn_id if caller is not None else None,
+                sender_spawn_id=caller.spawn_id if caller is not None else caller_spawn_id(),
                 sender_project_root=caller.project_root if caller is not None else None,
                 wake=wake,
                 filing=filing,
+                forwarding=options.forwarding,
             )
         )
+        if isinstance(result, Failed) and not is_machine_call():
+            result = recover_for_sender(
+                result,
+                text,
+                machine=options.forwarding.machine.name if options.forwarding is not None else None,
+                prompt_path=prompt_path,
+            )
     raise SystemExit(print_result(result, json_mode=json_mode))
 
 
 @message_app.default
 def cmd_message(
-    ref: Annotated[str, Target, Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP)] = "",
+    ref: Annotated[
+        str,
+        Target,
+        ForwardInHandler(is_session_address),
+        Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP),
+    ] = "",
     message: Annotated[str, Stdin, Parameter(help=MESSAGE_TEXT_HELP)] = "",
     *,
     wake: Annotated[bool, Parameter(name="--wake", help=MESSAGE_WAKE_HELP)] = False,
+    prompt_file: Annotated[
+        str | None,
+        Carried.PROMPT,
+        Stdin,
+        Parameter(
+            name="--prompt-file",
+            help="Read message text here, also with --machine. Use '-' to read stdin.",
+            allow_leading_hyphen=True,
+        ),
+    ] = None,
     project_id: Annotated[
         str | None, Parameter(name="--project-id", help=MESSAGE_PROJECT_ID_HELP)
     ] = None,
@@ -632,7 +731,11 @@ def cmd_message(
     """Send a message to a running session or a person, or file it in the machine's inbox."""
 
     run_message(
-        ref, message, wake, FilingOptions(project_id, reply_to, via_program, via_ref, via_sender)
+        ref,
+        message,
+        wake,
+        FilingOptions(project_id, reply_to, via_program, via_ref, via_sender),
+        prompt_file=prompt_file,
     )
 
 

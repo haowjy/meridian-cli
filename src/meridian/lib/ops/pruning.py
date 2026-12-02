@@ -19,7 +19,7 @@ from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.history_changes import HistoryChanges
 from meridian.lib.state.json_doc import read_model
 from meridian.lib.state.lock_gc import LockGcStats, gc_orphaned_locks
-from meridian.lib.state.paths import RuntimePaths
+from meridian.lib.state.paths import UNSENT_MESSAGES_DIRNAME, RuntimePaths
 from meridian.lib.state.project_identity import (
     ADHOC_PROJECT_ID_PREFIX,
     ADHOC_TOUCH_INTERVAL_SECONDS,
@@ -98,16 +98,17 @@ def _tree_activity(path: Path) -> tuple[int, float]:
 
     total_size = 0
     latest_mtime = root_stat.st_mtime
-    stack: list[Path] = [path]
+    stack = [(path, True)]
 
     while stack:
-        current = stack.pop()
+        current, track_activity = stack.pop()
         try:
             current_stat = current.stat()
         except OSError:
             continue
 
-        latest_mtime = max(latest_mtime, current_stat.st_mtime)
+        if track_activity:
+            latest_mtime = max(latest_mtime, current_stat.st_mtime)
 
         if current.is_symlink():
             continue
@@ -123,9 +124,15 @@ def _tree_activity(path: Path) -> tuple[int, float]:
                     except OSError:
                         continue
 
-                    latest_mtime = max(latest_mtime, entry_stat.st_mtime)
-                    if entry.is_dir(follow_symlinks=False):
-                        stack.append(Path(entry.path))
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                    # Saving another unsent message isn't new activity by its owner.
+                    track_entry = track_activity and not (
+                        is_dir and entry.name == UNSENT_MESSAGES_DIRNAME
+                    )
+                    if track_entry:
+                        latest_mtime = max(latest_mtime, entry_stat.st_mtime)
+                    if is_dir:
+                        stack.append((Path(entry.path), track_entry))
                     elif entry.is_file(follow_symlinks=False):
                         total_size += entry_stat.st_size
         except OSError:

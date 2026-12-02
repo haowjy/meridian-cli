@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Never, Protocol
 
@@ -19,25 +20,19 @@ from meridian.cli.output import (
     flush_sink,
 )
 from meridian.cli.output import emit as emit_output
+from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
+from meridian.lib.state.saved_machines import SavedMachine
 
 
-class Caller(BaseModel):
-    """The calling Meridian session, read from the env before ``-C`` can drop it.
+@dataclass(frozen=True)
+class Forwarding:
+    """The peer and its global CLI options, resolved before local project setup."""
 
-    Under a cross-project ``-C`` the env no longer carries the caller's IDs, so only a
-    message frame reads this: it names the sender and gives a reply that works from the
-    target. It is never written back into the environment, where the target project's
-    ops and children would take the caller's IDs as their own.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    spawn_id: str
-    project_root: Path | None
-    """The caller's project, set only when it is not the target's: the reply needs ``-C``."""
+    machine: SavedMachine
+    options: tuple[str, ...]
 
 
 class GlobalOptions(BaseModel):
@@ -60,7 +55,9 @@ class GlobalOptions(BaseModel):
     project_named: bool = False
     """The user named the project, by ``-C`` or ``--project``, whether or not a root is
     installed."""
-    caller: Caller | None = None
+    caller: RuntimeContext | None = None
+    """The caller set aside by cross-project selection; never restored to the environment."""
+    forwarding: Forwarding | None = None
 
 
 class Emitter(Protocol):

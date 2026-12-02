@@ -82,7 +82,7 @@ Expect:
 ## Happy path
 
 ```bash
-uv run meridian spawn --harness pi -m "$MODEL" -p 'Reply LIVE_OK' --timeout 5
+uv run meridian spawn --harness pi -m "$MODEL" -p 'Reply LIVE_OK' --timeout 5 --no-bg
 ```
 
 Expect:

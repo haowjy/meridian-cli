@@ -1,6 +1,7 @@
 """Spawn control: cancel, cancel-all, and the done and rearm signals."""
 
 import asyncio
+import shlex
 from pathlib import Path
 
 from meridian.lib.bootstrap.services import (
@@ -17,10 +18,13 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.types import SpawnId
-from meridian.lib.machines.caller import command_for_reader, named_project
-from meridian.lib.ops.locate import (
-    resolve_spawn_target,
+from meridian.lib.machines.caller import (
+    command_for_reader,
+    is_machine_call,
+    machine_call_caller,
+    named_project,
 )
+from meridian.lib.ops.locate import RunTarget, resolve_spawn_target
 from meridian.lib.ops.runtime import (
     resolve_runtime_root,
     resolve_runtime_root_and_config,
@@ -33,6 +37,11 @@ from meridian.lib.state import spawn_store
 from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.history_index import indexed_spawn_scan
 from meridian.lib.state.paths import LaunchPaths
+from meridian.lib.state.session_identity import (
+    TERMINAL_OWNER_CHAT_ID,
+    spawn_matches_owner_chat,
+    spawn_owner_chat_id,
+)
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_signals import (
     RearmRequest,
@@ -90,23 +99,17 @@ def _spawn_cancel_output_from_outcome(outcome: CancelOutcome) -> SpawnActionOutp
 def _row_in_caller_scope(
     row: SpawnRecord,
     *,
-    include_others: bool,
     descendant_ids: set[str] | None,
     caller_chat_id: str | None,
 ) -> bool:
-    """Return whether a row falls within the spawns a caller may control.
-
-    include_others=True: unrestricted (all non-primary running spawns).
-    descendant_ids set:  nested-spawn caller — only this subtree.
-    descendant_ids None: primary/root caller — same chat session.
-    """
-    if include_others:
-        return True
+    """Match descendants of a spawn caller, or the spawns owned by a chat-only caller."""
     if descendant_ids is not None:
         return row.id in descendant_ids
-    from meridian.lib.state.session_identity import spawn_matches_owner_chat
-
-    return spawn_matches_owner_chat(row, caller_chat_id or "")
+    return (
+        caller_chat_id is not None
+        and caller_chat_id != TERMINAL_OWNER_CHAT_ID
+        and spawn_matches_owner_chat(row, caller_chat_id)
+    )
 
 
 def _caller_anchors(
@@ -117,13 +120,33 @@ def _caller_anchors(
     Both name the caller only in its own project, so another project's root gets neither.
     """
 
-    caller_root = context.runtime_root or own_root
-    if not same_runtime_root(caller_root, root):
+    caller_root = context.runtime_root
+    if caller_root is None and context.project_root is None:
+        caller_root = own_root
+    if caller_root is None or not same_runtime_root(caller_root, root):
         return None, None
     return (
         str(context.spawn_id or "").strip() or None,
         (context.chat_id or "").strip() or None,
     )
+
+
+_REMOTE_CANCEL_REFUSAL = (
+    "A session on another machine cannot prove spawn ownership here. "
+    "Message the spawn's owner or cancel it from a terminal."
+)
+
+
+def _has_session(context: RuntimeContext) -> bool:
+    return context.spawn_id is not None or bool(context.chat_id.strip())
+
+
+def _refuse_remote_session_cancel() -> None:
+    if not is_machine_call():
+        return
+    caller = machine_call_caller()
+    if caller is None or caller.spawn_id is not None or caller.reply_id is not None:
+        raise ValueError(_REMOTE_CANCEL_REFUSAL)
 
 
 _SIGNAL_SCOPE = "a spawn can be signalled only by itself or by a spawn or session above it."
@@ -135,7 +158,8 @@ def _resolve_signal_spawn(
     runtime_root: Path,
     spawn_id: str | None,
     ctx: RuntimeContext | None,
-) -> tuple[SpawnRecord, Path]:
+    allow_terminal: bool = False,
+) -> tuple[SpawnRecord, RunTarget]:
     """The spawn to signal and the runtime root it lives in.
 
     The target must be the caller itself or a spawn below it (a caller with no spawn ID: a
@@ -145,7 +169,8 @@ def _resolve_signal_spawn(
     """
 
     resolved_context = runtime_context(ctx)
-    if resolved_context.spawn_id is None and not (resolved_context.chat_id or "").strip():
+    has_session = _has_session(resolved_context)
+    if not has_session and not allow_terminal:
         cancel = command_for_reader(
             f"meridian spawn cancel {(spawn_id or '').strip() or '<id>'}", project=named_project()
         )
@@ -160,14 +185,13 @@ def _resolve_signal_spawn(
         raise RefNotFound(target.spawn_id, "spawn")
     if record.record_mode == "historical":
         raise ValueError("Historical records have no live process ownership")
+    if not has_session:
+        return record, target
     caller_spawn_id, caller_chat_id = _caller_anchors(
         resolved_context, own_root=runtime_root, root=target.runtime_root
     )
-    if caller_spawn_id is None and caller_chat_id is None:
-        raise ValueError(f"Spawn {record.id} is in another project; {_SIGNAL_SCOPE}")
-    if record.id != caller_spawn_id and not _row_in_caller_scope(
+    if record.id == caller_spawn_id or _row_in_caller_scope(
         record,
-        include_others=False,
         descendant_ids=(
             None
             if caller_spawn_id is None
@@ -175,9 +199,18 @@ def _resolve_signal_spawn(
         ),
         caller_chat_id=caller_chat_id,
     ):
-        caller = caller_spawn_id or f"chat {caller_chat_id}"
-        raise ValueError(f"Spawn {record.id} is not {caller} or a spawn below it; {_SIGNAL_SCOPE}")
-    return record, target.runtime_root
+        return record, target
+    owner = record.parent_id or spawn_owner_chat_id(record)
+    if owner is None or owner == TERMINAL_OWNER_CHAT_ID:
+        remedy = "Ask the person who started it to cancel it."
+    else:
+        message = f"meridian message {owner}"
+        if target.project_root is not None and not same_runtime_root(
+            resolved_context.runtime_root or runtime_root, target.runtime_root
+        ):
+            message += f" -C {shlex.quote(target.project_root.as_posix())}"
+        remedy = f"Ask its owner ({owner}) with `{message}`."
+    raise ValueError(f"Spawn {record.id} is outside your session's scope; {_SIGNAL_SCOPE} {remedy}")
 
 
 _BARE_REARM_WARNING = (
@@ -245,12 +278,13 @@ def _spawn_signal_sync(
         project_root, _ = resolve_runtime_root_and_config(payload.project_root)
         runtime_root = resolve_runtime_root(project_root)
     try:
-        target, runtime_root = _resolve_signal_spawn(
+        target, location = _resolve_signal_spawn(
             project_root=project_root,
             runtime_root=runtime_root,
             spawn_id=payload.spawn_id,
             ctx=ctx,
         )
+        runtime_root = location.runtime_root
         resolved_spawn_id = target.id
         launch = LaunchPaths.for_row(runtime_root, target)
         refusal: str | None = None
@@ -340,18 +374,39 @@ async def _spawn_cancel_impl(
 ) -> SpawnActionOutput:
     _ = sink
     resolved_context = runtime_context(ctx)
+    _refuse_remote_session_cancel()
+    project_root, runtime_root = _cancel_roots(payload.project_root, prepared)
+    _, target = _resolve_signal_spawn(
+        project_root=project_root,
+        runtime_root=runtime_root,
+        spawn_id=payload.spawn_id,
+        ctx=resolved_context,
+        allow_terminal=True,
+    )
+    return await _cancel_target(
+        target, payload, resolved_context, project_root, runtime_root, prepared=prepared
+    )
+
+
+def _cancel_roots(project: str | None, prepared: RuntimeWriteContext | None) -> tuple[Path, Path]:
     if prepared is not None:
         project_root = project_root_from_prepared(prepared)
-        runtime_root = runtime_root_from_prepared_for_read(
-            prepared,
-            project_root=project_root,
+        return project_root, runtime_root_from_prepared_for_read(
+            prepared, project_root=project_root
         )
-    else:
-        project_root, _ = resolve_runtime_root_and_config(payload.project_root)
-        runtime_root = resolve_runtime_root(project_root)
-    # Resolve first: the target's own project decides which hooks and which root the
-    # cancel runs under.
-    target = resolve_spawn_target(project_root, payload.spawn_id, runtime_root=runtime_root)
+    project_root, _ = resolve_runtime_root_and_config(project)
+    return project_root, resolve_runtime_root(project_root)
+
+
+async def _cancel_target(
+    target: RunTarget,
+    payload: SpawnCancelInput,
+    resolved_context: RuntimeContext,
+    project_root: Path,
+    runtime_root: Path,
+    *,
+    prepared: RuntimeWriteContext | None,
+) -> SpawnActionOutput:
     spawn_id = str(target.spawn_id)
     service_project = project_root
     lifecycle: SpawnLifecycleService | None = None
@@ -368,9 +423,6 @@ async def _spawn_cancel_impl(
     spawn_service = build_spawn_application_service_from_roots(
         service_project, runtime_root, lifecycle=lifecycle
     )
-    record = spawn_store.get_spawn(runtime_root, spawn_id)
-    if record is not None and record.record_mode == "historical":
-        raise ValueError("Historical records cannot be cancelled")
     register_debug_trace_observer()
     cancel_owner = str(resolved_context.spawn_id or "cli")
     if prepared is None:
@@ -412,64 +464,66 @@ def spawn_cancel_all_sync(
     sink: OutputSink | None = None,
     prepared: RuntimeWriteContext | None = None,
 ) -> SpawnCancelAllOutput:
+    _ = sink
     resolved_context = runtime_context(ctx)
-    if prepared is not None:
-        project_root = project_root_from_prepared(prepared)
-        runtime_root = runtime_root_from_prepared_for_read(
-            prepared,
-            project_root=project_root,
-        )
-    else:
-        project_root, _ = resolve_runtime_root_and_config(payload.project_root)
-        runtime_root = resolve_runtime_root(project_root)
+    _refuse_remote_session_cancel()
+    project_root, runtime_root = _cancel_roots(payload.project_root, prepared)
     work_id = (payload.work or "").strip() or None
     caller_spawn_id, caller_chat_id = _caller_anchors(
         resolved_context, own_root=runtime_root, root=runtime_root
     )
-    # Descendant-scope doesn't need chat_id; only raise when we have neither anchor.
-    if caller_chat_id is None and caller_spawn_id is None and not payload.include_others:
+    if _has_session(resolved_context):
+        if payload.include_others:
+            raise ValueError(
+                "--include-others is only available from a terminal without a session. "
+                "To cancel a specific spawn outside your scope, message its owner."
+            )
+        if caller_spawn_id is None and caller_chat_id is None:
+            raise ValueError(f"These spawns are in another project; {_SIGNAL_SCOPE}")
+    elif not payload.include_others:
         raise ValueError(
-            "No session context (MERIDIAN_CHAT_ID not set). "
-            "Use --include-others to cancel all non-primary running spawns."
+            "No session context. Use --include-others to cancel all non-primary running spawns."
         )
 
     stored_rows = indexed_spawn_scan(runtime_root).records
     active_work_ids = active_session_work_ids(runtime_root) if work_id is not None else {}
 
-    # When called from a nested spawn, scope to that spawn's descendants only.
-    # When called from a primary/root context, scope to the full chat.
-    if caller_spawn_id is not None and not payload.include_others:
-        descendant_ids: set[str] | None = descendant_id_set(caller_spawn_id, stored_rows)
-    else:
-        descendant_ids = None
-
+    descendant_ids = (
+        descendant_id_set(caller_spawn_id, stored_rows) if caller_spawn_id is not None else None
+    )
     target_rows = [
         row
         for row in stored_rows
         if row.status in ACTIVE_SPAWN_STATUSES
+        and row.record_mode != "historical"
         and (work_id is None or spawn_work_id(row, active_work_ids) == work_id)
         and (payload.include_primaries or (row.kind or "").strip() != "primary")
-        and _row_in_caller_scope(
-            row,
-            include_others=payload.include_others,
-            descendant_ids=descendant_ids,
-            caller_chat_id=caller_chat_id,
+        and (
+            payload.include_others
+            or _row_in_caller_scope(
+                row,
+                descendant_ids=descendant_ids,
+                caller_chat_id=caller_chat_id,
+            )
         )
     ]
 
     results: list[SpawnActionOutput] = []
     for row in target_rows:
         try:
-            result = spawn_cancel_sync(
-                SpawnCancelInput(
-                    spawn_id=row.id,
-                    project_root=project_root.as_posix(),
-                    force=payload.include_primaries,
-                    observe=payload.observe,
-                ),
-                ctx=resolved_context,
-                sink=sink,
-                prepared=prepared,
+            result = asyncio.run(
+                _cancel_target(
+                    RunTarget(SpawnId(row.id), runtime_root, project_root),
+                    SpawnCancelInput(
+                        spawn_id=row.id,
+                        force=payload.include_primaries,
+                        observe=payload.observe,
+                    ),
+                    resolved_context,
+                    project_root,
+                    runtime_root,
+                    prepared=prepared,
+                )
             )
         except ValueError as exc:
             result = SpawnActionOutput(

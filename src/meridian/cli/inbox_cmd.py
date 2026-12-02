@@ -43,6 +43,7 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.message.address import local_machine_name
 from meridian.lib.message.result import Failed, MessageResult, print_result
+from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.project_identity import ProjectNames
 
@@ -81,7 +82,7 @@ def _inbox_command() -> Generator[InboxCaller]:
         try:
             caller = get_global_options().caller
             yield resolve_caller(
-                caller.spawn_id if caller is not None else None,
+                caller.spawn_id if caller is not None else caller_spawn_id(),
                 caller.project_root if caller is not None else None,
             )
         except OSError as exc:
@@ -89,11 +90,7 @@ def _inbox_command() -> Generator[InboxCaller]:
                 raise
             raise InboxError(
                 f"the inbox can't be reached ({exc}): this command ran inside the session's "
-                "sandbox. Run it as a command of its own that begins `meridian inbox` (no "
-                "`cd … &&`, no pipe, no `VAR=1` in front). On Codex every session has a "
-                "grant for that once Meridian has written its rules files; on Claude only a "
-                "primary session or one whose profile may spawn does, and one started before "
-                "Meridian 0.28 has none: restart it.",
+                "sandbox. Run it through the `meridian` MCP tool.",
                 kind="sandboxed",
             ) from exc
     except InboxError as exc:
@@ -398,7 +395,7 @@ def cmd_inbox_offer(
             send_message(
                 address,
                 text,
-                sender_spawn_id=sender.spawn_id if sender else None,
+                sender_spawn_id=sender.spawn_id if sender else caller_spawn_id(),
                 sender_project_root=sender.project_root if sender else None,
             )
         )

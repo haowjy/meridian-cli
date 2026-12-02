@@ -8,9 +8,11 @@ Keep handler imports local and command implementations out of `app_tree.py`:
 selective registration depends on importing only the requested group. Normalize
 argv before classification, including fork and continue forms.
 
-For `-C` to another project, clear project-scoped inherited environment for the
-whole invocation; attribution from the source project cannot cross that boundary.
-The sender for `message` is carried separately, not restored to the environment.
+For `-C` to another project, clear the project-scoped inherited environment before
+running the command.
+`GlobalOptions.caller` keeps the displaced caller for attribution and authorization
+without putting it back in the environment. Commands that authorize against local
+ownership set `authorizes_caller` in the catalog; session callers cannot forward them.
 A claimed ID reaches another project without `-C`, so nothing clears the caller's variables
 for a command that only reads, waits on or signals it: code that keys state by the caller
 goes through `lib/state/caller.py`, never `os.environ`, and a launch into another project
@@ -39,16 +41,17 @@ resolve from where the user is.
 
 A command that prints a JSON error of its own for failures raised before its handler
 (`idle`, `message`) names the shape in its catalog descriptor's `startup_error`; `main`
-asks the catalog, never the command name. A reply line or help text that sends a
-message begins `meridian message`, with global options after the address: a harness lets
-a command out of its sandbox by its first words.
+asks the catalog, never the command name. A reply line that sends a message includes
+the address followed by any project-selection options.
 
 Any command may run on another machine. `main` calls `machine_forward.forward_or_parse` once,
 right after global options and the `--` split and before `mars`, `-C`'s `chdir`, re-entry,
 bootstrap, autosync and repairs: it uses the shared command resolution without running the handler, reads `--machine`
 and the values of `Target`-marked parameters (`params.py`), and either sends the raw argv
 there and exits, or returns the parse. Nothing is prepared here for a command that runs
-there, and no handler checks for another machine. Mark a parameter `Target` only when its
+there. A `Target` parameter can also use `ForwardInHandler` for addresses that need
+a result processed on the sender's side: startup resolves the machine and runs the handler
+here, before local bootstrap or `-C`. Mark a parameter `Target` only when its
 reference says where the command runs; a reference the command reads while it runs here
 (`spawn --from`, `inbox offer`'s session) stays plain, and asks the other machine for what it
 needs (`lib/machines/ask.py`). Mark `Stdin` the parameters whose `-` reads

@@ -144,15 +144,15 @@ agy registers launch and process ports. Its stream connection uses managed stdio
 `agy/events.py` owns outcome, report and cumulative usage extraction. The native task
 source holds the shared drain until every stdin line has a result, including messages
 posted mid-turn. Meridian children use the shared descendant hold and wake-up path.
-`_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption, MCP tools and notices
+`_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption and notices
 in runner-owned processes; it must not reach a nested Meridian launch. An agy started
 directly from that model's shell inherits the handle and remains untracked.
 
 agy 1.5.21 rejects `mcpServers` in per-session `--settings` and has no MCP config
-flag. Runner-owned spawns therefore still have no MCP escape; do not enable the
-plugin server there without supplying a runner-owned identity path that never adopts
-or registers rows. Its default shell sandbox already makes Meridian writes read-only;
-`--sandbox` is not needed to trigger this limitation.
+flag. Runner-owned spawns in synced checkouts get the shared tool through the plugin's
+existing `harness-mcp agy` entry. That mode uses the runner's inherited identity and
+never adopts or registers a row. Unsynced checkouts have no plugin server. agy's default
+shell sandbox makes Meridian writes read-only even without `--sandbox`.
 
 The first stdin message carries guidance and task context. A native agent file carries
 the profile when available and enabled; otherwise the profile joins that first message.
@@ -185,11 +185,13 @@ same transcript reader as interactive sessions.
   compaction hook; `guard.sh` greps the transcript bytes after the `seen` offset for
   `CHECKPOINT`.
 - Idle wake (`watch.py`; the `Stop` hook and `guard.sh` are its other halves). `agy` wakes the
-  agent when a background command it started exits, so the agent keeps `harness-watch agy`
-  running. The watcher imports only `state.py`, reads state and writes none: it opens
-  its lock in `watch/` (which `Stop` creates) and holds its `flock` while it lives. It
-  exits, waking the agent, when the session is not busy and the inbox stamp changed since it
-  started (keepwarm pings and the state reminder arrive as inbox messages). It exits silently
+  agent when a background command it started exits. The hook gives it a self-contained
+  Perl command: the sandbox exposes system Perl but hides the installed Meridian and
+  Mars's `.agy` hook files. The command opens its lock in `watch/` (which `Stop` creates)
+  read-only and holds its `flock` until it exits. It exits when the session is idle and
+  an inbox or child-result stamp is new. See [the agy watcher state machine](agy/.context/state-machines.md)
+  for how the MCP server and hook share result ownership and delivery with `spawn collect`.
+  Keepwarm pings and the state reminder still arrive as inbox messages. It exits silently
   when its parent is gone (`getppid()` changes); it checks no PID of `agy`'s, so it works
   inside the sandbox's own process list.
   `guard.sh` creates the busy mark on every
@@ -211,9 +213,8 @@ same transcript reader as interactive sessions.
   invocation can be missed (no idle notice until the turn ends); a build that renumbers the
   enum could read a mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
   its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
-  start command names the process directory (`--process <pid>-<birth>`, validated by
-  `state.named_process_dir`, since the model types it) and asks for no bypass, which models
-  refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
+  start command names the process directory and conversation, and asks for no bypass,
+  which models refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
   read-only, through `read_file(<watch_root()>)` in `permissions.allow` of agy's own
   `settings.json` (`user_settings.py`). **Every sandboxed command of every agy session can
   read and list `watch/`, so only the watcher's inputs go there**: per process
@@ -221,7 +222,9 @@ same transcript reader as interactive sessions.
   and `busy/<conversation>` (`guard.sh`), and per conversation `watch/stamps/<conversation>`,
   an empty file `inbox.py` keeps in step with the inbox (present while it holds entries,
   replaced on every change). Never message text, a sender, a request, a script or a secret.
-  The watcher waits on the stamp, never the inbox. A listing shows conversation IDs and
+  The watcher waits on stamps, never on the inbox or spawn rows. Child-result stamps are
+  empty files in the process's `children/` directory; never put child IDs or reports there.
+  A listing shows conversation IDs and
   process names, and a read-only lock taken on another conversation's file makes its `Stop`
   think a watcher runs (known limit). The hook adds the rule at every conversation's
   registration when it is missing: the hook runs for a hand-started `agy` too, a per-session
@@ -230,28 +233,21 @@ same transcript reader as interactive sessions.
   1.5.20), so a rule the hook adds applies from the next start, and `meridian agy` adds it
   too, before it execs (`PluginPrimaryPorts.before_exec`, which runs once per
   launch and never for `--dry-run`). A file that doesn't parse is left alone and logged
-  (the hook) or warned about (`meridian agy`). A watcher that cannot open its lock says
-  which of the causes it can see (no `watch/`: the rule was missing when agy started; no
-  process folder; no lock) and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
+  (the hook) or warned about (`meridian agy`). A watcher that cannot see `watch/` or
+  open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
   also read the busy mark and lock at their old places in the process directory, for a
   project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.
-  `--agy-pid` is the deprecated spelling a pre-upgrade session's model still
-  holds (`commands.py`). These files live in the `agy` process
+  The old `harness-watch agy` command still works outside the sandbox and runs the
+  same loop; `--agy-pid` is a deprecated spelling (`commands.py`). These files live in the `agy` process
   directory and its part of `watch/`, so the notice sweep's removal of both is their only
-  cleanup. The message itself
-  still arrives through `PreInvocation`.
-- `harness-mcp agy` (`mcp_server.py`, `holds.py`): its tool allows only the shared
-  `OUTSIDE_SANDBOX_COMMANDS` grants, startup-catalog `effect="none"` commands and help.
-  Resolve calls with the CLI dispatch grammar before row lookup or subprocess creation;
-  unknown commands and other actions are refused, including in person-started sessions.
-  agy's default shell sandbox makes `~/.meridian` read-only or hidden, so catalog reads
-  need this route too. The hook names `call_mcp_tool`, server `_agy_meridian`, tool
-  `meridian` explicitly: agy loads tools lazily and does not show their descriptions
-  up front. Its escape-command guidance and the server both derive from the shared grants.
-  The server owns the Meridian launch rows for plugin-hosted
-  `agy`. It holds one row per primary conversation through `launch/primary_hold.py`, with
-  no runner PID, so the launch lock is the row's liveness. Its stdout is the MCP transport:
-  logging goes to stderr, and each command runs with piped stdio and the identity of
+  cleanup. Messages and child results arrive through `PreInvocation`.
+- `harness-mcp agy` (`mcp_server.py`, `holds.py`): the shared tool in `lib/mcp/server.py`
+  checks the command before row lookup or subprocess creation. agy's default shell sandbox
+  makes `~/.meridian` read-only or hidden, so catalog reads need this route too. The server
+  alone adopts and holds rows; the hook only records delivery for an adopted row. The
+  server holds one row per primary conversation
+  through `launch/primary_hold.py`, with no runner PID, so the launch lock is the row's
+  liveness. Stdout is the MCP transport. Each command runs with piped stdio and the identity of
   the calling conversation's row, never the `MERIDIAN_*` session names the server inherited
   from the shell that started `agy` (`call_env`, below).
   A shell without Meridian IDs can recover that same spawn and chat from its own

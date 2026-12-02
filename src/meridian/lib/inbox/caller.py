@@ -145,9 +145,9 @@ def _from_machine(caller: MachineCaller | None) -> InboxCaller:
 
 
 def resolve_caller(spawn_id: str | None, project_root: Path | None) -> InboxCaller:
-    """The caller named by the invocation's ``Caller`` (``get_global_options().caller``),
-    which survives ``-C``: *project_root* is the caller's project when ``-C`` named
-    another. An ID with no record refuses; it never falls back to a terminal. In a command
+    """The caller from the environment, or the identity set aside by cross-project
+    selection: *project_root* is the caller's project when ``-C`` named another.
+    An ID with no record refuses; it never falls back to a terminal. In a command
     another machine sent, the caller is the one its request names.
     """
 

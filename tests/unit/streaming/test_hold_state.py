@@ -105,7 +105,6 @@ def facts(**overrides: Any) -> HoldFacts:
         "rearm": False,
         "rearm_long": False,
         "dead": False,
-        "accepts_signals": True,
         "skips_ask": False,
         "unread": (),
         "wake_coming": False,
@@ -349,7 +348,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     ),
     ("E1", replace(SETTLED, answer=SPENT), {"expired": True}, TIMEOUT, RESET),
     ("E1", SETTLED, {"expired": True, "dead": True}, TIMEOUT, RESET),
-    ("E1", SETTLED, {"expired": True, "accepts_signals": False}, TIMEOUT, RESET),
     ("E2", HoldState(closing=True), {"active_turn": True}, WAIT, None),
     ("E3", RESET, {"assessment": UNKNOWN}, WAIT, None),
     (
@@ -377,7 +375,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     ("E6", replace(SENT, lease=SpacedLease(100.0)), {}, WAIT, SENT),
     ("E5", SETTLED, {}, PUBLISH, None),
     ("E5", SETTLED, {"end": GOOD_END}, PUBLISH, None),
-    ("E5", RESET, {"accepts_signals": False}, PUBLISH, None),
     ("E5", REFUSED, {}, PUBLISH, None),
     # The grace ends at decide, so no timer goes past due.
     (
@@ -584,7 +581,6 @@ QUIET_PARENT: list[tuple[HoldState, dict[str, Any], ProfileDecision]] = [
     (RESET, {"active_turn": True}, WAIT),
     (RESET, {"assessment": UNKNOWN}, WAIT),
     (SENT, {}, WAIT),
-    (RESET, {"accepts_signals": False}, PUBLISH),
     (HoldState(closing=True), {}, CLOSE),  # `done` is the child's own word
     (WOKEN_FIRST, {"skips_ask": True}, PUBLISH),  # woken and said nothing more
     (WOKEN_FIRST, {}, ASK),
