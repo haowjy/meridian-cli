@@ -85,7 +85,9 @@ identify a plugin-held row. Repair skips plugin-held rows; legacy import still s
 Every primary follows the same startup preparation, including autosync, repairs and
 telemetry. Execution checks the resolved harness after routing. `launch_primary` returns
 the prepared command without starting a runner or reserving a row; `run_primary_launch`
-validates options and execs in its directory with the adapter's environment overlay.
+validates options and runs the TUI in its directory with the adapter's environment
+overlay, as a child in the shell's foreground job; the launcher waits for it and stays
+its parent (`launch/plugin_primary.py`).
 The plugin registers the conversation, including new conversations from `/clear`.
 
 `meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
