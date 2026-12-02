@@ -210,8 +210,8 @@ def spawn_refusal_text(command: str) -> str:
     """What a session that may not spawn is told when it runs *command*."""
 
     return (
-        f"`{command}` refused: this session may not spawn, and only a session "
-        "that may spawn can run it. Run it from a terminal or a session whose profile may spawn."
+        f"`{command}` refused: this session may not spawn. "
+        "Run it from a terminal or a session that can spawn."
     )
 
 

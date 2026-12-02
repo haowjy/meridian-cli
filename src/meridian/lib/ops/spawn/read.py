@@ -699,7 +699,7 @@ def spawn_subagents_sync(
         return SpawnSubagentsOutput(agents=agents, project_root=project_root)
     if not agents:
         return SpawnSubagentsOutput(
-            empty="no_current_agent" if agent is None else "no_declared_agents",
+            empty="no_declared_agents" if declared else "no_current_agent",
             project_root=project_root,
         )
     return SpawnSubagentsOutput(

@@ -76,8 +76,6 @@ model = "haiku"
 [Agents](agents.md) covers choosing and changing models. See [spawn capability](reference/agent-profile.md#platform-rules)
 for which launches may delegate.
 
-In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
-
 ## Preview with `--dry-run`
 
 `--dry-run` resolves everything and runs nothing: model, harness, why it was routed there,

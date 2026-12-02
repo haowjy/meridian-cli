@@ -77,7 +77,6 @@ The Meridian MCP server uses the CLI dispatch grammar and its command catalog to
 what can run. The catalog's routes cover reads, completion signals and named actions;
 there is no broad `work` grant. The CLI checks the resolved command's tier and the
 caller's spawn capability before dispatch.
-In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
 Root launches and Mars sync/check stay out. Project config can still redirect the work
 store to arbitrary directories ([#1168](https://github.com/haowjy/meridian-cli/issues/1168));
 that hole is unchanged.

@@ -602,7 +602,6 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   preview a launch (`meridian spawn --dry-run`), send messages, list/read/offer inbox
   messages, cancel themselves or their descendants, and prepare a work path. Taking or releasing an inbox
   claim still requires a primary or a session that can spawn.
-  In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
 - **Child-spawn guardrail.** A spawn from a `read-only` or `workspace-write` caller is refused if
   the child's resolved sandbox is weaker, or its projected network is not contained by the
   caller's. A fresh child inherits sandbox and network settings it leaves unset. An offline

@@ -56,7 +56,6 @@ stay in subagent mode even at a root launch.
 
 Spawners get briefing and collection guidance and permission to use `meridian spawn`.
 Lead-only skill triggers reach every root launch and spawns with `mode: primary`.
-In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
 
 Bodies and skills don't restate any of this. They say what to delegate, what to pass,
 and what the report holds when it differs from the default; Meridian supplies the how,

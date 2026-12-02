@@ -1532,8 +1532,16 @@ class SpawnSubagentsOutput(BaseModel):
                 f"This session may not spawn; run `{self._all_command()}` "
                 "to inspect installed agents."
             )
-        if self.empty is not None:
-            return f"No agents to offer; run `{self._all_command()}` to list every installed agent."
+        if self.empty == "no_current_agent":
+            return (
+                f"No built-in agents are available; run `{self._all_command()}` "
+                "to list every installed agent."
+            )
+        if self.empty == "no_declared_agents":
+            return (
+                "Your `subagents:` list names no agent to offer; run "
+                f"`{self._all_command()}` to list every installed agent."
+            )
         lines: list[str] = []
         for agent in self.agents:
             markers: list[str] = []
