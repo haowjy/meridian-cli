@@ -65,7 +65,7 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn children [ID]` | Direct children of a spawn (default: this one) |
 | `meridian spawn subagents [NAME]` | The agents this session may spawn and what each runs on; `NAME` shows one; `--all` lists every installed agent (an error with a `NAME`) |
 | `meridian spawn cancel ID` | Cancel a running spawn (`--force` for a primary); inside a session, only itself or its descendants |
-| `meridian spawn cancel-all` | Cancel the calling spawn and its running descendants; `--work SLUG`, `--include-primaries`, terminal-only `--include-others` |
+| `meridian spawn cancel-all` | Cancel running descendants without cancelling the caller; `--work SLUG`, `--include-primaries`, terminal-only `--include-others` |
 | `meridian spawn done [ID]` | Inside a child: close when its turn ends |
 | `meridian spawn rearm --reason "..." [ID]` | Inside a child: stay open; `--long`, `--reason-file PATH` |
 | `meridian spawn stats` | Totals: runs, successes, failures, cost, duration |

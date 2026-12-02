@@ -92,15 +92,13 @@ A primary launch is not a trigger: a machine that only receives messages launche
 
 ## Who is calling
 
-`caller.resolve_caller` is the one answer for `meridian message inbox` and `meridian inbox
-list`, `read`, `take`, `release` and `offer`. It takes the invocation's `Caller`
-(`get_global_options().caller`): the spawn ID, and the caller's project root when `-C`
-named another project. It does not read `MERIDIAN_SPAWN_ID` itself, because `-C` into
-another project removes the session's names from the environment before a command runs
-(`cli/main.py`, `project_scoped_env_names`): a child running `meridian -C ../other inbox
-take` would then find no session and pass for a terminal. An ID with no spawn record is refused, never treated as a
-terminal. The session's chat ID comes from its record: `MERIDIAN_CHAT_ID` names the chat
-that launched a child.
+`caller.resolve_caller` serves `meridian message inbox` and `meridian inbox list`, `read`,
+`take`, `release` and `offer`. The CLI passes the spawn ID from the environment unless
+cross-project selection set the caller aside in `GlobalOptions.caller`. In that case it
+passes the caller's project root too: reading only the target's environment would let
+`meridian -C ../other inbox take` pass for a terminal.
+An ID with no spawn record is refused, never treated as a terminal. The session's chat ID
+comes from its record: `MERIDIAN_CHAT_ID` names the chat that launched a child.
 
 - A **terminal** (no session: a person, a daemon) sees everything and may do everything.
 - A **primary** (`kind == "primary"`) may `take`, `release`, `offer` and pass `--all`.

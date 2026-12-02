@@ -75,6 +75,7 @@ from meridian.lib.message.result import (
 from meridian.lib.ops.locate import locate_run
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
+from meridian.lib.state.caller import caller_spawn_id
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -675,7 +676,7 @@ def run_message(
             send_message(
                 ref,
                 text,
-                sender_spawn_id=caller.spawn_id if caller is not None else None,
+                sender_spawn_id=caller.spawn_id if caller is not None else caller_spawn_id(),
                 sender_project_root=caller.project_root if caller is not None else None,
                 wake=wake,
                 filing=filing,

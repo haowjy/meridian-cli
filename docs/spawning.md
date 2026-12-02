@@ -154,7 +154,7 @@ So `--from` for context never pulls a spawn out of the item you are in.
 
 ```bash
 meridian spawn cancel p12          # inside a session: your own spawn or one below it
-meridian spawn cancel-all          # your spawn and its descendants, excluding primaries
+meridian spawn cancel-all          # your descendants, excluding primaries
 ```
 
 If a sibling or ancestor owns the target, Meridian names the owner to message. From a terminal
@@ -204,8 +204,9 @@ spawn only ([work.md](work.md)). `--approval`, `--sandbox`, `--network`, `--yolo
 permissions for one launch; [reference/agent-profile.md](reference/agent-profile.md) says which
 harness honors which. `meridian spawn -h --advanced` lists every flag.
 
-A child inherits the caller's sandbox floor and network floor when it leaves those settings
-unset. For example, a read-only session can run `meridian spawn -a "" -m MODEL -p "Review this
+A child inherits the caller's sandbox when it leaves the sandbox unset. If it leaves
+network unset, Meridian takes the stricter of the caller's network policy and the
+network default for the child's final sandbox. For example, a read-only session can run `meridian spawn -a "" -m MODEL -p "Review this
 file"` to start a profile-free child that stays read-only. Meridian prints what the child
 inherited. An explicitly weaker policy is refused; pass `--sandbox read-only` or choose a
 profile that fits the caller's floor.

@@ -47,6 +47,8 @@ class CommandDescriptor:
     agent_tier: AgentTier = "every"
     tool_excluded_options: tuple[str, ...] = ()
     joins_work: bool = False
+    authorizes_caller: bool = False
+    """Session callers must prove ownership using local state; do not forward them."""
     # For an ``acts`` command, the sentence on what to do about a lost answer, when it is not
     # "Check there before running it again."
     repeat: str | None = None
@@ -500,17 +502,23 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         default_output_mode="json",
         agent_route="tool",
     ),
-    _write_runtime(
-        ("spawn", "cancel"),
-        "Cancel a spawn.",
-        default_output_mode="text",
-        agent_route="tool",
+    replace(
+        _write_runtime(
+            ("spawn", "cancel"),
+            "Cancel a spawn.",
+            default_output_mode="text",
+            agent_route="tool",
+        ),
+        authorizes_caller=True,
     ),
-    _write_runtime(
-        ("spawn", "cancel-all"),
-        "Cancel all spawns.",
-        default_output_mode="text",
-        agent_route="tool",
+    replace(
+        _write_runtime(
+            ("spawn", "cancel-all"),
+            "Cancel running descendants without cancelling the caller.",
+            default_output_mode="text",
+            agent_route="tool",
+        ),
+        authorizes_caller=True,
     ),
     _write_runtime(
         ("spawn", "done"), "Confirm that a held child spawn is finished.", agent_route="shell"

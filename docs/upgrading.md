@@ -49,10 +49,13 @@ next turn gets finished results and instructions to acknowledge them. No spawn
 rows or observation records change. To roll back, restart with the previous
 build, sync again, and collect results with `spawn wait`.
 
-When `["spawn", "wait", "p12"]` runs through the Meridian tool, a long wait now returns
-a checkpoint after about 2 minutes and 45 seconds. The child keeps running; re-run
-the wait after the checkpoint. This works with already-synced plugins and does not
-require a longer agy timeout. See [waiting for results](spawning.md#read-the-result).
+### agy tool waits return before the client times out
+
+Prefer the watcher in interactive agy. If you need to wait on a specific spawn through
+the tool, for example with `["spawn", "wait", "p12"]`, a long wait returns a checkpoint
+after about 2 minutes and 45 seconds. The child keeps running; re-run the wait to check
+for its result. Checkpoints work with already-synced plugins and do not require a longer
+agy timeout. See [waiting for results](spawning.md#read-the-result).
 
 ### Spawns detach by default
 
@@ -65,9 +68,10 @@ See [how to run in the foreground](reference/configuration.md#run-spawns-in-the-
 ### Spawn cancellation follows ownership
 
 Run `meridian spawn cancel-all --include-others` from a terminal with no session
-context. From inside a session, `meridian spawn cancel` and `cancel-all` can only
-stop the calling spawn and its descendants. To stop a sibling, message its owner
-instead. See [End a spawn](spawning.md#end-a-spawn).
+context. From inside a spawn, `meridian spawn cancel-all` stops its running
+descendants without stopping the caller. Use `meridian spawn cancel <id>` to stop
+the calling spawn itself or one of its descendants. To stop a sibling, message its
+owner instead. See [End a spawn](spawning.md#end-a-spawn).
 
 ### Unattached work show is a successful read
 

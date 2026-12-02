@@ -32,7 +32,6 @@ from cyclopts import Parameter
 
 from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.invocation import (
-    CANCEL_COMMANDS,
     Forwarding,
     get_global_options,
     invocation_scope,
@@ -136,11 +135,7 @@ def forward_or_parse(
         refuse(descriptor, exc.kind, exc.text)
     if target is None:
         return parsed
-    if (
-        descriptor is not None
-        and descriptor.command_path in CANCEL_COMMANDS
-        and has_session_env(os.environ)
-    ):
+    if descriptor is not None and descriptor.authorizes_caller and has_session_env(os.environ):
         refuse(
             descriptor,
             "caller_scope",

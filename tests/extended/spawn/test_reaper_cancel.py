@@ -487,11 +487,12 @@ def test_spawn_cancel_all_cannot_expand_session_scope(
     scoped = spawn_control.spawn_cancel_all_sync(
         SpawnCancelAllInput(project_root=tmp_path.as_posix()), ctx=ctx
     )
-    assert [result.spawn_id for result in scoped.results] == ["p4", "p2"]
-    assert scoped.cancelled_count == 2
+    assert [result.spawn_id for result in scoped.results] == ["p4"]
+    assert scoped.cancelled_count == 1
+    assert _get_spawn(tmp_path, "p2").status == "running"
     assert _get_spawn(tmp_path, "p3").status == "running"
     assert _get_spawn(tmp_path, "p1").status == "running"
 
     terminal = spawn_control.spawn_cancel_all_sync(whole_project, ctx=RuntimeContext())
-    assert {result.spawn_id for result in terminal.results} == {"p1", "p3"}
-    assert terminal.cancelled_count == 2
+    assert {result.spawn_id for result in terminal.results} == {"p1", "p2", "p3"}
+    assert terminal.cancelled_count == 3

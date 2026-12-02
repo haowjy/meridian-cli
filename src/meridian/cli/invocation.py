@@ -26,8 +26,6 @@ from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
 from meridian.lib.state.saved_machines import SavedMachine
 
-CANCEL_COMMANDS = frozenset({("spawn", "cancel"), ("spawn", "cancel-all")})
-
 
 @dataclass(frozen=True)
 class Forwarding:
@@ -35,22 +33,6 @@ class Forwarding:
 
     machine: SavedMachine
     options: tuple[str, ...]
-
-
-class Caller(BaseModel):
-    """The calling Meridian session, read from the env before ``-C`` can drop it.
-
-    Under a cross-project ``-C`` the env no longer carries the caller's IDs, so only a
-    message frame reads this: it names the sender and gives a reply that works from the
-    target. It is never written back into the environment, where the target project's
-    ops and children would take the caller's IDs as their own.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    spawn_id: str
-    project_root: Path | None
-    """The caller's project, set only when it is not the target's: the reply needs ``-C``."""
 
 
 class GlobalOptions(BaseModel):
@@ -73,9 +55,8 @@ class GlobalOptions(BaseModel):
     project_named: bool = False
     """The user named the project, by ``-C`` or ``--project``, whether or not a root is
     installed."""
-    caller: Caller | None = None
-    displaced_cancel_caller: RuntimeContext | None = None
-    """Identity for cancel authorization only, when project selection removed it."""
+    caller: RuntimeContext | None = None
+    """The caller set aside by cross-project selection; never restored to the environment."""
     forwarding: Forwarding | None = None
 
 

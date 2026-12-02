@@ -150,9 +150,9 @@ def _caller_set_aside() -> SpawnId | None:
     from meridian.lib.state.machine_ids import claim_root
 
     caller = get_global_options().caller
-    if caller is None or claim_root(caller.spawn_id) is None:
+    if caller is None or caller.spawn_id is None or claim_root(caller.spawn_id) is None:
         return None
-    return SpawnId(caller.spawn_id)
+    return caller.spawn_id
 
 
 def resolve_optional_ref(raw_ref: str | None, *, flag_name: str = "--fork") -> str | None:

@@ -15,9 +15,12 @@ from meridian.lib.core.caller_boundary import (
 )
 from meridian.lib.core.context_ref import SpawnContextRef
 from meridian.lib.core.permission_policy import (
+    Allow,
     EffectivePolicy,
     Host,
     Hosts,
+    NetworkPolicy,
+    SandboxMode,
 )
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import project_effective_policy
@@ -474,15 +477,44 @@ def test_opencode_from_creates_fresh_session_with_context_in_prompt(
     assert "prior context" not in preview.projected_content.system_prompt
 
 
-@pytest.mark.parametrize("explicitly_weaker", [False, True], ids=["inherit", "refuse-weaker"])
+@pytest.mark.parametrize(
+    ("floor", "sandbox", "expected_network"),
+    [
+        pytest.param(
+            EffectivePolicy(sandbox="read-only", network=Hosts(deny=frozenset({Host("a.test")}))),
+            None,
+            Hosts(deny=frozenset({Host("a.test")})),
+            id="inherit-narrower-floor",
+        ),
+        pytest.param(
+            EffectivePolicy(sandbox="read-only", network=Hosts()),
+            "workspace-write",
+            None,
+            id="refuse-weaker",
+        ),
+        pytest.param(
+            EffectivePolicy(sandbox="workspace-write", network=Allow()),
+            "read-only",
+            Hosts(),
+            id="keep-stricter-child",
+        ),
+        pytest.param(
+            EffectivePolicy(sandbox="workspace-write", network=Allow()),
+            None,
+            Hosts(),
+            id="derive-network-from-inherited-sandbox",
+        ),
+    ],
+)
 def test_child_launch_respects_caller_floor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    explicitly_weaker: bool,
+    floor: EffectivePolicy,
+    sandbox: SandboxMode | None,
+    expected_network: NetworkPolicy | None,
 ) -> None:
     _write_minimal_mars_config(tmp_path)
     stub_bundle_request_and_resolve(monkeypatch, model="gpt-5.6-luna", harness=HarnessId.CODEX)
-    floor = EffectivePolicy(sandbox="read-only", network=Hosts(deny=frozenset({Host("a.test")})))
     monkeypatch.setenv(
         CALLER_BOUNDARY_ENV,
         CallerBoundary.from_floor(
@@ -496,12 +528,9 @@ def test_child_launch_respects_caller_floor(
         composition_surface=LaunchCompositionSurface.SPAWN_PREPARE,
     )
     request = SpawnRequest(
-        prompt="hello",
-        execution_policy=ResolvedExecutionPolicy(
-            sandbox="workspace-write" if explicitly_weaker else None
-        ),
+        prompt="hello", execution_policy=ResolvedExecutionPolicy(sandbox=sandbox)
     )
-    if explicitly_weaker:
+    if expected_network is None:
         with pytest.raises(ValueError, match=r"weaker than caller floor.*--sandbox read-only"):
             build_launch_context(
                 spawn_id="dry-run-floor",
@@ -519,4 +548,4 @@ def test_child_launch_respects_caller_floor(
             dry_run=True,
         )
         policy = preview.binding.spec.permission_policy
-        assert (policy.sandbox, policy.network) == (floor.sandbox, floor.network)
+        assert (policy.sandbox, policy.network) == (sandbox or floor.sandbox, expected_network)

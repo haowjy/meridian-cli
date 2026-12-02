@@ -528,6 +528,15 @@ def resolve_network_policy(
     return policy
 
 
+def intersect_network_policies(first: NetworkPolicy, second: NetworkPolicy) -> NetworkPolicy:
+    """Allow only hosts permitted by both policies."""
+    deny = first.deny | second.deny
+    if isinstance(first, Allow):
+        return Allow(deny=deny) if isinstance(second, Allow) else Hosts(second.allow, deny)
+    allow = first.allow if isinstance(second, Allow) else first.allow & second.allow
+    return Hosts(allow, deny)
+
+
 def network_policy_name(policy: NetworkPolicy) -> Literal["allow", "deny", "allowlist"]:
     """Name a policy without expanding or interpreting host wildcards."""
 

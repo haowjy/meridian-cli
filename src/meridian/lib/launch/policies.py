@@ -24,6 +24,7 @@ from meridian.lib.core.permission_policy import (
     CONSTRAINED_SANDBOX_MODES,
     SandboxDerivedNetwork,
     format_network_policy,
+    intersect_network_policies,
     resolve_network_policy,
 )
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
@@ -477,9 +478,13 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         and caller.network is not None
         and network_input == SandboxDerivedNetwork()
     ):
-        resolved_network = caller.network
-        inherited.append(f"network {format_network_policy(resolved_network)}")
-        execution_policy_provenance_overrides["network_source"] = ProvenanceLevel.CALLER_FLOOR.value
+        capped_network = intersect_network_policies(resolved_network, caller.network)
+        if capped_network != resolved_network:
+            resolved_network = capped_network
+            inherited.append(f"network {format_network_policy(resolved_network)}")
+            execution_policy_provenance_overrides["network_source"] = (
+                ProvenanceLevel.CALLER_FLOOR.value
+            )
     surface.harness_registry.get_subprocess_harness(resolved_harness).reject_removed_native_config(
         bundle_result.execution_policy.native_config
     )

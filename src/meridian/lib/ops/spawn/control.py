@@ -18,7 +18,12 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.types import SpawnId
-from meridian.lib.machines.caller import command_for_reader, machine_call_caller, named_project
+from meridian.lib.machines.caller import (
+    command_for_reader,
+    is_machine_call,
+    machine_call_caller,
+    named_project,
+)
 from meridian.lib.ops.locate import RunTarget, resolve_spawn_target
 from meridian.lib.ops.runtime import (
     resolve_runtime_root,
@@ -94,13 +99,12 @@ def _spawn_cancel_output_from_outcome(outcome: CancelOutcome) -> SpawnActionOutp
 def _row_in_caller_scope(
     row: SpawnRecord,
     *,
-    caller_spawn_id: str | None,
     descendant_ids: set[str] | None,
     caller_chat_id: str | None,
 ) -> bool:
-    """A spawn caller controls its subtree; a chat-only caller controls its own chat."""
+    """Match descendants of a spawn caller, or the spawns owned by a chat-only caller."""
     if descendant_ids is not None:
-        return row.id == caller_spawn_id or row.id in descendant_ids
+        return row.id in descendant_ids
     return (
         caller_chat_id is not None
         and caller_chat_id != TERMINAL_OWNER_CHAT_ID
@@ -116,8 +120,10 @@ def _caller_anchors(
     Both name the caller only in its own project, so another project's root gets neither.
     """
 
-    caller_root = context.runtime_root or own_root
-    if not same_runtime_root(caller_root, root):
+    caller_root = context.runtime_root
+    if caller_root is None and context.project_root is None:
+        caller_root = own_root
+    if caller_root is None or not same_runtime_root(caller_root, root):
         return None, None
     return (
         str(context.spawn_id or "").strip() or None,
@@ -136,8 +142,10 @@ def _has_session(context: RuntimeContext) -> bool:
 
 
 def _refuse_remote_session_cancel() -> None:
+    if not is_machine_call():
+        return
     caller = machine_call_caller()
-    if caller is not None and caller.spawn_id is not None:
+    if caller is None or caller.spawn_id is not None or caller.reply_id is not None:
         raise ValueError(_REMOTE_CANCEL_REFUSAL)
 
 
@@ -184,7 +192,6 @@ def _resolve_signal_spawn(
     )
     if record.id == caller_spawn_id or _row_in_caller_scope(
         record,
-        caller_spawn_id=caller_spawn_id,
         descendant_ids=(
             None
             if caller_spawn_id is None
@@ -495,14 +502,11 @@ def spawn_cancel_all_sync(
             payload.include_others
             or _row_in_caller_scope(
                 row,
-                caller_spawn_id=caller_spawn_id,
                 descendant_ids=descendant_ids,
                 caller_chat_id=caller_chat_id,
             )
         )
     ]
-    # If the caller is also a target, stop its descendants before stopping the caller.
-    target_rows.sort(key=lambda row: row.id == caller_spawn_id)
 
     results: list[SpawnActionOutput] = []
     for row in target_rows:

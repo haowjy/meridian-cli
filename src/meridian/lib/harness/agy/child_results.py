@@ -20,7 +20,9 @@ from meridian.lib.ops.spawn.owed import (
     select_delivery_rows,
 )
 from meridian.lib.platform.atomic import atomic_write_text
+from meridian.lib.state.history_changes import HistoryChanges
 from meridian.lib.state.history_index import HistoryIndexIncomplete
+from meridian.lib.state.paths import observed_launches_path
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn.repository import SpawnStateQuarantined
 from meridian.lib.state.spawn_observations import LaunchKey
@@ -30,6 +32,8 @@ if TYPE_CHECKING:
 
 # Neither lock contention nor an unfinished index may hold a model call open.
 _READ_SECONDS = 0.1
+# Lease expiry and writes by another index version do not touch our marker queue.
+_RECHECK_SECONDS = 30.0
 logger = logging.getLogger(__name__)
 
 
@@ -54,12 +58,26 @@ async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> Non
 
     stamp = child_stamp_path(proc_dir, conversation)
     signaled: frozenset[LaunchKey] = frozenset()
+    pending = HistoryChanges(row.runtime_root).directory
+    observations = observed_launches_path(row.runtime_root, row.spawn_id)
+    last_pending: int | None = None
+    last_observations: int | None = None
+    recheck_at = 0.0
 
-    def update() -> None:
+    def mtime(path: Path) -> int | None:
+        try:
+            return path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return None
+
+    def update() -> bool:
         nonlocal signaled
-        ready = _ready(row.runtime_root, row.chat_id, row.spawn_id)
+        try:
+            ready = _ready(row.runtime_root, row.chat_id, row.spawn_id)
+        except ValueError:
+            return False
         if ready is None or busy_since(proc_dir, conversation) is not None:
-            return
+            return False
         keys = frozenset(LaunchKey.of(child) for child in select_delivery_rows(ready[1]))
         if not keys:
             stamp.unlink(missing_ok=True)
@@ -67,6 +85,7 @@ async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> Non
             stamp.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(stamp, "", durable=False)
         signaled = keys
+        return True
 
     try:
         while True:
@@ -75,7 +94,20 @@ async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> Non
                 if busy_since(proc_dir, conversation) is None and watcher_running(
                     proc_dir, conversation, create=False
                 ):
-                    await asyncio.to_thread(update)
+                    # Read the write-ahead marker directory before catching up, so
+                    # a concurrent publish cannot be mistaken for a covered change.
+                    pending_change = mtime(pending)
+                    observation_change = mtime(observations)
+                    if (
+                        pending_change != last_pending
+                        # An acknowledgement can expose another batch. Otherwise
+                        # the ledger's wait-lease renewals need not wake this poll.
+                        or (signaled and observation_change != last_observations)
+                        or time.monotonic() >= recheck_at
+                    ) and await asyncio.to_thread(update):
+                        last_pending = pending_change
+                        last_observations = observation_change
+                        recheck_at = time.monotonic() + _RECHECK_SECONDS
             await asyncio.sleep(POLL_SECONDS)
     except Exception:
         # As with idle notices, a failed watcher must not end the conversation's hold.

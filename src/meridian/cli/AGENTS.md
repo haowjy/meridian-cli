@@ -10,8 +10,9 @@ argv before classification, including fork and continue forms.
 
 For `-C` to another project, clear project-scoped inherited environment for the
 whole invocation; attribution from the source project cannot cross that boundary.
-The sender for `message` and the caller for cancel authorization are carried separately,
-not restored to the environment.
+`GlobalOptions.caller` keeps the displaced caller for attribution and authorization
+without putting it back in the environment. Commands that authorize against local
+ownership set `authorizes_caller` in the catalog; session callers cannot forward them.
 A claimed ID reaches another project without `-C`, so nothing clears the caller's variables
 for a command that only reads, waits on or signals it: code that keys state by the caller
 goes through `lib/state/caller.py`, never `os.environ`, and a launch into another project

@@ -585,7 +585,7 @@ def _spawn_create(
             group=ADVANCED_PARAMS,
             help=(
                 "Shell network mode. Overrides the profile mode for this launch. If unset, "
-                "inherits the caller's floor when present."
+                "the sandbox's network default is capped by the caller's policy."
             ),
         ),
     ] = None,
@@ -1183,7 +1183,7 @@ def _spawn_cancel(
         ),
     ] = True,
 ) -> None:
-    displaced_caller = get_global_options().displaced_cancel_caller
+    displaced_caller = get_global_options().caller
     result = spawn_cancel_sync(
         SpawnCancelInput(
             spawn_id=spawn_id,
@@ -1405,14 +1405,12 @@ def _spawn_cancel_all(
         bool,
         Parameter(
             name="--include-others",
-            help=(
-                "Terminal only: cancel across sessions. Inside a session, "
-                "cancel-all targets only the caller and its descendants."
-            ),
+            help="Terminal only: cancel across sessions.",
         ),
     ] = False,
 ) -> None:
-    displaced_caller = get_global_options().displaced_cancel_caller
+    """Cancel running descendants without cancelling the calling spawn."""
+    displaced_caller = get_global_options().caller
     result = spawn_cancel_all_sync(
         SpawnCancelAllInput(
             work=work,

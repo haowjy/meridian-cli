@@ -24,8 +24,6 @@ from meridian.cli.hooks_authority import (
     should_suppress_manual_hook_authority,
 )
 from meridian.cli.invocation import (
-    CANCEL_COMMANDS,
-    Caller,
     GlobalOptions,
     invocation_scope,
 )
@@ -67,7 +65,7 @@ from meridian.lib.machines.caller import (
     machine_label,
     project_needed_text,
 )
-from meridian.lib.state.caller import caller_spawn_id
+from meridian.lib.state.caller import caller_project_root, caller_spawn_id
 from meridian.lib.state.project_identity import is_same_project, resolve_project_identity
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.telemetry import emit_telemetry
@@ -422,37 +420,9 @@ def _inherited_project_is(project_root: Path) -> bool:
 
 
 @contextmanager
-def _directory_env_scope(
-    project_root: Path | None,
-    project_named: bool,
-    *,
-    cancel_caller: RuntimeContext | None = None,
-) -> Generator[tuple[Caller | None, RuntimeContext | None], None, None]:
-    """Set ``MERIDIAN_PROJECT_DIR`` and restore on exit.
-
-    If ``-C`` targets a different project than the inherited one, unset every
-    project-scoped variable (``env_registry``): a runtime override survives ``-C`` only
-    when the inherited ``MERIDIAN_PROJECT_DIR`` is that same project. The caller's
-    spawn, chat, work and task-dir name things in its own project, and no command,
-    ops layer or child launched from here may read them as the target's. The dropped
-    caller is yielded as a :class:`Caller` so a message frame can still name its sender.
-    Cancel also keeps the original session for authorization, never for attribution.
-    """
-
-    other_project = (
-        project_named and project_root is not None and not _inherited_project_is(project_root)
-    )
-    dropped = project_scoped_env_names(os.environ) if other_project else []
-    caller_spawn = caller_spawn_id()
-    caller_root = os.environ.get("MERIDIAN_PROJECT_DIR", "").strip()
-    caller = (
-        Caller(
-            spawn_id=str(caller_spawn),
-            project_root=Path(caller_root) if other_project else None,
-        )
-        if caller_spawn
-        else None
-    )
+def _directory_env_scope(project_root: Path | None, *, displaces_caller: bool) -> Generator[None]:
+    """Install the target project without letting it inherit another project's state."""
+    dropped = project_scoped_env_names(os.environ) if displaces_caller else []
     keys = ["MERIDIAN_PROJECT_DIR", *dict.fromkeys(dropped)]
     saved = {key: os.environ.get(key) for key in keys}
     for key in keys[1:]:
@@ -460,7 +430,7 @@ def _directory_env_scope(
     if project_root is not None:
         os.environ["MERIDIAN_PROJECT_DIR"] = project_root.as_posix()
     try:
-        yield caller, cancel_caller if other_project else None
+        yield
     finally:
         for key in keys:
             prior = saved[key]
@@ -577,13 +547,18 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
         with invocation_scope(options), project_named_scope(options.project_named):
             _run_in_named_project(args, cleaned_args, parsed, options)
 
-    cancel_caller = (
-        RuntimeContext.from_environment()
-        if options.project_root is not None
-        and descriptor is not None
-        and descriptor.command_path in CANCEL_COMMANDS
-        else None
+    displaces_caller = (
+        options.project_named
+        and options.project_root is not None
+        and not _inherited_project_is(options.project_root)
     )
+    if displaces_caller and (
+        caller_spawn_id() is not None or os.environ.get("MERIDIAN_CHAT_ID", "").strip()
+    ):
+        # With no inherited project, the caller's CWD still belongs to the source.
+        options = options.model_copy(
+            update={"caller": RuntimeContext.from_environment(project_root=caller_project_root())}
+        )
 
     # Like ``git -C``: the -C directory is the process's cwd from here until exit,
     # so no cwd-derived tier (task cwd, relative paths) lands in the shell's directory.
@@ -594,7 +569,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
 
     if resolution.kind == "mars":
         _emit_usage_command_invoked(cleaned_args)
-        with _directory_env_scope(options.project_root, options.project_named):
+        with _directory_env_scope(options.project_root, displaces_caller=displaces_caller):
             run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
 
     startup_class = (
@@ -631,11 +606,7 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     project_root = (
         bootstrap_project_root if bootstrap_project_root is not None else options.project_root
     )
-    with _directory_env_scope(
-        project_root,
-        options.project_named,
-        cancel_caller=cancel_caller,
-    ) as (caller, displaced_cancel_caller):
+    with _directory_env_scope(project_root, displaces_caller=displaces_caller):
         _install_cli_telemetry(
             telemetry_mode=(
                 StartupTelemetryMode.NONE
@@ -668,8 +639,6 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
             update={
                 "project_root": project_root,
                 "sink": active_sink,
-                "caller": caller,
-                "displaced_cancel_caller": displaced_cancel_caller,
             }
         )
         with ExitStack() as invocation_stack:
