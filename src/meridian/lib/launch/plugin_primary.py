@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 
 from meridian.lib.core.overrides import RUNTIME_OVERRIDE_ENV_VARS
@@ -168,7 +168,8 @@ def _wait_for_exit(pid: int) -> None:
     # The plugin's sweep can delete an exited process's records as soon as the
     # PID/birth disappears. Read them before reaping, while that identity still exists.
     if sys.platform == "darwin":
-        with select.kqueue() as queue:
+        # select.kqueue is not a context manager.
+        with closing(select.kqueue()) as queue:
             event = select.kevent(pid, filter=select.KQ_FILTER_PROC, fflags=select.KQ_NOTE_EXIT)
             with suppress(ProcessLookupError):  # The child may already be a zombie.
                 queue.control([event], 1)
