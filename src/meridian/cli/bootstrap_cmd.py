@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Annotated, Literal
 
 from cyclopts import App, Parameter
 
-from meridian.cli.invocation import emit, get_global_options
+from meridian.cli.invocation import get_global_options
 from meridian.lib.core.types import harness_names_text
 
 
@@ -139,6 +140,7 @@ def register_bootstrap_command(app: App) -> None:
                 output_format="text",
             )
 
+        started_with_terminal = sys.stdout.isatty()
         output = primary_launch.run_primary_launch(
             project_root=project_root,
             continue_ref=None,
@@ -163,9 +165,7 @@ def register_bootstrap_command(app: App) -> None:
             passthrough=options.passthrough_args,
             include_bootstrap_documents=True,
         )
-        emit(output)
-        if output.shell_status != 0:
-            raise SystemExit(output.shell_status)
+        primary_launch.finish_primary_launch(output, started_with_terminal=started_with_terminal)
 
     app.command(bootstrap, name="bootstrap")
 

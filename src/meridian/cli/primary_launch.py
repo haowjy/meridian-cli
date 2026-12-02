@@ -14,6 +14,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.cli.argv_normalization import validate_fork_mode
+from meridian.cli.invocation import current_output_sink, emit
 from meridian.cli.relocate_prompt import RelocateStop
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
@@ -149,6 +150,16 @@ class PrimaryLaunchOutput(BaseModel):
         if self.launcher_diagnostics_path is not None:
             lines.append(format_launcher_diagnostics_pointer(self.launcher_diagnostics_path))
         return "\n".join(lines)
+
+
+def finish_primary_launch(output: PrimaryLaunchOutput, *, started_with_terminal: bool) -> None:
+    # A hung-up terminal cannot flush the result. Keep the harness exit status.
+    if not started_with_terminal or sys.stdout.isatty():
+        if output.warning:
+            current_output_sink().warning(output.warning)
+        emit(output)
+    if output.shell_status != 0:
+        raise SystemExit(output.shell_status)
 
 
 def resolve_session_target(
@@ -642,15 +653,24 @@ def run_primary_launch(
                 env[plugin_ports.continue_row_env] = continue_source.id
             for warning in warnings:
                 print(f"warning: {warning}", file=sys.stderr)
-            exit_code, chat_id = run_plugin_primary(
+            exit_code, chats = run_plugin_primary(
                 launch_result.plugin_hosted_harness,
                 launch_result.command,
                 cwd=Path(launch_result.command_cwd),
                 overlay=env,
-                resume_chat=plugin_ports.resume_chat,
+                resume_chats=plugin_ports.resume_chats,
             )
             launch_result = launch_result.model_copy(
-                update={"exit_code": exit_code, "continue_chat_id": chat_id, "warning": None}
+                update={
+                    "exit_code": exit_code,
+                    "continue_chat_id": chats[0] if len(chats) == 1 else None,
+                    "warning": (
+                        "The plugin recorded several conversations; there is no single "
+                        "Meridian resume target."
+                        if len(chats) > 1
+                        else None
+                    ),
+                }
             )
             continue_warning = None
 
@@ -669,7 +689,7 @@ def run_primary_launch(
             history_warning = session_stop_maintenance(project_root, launch_result.primary_spawn_id)
         except ImportError as exc:
             history_warning = f"Session close maintenance failed: {exc}"
-    output = PrimaryLaunchOutput(
+    return PrimaryLaunchOutput(
         boundary_summary=(
             run_boundary_summary(row, include_unverified=False)
             if not dry_run and launch_result.primary_spawn_id and row
@@ -706,7 +726,3 @@ def run_primary_launch(
         command_env=launch_result.command_env if dry_run else {},
         launcher_diagnostics_path=launch_result.launcher_diagnostics_path,
     )
-    # A disconnected terminal can neither show the result nor flush it at shutdown.
-    if not dry_run and launch_result.plugin_hosted_harness is not None and not sys.stdout.isatty():
-        raise SystemExit(output.shell_status)
-    return output

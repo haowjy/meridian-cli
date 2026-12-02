@@ -138,8 +138,8 @@ class PluginPrimaryPorts:
     # Readies the machine for the command, before starting the harness
     # (never for ``--dry-run``); returns warnings to print with it.
     before_launch: Callable[[], tuple[str, ...]]
-    # Read the chat while the exited harness PID still belongs to this launch.
-    resume_chat: Callable[[int], str | None]
+    # Read the candidate chats while the exited harness PID still belongs to this launch.
+    resume_chats: Callable[[int], tuple[str, ...]]
     # Explicitly named row the plugin may move when reopening a conversation.
     continue_row_env: str
 

@@ -10,6 +10,11 @@ def module_argv(module: str, *args: str) -> list[str]:
     return [sys.executable, "-P", "-m", module, *args]
 
 
+def isolated_script_argv(script: Path, *args: str) -> list[str]:
+    """Run a stdlib-only script without cwd, environment or site imports."""
+    return [sys.executable, "-I", "-S", str(script), *args]
+
+
 def scripts_dir() -> Path:
     """Where this build's scripts (``meridian`` among them) are installed."""
     # Keep the wrapper path intact: uv tool scripts point at a symlinked Python
@@ -26,4 +31,4 @@ def installed_executable(name: str) -> str | None:
     return None
 
 
-__all__ = ["installed_executable", "module_argv", "scripts_dir"]
+__all__ = ["installed_executable", "isolated_script_argv", "module_argv", "scripts_dir"]

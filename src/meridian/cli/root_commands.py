@@ -12,7 +12,6 @@ from meridian.cli.app_tree import (
 )
 from meridian.cli.invocation import (
     GlobalOptions,
-    current_output_sink,
     emit,
     get_global_options,
     invocation_scope,
@@ -409,18 +408,14 @@ def root(
                 launch_anyway=launch_anyway,
             )
 
+        started_with_terminal = sys.stdout.isatty()
         output = launch_or_offer_relocate(
             launch,
             interactive=(
                 not dry_run and not options.no_input and sys.stdin.isatty() and sys.stderr.isatty()
             ),
         )
-        if output.warning:
-            current_output_sink().warning(output.warning)
-        emit(output)
-        if output.shell_status != 0:
-            # The invocation's ExitStack still flushes the sink on the way out.
-            raise SystemExit(output.shell_status)
+        primary_launch.finish_primary_launch(output, started_with_terminal=started_with_terminal)
 
 
 @app.command(name="serve")

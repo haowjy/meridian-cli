@@ -417,18 +417,17 @@ def _add_watcher_grant() -> tuple[str, ...]:
     return ()
 
 
-def _resume_chat(pid: int) -> str | None:
+def _resume_chats(pid: int) -> tuple[str, ...]:
     proc_dir = process_dir(pid)
     if proc_dir is None:
-        return None
+        return ()
     chats: set[str] = set()
     for path in (proc_dir / "rows").glob("*.json"):
         row = read_json(path)
         chat = row.get("chat_id") if row is not None else None
         if isinstance(chat, str) and is_chat_id(chat):
             chats.add(chat)
-    # Agy can switch conversations without a final hook saying which one it left.
-    return next(iter(chats)) if len(chats) == 1 else None
+    return tuple(sorted(chats))
 
 
 _PLUGIN_PRIMARY = PluginPrimaryPorts(
@@ -454,7 +453,7 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
         "and is not attached to the work item."
     ),
     before_launch=_add_watcher_grant,
-    resume_chat=_resume_chat,
+    resume_chats=_resume_chats,
     continue_row_env=CONTINUE_ENV,
 )
 
