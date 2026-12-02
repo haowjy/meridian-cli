@@ -219,9 +219,10 @@ keepwarm off it costs one extra turn on a cache you were about to lose: set
 After recording its state, the model can end the reminder's reply with `compact-now` to
 compact before you return. Claude offers this choice, as does agy in a verified herdr
 terminal or tmux pane. On agy, Meridian types `/compact` only if the box is visibly empty
-and no turn has started since the reminder. It never clears or submits a draft. With keepwarm
-on, `stop-waiting` ends the stretch's prompts; any other reply keeps waiting. Ordinary
-pings do not offer or act on `compact-now`.
+and no turn has started since the reminder. It checks that the box shows just `/compact`
+before pressing Enter. It never clears a draft, and it skips compaction if the tmux pane
+is in copy mode. With keepwarm on, `stop-waiting` ends the stretch's prompts; any other
+reply keeps waiting. Ordinary pings do not offer or act on `compact-now`.
 
 ## Keep the cache warm while agents wait
 

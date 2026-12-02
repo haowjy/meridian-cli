@@ -55,7 +55,9 @@ core reads the same last-line choices as the Claude mod. A `CompactSink` acts on
 even if the compaction is skipped. A separate task waits ten seconds after the reminder's
 turn, within that turn's cache deadline (lead plus warning window minus the one-minute
 margin). A return or teardown cancels it. The sink rechecks the conversation and box
-before typing. A checkpoint ends prompts without implying a return.
+before typing and checks the box again before pressing Enter. A standalone checkpoint
+or the sink's own command ends prompts without recording a return or arming. A normal
+turn with a checkpoint still arms; Keepwarm ends the prompts for that stretch.
 
 Keepwarm for such a sensor is timed here, not in a mod: `Keepwarm` (`keepwarm.py`) holds one
 in-memory `Stretch` record and sends every prompt through one `_send_next`; the coordinator
@@ -65,5 +67,5 @@ slot), each later one a `lead` after a non-return turn end of the stretch (the l
 the arm that placed the warning, as Claude's mod does), up to `keepwarm_pings`, stopping a
 minute before the cache would expire; a return cancels, and an `IdleEvent.prompt_replies` entry ending in
 `stop-waiting` ends them. A sensor that could not deliver spends no slot. A sidecar with no record
-(it restarted mid-stretch) sends none: core's `done["warn"]` persists, so it never re-warns, and
-adding an `IdleState` field older builds cannot read is the alternative this rules out.
+(it restarted mid-stretch) can send a reminder if a warning acts, but records a zero ping
+limit for that stretch. Core's `done["warn"]` persists, so an acted warning is not replayed.

@@ -292,9 +292,10 @@ same transcript reader as interactive sessions.
   each non-return turn end. The sensor remembers the ids it sent; a turn whose steps carry one
   is reported with `IdleEvent.prompt_replies`, from which core reads the choice. The ping turn
   is not kept read-only: `PreToolUse` carries no read-only flag, a known gap.
-  A person's `/compact` closes the stretch and arms none; one typed by Meridian, or an
-  automatic compaction's checkpoint, ends the prompts without counting as a return.
-  `/clear` writes nothing to the
+  A person's `/compact` closes the stretch and arms none. A standalone checkpoint
+  or Meridian's own `/compact` ends the prompts without arming or recording a return.
+  A normal turn with an automatic checkpoint still arms; its `compacted` flag ends
+  that stretch's prompts. `/clear` writes nothing to the
   old conversation and starts another, so the sensor reads the TUI's `flock` on
   `~/.gemini/antigravity-cli/presence/<conversation>.lock` (dropped on `/clear` and on exit; a
   missing file or failed probe counts as held), reports `user_prompt` once when it is gone, and reports

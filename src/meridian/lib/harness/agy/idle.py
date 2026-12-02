@@ -264,7 +264,7 @@ def _matches_submission(turn: _Turn, submitted_at: int | None) -> bool:
     # agy timestamps steps to the second. Attribute only the immediate /compact near this send.
     return (
         submitted_at is not None
-        and turn.user_text == _COMPACT
+        and (turn.user_text or "").strip() == _COMPACT
         and turn.typed_at_ms is not None
         and -1000 <= turn.typed_at_ms - submitted_at <= _COMPACT_CONFIRM_SECONDS * 1000
     )
@@ -387,8 +387,13 @@ class AgyIdleSensor:
                 return reason
             if time.time_ns() // 1_000_000 >= expires_at:
                 return "the cache went cold"
-            submitted_at = self._submitted_at = time.time_ns() // 1_000_000
             await terminal.type_compact()
+            await terminal.require_compact_box()
+            submitted_at = time.time_ns() // 1_000_000
+            if submitted_at >= expires_at:
+                return "the cache went cold before Enter"
+            self._submitted_at = submitted_at
+            await terminal.press_enter()
         except TerminalUnavailable as exc:
             return str(exc)
 
@@ -480,10 +485,10 @@ class AgyIdleSensor:
             if returned or compacted:
                 self._prompts.clear()
             self._compact_offset = end if compact_offered and not (returned or compacted) else None
-            if returned and not submitted and turn.user_text == _COMPACT:
+            if returned and not submitted and (turn.user_text or "").strip() == _COMPACT:
                 kind = "user_prompt"
-            elif compacted or submitted:
-                kind = "compaction" if not returned or submitted else "turn_end"
+            elif submitted or checkpoint_only:
+                kind = "compaction"
             else:
                 kind = "turn_end"
             return IdleEvent(
@@ -494,7 +499,8 @@ class AgyIdleSensor:
                 returned_at_ms=turn.typed_at_ms if returned and not submitted else None,
                 last_user_text=self._user_text,
                 last_assistant_text=turn.assistant_text,
-                prompt_replies=turn.replies if not (returned or compacted) else (),
+                prompt_replies=turn.replies if not returned else (),
+                compacted=compacted,
                 compact_offered=compact_offered,
             )
 

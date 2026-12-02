@@ -121,6 +121,8 @@ class Keepwarm:
             "the user returned" if event.implies_return else "another turn ended"
         )
         if result.stretch is None:
+            if event.compacted:
+                await self.on_compaction()
             return
         policy = (await asyncio.to_thread(self._service.config_for, self._harness)).policy
         kw = self._stretch
@@ -128,6 +130,9 @@ class Keepwarm:
             await self._cancel_ping()
             limit = policy.keepwarm_pings if policy.keepwarm else 0
             kw = self._stretch = Stretch(result.stretch, limit)
+        if event.compacted:
+            await self.on_compaction()
+            return
         now = self._clock.now_ms()
         if kw.lead_ms is None and result.warn_at is not None:
             kw.lead_ms = result.warn_at - now

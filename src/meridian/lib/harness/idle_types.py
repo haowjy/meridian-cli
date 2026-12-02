@@ -58,6 +58,8 @@ class IdleEvent:
     prompt_replies: tuple[str, ...] = ()
     # These replies answered a reminder that offered compaction, never an ordinary ping.
     compact_offered: bool = False
+    # A normal turn can compact without losing its turn end or its next idle schedule.
+    compacted: bool = False
 
 
 @dataclass(frozen=True)

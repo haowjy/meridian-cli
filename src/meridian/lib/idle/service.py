@@ -651,9 +651,7 @@ class IdleService:
         *,
         harness: str,
         ttl_seconds: int | None = None,
-    ) -> ArmResult | ReturnResult | None:
-        if event.kind == "compaction":
-            return None
+    ) -> ArmResult | ReturnResult:
         if event.kind == "turn_end":
             resolved_ttl = event.ttl_seconds if ttl_seconds is None else ttl_seconds
             return self.arm(

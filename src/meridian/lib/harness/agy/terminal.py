@@ -62,25 +62,48 @@ def _same_terminal_job(pid: int, root: int, tty: str | None) -> bool:
         return False
 
 
-def _empty_box(screen: str) -> bool:
-    """Require the current footer and an empty line between both prompt box rules."""
+def _screen_lines(screen: str) -> list[str]:
+    return [line.strip() for line in screen.rstrip().splitlines()]
 
-    lines = [line.strip() for line in screen.rstrip().splitlines()]
-    if len(lines) < 4 or not lines.pop().startswith("? for shortcuts"):
-        return False
+
+def _prompt_line(lines: list[str]) -> str | None:
+    """Read a one-line input between both prompt box rules, above any watcher panel."""
+
+    if not lines or set(lines.pop()) != {"─"}:
+        return None
     # agy adds a task panel and a second rule below the box while its watcher runs.
-    if set(lines[-1]) != {"─"}:
-        return False
-    lines.pop()
     if lines and re.match(r"^● \[\d\d:\d\d:\d\d\] ", lines[-1]):
         while lines and re.match(r"^● \[\d\d:\d\d:\d\d\] ", lines[-1]):
             lines.pop()
         if not lines or set(lines.pop()) != {"─"}:
-            return False
+            return None
     if len(lines) < 2:
-        return False
+        return None
     top, box = lines[-2:]
-    return set(top) == {"─"} and (box == ">" or box.startswith("> Auto mode: "))
+    return box if set(top) == {"─"} else None
+
+
+def _empty_box(screen: str) -> bool:
+    lines = _screen_lines(screen)
+    if not lines or not lines.pop().startswith("? for shortcuts"):
+        return False
+    box = _prompt_line(lines)
+    return box is not None and (box == ">" or box.startswith("> Auto mode: "))
+
+
+def _require_compact_box(screen: str) -> None:
+    lines = _screen_lines(screen)
+    # Typing /compact opens agy's slash menu, replacing the shortcuts footer.
+    if (
+        len(lines) < 7
+        or not lines[-1].startswith("esc to cancel")
+        or lines[-2] != "↑/↓ Navigate · enter Select · tab Complete"
+        or lines[-3] != ""
+        or not lines[-4].startswith("> /compact  ")
+    ):
+        raise TerminalUnavailable("the /compact slash menu was not visible after typing")
+    if _prompt_line(lines[:-4]) != "> /compact":
+        raise TerminalUnavailable("the input line did not show exactly > /compact after typing")
 
 
 @dataclass(frozen=True)
@@ -142,30 +165,47 @@ class Terminal:
         ):
             raise TerminalUnavailable("agy is no longer the terminal's foreground job")
 
-    async def require_empty_box(self) -> None:
+    async def _screen(self) -> str:
         if self.kind == "herdr":
-            screen = await _run("hc", "read", self.target)
-        else:
-            screen = await self._tmux("capture-pane", "-p", "-t", self.target)
-        if not _empty_box(screen):
+            return await _run("hc", "read", self.target)
+        mode, _, screen = (
+            await self._tmux(
+                "display-message",
+                "-p",
+                "-t",
+                self.target,
+                "#{pane_in_mode}",
+                ";",
+                "capture-pane",
+                "-p",
+                "-t",
+                self.target,
+            )
+        ).partition("\n")
+        if mode == "1":
+            raise TerminalUnavailable("tmux pane is in a mode (such as copy mode)")
+        if mode != "0":
+            raise TerminalUnavailable("tmux did not identify whether the pane is in a mode")
+        return screen
+
+    async def require_empty_box(self) -> None:
+        if not _empty_box(await self._screen()):
             raise TerminalUnavailable("prompt box is not visibly empty (a draft or active turn)")
 
     async def type_compact(self) -> None:
         if self.kind == "herdr":
-            await _run("hc", "keys", self.target, *"/compact", "enter")
+            await _run("hc", "keys", self.target, *"/compact")
         else:
-            await self._tmux(
-                "send-keys",
-                "-t",
-                self.target,
-                "-l",
-                "/compact",
-                ";",
-                "send-keys",
-                "-t",
-                self.target,
-                "Enter",
-            )
+            await self._tmux("send-keys", "-t", self.target, "-l", "/compact")
+
+    async def require_compact_box(self) -> None:
+        _require_compact_box(await self._screen())
+
+    async def press_enter(self) -> None:
+        if self.kind == "herdr":
+            await _run("hc", "keys", self.target, "enter")
+        else:
+            await self._tmux("send-keys", "-t", self.target, "Enter")
 
     async def _tmux(self, *args: str) -> str:
         return await _run("tmux", "-S", self.socket, *args)
