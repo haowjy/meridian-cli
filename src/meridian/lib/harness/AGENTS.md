@@ -55,10 +55,9 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
   surface that opens or resumes a session must select the reserved policy agent, or the
   session runs without Meridian's permissions.
 - **A harness's user settings file belongs to the person.** Never remove or rewrite an
-  entry, and write nothing project-specific there. Claude and OpenCode name their entries in
-  `user_settings()`; the shared writer appends missing entries, keeps every other byte and
-  leaves a file it can't parse alone ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
-  agy uses the hook-safe helper described below.
+  entry, and write nothing project-specific there. Adapters name the files and entries in
+  `user_settings()`; the shared writer adds only what is missing. It leaves malformed files
+  and conflicting entries alone ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
 - **`env_defaults()` fills missing or blank child values** from the launch context and
   effective child env, never ambient env. Forced adapter policy rides
   `project_launch_env()`.
@@ -233,11 +232,9 @@ same transcript reader as interactive sessions.
   `--settings` rule would not reach one, registration comes after agy's own start-up writes
   to the file, and `/config` rewrites the file. agy reads the file only at start (probed on
   1.5.20), so a rule the hook adds applies from the next start. Meridian also adds it
-  before every agy launch (the plugin-primary port for interactive launches,
-  `prepare_prelaunch` for spawns). Both call the hook's `agy/user_settings.ensure_user_config`, which updates
-  the watcher rule and user-wide MCP entry independently, writing through symlinks. A
-  file that won't parse or a conflicting `meridian` entry stays unchanged and is reported
-  (the hook logs it; launch warns). A watcher that cannot see `watch/` or
+  before every agy launch. The adapter and the hook name the same watcher rule and
+  user-wide MCP entry in `agy/user_settings.py`. Launch warns when it cannot add an entry;
+  the hook records the warning in its log. A watcher that cannot see `watch/` or
   open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
   also read the busy mark and lock at their old places in the process directory, for a
   project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.

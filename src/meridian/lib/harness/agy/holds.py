@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import threading
 import time
 from collections.abc import Coroutine
@@ -447,7 +448,9 @@ def _reopen(
     target = spawn_store.get_spawn(runtime_root, str(owner)) if owner is not None else None
     if target is None:
         raise ValueError(
-            f"conversation {conversation} belongs to {chat_id}, but its spawn is missing"
+            f"conversation {conversation} belongs to {chat_id}, but its spawn is missing. "
+            f"Run `agy --conversation {shlex.quote(conversation)}` to resume without Meridian, "
+            "or run `meridian agy` to start a new tracked conversation."
         )
     # Both refusals end in CLI advice ("; use meridian message ... or --fork ..."), which the
     # agy model cannot act on: keep the cause.

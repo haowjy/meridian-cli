@@ -135,9 +135,6 @@ class PluginPrimaryPorts:
     refused_passthrough: Mapping[str, str]
     # Said when ``--work`` or ``--task-dir`` only adds directories to the session.
     workspace_note: str
-    # Readies the machine for the command, before starting the harness
-    # (never for ``--dry-run``); returns warnings to print with it.
-    before_launch: Callable[[], tuple[str, ...]]
     # Read the candidate chats while the exited harness PID still belongs to this launch.
     resume_chats: Callable[[int], tuple[str, ...]]
     # Explicitly named row the plugin may move when reopening a conversation.

@@ -275,6 +275,7 @@ class LaunchContext:
     # Adapter input transformations surface here instead of silently mutating.
     warnings: tuple[CompositionWarning, ...] = ()
     model_selection: ModelSelectionContext | None = None
+    user_settings: tuple[UserSettings, ...] = ()
 
     def enforcement_report(self) -> EnforcementReport:
 
@@ -1897,18 +1898,9 @@ def bind_launch_context(
             if getattr(projected_spec, name) != getattr(materialized.spec, name)
         }
     )
-    environment_warnings = (
-        *pin_warnings,
-        *harness.launch_environment_warnings(child_env=env, child_cwd=child_cwd),
-        *_user_settings_warnings(
-            harness.user_settings(spec=spec, child_env=env, child_cwd=child_cwd)
-        ),
+    launch_environment_warnings = harness.launch_environment_warnings(
+        child_env=env, child_cwd=child_cwd
     )
-    if environment_warnings:
-        composition_warnings = (*composition_warnings, *environment_warnings)
-        resolved_request = resolved_request.model_copy(
-            update={"warning": summarize_composition_warnings(composition_warnings)}
-        )
     caller_boundary = CallerBoundary.from_floor(
         # A primary is the person's session: it records what its harness may apply, so a sandbox
         # the harness chooses gives it no floor. A spawn records the narrowest, so it never
@@ -1931,6 +1923,17 @@ def bind_launch_context(
         )
     )
     spec = bind_launch_runtime(harness.id, spec, env=env)
+    user_settings = harness.user_settings(spec=spec, child_env=env, child_cwd=child_cwd)
+    environment_warnings = (
+        *pin_warnings,
+        *launch_environment_warnings,
+        *_user_settings_warnings(user_settings),
+    )
+    if environment_warnings:
+        composition_warnings = (*composition_warnings, *environment_warnings)
+        resolved_request = resolved_request.model_copy(
+            update={"warning": summarize_composition_warnings(composition_warnings)}
+        )
     environment = ResolvedLaunchEnvironment.build(
         child_context_env=child_context_env,
         plan_env=dict(bindings.plan_overrides),
@@ -1971,23 +1974,17 @@ def bind_launch_context(
         seed_harness_session_args=seed_harness_session_args,
         warnings=composition_warnings,
         model_selection=model_selection,
+        user_settings=user_settings,
     )
 
 
-def _user_settings_warnings(settings: UserSettings | None) -> tuple[CompositionWarning, ...]:
-    """Say, at bind (so ``--bg`` and ``--dry-run`` show it too), a file a launch can't add to."""
+def _user_settings_warnings(files: tuple[UserSettings, ...]) -> tuple[CompositionWarning, ...]:
+    """Say, at bind (so ``--bg`` and ``--dry-run`` show it too), what a launch can't add."""
 
-    if settings is None or (problem := user_settings_problem(settings)) is None:
-        return ()
-    return (
-        CompositionWarning(
-            code="harness_user_settings_unchanged",
-            message=(
-                f"Meridian can't add its command allows to {settings.path.as_posix()} "
-                f"({problem}), so sessions you start without Meridian will ask before "
-                "running Meridian's commands; this launch carries its own."
-            ),
-        ),
+    return tuple(
+        CompositionWarning(code="harness_user_settings_unchanged", message=problem)
+        for settings in files
+        if (problem := user_settings_problem(settings)) is not None
     )
 
 
@@ -1996,11 +1993,10 @@ def materialize_launch_context(context: LaunchContext) -> None:
     ensure_project_lifetime_lock(context.runtime_root)
     binding = context.binding
     write_pinned_shim(binding.environment.final_env)
-    settings = context.harness.user_settings(
-        spec=binding.spec, child_env=binding.environment.final_env, child_cwd=binding.child_cwd
-    )
-    if settings is not None:
-        ensure_user_settings(settings)
+    known_warnings = {warning.message for warning in context.warnings}
+    for warning in ensure_user_settings(context.user_settings):
+        if warning not in known_warnings:
+            logger.warning(warning)
 
 
 __all__ = [

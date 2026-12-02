@@ -221,7 +221,6 @@ class HarnessPrelaunchState(BaseModel):
 
     env_overrides: dict[str, str] = Field(default_factory=_empty_env_overrides)
     metadata: dict[str, str] = Field(default_factory=_empty_prelaunch_metadata)
-    warnings: tuple[str, ...] = ()
     # In-memory facts for this launch's primary message route (a per-launch secret, say):
     # never serialized, logged or written to disk.
     route_payload: object | None = Field(default=None, repr=False, exclude=True)
@@ -386,9 +385,8 @@ class HarnessAdapter(Protocol, Generic[AdapterSpecT]):
         spec: ResolvedLaunchSpec,
         child_env: Mapping[str, str],
         child_cwd: Path,
-    ) -> UserSettings | None:
-        """The user settings file where this harness lets sessions Meridian didn't start run
-        Meridian's commands, and the entries it needs; ``None`` when the harness has none."""
+    ) -> tuple[UserSettings, ...]:
+        """The user files and entries Meridian adds before starting this harness."""
         ...
 
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]: ...

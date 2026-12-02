@@ -22,12 +22,18 @@ OpenCode V2 adds allows for the catalog-derived shell grants (`launch/permission
 the person's list already has a rule for the same resource. `OPENCODE_CONFIG` names
 a file read in addition to the user config, so it is not edited. Pi has no permission file.
 
-The adapter names the file and entries. `launch/context.py` warns at bind when the file
-can't take them; `materialize_launch_context` appends missing entries through
-`lib/harness/user_settings.py` without changing other bytes. A launch carries its own
-grants, independent of this file. Meridian never cleans up older grants or writes
-`~/.claude.json` or `$CODEX_HOME/config.toml`: `meridian doctor` prints one-time setup
-instructions for hand-started sessions.
+agy adds the watcher grant and the user-wide MCP server to separate files. Unlike Claude
+and OpenCode's grants, agy needs these files at process start. The project hook also adds
+the entries for hand-started sessions, where they apply at the next start.
+
+The adapter names the files and entries. Bind warns about each file that can't take an
+entry. Real launches (including plugin-held primaries, which have no runner) use
+`lib/harness/user_settings.py` to add missing list items and object keys without changing
+other bytes. The writer follows symlinks, leaves conflicts alone, and tries each file
+independently. It can't coordinate with a harness that writes its own config without a
+shared lock. Meridian never cleans up older grants or writes `~/.claude.json` or
+`$CODEX_HOME/config.toml`: `meridian doctor` prints one-time setup instructions for
+hand-started sessions.
 
 | Report status | Meaning |
 |---|---|

@@ -22,8 +22,6 @@ from meridian.lib.harness.adapter import (
     BootstrapMode,
     HarnessCapabilities,
     HarnessContract,
-    HarnessPrelaunchState,
-    RecordConfigDirFn,
     RunPromptPolicy,
     SpawnParams,
     WorkspaceRoots,
@@ -44,7 +42,7 @@ from meridian.lib.harness.agy.state import (
     read_json,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
-from meridian.lib.harness.agy.user_settings import ensure_user_config, user_config_warnings
+from meridian.lib.harness.agy.user_settings import agy_user_settings
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -53,6 +51,7 @@ from meridian.lib.harness.bundle import (
     register_harness,
 )
 from meridian.lib.harness.connections.agy_stdio import BASE_COMMAND_AGY_STREAMING, AgyConnection
+from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.command import normalize_system_prompt_passthrough_args
 from meridian.lib.launch.composition import (
     ComposedLaunchContent,
@@ -68,8 +67,6 @@ from meridian.lib.utils.json_shapes import json_list, json_object
 
 if TYPE_CHECKING:
     from meridian.lib.config.models import MeridianConfig
-    from meridian.lib.state.native_identity import NativeIdentity
-    from meridian.lib.state.paths import LaunchPaths
 
 # The custom-agent setting, carried from the launch's config to bind and to descendants.
 _CUSTOM_AGENT_ENV = declared_env_var(AgyHarnessProfileBase, "custom_agent")
@@ -298,25 +295,10 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             ),
         )
 
-    def launch_environment_warnings(
-        self, *, child_env: Mapping[str, str], child_cwd: Path
-    ) -> tuple[CompositionWarning, ...]:
-        return tuple(
-            CompositionWarning(code="agy_user_config_unchanged", message=warning)
-            for warning in user_config_warnings()
-        )
-
-    def prepare_prelaunch(
-        self,
-        *,
-        launch: LaunchPaths,
-        identity: NativeIdentity | None,
-        child_cwd: Path,
-        child_env: dict[str, str],
-        resolved_harness_session_id: str,
-        record_effective_config_dir: RecordConfigDirFn | None = None,
-    ) -> HarnessPrelaunchState:
-        return HarnessPrelaunchState(warnings=ensure_user_config())
+    def user_settings(
+        self, *, spec: ResolvedLaunchSpec, child_env: Mapping[str, str], child_cwd: Path
+    ) -> tuple[UserSettings, ...]:
+        return agy_user_settings()
 
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
         return {_CUSTOM_AGENT_ENV: str(config.harness.agy.custom_agent).lower()}
@@ -455,7 +437,6 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
         "--work and --task-dir do not move the session: it starts in the project directory "
         "and is not attached to the work item."
     ),
-    before_launch=ensure_user_config,
     resume_chats=_resume_chats,
     continue_row_env=CONTINUE_ENV,
 )

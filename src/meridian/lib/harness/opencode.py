@@ -464,13 +464,13 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         spec: ResolvedLaunchSpec,
         child_env: Mapping[str, str],
         child_cwd: Path,
-    ) -> UserSettings | None:
+    ) -> tuple[UserSettings, ...]:
         """V2's user config; V1 is frozen and gets none."""
 
         _ = child_cwd
         if bound_opencode_version(spec.opencode_version) != "v2":
-            return None
-        return UserSettings(resolve_opencode_user_config_file(child_env), (_USER_GRANTS,))
+            return ()
+        return (UserSettings(resolve_opencode_user_config_file(child_env), (_USER_GRANTS,)),)
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None

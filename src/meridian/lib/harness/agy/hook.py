@@ -50,8 +50,9 @@ from meridian.lib.harness.agy.state import (
     write_private_json,
     write_seen,
 )
-from meridian.lib.harness.agy.user_settings import ensure_user_config
+from meridian.lib.harness.agy.user_settings import agy_user_settings
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
+from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
 _ERROR_LOG_LIMIT = 256 * 1024
@@ -103,7 +104,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             if not acquired:
                 return None
             request = _register(proc_dir, conversation, payload, registration)
-        for warning in ensure_user_config():
+        for warning in ensure_user_settings(agy_user_settings()):
             _log_error(warning)
     if request.get("role") == "subagent":
         return None

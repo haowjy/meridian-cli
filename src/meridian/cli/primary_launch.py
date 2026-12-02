@@ -24,6 +24,7 @@ from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.bundle import get_launch_ports
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.launch import LaunchRequest, SessionMode, launch_primary
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.continue_launch import (
@@ -648,7 +649,7 @@ def run_primary_launch(
                     continue_warning,
                     *prepared_warnings,
                     note,
-                    *plugin_ports.before_launch(),
+                    *ensure_user_settings(launch_result.user_settings),
                 )
                 if warning
             )
