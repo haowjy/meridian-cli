@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-02
+
+### Fixed
+- `meridian agy` now prints a `meridian --continue <chat>` command on exit when the agy plugin recorded one chat for the launch.
+- Closing a primary session’s terminal no longer replaces the harness exit status with an output error.
+
 ## [0.32.0] - 2026-12-02
 
 ### Upgrade notes
