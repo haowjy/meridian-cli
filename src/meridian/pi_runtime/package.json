@@ -45,5 +45,5 @@
       "esbuild"
     ]
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.25.1"
 }
