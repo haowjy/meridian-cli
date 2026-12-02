@@ -25,6 +25,13 @@ Restart open agy windows to pick up the shared `meridian` tool's spawn check. Th
 tool checks the named profile when agy opens or resumes a conversation. Use
 `meridian agy --continue REF` to reopen one from the terminal.
 
+### Mars 0.45.1 is required
+
+Meridian requires `mars-agents==0.45.1`. Meridian's built-in `explorer`, `session-miner` and
+`web-researcher` give way to an installed package's agent of the same name, as
+`meridian-base` and `meridian-dev-workflow` provide. Mars 0.45.1 reports that as an `info` line
+in `meridian mars validate` and `meridian mars sync --verbose` instead of a warning on every sync.
+
 ## 0.32.0
 
 ### Claude Code and Codex run Meridian through MCP
