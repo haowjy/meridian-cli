@@ -112,6 +112,7 @@ contract) needs Jimmy's approval before it starts. Before opening a PR or mergin
 
 Patch changes merge to `main` on their own once the checks pass. Anything greater than a
 patch (`release:minor` or `release:major`) is different: land its parts on the release
-branch, with the release PR open for review (not a draft). Merging it releases, so leave it
-unmerged until you ask Jimmy to release and he agrees; other minor or major changes may still
-join the branch until then.
+branch, with the release PR open for review (not a draft). Merging it releases. The agent
+leading the release decides when it is complete: no part PR is still open against the release
+branch, every part's live checks have run, and the combined change passes the full gate. Then
+merge it and tell Jimmy what shipped.

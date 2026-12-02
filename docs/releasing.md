@@ -55,13 +55,12 @@ merge to `main` on their own.
    renderer, so part PRs merged into the release branch never render on their own.
 3. The agent leading the release merges its part PRs into the release branch once each
    passes its own review and CI, without asking.
-4. Merging the release PR releases, so it stays open and unmerged until the agent leading
-   the release asks Jimmy to release it and he agrees. Until then other minor and major
-   changes may still join the branch. Once he agrees and the combined change passes the full
-   gate, merge it; CI releases everything once. If other merges race with that job, the
-   release still uses the release PR's minor/major label and combined notes. Range-wide
-   label selection does not authorize merging the release PR before Jimmy agrees; part PRs
-   remain outside the main range.
+4. Merging the release PR releases. The agent leading the release decides when the release
+   is complete: no part PR is still open against the release branch (`gh pr list --base
+   release/v<X>.<Y>.0`), each part's live checks have run, and the combined change passes the
+   full gate. Then it merges the release PR and tells Jimmy what shipped; CI releases
+   everything once. If other merges race with that job, the release still uses the release
+   PR's minor/major label and combined notes.
 
 Work that must ship separately (for example, a part another release depends on) gets its
 own release. Decide that when the work is planned, not at merge time.
