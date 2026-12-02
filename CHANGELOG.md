@@ -6,6 +6,40 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-02
+
+### Upgrade notes
+- Restart Claude Code and Codex sessions to get the Meridian tool. For hand-started sessions, run `meridian doctor` for one-time setup. Existing shell grants are left alone. See [Claude Code and Codex setup](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#claude-code-and-codex-run-meridian-through-mcp).
+- Scripts that need a child's report or exit code on the launch command must pass `--no-bg` or opt out of default detachment with `[spawn] auto_bg = false` or `MERIDIAN_SPAWN_AUTO_BG=false`. See [foreground spawns](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#spawns-detach-by-default).
+- Run `spawn cancel-all --include-others` from a terminal with no session context. See [spawn cancellation](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#spawn-cancellation-follows-ownership).
+- Detect an unattached `work show` by JSON `null`, not a nonzero exit status. See [unattached work show](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#unattached-work-show-is-a-successful-read).
+- Run `meridian mars sync` and restart interactive agy to get the watcher that wakes for finished background spawns. See [agy child results](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#interactive-agy-wakes-for-child-results).
+
+### Added
+- Serve the shared `meridian` MCP tool over stdio with `meridian harness-mcp stdio`.
+- Interactive agy leads wake for finished background spawns and get results on the next turn. Use `--bg`, start the watcher when asked, and end the turn instead of blocking on a wait.
+- Send the contents of a local UTF-8 file with `meridian message ADDRESS --prompt-file PATH`; use `--prompt-file -` for stdin.
+
+### Changed
+- Claude Code and Codex launches register the Meridian MCP tool rather than writing shell escape grants. Claude keeps Bash for reads, waits, and completion signals; Codex uses the tool for all supported commands.
+- `meridian spawn` detaches by default and returns a spawn ID. Use `meridian spawn wait <id>` to get the result. Long MCP waits in Codex and agy return a checkpoint before the tool deadline; run the wait again to keep waiting.
+- A session may cancel only itself or its descendants. A refusal names the owner to message or directs you to the terminal user who started the spawn.
+- Every session may send messages, list, read and offer inbox messages, cancel its own spawns, prepare work paths and preview launches with `spawn --dry-run`, whether or not its profile may start children.
+- The Meridian tool also runs plain `meridian doctor`, `task-dir set`/`clear`, `mars list`, `mars models list` and `mars check`, and treats empty arguments as help.
+- Fresh children inherit unset sandbox settings from the caller, and the stricter of the caller's and their own network policy. Explicitly weaker settings still fail and suggest a compatible option.
+- `work show` succeeds without an attachment and tells you how to start a work item; JSON prints `null`.
+- `session log --last N` and `-n N` are aliases for `--tail N`.
+- `--fork REF` with `-a`, `-m`, or `--skills` uses `--fork-fresh` and prints a note.
+
+### Fixed
+- Skip tests that use real harness credentials or may incur model cost unless explicitly enabled.
+- agy's idle watcher starts in agy's default sandbox, so queued messages and finished background spawns wake an idle session (before, the watcher needed `meridian` on the sandbox's PATH and failed). Wake turns include each child's report, bounded.
+- Claude Code sessions run Meridian reads such as `spawn context` and `inbox list` in Bash without a permission prompt.
+- `spawn cancel-all` cancels the caller's descendants and leaves the caller running.
+- Codex refuses a launch whose Meridian tool would lose the caller's limits.
+- `meridian message` reports how a target ended and saves unsent text privately. Run the printed command on the sending machine to reuse the text. For a cold session, Meridian also offers a command to wake it with the saved text.
+- Headless agy spawns can call the Meridian tool from a synced checkout without registering a second session (#1204).
+
 ## [0.31.2] - 2026-12-01
 
 ### Fixed
