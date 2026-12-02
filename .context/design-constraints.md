@@ -80,8 +80,9 @@ Claude exclusions use a space before `*`; agy checks resolved catalog paths. No 
 still redirect the work store to arbitrary directories
 ([#1168](https://github.com/haowjy/meridian-cli/issues/1168)); that hole is unchanged.
 
-**Checked by** `tests/platform/test_launch_gate.py`, `test_launch_gate_review.py`
-and `test_process_scope_fallback.py`.
+**Checked by** `tests/platform/test_launch_gate.py`, `test_launch_gate_review.py`,
+`test_process_scope_fallback.py` and `tests/extended/platform/test_launch_lock.py`
+(full suite only for `terminate_pgid` PID-reuse).
 
 Every termination goes through `check_root_identity` (`process_scope/base.py`): a PID
 is signalled only when its live birth time matches the recorded one. An unset birth, an

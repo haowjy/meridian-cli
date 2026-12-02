@@ -4,7 +4,8 @@
 
 - Default gate: `uv run pytest-llm` runs `testpaths` from `pyproject.toml` and stops at the first failure.
 - Full automated suite: `uv run pytest tests/` or `tests/smoke/scripts/extended.sh`
-  adds `tests/extended/` and all integration tests.
+  adds `tests/extended/`, all integration tests, and any pytest modules under
+  `tests/smoke/` and `tests/e2e/`.
 - Cheap executable smoke: `tests/smoke/scripts/cli.sh` runs a local CLI workflow
   with disposable state and no network or model calls.
 - Live tests: select the test path and pass `--live` or set `MERIDIAN_LIVE_TESTS=1`

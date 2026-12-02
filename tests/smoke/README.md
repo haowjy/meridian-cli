@@ -8,8 +8,8 @@ Most files are markdown guides. A few are pytest modules outside `testpaths`, so
 only an explicit path collects them. `test_mars_agents_query.py` exercises the
 installed `mars` binary and skips when it is absent. `test_overlay_resume.py`
 starts a session through Meridian, then resumes it with `claude` alone. It uses
-your real Claude login and a Haiku-class model. It is skipped unless you pass
-`--live` or set `MERIDIAN_LIVE_TESTS=1`.
+your real Claude login and a Haiku-class model (about a cent a run), and is
+skipped unless you pass `--live` or set `MERIDIAN_LIVE_TESTS=1`.
 
 ## Tiers
 
