@@ -547,6 +547,19 @@ another harness. Meridian uses only agy's supported CLI; it does not read its cr
 
 ### Idle notices and keepwarm
 
+When agy's cache warning fires, the state reminder asks the model to update the attached
+work item. To turn off the reminder and its `compact-now` choice, set
+`state_reminder = false` under `[harness.agy.idle]`.
+
+To try it, ask agy to run `meridian work start "Track this fix"` through its Meridian tool.
+The reminder can offer `compact-now` whether you start the session with `meridian agy`
+or plain `agy` with the Meridian plugin. Start agy in a herdr terminal or tmux pane and
+leave it in the foreground there. If the model chooses `compact-now`, Meridian types
+`/compact` while the cache is warm, only if the prompt box is visibly empty and no new
+turn has started. Meridian skips compaction in tmux copy mode and checks that the prompt
+box still shows only `/compact` before pressing Enter. Outside herdr or tmux, the reminder
+still asks for the update but does not offer to compact.
+
 An `agy` session gets the idle push notice and cache warning like other harnesses
 ([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,
 so Meridian assumes 30 minutes (`ttl_seconds = 1800`) and warns `warn_minutes` before it ends.
@@ -562,12 +575,13 @@ keepwarm = false      # true: keep the cache warm with Meridian messages after t
 keepwarm_pings = 3    # at most this many per stretch (the reminder takes the first)
 ```
 
-With `keepwarm = true`, up to `keepwarm_pings` messages follow the warning, one lead apart. Each
-costs two model calls on your quota. A ping only goes out when the session can be woken, and the
-run ends when you type or the model replies `stop-waiting`. Unlike Claude's ping, `agy`'s ping
-turn is not read-only, so a model that acts on it runs an ordinary turn. A ping still queued when
-the cache goes cold is dropped. The keys are the `[harness.<harness>.idle]` rows in
-[reference/configuration.md](reference/configuration.md).
+With `keepwarm = true`, Meridian sends up to `keepwarm_pings` prompts at and after the
+warning, one lead apart. Each costs two model calls on your quota. A ping only goes out when
+the session can be woken. Keepwarm pings stop when you return, the model chooses
+`stop-waiting` or `compact-now`, or agy compacts the main conversation, whether by
+`/compact` or automatically. Unlike Claude's ping, agy's ping runs an ordinary turn
+that can use tools. A ping still queued when the cache goes cold is dropped. See the
+`[harness.<harness>.idle]` keys in [the configuration reference](reference/configuration.md).
 
 State is under `~/.meridian/agy/`; only its `watch/` folder is visible to `agy`'s sandbox.
 Uninstall steps, including removing the settings rule, are in the repository README.
