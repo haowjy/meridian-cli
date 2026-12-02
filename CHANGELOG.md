@@ -6,6 +6,21 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-02
+
+### Upgrade notes
+- Run `meridian mars sync` in each previously synced Antigravity project, then restart agy. If you added the old project entry by hand, remove only that entry yourself. Update permissions naming the old tool to `mcp_meridian_meridian`. See [Antigravity upgrade and rollback](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#antigravity-loads-the-meridian-tool-from-user-config).
+
+### Added
+- An Antigravity (`agy`) session running in herdr or tmux can now compact itself at the idle
+  state reminder, like Claude: the reminder offers `compact-now`, and on that reply Meridian
+  types `/compact` into the session's own terminal while the cache is still warm. It types only
+  into an empty prompt box and skips, with a logged reason, when you left a draft there.
+
+### Fixed
+- Interactive and background Antigravity sessions get the Meridian tool on turn one. Adding the tool no longer invalidates Gemini's prompt cache on turn two.
+- The old plugin tool and the new user-wide tool use the same Meridian session before you re-sync. They no longer risk binding one conversation to two chats.
+
 ## [0.33.0] - 2026-12-02
 
 ### Upgrade notes
