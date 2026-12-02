@@ -16,6 +16,7 @@ from meridian.lib.core.permission_policy import (
     ReportStatus,
     complete_report,
 )
+from meridian.lib.core.refs import is_chat_id
 from meridian.lib.core.types import HarnessId, TransportId
 from meridian.lib.harness.adapter import (
     BootstrapMode,
@@ -37,6 +38,8 @@ from meridian.lib.harness.agy.state import (
     PROJECT_ENV,
     RUNNER_ENV,
     native_store,
+    process_dir,
+    read_json,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
 from meridian.lib.harness.agy.user_settings import SettingsRefused, ensure_watcher_grant
@@ -414,6 +417,19 @@ def _add_watcher_grant() -> tuple[str, ...]:
     return ()
 
 
+def _resume_chats(pid: int) -> tuple[str, ...]:
+    proc_dir = process_dir(pid)
+    if proc_dir is None:
+        return ()
+    chats: set[str] = set()
+    for path in (proc_dir / "rows").glob("*.json"):
+        row = read_json(path)
+        chat = row.get("chat_id") if row is not None else None
+        if isinstance(chat, str) and is_chat_id(chat):
+            chats.add(chat)
+    return tuple(sorted(chats))
+
+
 _PLUGIN_PRIMARY = PluginPrimaryPorts(
     refused_options={
         "--fork": _FORK_REASON,
@@ -436,7 +452,8 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
         "--work and --task-dir do not move the session: it starts in the project directory "
         "and is not attached to the work item."
     ),
-    before_exec=_add_watcher_grant,
+    before_launch=_add_watcher_grant,
+    resume_chats=_resume_chats,
     continue_row_env=CONTINUE_ENV,
 )
 

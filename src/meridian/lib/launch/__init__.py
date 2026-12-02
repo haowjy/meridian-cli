@@ -232,7 +232,7 @@ def launch_primary(
         )
         if launch_plan is not None:
             launch_plan = launch_plan.model_copy(update={"requested_model": request.model})
-        # Plugin-held primaries exec without a runner; the CLI needs the command's
+        # Plugin-held primaries run without a runner; the CLI needs the command's
         # directory and overlay, not the preview's synthetic session identity.
         plugin_held = is_plugin_hosted(preview_context.harness.id)
         return LaunchResult(

@@ -124,7 +124,7 @@ def _no_event_sinks(launch: LaunchPaths) -> tuple[Callable[[RawHarnessEvent], No
 
 @dataclass(frozen=True)
 class PluginPrimaryPorts:
-    """Preparation for a plugin-held primary.
+    """Preparation and exit attribution for a plugin-held primary.
 
     Registered exactly for the plugin-hosted harnesses (``is_plugin_hosted``).
     """
@@ -135,9 +135,11 @@ class PluginPrimaryPorts:
     refused_passthrough: Mapping[str, str]
     # Said when ``--work`` or ``--task-dir`` only adds directories to the session.
     workspace_note: str
-    # Readies the machine for the command, once per launch, before exec
+    # Readies the machine for the command, before starting the harness
     # (never for ``--dry-run``); returns warnings to print with it.
-    before_exec: Callable[[], tuple[str, ...]]
+    before_launch: Callable[[], tuple[str, ...]]
+    # Read the candidate chats while the exited harness PID still belongs to this launch.
+    resume_chats: Callable[[int], tuple[str, ...]]
     # Explicitly named row the plugin may move when reopening a conversation.
     continue_row_env: str
 

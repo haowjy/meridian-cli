@@ -1,6 +1,6 @@
 """Meridian from native Antigravity (``agy``): hook, MCP server and their state.
 
-Meridian execs interactive ``agy`` directly; its plugin registers and holds the row.
+Meridian starts and waits for interactive ``agy`` directly; its plugin registers and holds the row.
 A project plugin
 (``src/meridian/mars/``, installed by ``meridian mars sync``) runs
 ``meridian harness-hook agy <event>`` from ``agy``'s hooks and starts

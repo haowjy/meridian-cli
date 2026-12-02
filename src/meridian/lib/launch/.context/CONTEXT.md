@@ -33,15 +33,33 @@ An initial owned observation conflicting with the assignment or fork source fail
 attempt; later IDs are diagnostic. Only a verified exit chat replaces the entry chat
 for spawn references and resume hints.
 
-## Plugin-held primary exec
+## Plugin-held primaries
 
 After routing, `launch_primary` returns the prepared command and overlay for a
 plugin-hosted primary instead of entering `run_harness_process`. It reserves no row.
-The CLI validates unsupported options, runs the watcher's settings grant, drains
-telemetry, changes directory and execs. Startup is shared with runner-owned primaries;
-only the resolved harness decides who owns the session. Explicit `--work` is
-materialized through the ordinary primary path, though the plugin-held row is not
-attached to that item.
+The CLI validates unsupported options, requires a terminal and runs the watcher's
+settings grant. A fresh interpreter in the shell's foreground job waits on a start pipe
+before it execs the harness. Closing the pipe before release cancels startup; its read
+end does not reach the harness. The harness gets the prepared directory, stdio and
+`inherit_child_env`. The parent drains telemetry after the launch.
+
+After release, the terminal, shell and remote bridge signal the job directly. The
+launcher does not relay those signals when the terminal is still open: it cannot
+distinguish an individual signal from the parent's copy of a group signal. To stop a
+running TUI, target the job or the TUI, not just Meridian's PID. On Linux, a PTY close
+sends HUP only to its session leader. If Meridian is that leader rather than a shell
+or bridge, it forwards that one hangup to its unreaped TUI. The start helper installs a
+parent-death SIGHUP so a hard crash still lets agy clean up. A fresh interpreter avoids
+running Python in a fork of Meridian's threaded process. macOS has no equivalent
+parent-death signal; there, if only Meridian is forcibly killed, the TUI can outlive it.
+
+The launcher reads the plugin's candidate chats before reaping the child, since the
+notice sweep can remove its process directory as soon as the PID/birth disappears.
+The CLI uses a single candidate for the normal resume line and returns the harness's
+status. Primary output is skipped if its original stdout terminal hung up. Startup is
+shared with runner-owned primaries; only the resolved harness decides who owns the row.
+Explicit `--work` is materialized through the ordinary primary path, though the
+plugin-held row is not attached to that item.
 
 The plugin's reopen calls `resolve_continue_target` before `begin_continue`, just like
 a launcher. Only an explicit row reference may change kind or caller. An agy launch

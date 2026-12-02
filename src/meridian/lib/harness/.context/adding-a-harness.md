@@ -58,7 +58,7 @@ older builds wrote chats for; a new harness never joins it. Do not add another h
 `== "claude"` branch outside `lib/harness/`; give the adapter a capability instead.
 
 A harness may use different ownership for interactive and headless sessions. agy
-execs interactive sessions without a runner and registers `PluginPrimaryPorts`;
+runs interactive sessions without a runner and registers `PluginPrimaryPorts`;
 its plugin holds primary rows, identified by `plugin_hosted.holds_row`. Its headless
 spawns register ordinary `ProcessPorts` and disable the plugin in the launch env.
 `PLUGIN_HOSTED` names interactive ownership, not a prohibition on spawning.

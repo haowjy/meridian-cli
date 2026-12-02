@@ -231,7 +231,7 @@ same transcript reader as interactive sessions.
   `--settings` rule would not reach one, registration comes after agy's own start-up writes
   to the file, and `/config` rewrites the file. agy reads the file only at start (probed on
   1.5.20), so a rule the hook adds applies from the next start, and `meridian agy` adds it
-  too, before it execs (`PluginPrimaryPorts.before_exec`, which runs once per
+  too, before starting agy (`PluginPrimaryPorts.before_launch`, which runs once per
   launch and never for `--dry-run`). A file that doesn't parse is left alone and logged
   (the hook) or warned about (`meridian agy`). A watcher that cannot see `watch/` or
   open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`

@@ -91,7 +91,7 @@ class LaunchResult(BaseModel):
     terminal_surface_mode: str | None = None
     turn_observed: bool | None = None
     launcher_diagnostics_path: Path | None = None
-    # Plugin-held primaries return prepared exec inputs without entering a runner.
+    # Plugin-held primaries return the prepared command without entering a runner.
     # Dry runs expose the same directory and environment overlay.
     plugin_hosted_harness: HarnessId | None = None
     command_cwd: Path | None = None

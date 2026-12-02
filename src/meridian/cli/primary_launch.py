@@ -14,6 +14,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.cli.argv_normalization import validate_fork_mode
+from meridian.cli.invocation import current_output_sink, emit
 from meridian.cli.relocate_prompt import RelocateStop
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
@@ -38,9 +39,9 @@ from meridian.lib.launch.continue_replay import (
 )
 from meridian.lib.launch.fork import require_replayed_agent
 from meridian.lib.launch.plugin_primary import (
-    exec_plugin_primary,
     refuse_unreachable_options,
     require_terminal,
+    run_plugin_primary,
 )
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
@@ -149,6 +150,16 @@ class PrimaryLaunchOutput(BaseModel):
         if self.launcher_diagnostics_path is not None:
             lines.append(format_launcher_diagnostics_pointer(self.launcher_diagnostics_path))
         return "\n".join(lines)
+
+
+def finish_primary_launch(output: PrimaryLaunchOutput, *, started_with_terminal: bool) -> None:
+    # A hung-up terminal cannot flush the result. Keep the harness exit status.
+    if not started_with_terminal or sys.stdout.isatty():
+        if output.warning:
+            current_output_sink().warning(output.warning)
+        emit(output)
+    if output.shell_status != 0:
+        raise SystemExit(output.shell_status)
 
 
 def resolve_session_target(
@@ -266,6 +277,8 @@ def run_primary_launch(
                 return "Fork dry-run."
             return "Launch dry-run."
         if exit_code == 0:
+            if launch_result.plugin_hosted_harness is not None and continue_chat_id is None:
+                return "Session ended without a Meridian resume command."
             if resume_target is not None:
                 if turn_observed is False:
                     return "Session ended without a new turn."
@@ -630,7 +643,7 @@ def run_primary_launch(
             note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
             warnings = (
                 tuple(item for item in (continue_warning, launch_result.warning, note) if item)
-                + plugin_ports.before_exec()
+                + plugin_ports.before_launch()
             )
             env = dict(launch_result.command_env)
             if continue_source is not None and parse_ref(normalized_continue_ref).kind in {
@@ -640,12 +653,26 @@ def run_primary_launch(
                 env[plugin_ports.continue_row_env] = continue_source.id
             for warning in warnings:
                 print(f"warning: {warning}", file=sys.stderr)
-            exec_plugin_primary(
+            exit_code, chats = run_plugin_primary(
                 launch_result.plugin_hosted_harness,
                 launch_result.command,
                 cwd=Path(launch_result.command_cwd),
                 overlay=env,
+                resume_chats=plugin_ports.resume_chats,
             )
+            launch_result = launch_result.model_copy(
+                update={
+                    "exit_code": exit_code,
+                    "continue_chat_id": chats[0] if len(chats) == 1 else None,
+                    "warning": (
+                        "The plugin recorded several conversations; there is no single "
+                        "Meridian resume target."
+                        if len(chats) > 1
+                        else None
+                    ),
+                }
+            )
+            continue_warning = None
 
     continue_chat_id = launch_result.continue_chat_id
     row = None
@@ -693,7 +720,9 @@ def run_primary_launch(
             launch_result.warning,
         ),
         terminal_surface_mode=getattr(launch_result, "terminal_surface_mode", None),
-        command_cwd=launch_result.command_cwd.as_posix() if launch_result.command_cwd else None,
-        command_env=launch_result.command_env,
+        command_cwd=(
+            launch_result.command_cwd.as_posix() if dry_run and launch_result.command_cwd else None
+        ),
+        command_env=launch_result.command_env if dry_run else {},
         launcher_diagnostics_path=launch_result.launcher_diagnostics_path,
     )
