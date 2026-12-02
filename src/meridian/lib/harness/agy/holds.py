@@ -218,7 +218,7 @@ class ConversationHolds:
 
 def _may_spawn(project_root: Path, agent: str) -> bool:
     from meridian.lib.catalog.agent import parse_agent_profile
-    from meridian.lib.launch.policies import resolve_effective_mode, resolve_spawn_capability
+    from meridian.lib.launch.policies import resolve_spawn_access
     from meridian.lib.ops.mars import mars_resolve_agent
 
     profile = None
@@ -228,9 +228,7 @@ def _may_spawn(project_root: Path, agent: str) -> bool:
             profile = parse_agent_profile(path)
         except (OSError, ValueError) as exc:
             logger.warning("agy spawn access for %r: using no profile (%s)", agent, exc)
-    return resolve_spawn_capability(
-        profile, effective_mode=resolve_effective_mode(profile, kind="primary")
-    )
+    return resolve_spawn_access(profile, kind="primary").may_spawn
 
 
 def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:

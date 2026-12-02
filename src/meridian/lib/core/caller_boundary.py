@@ -206,6 +206,11 @@ def launcher_boundary() -> CallerBoundary | None:
         return None
 
 
+def launcher_may_spawn() -> bool:
+    boundary = launcher_boundary()
+    return not (boundary is not None and boundary.refuses_spawning)
+
+
 def spawn_refusal_text(command: str) -> str:
     """What a session that may not spawn is told when it runs *command*."""
 
@@ -383,6 +388,7 @@ __all__ = [
     "boundary_from_caller",
     "inside_launcher_sandbox",
     "launcher_boundary",
+    "launcher_may_spawn",
     "sandbox_identity",
     "sandboxed_state_write_text",
     "spawn_refusal_text",

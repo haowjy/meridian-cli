@@ -1516,7 +1516,7 @@ class SpawnSubagentsOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     agents: tuple[SpawnSubagentEntry, ...] = ()
-    # Why the default view is empty, so the caller learns `--all` instead of seeing nothing.
+    # The would-be source determines `empty`: cannot spawn, empty declared list, or no built-ins.
     empty: Literal["no_current_agent", "no_declared_agents", "cannot_spawn"] | None = None
     source: Literal["declared", "builtin"] | None = None
     # The project listed, for the commands a reader on another machine runs.

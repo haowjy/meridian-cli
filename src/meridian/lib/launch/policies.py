@@ -4,6 +4,7 @@ import logging
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 
 from meridian.lib.catalog.agent import AgentMode, AgentProfile, parse_agent_profile
 from meridian.lib.catalog.catalog_session import CatalogSession
@@ -171,17 +172,31 @@ class ResolvedLaunchPolicy:
 ResolvedPolicies = ResolvedLaunchPolicy
 
 
-def resolve_effective_mode(profile: AgentProfile | None, *, kind: SpawnKind) -> AgentMode:
-    if profile is not None and profile.mode is not None:
-        return profile.mode
-    return "primary" if kind == "primary" else "subagent"
+SpawnOffer = Literal["declared", "builtin"]
 
 
-def resolve_spawn_capability(profile: AgentProfile | None, *, effective_mode: AgentMode) -> bool:
+@dataclass(frozen=True)
+class SpawnAccess:
+    mode: AgentMode
+    offer: SpawnOffer | None
+
+    @property
+    def may_spawn(self) -> bool:
+        return self.offer is not None
+
+
+def resolve_spawn_access(profile: AgentProfile | None, *, kind: SpawnKind) -> SpawnAccess:
+    mode = profile.mode if profile is not None else None
+    if mode is None:
+        mode = "primary" if kind == "primary" else "subagent"
+    has_declared = profile is not None and bool(profile.subagents)
     capabilities = profile.meridian_capabilities if profile is not None else None
-    if capabilities is not None and capabilities.spawn is not None:
-        return capabilities.spawn
-    return effective_mode == "primary" or (profile is not None and bool(profile.subagents))
+    may_spawn = capabilities.spawn if capabilities is not None else None
+    if may_spawn is None:
+        may_spawn = mode == "primary" or has_declared
+    if not may_spawn:
+        return SpawnAccess(mode=mode, offer=None)
+    return SpawnAccess(mode=mode, offer="declared" if has_declared else "builtin")
 
 
 def _policy_warnings(

@@ -120,10 +120,11 @@ from .permissions import launch_permission_rules
 from .policies import (
     ModelSelectionContext,
     ResolvedLaunchPolicy,
+    SpawnAccess,
+    SpawnOffer,
     SurfacePolicyInput,
-    resolve_effective_mode,
     resolve_launch_policy,
-    resolve_spawn_capability,
+    resolve_spawn_access,
 )
 from .policy_snapshot import build_launch_policy_snapshot, overlay_continue_selection
 from .prompt import (
@@ -288,9 +289,7 @@ class PreparedLaunchSurface:
     content: PreparedLaunchContent
     runtime_seeds: PreparedLaunchRuntimeSeeds
     profile_tool_rules: tuple[ToolRule, ...]
-    primary_mode: bool
-    has_profile_subagents: bool
-    has_spawn_capability: bool
+    spawn_access: SpawnAccess
     model_selection: ModelSelectionContext | None
     # The last sync installed agents natively into this harness: its own agent tool stays usable.
     native_agent_copy: bool
@@ -798,8 +797,7 @@ def _project_content_at_bind(
     paths_in_user_turn: bool,
     chat_id: str | None,
     launch_facts: str,
-    spawn_capable: bool,
-    has_profile_subagents: bool,
+    offer: SpawnOffer | None,
     primary_prompt_is_synthetic: bool = False,
     projection_context: ContentProjectionContext | None = None,
 ) -> tuple[str, PreparedPromptPayload, ProjectedContent | None]:
@@ -814,8 +812,7 @@ def _project_content_at_bind(
 
     prompt_policy = harness.run_prompt_policy()
     capabilities = build_capabilities_prompt(
-        spawn_capable=spawn_capable,
-        has_profile_subagents=has_profile_subagents,
+        offer=offer,
         project_root=project_root,
         control_root=control_root,
         task_dir=task_dir,
@@ -957,7 +954,7 @@ def _build_shared_composition(
     *,
     policy: ResolvedLaunchPolicy,
     kind: SpawnKind,
-    spawn_capable: bool,
+    offer: SpawnOffer | None,
     lead: bool,
     inbox_line: str | None = None,
 ) -> tuple[CompositionBlock, ...]:
@@ -966,7 +963,7 @@ def _build_shared_composition(
     network = policy.execution_policy.network
     assert network is not None
     return build_guidance_blocks(
-        spawn_capable=spawn_capable,
+        offer=offer,
         lead=lead,
         loaded_skills=frozenset(
             skill.name for skill in policy.resolved_skills.loaded_skills if skill.content.strip()
@@ -1220,17 +1217,16 @@ def prepare_launch_surface(
     kind: SpawnKind = (
         "primary" if runtime.composition_surface == LaunchCompositionSurface.PRIMARY else "child"
     )
-    effective_mode = resolve_effective_mode(profile, kind=kind)
-    spawn_capable = resolve_spawn_capability(profile, effective_mode=effective_mode)
+    spawn_access = resolve_spawn_access(profile, kind=kind)
     session_mode = ((request.session.primary_session_mode or "fresh").strip().lower()) or "fresh"
     guidance_blocks = ()
     if runtime.composition_surface != LaunchCompositionSurface.DIRECT:
         guidance_blocks = _build_shared_composition(
             policy=policies,
             kind=kind,
-            spawn_capable=spawn_capable,
+            offer=spawn_access.offer,
             # A root launch is the session the user steers, whatever its profile says.
-            lead=kind == "primary" or effective_mode == "primary",
+            lead=kind == "primary" or spawn_access.mode == "primary",
             # Fresh launch only, so every continue recomposes the same bytes.
             inbox_line=launch_line(Path(runtime.runtime_root), datetime.now(UTC))
             if kind == "primary" and session_mode == "fresh"
@@ -1450,9 +1446,7 @@ def prepare_launch_surface(
             seed_session_args=seed_session_args,
         ),
         profile_tool_rules=profile_tool_rules,
-        primary_mode=effective_mode == "primary",
-        has_profile_subagents=profile is not None and bool(profile.subagents),
-        has_spawn_capability=spawn_capable,
+        spawn_access=spawn_access,
         model_selection=model_selection,
         native_agent_copy=(
             mars_agents is not None and mars_agents.installs_natively(harness.id.value)
@@ -1635,7 +1629,7 @@ def bind_launch_context(
         platform_tool_rules=resolved_request.platform_tool_rules,
         spawn=runtime.composition_surface == LaunchCompositionSurface.SPAWN_PREPARE,
         primary=runtime.composition_surface == LaunchCompositionSurface.PRIMARY,
-        has_spawn_capability=prepared.has_spawn_capability,
+        has_spawn_capability=prepared.spawn_access.may_spawn,
         native_agent_copy=prepared.native_agent_copy,
         allow_builtin_agents=allow_builtin_agents,
         shell_routes=prompt_policy.meridian_wait_in_shell,
@@ -1878,8 +1872,7 @@ def bind_launch_context(
         paths_in_user_turn=bool(link_chat) and not is_primary_launch,
         chat_id=primary_chat_id,
         launch_facts=launch_facts,
-        spawn_capable=prepared.has_spawn_capability,
-        has_profile_subagents=prepared.has_profile_subagents,
+        offer=prepared.spawn_access.offer,
         primary_prompt_is_synthetic=resolved_request.primary_prompt_is_synthetic,
         projection_context=ContentProjectionContext(spec=spec),
     )
@@ -1922,7 +1915,7 @@ def bind_launch_context(
         # hands its children more than it may have.
         floor=bounds.widest if is_primary_launch else bounds.floor,
         pid_namespace=sandbox_identity(),
-        may_spawn=prepared.has_spawn_capability,
+        may_spawn=prepared.spawn_access.may_spawn,
         primary=is_primary_launch,
     ).to_env_value()
     child_context_env[CALLER_BOUNDARY_ENV] = caller_boundary
@@ -1934,7 +1927,7 @@ def bind_launch_context(
             spec=spec,
             system_prompt_path=system_prompt_path,
             env=env,
-            primary_mode=prepared.primary_mode,
+            primary_mode=prepared.spawn_access.mode == "primary",
         )
     )
     spec = bind_launch_runtime(harness.id, spec, env=env)

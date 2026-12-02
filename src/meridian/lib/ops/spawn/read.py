@@ -10,7 +10,7 @@ from meridian.lib.bootstrap.services import (
 from meridian.lib.catalog.agent import DEFAULT_BUILTIN_SUBAGENTS
 from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
-from meridian.lib.core.caller_boundary import launcher_boundary
+from meridian.lib.core.caller_boundary import launcher_may_spawn
 from meridian.lib.core.domain import (
     ACTIVE_SPAWN_STATUSES,
     ALL_SPAWN_STATUSES,
@@ -636,10 +636,8 @@ def spawn_subagents_sync(
     )
     if payload.name is not None and payload.all:
         raise ValueError("Pass `--all` or an agent NAME, not both.")
-    if payload.name is None and not payload.all:
-        boundary = launcher_boundary()
-        if boundary is not None and boundary.refuses_spawning:
-            return SpawnSubagentsOutput(empty="cannot_spawn", project_root=project_root)
+    if payload.name is None and not payload.all and not launcher_may_spawn():
+        return SpawnSubagentsOutput(empty="cannot_spawn", project_root=project_root)
 
     # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
     excluded = load_config(project_root).deny_headless_harnesses

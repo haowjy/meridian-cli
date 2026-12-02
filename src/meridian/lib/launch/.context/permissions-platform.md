@@ -59,18 +59,19 @@ or spawner tier. Own-child collection and acknowledgment are not gated by spawn
 capability. An older record without `primary` keeps the primary tier; an older record without
 known spawn capability is not refused.
 
-`prepare_launch_surface` resolves mode and spawn capability once, after profile opt-out.
-`resolve_effective_mode` uses the profile's mode if set, else primary for a root launch
-and subagent for a child. `resolve_spawn_capability` uses the explicit capability override
-if set, else grants spawning to effective primaries and profiles with a non-empty `subagents:`
-list. Guidance, shell grants and the caller boundary use the same result. A root still gets
+`prepare_launch_surface` calls `resolve_spawn_access` after profile opt-out. It uses the
+profile's mode if set, else primary for a root launch and subagent for a child. It uses
+the explicit spawn override if set, else grants spawning to effective primaries and
+profiles with a non-empty `subagents:` list. The result carries the mode and the offer:
+no offer if denied, `declared` if the profile lists subagents, or `builtin` otherwise.
+Guidance, shell grants and the caller boundary use that result. A root still gets
 lead-only skills even if its profile sets `mode: subagent`.
 
 A `subagents:` list limits recommendations, not which name the caller can select (issue #742).
 Spawn-capable sessions without a list get recommendations from `DEFAULT_BUILTIN_SUBAGENTS`,
 filtered through the same Mars catalog as declared names.
 
-The shared agy MCP server uses these same resolvers when it adopts a conversation.
+The shared agy MCP server uses the same resolver when it adopts a conversation.
 It carries only the spawn denial into that conversation's calls, not a sandbox floor.
 
 ## Child-spawn guardrail

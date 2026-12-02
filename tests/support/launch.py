@@ -33,6 +33,7 @@ from meridian.lib.launch.launch_types import (
     PreparedLaunchRuntimeSeeds,
     ResolvedExecutionPolicy,
 )
+from meridian.lib.launch.policies import SpawnAccess
 from meridian.lib.launch.policy_snapshot import build_launch_policy_snapshot
 from meridian.lib.launch.reference import load_reference_items
 from meridian.lib.launch.request import LaunchCompositionSurface, LaunchRuntime, SpawnRequest
@@ -168,9 +169,7 @@ def _direct_prepared_surface(
             )
         ),
         profile_tool_rules=(),
-        primary_mode=False,
-        has_profile_subagents=False,
-        has_spawn_capability=False,
+        spawn_access=SpawnAccess(mode="subagent", offer=None),
         model_selection=None,
         native_agent_copy=False,
         launch_request=resolved_request,

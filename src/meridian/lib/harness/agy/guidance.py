@@ -62,9 +62,9 @@ def static_guidance(cwd: Path) -> str:
     project_root = _project_root(cwd)
     policy = run_prompt_policy()
     contract = build_spawn_usage_contract(kind="primary", policy=policy)
+    offer = "declared"
     capabilities = build_capabilities_prompt(
-        spawn_capable=True,
-        has_profile_subagents=True,
+        offer=offer,
         project_root=project_root,
         control_root=project_root,
         task_dir=project_root,
@@ -73,7 +73,7 @@ def static_guidance(cwd: Path) -> str:
     )
     blocks = replace_capabilities_block(
         build_guidance_blocks(
-            spawn_capable=True,
+            offer=offer,
             lead=True,
             loaded_skills=frozenset(),
             excluded_skills=frozenset({"prompt-authoring__meridian", "handoff__meridian"}),
