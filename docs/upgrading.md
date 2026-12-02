@@ -44,10 +44,12 @@ or preview a launch with `spawn --dry-run`. See
 ### Interactive agy wakes for child results
 
 Run `meridian mars sync` and restart interactive agy sessions to get the updated
-watcher. Launch with `--bg`, start the watcher when asked, and end the turn. The
-next turn gets finished results and instructions to acknowledge them. No spawn
-rows or observation records change. To roll back, restart with the previous
-build, sync again, and collect results with `spawn wait`.
+watcher. It starts in the default sandbox, where earlier versions could not run
+Meridian to wake for inbox messages. Launch a child with `--bg`, start the watcher
+when asked, and end the turn. The next turn gets finished results, including
+bounded reports, and instructions to acknowledge them. No spawn rows or observation
+records change. To roll back, restart with the previous build, sync again, and
+collect results with `spawn wait`.
 
 ### agy tool waits return before the client times out
 

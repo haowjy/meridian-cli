@@ -135,6 +135,7 @@ def collect_for_turn(proc_dir: Path, conversation: str) -> str | None:
         parent_ids=scope.parent_ids,
         rows=rows,
         lock_timeout=_READ_SECONDS,
+        inline_reports=True,
     )
     if delivery is None:
         return None

@@ -487,16 +487,18 @@ its own chat and spawn IDs arrive one message later, so the first prompt lacks t
   push, so the message reaches the model at its next model call. The plugin confirms it by finding
   it in `agy`'s transcript and queues it again if it is missing, up to three sends.
 - **Waking for messages and child results.** An idle session wakes when a message or a child
-  result is ready while its watcher runs. The watcher is a background `meridian harness-watch agy` command that the model
-  starts when the plugin's `Stop` hook asks at the end of a turn; the TUI shows it as `1 task(s)`.
-  It is not asked in `agy -p`. If you or the model decline twice, it asks less often.
+  result is ready while its watcher runs. At the end of a turn the plugin asks the model
+  to start a background command in agy's default sandbox. It uses system Perl, not
+  `meridian` inside the sandbox, and the TUI shows it as `1 task(s)`.
+  The plugin never asks in `agy -p`. If you or the model decline twice, it asks less often.
 
   For example, to have an interactive agy session send a task to a configured `coder`, ask
   it to run `["spawn","-a","coder","--bg","-p","Review the latest commit for regressions."]` through
   the tool and end its turn. Let it start the watcher if asked. The session can answer other
   prompts while the coder works. When the coder finishes, the next turn gets the result and
-  instructions to acknowledge it. The session can fetch the full report with `spawn show`.
-  It does not need to block on `spawn wait`. A result already collected by `spawn wait`
+  instructions to acknowledge it. Reports are included up to a shared 64 KiB delivery
+  budget. Use `spawn show` if you need the rest of a truncated report. The session
+  does not need to block on `spawn wait`. A result already collected by `spawn wait`
   is not delivered again.
 - **The one rule Meridian writes into agy's settings.** The watcher runs in `agy`'s terminal
   sandbox, which hides `~/.meridian`. So `meridian agy` (and the plugin, when a conversation

@@ -111,9 +111,13 @@ class OwedSnapshot:
 
 
 def delivery_details(
-    *, project_root: Path, runtime_root: Path, rows: Sequence[SpawnRecord]
+    *,
+    project_root: Path,
+    runtime_root: Path,
+    rows: Sequence[SpawnRecord],
+    inline_reports: bool = False,
 ) -> tuple[SpawnDetailOutput, ...]:
-    """Rows' details for ``render_delivery``, a past run carrying its report, in one byte budget.
+    """Rows' details for ``render_delivery``, with inline reports sharing one byte budget.
 
     Once a continue starts the next launch, ``spawn show`` and ``spawn report show`` describe
     that one, so a delivered earlier launch carries its own report.
@@ -121,16 +125,17 @@ def delivery_details(
 
     details: list[SpawnDetailOutput] = []
     for row in rows:
-        moved = (current := read_derived(runtime_root, row.id)) is not None and (
-            current.launch_number != row.launch_number
+        include_report = inline_reports or (
+            (current := read_derived(runtime_root, row.id)) is not None
+            and current.launch_number != row.launch_number
         )
         detail = detail_from_row(
             project_root=project_root,
             row=row,
-            include_report_body=moved,
+            include_report_body=include_report,
             runtime_root=runtime_root,
         )
-        if moved and detail.report_body is None:
+        if include_report and detail.report_body is None:
             detail = detail.model_copy(update={"report_body": "(no report was written)"})
         details.append(detail)
     return bound_delivery_reports(details)
@@ -357,12 +362,19 @@ def deliver_owed_results(
     parent_ids: tuple[str, ...],
     rows: Sequence[SpawnRecord],
     lock_timeout: float = _OBSERVATION_LOCK_TIMEOUT_SECS,
+    inline_reports: bool = False,
 ) -> SpawnCollectOutput | None:
     """Render and record a finished batch for acknowledgement. None means retry later."""
 
     delivered_rows = select_delivery_rows(rows)
     text = render_delivery(
-        delivery_details(project_root=project_root, runtime_root=runtime_root, rows=delivered_rows)
+        delivery_details(
+            project_root=project_root,
+            runtime_root=runtime_root,
+            rows=delivered_rows,
+            inline_reports=inline_reports,
+        ),
+        inline_reports=inline_reports,
     )
     # An explicit wait or ack may have taken a result meanwhile.
     taken = owed_consumed_ids(runtime_root, parent_ids) | leased_launches(runtime_root, parent_ids)

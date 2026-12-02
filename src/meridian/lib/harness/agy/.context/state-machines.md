@@ -1,8 +1,9 @@
 # State machine: an agy watcher
 
-One `meridian harness-watch agy` command for one agy process and conversation. The
-command holds that conversation's watch lock until it exits. Only agy wakes the
-model, in response to the exit of a background command the model started.
+One sandboxed background command for one agy process and conversation. The `Stop`
+hook passes the loop inline to system Perl because the sandbox hides Meridian and
+the plugin files. The command holds that conversation's watch lock until it exits.
+Only agy wakes the model, in response to the exit of a command the model started.
 
 ```mermaid
 stateDiagram-v2
@@ -15,8 +16,8 @@ stateDiagram-v2
 ```
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
-  the turn ends and asks for a watcher if no command holds the lock. The wake notice
-  also tells the model to re-arm the watcher. Esc can leave the busy mark behind; agy
+  the turn ends and asks for a watcher if no command holds the lock, including after
+  a wake. Esc can leave the busy mark behind; agy
   will not wake for a background command again until the person types.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
   The inbox owns its stamp. The MCP server polls for finished owed children of its
@@ -24,8 +25,9 @@ stateDiagram-v2
   empty, per-process child-result stamp for a new batch; the ordinary inbox is
   unchanged. The stamp contains no child ID or report and grants no access.
 - `PreInvocation` checks the child-result stamp outside the sandbox. It re-reads owed
-  rows for its own conversation and delivers only finished results, with the same
-  rendering and acknowledgement record as `spawn collect`. If a wait took the results
+  rows for its own conversation and delivers only finished results. It shares
+  `spawn collect`'s byte budget and acknowledgement record but includes reports for
+  current launches as well as past ones. If a wait took the results
   after the stamp, the hook no longer delivers them. A stale stamp can still wake
   the session in the time between the wait and the next poll. If the hook cannot read
   or record the delivery, it leaves the stamp for the next model call. The re-armed

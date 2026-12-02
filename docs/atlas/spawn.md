@@ -161,8 +161,9 @@ and a continue ends the dead launch with `finish_last_launch`.
 ## wait
 
 `meridian spawn wait` (`spawn_wait_sync` in `lib/ops/spawn/wait.py`) blocks until each named or owed child is terminal, and prints its report.
-In Claude Code the `meridian-spawn-watch` plugin tells the parent when a child it owes finishes,
-so the parent need not block.
+Claude Code's `meridian-spawn-watch` plugin tells the parent when a child it owes finishes.
+An interactive agy parent can also stay idle: its sandboxed watcher wakes it and the hook
+delivers the finished results with bounded reports.
 
 - Kind: module
-- Paths: `src/meridian/lib/ops/spawn/wait.py`, `src/meridian/lib/ops/spawn/owed.py`, `src/meridian/claude_runtime/meridian-spawn-watch`
+- Paths: `src/meridian/lib/ops/spawn/wait.py`, `src/meridian/lib/ops/spawn/owed.py`, `src/meridian/claude_runtime/meridian-spawn-watch`, `src/meridian/lib/harness/agy/child_results.py`
