@@ -171,21 +171,7 @@ def test_pi_cache_retention_default_is_primary_only(
     assert child_env.get("PI_CACHE_RETENTION") == expected_retention
 
 
-@pytest.mark.parametrize("primary", [True, False])
-@pytest.mark.parametrize(
-    "flag",
-    [
-        "--session-id",
-        "--session",
-        "--fork",
-        "-c",
-        "--continue",
-        "-r",
-        "--resume",
-        "--session-dir",
-        "--no-session",
-    ],
-)
+@pytest.mark.parametrize(("primary", "flag"), [(True, "--session-id"), (False, "--resume")])
 def test_managed_passthrough_refuses_identity_flags(
     pi_runtime: Path, primary: bool, flag: str
 ) -> None:

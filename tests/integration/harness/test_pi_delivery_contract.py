@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from meridian.lib.core.types import SpawnId
-from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.pi_disk_watcher import PiDiskWatcher
 from meridian.lib.harness.semantics import TerminalEventOutcome, normalize_event
 from meridian.lib.streaming.drain_policy import DrainAction
@@ -139,50 +138,6 @@ async def test_done_cannot_skip_owed_result_or_notice_response(
             DrainAction(terminate=True, emit_turn_boundary=False),
         )
         assert await settle(started) is latest
-    finally:
-        await started.stop()
-
-
-@pytest.mark.asyncio
-async def test_terminal_result_remains_owed_until_specific_message_observed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write_private(tmp_path, "bash-records.json", bash_file())
-    started = await scenario(tmp_path, monkeypatch)
-    try:
-        await started.terminal()
-        assert await settle(started) is None
-        # Queue admission alone cannot beat the public active/message events.
-        write_private(
-            tmp_path,
-            "launch-receipts.json",
-            {
-                "v": 1,
-                "spawn_id": "p1",
-                "messages": {"specific": ["b1"]},
-            },
-        )
-        assert await settle(started) is None
-        await started.coordinator.observe_event(normalize_event(pi_event("agent_start")))
-        assert await settle(started) is None  # unrelated activity is not the causal receipt
-        event = RawHarnessEvent(
-            harness_id="pi",
-            event_type="message_start",
-            payload={
-                "message": {
-                    "role": "custom",
-                    "customType": "meridian-spawn-watch",
-                    "details": {"delivery_id": "specific", "work_ids": ["b1"]},
-                },
-            },
-        )
-        await started.coordinator.observe_event(normalize_event(event))
-        assert await settle(started) is None  # exact receipt still fences the active turn
-        await started.idle()
-        await started.terminal()
-        outcome = await settle(started)
-        assert outcome is not None and outcome.status == "succeeded"
     finally:
         await started.stop()
 

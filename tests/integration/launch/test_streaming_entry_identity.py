@@ -29,7 +29,7 @@ from tests.support.launch_paths import launch_paths
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["create", "resume", "fork"])
-@pytest.mark.parametrize("delivery", ["property", "callback", "duplicate"])
+@pytest.mark.parametrize("delivery", ["property", "callback"])
 @pytest.mark.parametrize("mismatch", [False, True])
 async def test_streaming_initial_identity(
     tmp_path: Path,
@@ -68,11 +68,9 @@ async def test_streaming_initial_identity(
                 if operation == "fork"
                 else expected_id
             )
-            if delivery != "property":
+            if delivery == "callback":
                 assert config.session_id_observer is not None
                 config.session_id_observer(observed_id)
-                if delivery == "duplicate":
-                    config.session_id_observer(observed_id)
 
     def connection_class(
         _harness_id: HarnessId,

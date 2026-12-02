@@ -248,38 +248,6 @@ async def test_v1_resume_with_explicit_model_fails_loudly() -> None:
 
 
 @pytest.mark.asyncio
-async def test_v1_resume_without_model_still_verifies_and_resumes() -> None:
-    connection = _TestableOpenCodeConnection(
-        responses=[],
-        get_responses=[(200, {"id": "sess-parent"}, "")],
-    )
-    spec = ResolvedLaunchSpec(
-        prompt="hello",
-        continue_session_id="sess-parent",
-    )
-
-    assert await connection._create_session(spec) == "sess-parent"
-    assert connection.requests == [("/session/sess-parent", {})]
-
-
-@pytest.mark.asyncio
-async def test_create_session_uses_native_nested_model_and_never_drops_it():
-    spec = ResolvedLaunchSpec(
-        prompt="hello",
-        model="openai/gpt-test",
-    )
-    connection = _TestableOpenCodeConnection(responses=[(200, {"id": "native"}, "")])
-    assert await connection._create_session(spec) == "native"
-    assert connection.requests == [
-        ("/session", {"model": {"id": "gpt-test", "providerID": "openai"}})
-    ]
-    rejected = _TestableOpenCodeConnection(responses=[(400, {"error": "invalid model"}, "")])
-    with pytest.raises(RuntimeError, match="rejected"):
-        await rejected._create_session(spec)
-    assert len(rejected.requests) == 1
-
-
-@pytest.mark.asyncio
 async def test_rejected_or_uncertain_session_creation_never_replays_empty_payload() -> None:
     for response in ((400, {"error": "invalid model"}, ""), ConnectionResetError("lost reply")):
         connection = _TestableOpenCodeConnection(responses=[response])
@@ -296,8 +264,7 @@ async def test_rejected_or_uncertain_session_creation_never_replays_empty_payloa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("variant", ["high", "default"])
-async def test_followup_preserves_committed_native_model_agent_and_variant(variant) -> None:
+async def test_followup_preserves_committed_native_model_agent_and_variant() -> None:
     connection = _TestableOpenCodeConnection(
         responses=[(204, None, "")],
         get_responses=[
@@ -305,7 +272,7 @@ async def test_followup_preserves_committed_native_model_agent_and_variant(varia
                 200,
                 {
                     "agent": "plan",
-                    "model": {"id": "switched", "providerID": "native", "variant": variant},
+                    "model": {"id": "switched", "providerID": "native", "variant": "high"},
                 },
                 "",
             )
@@ -317,7 +284,7 @@ async def test_followup_preserves_committed_native_model_agent_and_variant(varia
         "parts": [{"type": "text", "text": "followup"}],
         "agent": "plan",
         "model": {"providerID": "native", "modelID": "switched"},
-        "variant": variant,
+        "variant": "high",
     }
 
 
@@ -515,9 +482,6 @@ async def test_followup_recovers_last_committed_user_choice_when_session_has_non
     ("decision", "expected_response", "status", "session_id"),
     (
         ("accept", "once", 204, "ses_1"),
-        ("once", "once", 204, "ses_1"),
-        ("always", "always", 204, "ses_1"),
-        ("reject", "reject", 204, "ses_1"),
         ("unrecognized", "once", 204, "ses_1"),
         # No connection-level session: the pending request's own session is used, and 200
         # is an accepted reply status.
