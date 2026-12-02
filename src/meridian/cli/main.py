@@ -52,6 +52,7 @@ from meridian.cli.startup.policy import TelemetryMode as StartupTelemetryMode
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.env_registry import has_session_env, project_scoped_env_names
 from meridian.lib.context.runtime import RuntimeContext
+from meridian.lib.context.shell import shell_session_scope
 from meridian.lib.core.caller_boundary import (
     launcher_boundary,
     sandboxed_state_write_text,
@@ -445,11 +446,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     # Bootstrap and dispatch enter separate invocation scopes; one warning cache
     # spans both so a command warns once per key.
-    with meridian_managed_env_default(), warning_cache_scope():
-        _main_impl(argv=argv)
+    with meridian_managed_env_default(), warning_cache_scope(), ExitStack() as env_scope:
+        _main_impl(argv, env_scope)
 
 
-def _main_impl(argv: Sequence[str] | None = None) -> None:
+def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
     from meridian.lib.core.logging import configure_logging
 
     raw_args = list(sys.argv[1:] if argv is None else argv)
@@ -524,6 +525,10 @@ def _main_impl(argv: Sequence[str] | None = None) -> None:
     if resolution.kind == "help" and resolution.command is None:
         print(render_root_help(agent_mode=effective_agent_mode), end="")
         return
+
+    if resolution.kind != "help":
+        # Recover the source caller before forwarding or a project override can set it aside.
+        env_scope.enter_context(shell_session_scope())
 
     # An SSH receiver can have a terminal without a person's shell PATH.
     if resolution.command_path != ("machine", "run"):

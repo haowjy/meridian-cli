@@ -8,8 +8,8 @@ Keep handler imports local and command implementations out of `app_tree.py`:
 selective registration depends on importing only the requested group. Normalize
 argv before classification, including fork and continue forms.
 
-For `-C` to another project, clear project-scoped inherited environment for the
-whole invocation; attribution from the source project cannot cross that boundary.
+For `-C` to another project, clear the project-scoped inherited environment before
+running the command.
 `GlobalOptions.caller` keeps the displaced caller for attribution and authorization
 without putting it back in the environment. Commands that authorize against local
 ownership set `authorizes_caller` in the catalog; session callers cannot forward them.

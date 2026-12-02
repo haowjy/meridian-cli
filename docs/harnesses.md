@@ -481,6 +481,14 @@ These commands go through the tool on the first attempt, not through a shell or
 gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool;
 its own chat and spawn IDs arrive one message later, so the first prompt lacks them.
 
+A model's shell command recognizes the registered conversation when it receives the
+conversation ID and can read Meridian's state. For example, `meridian work show` shows the
+session's attached item. The default terminal sandbox can hide that state, so use the
+`meridian` tool there: `["work", "show"]` shows the item without changing shell permissions.
+Antigravity's typed `!` shell does not pass a conversation ID, so it does not pick up the
+session's attached item. If that shell can read Meridian's state, pass the item name to
+`meridian work show`.
+
 - **A row in `meridian spawn list --primary`.** The first prompt registers the conversation;
   it owns the children it spawns.
 - **Messages.** `meridian message <spawn or chat> "..."` prints `queued`: `agy` cannot take a

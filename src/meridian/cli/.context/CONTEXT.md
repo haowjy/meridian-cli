@@ -22,8 +22,11 @@ must skip that value. Mars arguments remain verbatim. After parsing, an identity
 on `--fork` selects the fresh fork mode. Keep that decision after parsing so target
 resolution and the mutual-exclusion errors use the user's original flag.
 
-Cross-project selection sets the original session aside for cancel authorization only;
-it must not treat unset session variables as permission to act from a terminal.
+Before forwarding or selecting another project, the CLI recovers a plugin-held shell
+session if Meridian IDs are absent. Cross-project selection captures that caller the same
+way it captures an inherited caller: it keeps the source identity in `GlobalOptions.caller`
+for sender attribution and cancel authorization, but clears the source session from the
+target environment.
 
 Help hides generated negation aliases that do not change the default in the
 formatter, preserving those forms in the parser for compatibility.

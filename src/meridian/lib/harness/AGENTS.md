@@ -250,6 +250,11 @@ same transcript reader as interactive sessions.
   liveness. Stdout is the MCP transport. Each command runs with piped stdio and the identity of
   the calling conversation's row, never the `MERIDIAN_*` session names the server inherited
   from the shell that started `agy` (`call_env`, below).
+  A shell without Meridian IDs can recover that same spawn and chat from its own
+  `ANTIGRAVITY_CONVERSATION_ID` (`agy/shell_session.py`). The published hold must match the
+  shell's source project and live spawn, and a released TUI presence lock rules out a conversation
+  the TUI left. Never use the root conversation as a fallback for a native subagent's shell.
+  This read grants no sandbox access; if the state is hidden, the shell has no session.
   Each hold also runs the idle sidecar (`lib/launch/hold_idle.py`: closes the conversation's
   old stretch, then `sidecar.run`) with `AgyIdleSensor` (`lib/harness/agy/idle.py`). The
   sensor asks `TurnState.running()` (same file) whether the turn is live: the `busy` file, plus

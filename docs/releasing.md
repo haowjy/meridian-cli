@@ -38,35 +38,22 @@ when a release label is present.
 
 ### Minor and major releases collect on a release branch
 
-A PR merged to `main` with `release:minor` or `release:major` requires that bump
-even when a nearby patch merge triggers the release job. So a minor or major
-release never merges to `main` piece by piece: it is assembled on an integration branch named `release/v<X>.<Y>.0` (for a major, `release/v<X>.0.0`), even when
-it starts as one PR. Every other minor or major change made before it ships joins the same
-branch, so users get one release with one set of upgrade notes. Patch-level changes still
-merge to `main` on their own.
+A merge to `main` labeled `release:minor` or `release:major` releases that bump, so a minor or
+major change is assembled on `release/v<X>.<Y>.0` (`release/v<X>.0.0` for a major) and reaches
+`main` in one merge with one set of upgrade notes. Every minor or major change made before it
+ships joins that branch; patches still merge to `main` on their own.
 
-1. If `release/v<X>.<Y>.0` doesn't exist yet, create it from `main` and push it. Open its PR
-   to `main` as a draft once the first part has merged (GitHub refuses a PR with no
-   changes). That PR carries the `release:minor`/`release:major` label, the combined
-   changelog and upgrade notes, and the whole-change review.
-2. Point each part's PR at the release branch, not `main`. Merging into it releases
-   nothing, so those PRs need no release label. Copy their changelog sections into the
-   release PR's `## Changelog`: only commits on `main`'s first-parent history reach the
-   renderer, so part PRs merged into the release branch never render on their own.
-3. The agent leading the release merges its part PRs into the release branch once each
-   passes its own review and CI, without asking.
-4. Leave the release PR as a draft until the person running the release says the set
-   of parts is complete. Other minor and major changes may still be in flight toward the
-   branch; do not mark it ready just because one part PR has merged, and do not decide on
-   your own that the part you landed is the last. Once the release is confirmed complete
-   and the combined change passes the full gate, mark the release PR ready and merge it;
-   CI releases everything once. If other merges race with that job, the release
-   still uses the release PR's minor/major label and combined notes. Range-wide
-   label selection does not authorize marking a draft ready or merging it before
-   Jimmy says the release is complete; part PRs remain outside the main range.
+1. Create the branch from `main` if it doesn't exist. Once the first part merges, open its PR to
+   `main` with the release label and the combined changelog and upgrade notes. Open it ready for
+   review: CI skips changelog checks on drafts.
+2. Point each part's PR at the release branch, with no release label, and merge it yourself
+   once its review and CI pass. Copy its `## Changelog` into the release PR's: the release job
+   reads only `main`'s first-parent history, so a part never renders on its own.
+3. The release is complete when no part PR is open against the branch, each part's live checks
+   have run, and the full gate passes. Tell Jimmy; he merges the release PR, and CI releases
+   once.
 
-Work that must ship separately (for example, a part another release depends on) gets its
-own release. Decide that when the work is planned, not at merge time.
+A part another release depends on gets its own release; decide that when planning the work.
 
 ### Changes to on-disk state
 
@@ -122,8 +109,7 @@ JSON output field.
 
 On ready-for-review pull requests, `.github/workflows/pr-body.yml` validates the
 `## Changelog` section whenever the body or branch changes and fails when it is
-missing or malformed. Drafts are skipped; the integration PR is opened as a
-draft, so it is validated when marked ready. The same step compares the branch's
+missing or malformed. Drafts are skipped. The same step compares the branch's
 `CHANGELOG.md` with the base branch's and `main`'s copies and fails when the PR adds content
 under `## [Unreleased]` or a release heading (`## [X]`, including a second
 `## [Unreleased]`) that neither carries; a typo fix inside a released section passes, and so

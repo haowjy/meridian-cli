@@ -235,7 +235,10 @@ def _work_switch(
         Parameter(help=_CURRENT_ITEM_HELP),
     ],
 ) -> None:
-    emit(work_switch_sync(WorkSwitchInput(work_id=work_id, chat_id=_runtime_chat_id())))
+    output = work_switch_sync(WorkSwitchInput(work_id=work_id, chat_id=_runtime_chat_id()))
+    if output.warning:
+        current_output_sink().warning(output.warning)
+    emit(output)
 
 
 def _work_reopen(

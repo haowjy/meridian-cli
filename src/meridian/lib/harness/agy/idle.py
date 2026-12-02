@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable
@@ -27,12 +26,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from meridian.lib.harness.agy import inbox
-from meridian.lib.harness.agy.state import busy_since, native_store
+from meridian.lib.harness.agy.state import busy_since, conversation_present, native_store
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
 from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.idle_types import IdleEvent
-from meridian.lib.platform import fcntl
 from meridian.lib.state.primary_meta import TurnActivity
 
 logger = logging.getLogger(__name__)
@@ -340,32 +338,12 @@ class AgyIdleSensor:
             and watcher_running(self._proc_dir, self._conversation)
         )
 
-    def _in_tui(self) -> bool:
-        """Whether a TUI still holds the conversation. ``agy`` keeps an exclusive ``flock`` on
-        ``presence/<conversation>.lock`` while it shows the conversation and drops it on
-        ``/clear`` (which starts another conversation) and on exit; seen on ``agy`` 1.5.16.
-        Google documents none of it: a missing file or a failed probe reads as held, so the
-        worst case is the old behavior."""
-
-        path = native_store().parent / "presence" / f"{self._conversation}.lock"
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-        except OSError:
-            return True
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except OSError:  # BlockingIOError: a TUI holds it
-            return True
-        finally:
-            os.close(fd)  # closing releases a lock the probe took
-        return False
-
     async def events(self) -> AsyncIterator[IdleEvent]:
         await asyncio.to_thread(self._observe)
         while True:
             await asyncio.sleep(self._poll_seconds)
             await asyncio.to_thread(self._observe)
-            if not await asyncio.to_thread(self._in_tui):
+            if not await asyncio.to_thread(conversation_present, self._conversation):
                 if not self._left:
                     self._left = True
                     yield IdleEvent(
