@@ -68,6 +68,7 @@ jobs:
           prs_json="$(scripts/resolve-release-prs.sh "${TRIGGER_SHA}")"
           if [[ "$(jq 'length' <<<"${prs_json}")" -eq 0 ]]; then
             echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No merged PR into main has merge commit ${TRIGGER_SHA}; treating it as a direct push and skipping release."
             exit 0
           fi
 

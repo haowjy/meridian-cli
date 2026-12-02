@@ -18,29 +18,36 @@ commits="$(git show --no-walk=unsorted -s --format='%H%x09%ct%x09%P%x09%s' "$@" 
   }')"
 oldest_commit="$(awk 'NR == 1 || $2 < oldest { oldest = $2 } END { print oldest }' <<<"${commits}")"
 
+# Print the matching PRs on one page; return 1 once later pages are all older.
+list_page() {
+  local batch
+  batch="$(gh api -H 'Accept: application/vnd.github+json' \
+    "repos/{owner}/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=$1" |
+    jq -ce --arg commits "${commits}" --argjson oldest "${oldest_commit}" '
+      ($commits | split("\n") | map(split("\t")[0])) as $shas
+      | {
+          done: (length < 100 or (.[-1].updated_at | fromdateiso8601) < $oldest),
+          candidates: [
+            .[] | select(.merged_at != null and (.merge_commit_sha as $sha | $shas | index($sha) != null))
+            | {merge_commit_sha, number, body: (.body // ""), labels: [.labels[]?.name]}
+          ]
+        }
+    ')" || exit
+  jq -c '.candidates[]' <<<"${batch}"
+  [[ "$(jq -r '.done' <<<"${batch}")" != true ]]
+}
+
+# The PR record is updated at merge time; GitHub's commit-to-PR index can lag.
+# Paging is by offset over updated_at, so a PR updated mid-walk moves to page 1
+# and can slip past the pages already read: read page 1 again at the end.
 list_candidates() {
-  local page=1 batch
-  while :; do
-    # The PR record is updated at merge time; the commit-to-PR index can lag.
-    batch="$(gh api -H 'Accept: application/vnd.github+json' \
-      "repos/{owner}/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=${page}" |
-      jq -ce --arg commits "${commits}" --argjson oldest "${oldest_commit}" '
-        ($commits | split("\n") | map(split("\t")[0])) as $shas
-        | {
-            done: (length < 100 or (.[-1].updated_at | fromdateiso8601) < $oldest),
-            candidates: [
-              .[] | select(.merged_at != null and (.merge_commit_sha as $sha | $shas | index($sha) != null))
-              | {merge_commit_sha, number, body: (.body // ""), labels: [.labels[]?.name]}
-            ]
-          }
-      ')" || return
-    jq -c '.candidates[]' <<<"${batch}"
-    # Every remaining PR was updated before the oldest commit we can match.
-    if [[ "$(jq -r '.done' <<<"${batch}")" == true ]]; then
-      return
-    fi
+  local page=1
+  while list_page "${page}"; do
     page=$((page + 1))
   done
+  if (( page > 1 )); then
+    list_page 1 || true
+  fi
 }
 
 candidates="$(list_candidates)"

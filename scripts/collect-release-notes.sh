@@ -99,6 +99,8 @@ if [[ -n "${trigger_sha}" ]]; then
   if ! git cat-file -e "${trigger_sha}^{commit}" 2>/dev/null; then
     die "--trigger-sha ${trigger_sha} is not a commit in this repository"
   fi
+  # resolve-release-prs.sh reads commits through `git show`, which drops a
+  # repeated SHA, so a trigger already in the walk is collected once.
   walk_commits+=("${trigger_sha}")
 fi
 
@@ -106,6 +108,7 @@ work="$(mktemp "${output}.XXXXXX")"
 trap 'rm -f "${work}"' EXIT
 "$(dirname -- "$0")/resolve-release-prs.sh" "${walk_commits[@]}" >"${work}"
 
+jq -r '.[] | "collected PR #\(.number)"' "${work}"
 collected="$(jq 'length' "${work}")"
 if (( collected == 0 )); then
   die "no merged PRs between ${last_release:-the repository start} and ${head}${trigger_sha:+, nor for trigger ${trigger_sha}}; nothing to render"
