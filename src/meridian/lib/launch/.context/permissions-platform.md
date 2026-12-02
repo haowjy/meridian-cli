@@ -70,7 +70,8 @@ A `subagents:` list limits recommendations, not which name the caller can select
 Spawn-capable sessions without a list get recommendations from `DEFAULT_BUILTIN_SUBAGENTS`,
 filtered through the same Mars catalog as declared names.
 
-In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
+The shared agy MCP server uses these same resolvers when it adopts a conversation.
+It carries only the spawn denial into that conversation's calls, not a sandbox floor.
 
 ## Child-spawn guardrail
 

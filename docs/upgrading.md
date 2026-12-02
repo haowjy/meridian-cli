@@ -21,7 +21,9 @@ reads the saved profile and runs it in subagent mode.
 returns `empty: "cannot_spawn"` when the launch cannot spawn. Use `--all` to inspect installed
 agents regardless of spawn capability. See [delegating work](spawning.md#choose-the-agent-and-model).
 
-In an interactive agy window, the shared `meridian` MCP tool doesn't enforce a launch's spawn denial ([#1225](https://github.com/haowjy/meridian-cli/issues/1225)).
+Restart open agy windows to pick up the shared `meridian` tool's spawn check. The
+tool checks the named profile when agy opens or resumes a conversation. Use
+`meridian agy --continue REF` to reopen one from the terminal.
 
 ## 0.32.0
 
