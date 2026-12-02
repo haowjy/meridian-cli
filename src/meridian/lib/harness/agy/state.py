@@ -46,18 +46,20 @@ def delivers_agents(config: MeridianConfig) -> bool:
     return billing_fallback(config.harness.agy.custom_agent) is not None
 
 
-def conversation_present(conversation: str) -> bool:
-    """A TUI drops its presence lock on /clear. No readable lock means no evidence it left."""
+def conversation_present(conversation: str, *, unknown: bool = True) -> bool:
+    """A TUI drops its presence lock on /clear; unreadable locks use ``unknown``."""
 
     path = native_store().parent / "presence" / f"{conversation}.lock"
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
-        return True
+        return unknown
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         return True
+    except OSError:
+        return unknown
     finally:
         os.close(fd)
     return False

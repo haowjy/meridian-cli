@@ -51,13 +51,19 @@ class Sensor:
             yield await self.events_in.get()
 
 
-def _turn(*, typed: str | None = None, replies: tuple[str, ...] = ()) -> IdleEvent:
+def _turn(
+    *,
+    typed: str | None = None,
+    replies: tuple[str, ...] = (),
+    compact_offered: bool = False,
+) -> IdleEvent:
     return IdleEvent(
         kind="turn_end",
         harness_session_id=SESSION,
         turn_id=typed,
         implies_return=typed is not None,
         prompt_replies=replies,
+        compact_offered=compact_offered,
     )
 
 
@@ -102,6 +108,7 @@ def _run(
                 error_reporter=SimpleNamespace(  # type: ignore[arg-type]
                     record=lambda **kw: (_ for _ in ()).throw(AssertionError(kw)),
                     record_session_mismatch=lambda **_: None,
+                    record_compaction=lambda _: None,
                     close=lambda: None,
                 ),
             )
@@ -149,6 +156,29 @@ def test_a_reply_ending_in_stop_waiting_ends_the_stretchs_pings() -> None:
     assert sensor.sent == [("ping", True)]
 
 
+def test_only_a_reminder_that_offered_compaction_can_trigger_it() -> None:
+    class CompactSensor(Sensor):
+        compactions = 0
+
+        async def compact(self, *, expires_at: int) -> str | None:
+            self.compactions += 1
+            return None
+
+    ping = CompactSensor()
+    _run(ping, [_turn(typed="1"), _turn(replies=("compact-now",)), _turn()])
+    assert ping.compactions == 0
+    assert ping.sent == [("ping", True)] * 3
+
+    reminder = CompactSensor()
+    _run(
+        reminder,
+        [_turn(typed="1"), _turn(replies=("compact-now",), compact_offered=True), _turn()],
+        work_item=True,
+    )
+    assert reminder.compactions == 1
+    assert reminder.sent == [("reminder", True)]
+
+
 def test_a_turn_running_at_the_timer_skips_the_ping_without_a_slot() -> None:
     sensor = Sensor()
     sensor.busy_after_send = True  # the ping's turn is still running when the next timer fires
@@ -172,17 +202,12 @@ def test_reminder_takes_the_first_slot_and_keepwarm_off_sends_only_the_reminder(
     assert off.sent == [("reminder", False)]
 
 
-def test_stop_reply_parsing_matches_the_claude_mod() -> None:
-    for reply in ("stop-waiting", "  stop-waiting\n", '"stop-waiting"', "ok\n\n`stop-waiting`"):
-        assert keepwarm.reply_stops(reply)
-    for reply in (
-        "stop-waiting.",
-        "I will stop-waiting",
-        '""stop-waiting""',
-        "",
-        "stop-waiting\nok",
-    ):
-        assert not keepwarm.reply_stops(reply)
+def test_reply_choices_match_the_claude_mod() -> None:
+    for choice in ("stop-waiting", "compact-now"):
+        for reply in (choice, f"  {choice}\n", f'"{choice}"', f"ok\n\n`{choice}`", f"“{choice}”"):
+            assert keepwarm.reply_choice(reply) == choice
+        for reply in (f"{choice}.", f"I will {choice}", f'""{choice}""', "", f"{choice}\nok"):
+            assert keepwarm.reply_choice(reply) is None
 
 
 def test_a_send_cancelled_by_a_turn_end_stays_spent() -> None:

@@ -40,23 +40,30 @@ single warning as ping 1, for the same reason: re-claiming `warn` would send
 another notice, and remembering the reminder needs an `IdleState` field older
 builds cannot read. So the mod keeps the reminder owed in its own `$.state`
 stretch record until it submits it, and a turn running at the warning only
-delays it. The notice goes out before `remind` is decided. The mod, not core,
-acts on the reminder's reply: a last line `compact-now` makes it compact the
-session while the cache is warm, once the box is quiet; it measures its own
-cold-cache deadline from the reminder's turn and stops if another compaction
-lands first. Core never compacts and does not see the choice.
+delays it. The notice goes out before `remind` is decided.
 
-The sidecar hands `remind` to a sensor that takes prompts (`PromptSink` in
-`harness/idle_types.py`); core names no harness. agy's sensor queues the reminder in the
-conversation's inbox, so it waits for the session's next model call and offers no `compact-now`.
+The Claude mod parses Claude's reply itself. A last line `compact-now` makes the mod
+compact the session while the cache is warm, once the prompt box is quiet. The mod measures its own cold-cache deadline from the
+reminder's turn and stops if another compaction lands first.
 
-Keepwarm for such a sensor is timed here, not in a mod: `Keepwarm` (`keepwarm.py`) holds one
-in-memory `Stretch` record and sends every prompt through one `_send_next`; the coordinator
-builds it only when the sensor is a `PromptSink` and calls it on a warning that acted, a turn
-end and a user prompt. Ping 1 goes out when `fire warn` acts (the reminder takes its
-slot), each later one a `lead` after a non-return turn end of the stretch (the lead taken from
-the arm that placed the warning, as Claude's mod does), up to `keepwarm_pings`, stopping a
-minute before the cache would expire; a return cancels, and an `IdleEvent.prompt_replies` entry ending in
-`stop-waiting` ends them. A sensor that could not deliver spends no slot. A sidecar with no record
-(it restarted mid-stretch) sends none: core's `done["warn"]` persists, so it never re-warns, and
-adding an `IdleState` field older builds cannot read is the alternative this rules out.
+For sensors like agy's, the sidecar times prompts through `Keepwarm` (`keepwarm.py`).
+The sensor delivers prompts through `PromptSink` and reports replies in
+`IdleEvent.prompt_replies`, which `Keepwarm` parses. `CompactSink` is the sensor's
+optional compaction capability. `Keepwarm` acts on `compact-now` only if the reminder
+offered it, never on a ping. The choice ends the prompts even if compaction is skipped.
+A separate task waits ten seconds after the reminder's turn, within that turn's cache
+deadline (lead plus warning window minus one minute). A return or teardown cancels it.
+See [agy's state machines](../../harness/agy/.context/state-machines.md) for terminal
+checks and compaction turn accounting.
+
+`Keepwarm` holds one in-memory `Stretch` and sends every prompt through `_send_next`.
+The coordinator builds it only for a `PromptSink` and calls it on a warning that acted,
+a turn end and a user prompt. When `fire warn` acts, the first prompt is the reminder
+if owed (it counts toward `keepwarm_pings` when keepwarm is on), otherwise the first
+ping if keepwarm is on. Each later prompt is due one
+lead after a non-return turn end (using the lead from the arm that placed the warning).
+Prompts stop at `keepwarm_pings`, one minute before cache expiry, on return, or on a
+`stop-waiting` reply. An undelivered prompt does not count against the limit if the
+sensor reports it could not queue it. A sidecar that restarts mid-stretch can send
+a reminder if a warning acts, but records a zero ping limit for that stretch.
+Core's `done["warn"]` persists, so an acted warning is not replayed.

@@ -40,7 +40,7 @@ class BackgroundTask:
 class IdleEvent:
     """One harness observation relevant to an idle stretch."""
 
-    kind: Literal["turn_end", "user_prompt"]
+    kind: Literal["turn_end", "user_prompt", "compaction"]
     harness_session_id: str
     turn_id: str | None
     implies_return: bool = False
@@ -56,6 +56,10 @@ class IdleEvent:
     # ``PromptSink`` (a keepwarm ping or the state reminder); core reads its choice from them.
     # All of them, since a ``Stop`` continuation (restarting the watcher) answers last.
     prompt_replies: tuple[str, ...] = ()
+    # These replies answered a reminder that offered compaction, never an ordinary ping.
+    compact_offered: bool = False
+    # A normal turn can compact without losing its turn end or its next idle schedule.
+    compacted: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +125,15 @@ class PromptSink(Protocol):
     ) -> bool: ...
 
 
+@runtime_checkable
+class CompactSink(Protocol):
+    """A prompt sink that can compact its own main conversation while idle."""
+
+    async def compact(self, *, expires_at: int) -> str | None:
+        """Compact before the deadline (epoch ms); return a skip reason or None on success."""
+        ...
+
+
 @dataclass(frozen=True)
 class CacheTtl:
     """A cache lifetime and whether it is a heuristic rather than a known TTL."""
@@ -145,6 +158,7 @@ class DetectIdleTtl(Protocol):
 __all__ = [
     "BackgroundTask",
     "CacheTtl",
+    "CompactSink",
     "DetectIdleTtl",
     "IdleEvent",
     "IdleSensor",
