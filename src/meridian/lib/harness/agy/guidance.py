@@ -25,7 +25,7 @@ def run_prompt_policy() -> RunPromptPolicy:
     from meridian.lib.harness.adapter import RunPromptPolicy
 
     return RunPromptPolicy(
-        meridian_tool_name="meridian",
+        meridian_tool_name="mcp_meridian_meridian",
         meridian_wait_in_shell=False,
         meridian_shell_env=False,
         primary_waiting_line=(
@@ -34,8 +34,8 @@ def run_prompt_policy() -> RunPromptPolicy:
             "on the next turn. Do not block on `meridian spawn wait`."
         ),
         meridian_tool_note=(
-            "If the `meridian` tool is missing, use `call_mcp_tool` on "
-            "`_agy_meridian/meridian` with the same `args`; do not use `BypassSandbox`."
+            "If `mcp_meridian_meridian` is missing, use `call_mcp_tool` on "
+            "`meridian/meridian` with the same `args`; do not use `BypassSandbox`."
         ),
     )
 

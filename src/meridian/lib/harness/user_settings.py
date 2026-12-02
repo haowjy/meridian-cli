@@ -1,11 +1,9 @@
 """Add Meridian's entries to a harness's user settings file, leaving every other byte alone.
 
-A harness whose user settings can allow Meridian's commands (Claude, OpenCode) names them
-through its adapter's ``user_settings``; every real launch adds what is missing, so sessions
-Meridian didn't start can run them too. Entries are only ever added: nothing is removed or
-reordered, and the person's own entries, comments, line endings and byte-order mark survive.
-A file that doesn't parse (JSON with comments and trailing commas is accepted) is left as it
-is, and the launch's bind warns about it.
+Each adapter names the files and entries it needs in ``user_settings``. A real launch
+adds what's missing before the harness starts, keeping the person's own entries,
+comments, line endings and byte-order mark. JSON with comments and trailing commas is
+accepted. Bind warns about malformed files and conflicting entries, which stay unchanged.
 """
 
 from __future__ import annotations
@@ -15,11 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import structlog
-
 from meridian.lib.platform.atomic import AtomicReplaceDurabilityError, atomic_replace
-
-logger = structlog.get_logger(__name__)
 
 type JsonValue = object
 type KeyPath = tuple[str, ...]
@@ -36,6 +30,10 @@ class _Node:
 
 
 class _ParseError(ValueError):
+    pass
+
+
+class _ConflictError(ValueError):
     pass
 
 
@@ -166,11 +164,26 @@ class ListEntries:
 
 
 @dataclass(frozen=True)
+class ObjectEntry:
+    """A value for one object key, creating parent objects as needed."""
+
+    key_path: KeyPath
+    value: JsonValue
+    # A harness can check the fields it relies on and let the user's other fields stand.
+    conflict: Callable[[JsonValue], str | None] | None = None
+
+
+@dataclass(frozen=True)
 class UserSettings:
     """A harness's user settings file and the entries Meridian keeps in it."""
 
     path: Path
-    lists: tuple[ListEntries, ...]
+    entries: tuple[ListEntries | ObjectEntry, ...]
+    description: str = "its command allows"
+    problem_hint: str = (
+        "Sessions you start without Meridian will ask before running Meridian's "
+        "commands; this launch carries its own."
+    )
 
 
 def _insert(text: str, node: _Node, pieces: list[str], style: _Style) -> str:
@@ -186,8 +199,8 @@ def _insert(text: str, node: _Node, pieces: list[str], style: _Style) -> str:
     return text[:at] + insertion + text[at:]
 
 
-def _apply(text: str, wanted: ListEntries, style: _Style) -> str | None:
-    """One splice toward ``wanted`` being in place; ``None`` when it is."""
+def _apply(text: str, wanted: ListEntries | ObjectEntry, style: _Style) -> str:
+    """Splice in the missing entry or return the text unchanged."""
 
     node = _Parser(text).document()
     if node.kind != "object":
@@ -196,7 +209,9 @@ def _apply(text: str, wanted: ListEntries, style: _Style) -> str | None:
     for depth, key in enumerate(key_path):
         child = next((child for name, child in reversed(node.children) if name == key), None)
         if child is None:
-            missing: JsonValue = list(wanted.entries)
+            missing: JsonValue = (
+                list(wanted.entries) if isinstance(wanted, ListEntries) else wanted.value
+            )
             for outer in reversed(key_path[depth + 1 :]):
                 missing = {outer: missing}
             separator = style.separator(text, node)
@@ -204,14 +219,20 @@ def _apply(text: str, wanted: ListEntries, style: _Style) -> str | None:
             unit = len(indent or "") - len(_line_indent(text, node.start))
             rendered = style.render(missing, indent, unit if unit > 0 else 2)
             return _insert(text, node, [f"{json.dumps(key)}: {rendered}"], style)
-        expected = "array" if depth == len(key_path) - 1 else "object"
+        final = depth == len(key_path) - 1
+        if final and isinstance(wanted, ObjectEntry):
+            if wanted.conflict is not None and (problem := wanted.conflict(child.value)):
+                raise _ConflictError(problem)
+            return text
+        expected = "array" if final else "object"
         if child.kind != expected:
             raise _ParseError(f"{'.'.join(key_path[: depth + 1])} is not an {expected}")
         node = child
+    assert isinstance(wanted, ListEntries)
     seen = {wanted.identity(item.value) for _, item in node.children}
     absent = [entry for entry in wanted.entries if wanted.identity(entry) not in seen]
     if not absent:
-        return None
+        return text
     pieces = [json.dumps(entry, ensure_ascii=False) for entry in absent]
     return _insert(text, node, pieces, style)
 
@@ -237,48 +258,60 @@ def _planned(settings: UserSettings) -> tuple[Path, str | None, str]:
     fresh = not body.strip()
     style = _Style("\r\n" if "\r\n" in body else "\n")
     text = "{}" if fresh else body
-    for wanted in settings.lists:
-        while (spliced := _apply(text, wanted, style)) is not None:
-            text = spliced
+    for wanted in settings.entries:
+        text = _apply(text, wanted, style)
     if fresh:
         text = json.dumps(json.loads(text), ensure_ascii=False, indent=2) + "\n"
     return target, original, bom + text
 
 
-def _reason(error: Exception) -> str:
-    return str(error) if isinstance(error, _ParseError) else f"{type(error).__name__}: {error}"
+def _warning(settings: UserSettings, error: Exception) -> str:
+    if isinstance(error, _ConflictError):
+        return f"{settings.path}: {error}. {settings.problem_hint}"
+    reason = str(error) if isinstance(error, _ParseError) else f"{type(error).__name__}: {error}"
+    return (
+        f"Meridian can't add {settings.description} to {settings.path} ({reason}). "
+        f"{settings.problem_hint}"
+    )
+
+
+_SETTINGS_ERRORS = (OSError, UnicodeDecodeError, _ParseError, _ConflictError)
 
 
 def user_settings_problem(settings: UserSettings) -> str | None:
-    """Why a launch would leave ``settings`` without Meridian's entries; reads, never writes."""
+    """What to tell the user if a file cannot take Meridian's entries; never writes."""
 
     try:
         _planned(settings)
-    except (OSError, UnicodeDecodeError, _ParseError) as error:
-        return _reason(error)
+    except _SETTINGS_ERRORS as error:
+        return _warning(settings, error)
     return None
 
 
-def ensure_user_settings(settings: UserSettings) -> None:
-    """Add each missing entry. A symlinked file is edited at its target."""
+def ensure_user_settings(files: tuple[UserSettings, ...]) -> tuple[str, ...]:
+    """Add missing entries independently to each file and return any warnings."""
 
-    try:
-        target, original, text = _planned(settings)
-        if text != original:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # Bytes, so no newline translation touches the file's own line endings.
-            with atomic_replace(target, mode="wb") as handle:
-                handle.write(text.encode("utf-8"))
-    except AtomicReplaceDurabilityError:
-        # The rename committed; only crash durability of the directory entry is weaker.
-        pass
-    except (OSError, UnicodeDecodeError, _ParseError) as error:
-        # Bind already warned about a file it couldn't plan; this is what changed since.
-        logger.warning(
-            "Meridian left a harness settings file unchanged",
-            path=settings.path.as_posix(),
-            reason=_reason(error),
-        )
+    warnings: list[str] = []
+    for settings in files:
+        try:
+            target, original, text = _planned(settings)
+            if text != original:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # Bytes, so no newline translation touches the file's own line endings.
+                with atomic_replace(target, mode="wb") as handle:
+                    handle.write(text.encode("utf-8"))
+        except AtomicReplaceDurabilityError:
+            # The rename committed; only crash durability of the directory entry is weaker.
+            pass
+        except _SETTINGS_ERRORS as error:
+            warnings.append(_warning(settings, error))
+    return tuple(warnings)
 
 
-__all__ = ["ListEntries", "UserSettings", "ensure_user_settings", "user_settings_problem"]
+__all__ = [
+    "ListEntries",
+    "ObjectEntry",
+    "UserSettings",
+    "ensure_user_settings",
+    "user_settings_problem",
+]

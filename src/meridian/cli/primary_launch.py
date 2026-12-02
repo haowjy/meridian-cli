@@ -24,6 +24,7 @@ from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.bundle import get_launch_ports
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.launch import LaunchRequest, SessionMode, launch_primary
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.continue_launch import (
@@ -641,9 +642,16 @@ def run_primary_launch(
             assert launch_result.command_cwd is not None
             require_terminal(str(launch_result.plugin_hosted_harness))
             note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
-            warnings = (
-                tuple(item for item in (continue_warning, launch_result.warning, note) if item)
-                + plugin_ports.before_launch()
+            prepared_warnings = (launch_result.warning or "").splitlines()
+            warnings = dict.fromkeys(
+                warning
+                for warning in (
+                    continue_warning,
+                    *prepared_warnings,
+                    note,
+                    *ensure_user_settings(launch_result.user_settings),
+                )
+                if warning
             )
             env = dict(launch_result.command_env)
             if continue_source is not None and parse_ref(normalized_continue_ref).kind in {

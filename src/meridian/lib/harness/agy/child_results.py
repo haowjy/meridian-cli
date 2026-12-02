@@ -143,6 +143,6 @@ def collect_for_turn(proc_dir: Path, conversation: str) -> str | None:
     ack = json.dumps(["spawn", "ack", *delivery.ids])
     return (
         f"{delivery.text}\n\n"
-        "Acknowledge these delivered results via the `meridian` MCP tool with "
+        "Acknowledge these delivered results via `mcp_meridian_meridian` with "
         f"`args: {ack}`. Do not wait for spawns still running."
     )

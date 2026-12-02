@@ -15,10 +15,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import threading
 import time
 from collections.abc import Coroutine
-from contextlib import nullcontext, suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -29,11 +30,14 @@ from meridian.lib.core.delivery import DeliveryKind, MessageRoute, MessageSender
 from meridian.lib.harness.agy import inbox
 from meridian.lib.harness.agy.idle import AgyIdleSensor
 from meridian.lib.harness.agy.state import (
+    agy_root,
+    is_safe_id,
     read_json,
     request_path,
     row_path,
     write_private_json,
 )
+from meridian.lib.platform.locking import lock_file
 
 if TYPE_CHECKING:
     from meridian.lib.launch.continue_launch import ContinueHold
@@ -117,6 +121,7 @@ class _Hold:
     ready: threading.Event = field(default_factory=threading.Event)
     stop: threading.Event = field(default_factory=threading.Event)
     row: HeldRow | None = None
+    borrowed_launch_number: int | None = None
     # This server process already held the conversation: the person never left it.
     readopted: bool = False
     error: str | None = None
@@ -150,9 +155,8 @@ class ConversationHolds:
         hold = self._adopt(conversation)
         if hold is None:
             raise HoldError(
-                f"Meridian has no session for Antigravity conversation {conversation}: its "
-                "SessionStart hook did not register it, so nothing ran. Check that "
-                "`meridian mars sync` installed the plugin's hooks, then send another prompt."
+                "This agy conversation is not registered as a Meridian session, so nothing ran. "
+                "In a Meridian project, run `meridian mars sync` and restart agy to load its hooks."
             )
         hold.ready.wait(_ADOPT_WAIT_SECONDS)
         if hold.row is None:
@@ -178,7 +182,13 @@ class ConversationHolds:
     def _adopt(self, conversation: str) -> _Hold | None:
         with self._lock:
             known = self._holds.get(conversation)
-            if known is not None:
+            if known is not None and (
+                known.borrowed_launch_number is None
+                or (
+                    known.row is not None
+                    and _is_live(known.row, conversation, known.borrowed_launch_number)
+                )
+            ):
                 return known
             request = read_json(request_path(self._proc_dir, conversation))
             if request is None or request.get("role") != "primary":
@@ -231,6 +241,50 @@ def _may_spawn(project_root: Path, agent: str) -> bool:
     return resolve_spawn_access(profile, kind="primary").may_spawn
 
 
+def _is_live(held: HeldRow, conversation: str, launch_number: int) -> bool:
+    from meridian.lib.state.spawn_status import read_derived
+
+    row = read_derived(held.runtime_root, held.spawn_id)
+    return (
+        row is not None
+        and row.status == "running"
+        and row.harness == "agy"
+        and row.kind == "primary"
+        and row.runner_pid is None
+        and row.continue_chat_id == held.chat_id
+        and row.harness_session_id == conversation
+        and row.launch is not None
+        and row.launch.n == launch_number
+    )
+
+
+def _peer_row(
+    proc_dir: Path, conversation: str, project_root: Path, runtime_root: Path, cwd: Path
+) -> tuple[HeldRow, int] | None:
+    """A second server of this agy process can call as the owner without holding its row."""
+
+    published = read_json(row_path(proc_dir, conversation))
+    if (
+        published is None
+        or published.get("project_root") != project_root.as_posix()
+        or published.get("runtime_root") != runtime_root.as_posix()
+    ):
+        return None
+    spawn_id, chat_id = published.get("spawn_id"), published.get("chat_id")
+    n, may_spawn = published.get("launch_number"), published.get("may_spawn")
+    if not (
+        isinstance(spawn_id, str)
+        and is_safe_id(spawn_id)
+        and isinstance(chat_id, str)
+        and is_safe_id(chat_id)
+        and isinstance(n, int)
+        and isinstance(may_spawn, bool)
+    ):
+        return None
+    held = HeldRow(spawn_id, chat_id, project_root, runtime_root, cwd, may_spawn)
+    return (held, n) if _is_live(held, conversation, n) else None
+
+
 def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     # Imported here: the hook shares this package and must not load the launch stack.
     from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
@@ -260,45 +314,52 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     )
     cwd = Path(str(request.get("cwd") or Path.home()))
     project_root = resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
-    may_spawn = _may_spawn(project_root, agent)
     runtime_root = resolve_runtime_root(project_root)
-    service = build_spawn_application_service_from_roots(project_root, runtime_root)
-    resumed = _reopen(
-        project_root,
-        runtime_root,
-        conversation,
-        named_spawn_id=request.get("continue_spawn_id"),
-    )
-    row = PrimaryRow(
-        spawn_id=(
-            spawn_store.reserve_launch(runtime_root).spawn_id
-            if resumed is None
-            else SpawnId(resumed.hold.spawn.id)
-        ),
-        session_metadata=PrimarySessionMetadata(
-            harness="agy",
-            model=model,
-            agent=agent,
-            agent_path="",
-            skills=(),
-            skill_paths=(),
-        ),
-        session_request=SessionRequest(),
-        prompt="Antigravity session",
-        control_root=project_root,
-        execution_cwd=cwd,
-        resume_chat_id=resumed.chat_id if resumed else None,
-        harness_session_id=conversation,
-    )
     started = time.monotonic()
-    # The reopened hold's launch slot is released here, whatever raises before or inside
-    # primary_hold.
-    with (
-        resumed.hold.slot if resumed else nullcontext(),
-        primary_hold(
-            row, spawn_service=service, continue_hold=resumed.hold if resumed else None
-        ) as primary,
-    ):
+    # Unlike the inbox lock, this covers binding a native ID to a chat, across all
+    # agy processes. Only the launch lock stays held while serving the conversation.
+    with ExitStack() as adoption, ExitStack() as lifetime:
+        adoption.enter_context(lock_file(agy_root() / "adoption-locks" / f"{conversation}.lock"))
+        peer = _peer_row(proc_dir, conversation, project_root, runtime_root, cwd)
+        if peer is not None:
+            hold.row, hold.borrowed_launch_number = peer
+            return
+        may_spawn = _may_spawn(project_root, agent)
+        service = build_spawn_application_service_from_roots(project_root, runtime_root)
+        resumed = _reopen(
+            project_root,
+            runtime_root,
+            conversation,
+            named_spawn_id=request.get("continue_spawn_id"),
+        )
+        if resumed is not None:
+            lifetime.enter_context(resumed.hold.slot)
+        row = PrimaryRow(
+            spawn_id=(
+                spawn_store.reserve_launch(runtime_root).spawn_id
+                if resumed is None
+                else SpawnId(resumed.hold.spawn.id)
+            ),
+            session_metadata=PrimarySessionMetadata(
+                harness="agy",
+                model=model,
+                agent=agent,
+                agent_path="",
+                skills=(),
+                skill_paths=(),
+            ),
+            session_request=SessionRequest(),
+            prompt="Antigravity session",
+            control_root=project_root,
+            execution_cwd=cwd,
+            resume_chat_id=resumed.chat_id if resumed else None,
+            harness_session_id=conversation,
+        )
+        primary = lifetime.enter_context(
+            primary_hold(
+                row, spawn_service=service, continue_hold=resumed.hold if resumed else None
+            )
+        )
         launch = primary.start(work_id=None)
         primary.bind_observed_identity(
             conversation, harness="agy", policy=policy, observed_model=model or None
@@ -322,10 +383,13 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
                 "chat_id": held.chat_id,
                 "project_root": project_root.as_posix(),
                 "runtime_root": runtime_root.as_posix(),
+                "launch_number": launch.n,
+                "may_spawn": may_spawn,
             },
         )
         hold.row = held
         hold.ready.set()
+        adoption.close()
         failure: str | None = None
         try:
             _run_loop(_serve(launch, held, conversation, proc_dir, hold.stop, hold.readopted))
@@ -383,7 +447,11 @@ def _reopen(
     owner = chat_owner_spawn(runtime_root, chat_id)
     target = spawn_store.get_spawn(runtime_root, str(owner)) if owner is not None else None
     if target is None:
-        return None
+        raise ValueError(
+            f"conversation {conversation} belongs to {chat_id}, but its spawn is missing. "
+            f"Run `agy --conversation {shlex.quote(conversation)}` to resume without Meridian, "
+            "or run `meridian agy` to start a new tracked conversation."
+        )
     # Both refusals end in CLI advice ("; use meridian message ... or --fork ..."), which the
     # agy model cannot act on: keep the cause.
     try:
@@ -406,7 +474,8 @@ def _reopen(
         )
     except ValueError as exc:
         raise ValueError(str(exc).partition("; ")[0]) from exc
-    return None if hold is None else _Reopen(chat_id, hold)
+    assert hold is not None  # Real continues either hold the existing row or refuse.
+    return _Reopen(chat_id, hold)
 
 
 async def _serve(

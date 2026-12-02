@@ -8,7 +8,7 @@ Mars uses this directory for profile lookup and as a sync host layer.
   (`lib/bundled_skills.py`).
 - Every `meridian mars` command that syncs (`MARS_SYNCING_COMMANDS`, `meridian init`'s `add`
   and `link` included) gives it to the sync as `--provided-root meridian@<version>=<this
-  directory>` (`provided_sync_args`): `skills/`, `agents/`, `hooks/` and `mcp/` become the host
+  directory>` (`provided_sync_args`): `skills/`, `agents/` and `hooks/` become the host
   layer, installed only into targets hosted by its plugin, today `.agy`.
 
 `agents/` holds profiles only; any other `*.md` there, an `AGENTS.md` included, would be read as
@@ -23,6 +23,7 @@ spawn defaults when there is no declared list. `inbox-router` is for meridian-co
   (requests, rows, `briefed` and `seen` markers, the inbox file, the child-result stamp and
   the `busy` file it creates on `PreInvocation`). Both the stamp and `busy` file are under
   `watch/`, the one subtree agy's sandbox can read. Change the paths together. `agy.json` names the events
-  it runs for, and `lib/harness/agy/commands.py` (`HOOK_EVENTS`, which `hook.py` reuses) lists the same events. The entry names `meridian-session` and `meridian`
-  key the entries in a project's `.agy/`, so they must not collide with a user's.
+  it runs for, and `lib/harness/agy/commands.py` (`HOOK_EVENTS`, which `hook.py` reuses) lists the same events. The entry name `meridian-session` must not collide with a
+  user's hook in `.agy/`. Do not add the Meridian MCP server here: plugin tools
+  change agy's prompt on turn two; Meridian registers the server in agy's user config.
 - Skills follow [skills/AGENTS.md](skills/AGENTS.md).

@@ -593,11 +593,13 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         spec: ResolvedLaunchSpec,
         child_env: Mapping[str, str],
         child_cwd: Path,
-    ) -> UserSettings | None:
+    ) -> tuple[UserSettings, ...]:
         _ = spec
-        return UserSettings(
-            path=resolve_claude_config_root(child_env, child_cwd) / "settings.json",
-            lists=(ListEntries(("permissions", "allow"), CLAUDE_USER_ALLOWS),),
+        return (
+            UserSettings(
+                resolve_claude_config_root(child_env, child_cwd) / "settings.json",
+                (ListEntries(("permissions", "allow"), CLAUDE_USER_ALLOWS),),
+            ),
         )
 
     def project_launch_env(

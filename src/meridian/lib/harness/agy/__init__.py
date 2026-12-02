@@ -1,10 +1,9 @@
 """Meridian from native Antigravity (``agy``): hook, MCP server and their state.
 
-Meridian starts and waits for interactive ``agy`` directly; its plugin registers and holds the row.
-A project plugin
-(``src/meridian/mars/``, installed by ``meridian mars sync``) runs
-``meridian harness-hook agy <event>`` from ``agy``'s hooks and starts
-``meridian harness-mcp agy`` as its one MCP server. See ``harness/AGENTS.md``.
+Meridian starts and waits for interactive ``agy`` directly. The project plugin runs
+``meridian harness-hook agy <event>`` to register the conversation. agy starts
+``meridian harness-mcp agy`` from its user-wide config; that server holds the rows.
+See ``harness/AGENTS.md``.
 
 State lives under ``<meridian home>/agy/``:
 

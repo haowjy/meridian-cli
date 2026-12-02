@@ -10,7 +10,7 @@ lookup uses the launch-recorded native store, not the current directory, which
 may have changed.
 
 The sidecar runs inside the TUI: contain sensor failures and keep diagnostics away from its
-terminal. agy's runs in the plugin's MCP server (`harness/AGENTS.md`, `harness-mcp agy`): never
+terminal. agy's runs in agy's user-wide Meridian MCP server (`harness/AGENTS.md`, `harness-mcp agy`): never
 write to stdout there, it is the MCP transport; log to stderr. A crash there takes every held
 conversation with it. [.context/CONTEXT.md](.context/CONTEXT.md) describes wake and reopen
 behavior for Claude's mod; agy's sensor is `lib/harness/agy/idle.py`.

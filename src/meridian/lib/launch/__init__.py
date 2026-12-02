@@ -250,6 +250,7 @@ def launch_primary(
                 else preview_context.harness.contract.capabilities.terminal_surface_mode.value
             ),
             command_cwd=preview_context.binding.child_cwd if plugin_held else None,
+            user_settings=preview_context.user_settings if plugin_held else (),
             command_env=(
                 {
                     **{

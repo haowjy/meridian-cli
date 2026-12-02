@@ -366,10 +366,10 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
         spec: ResolvedLaunchSpec,
         child_env: Mapping[str, str],
         child_cwd: Path,
-    ) -> UserSettings | None:
+    ) -> tuple[UserSettings, ...]:
 
         _ = spec, child_env, child_cwd
-        return None
+        return ()
 
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
         """The launch's config values bind reads from the child env, which descendants

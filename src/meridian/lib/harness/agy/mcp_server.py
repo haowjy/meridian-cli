@@ -1,8 +1,8 @@
-"""``meridian harness-mcp agy``: the one-tool MCP server an ``agy`` plugin starts.
+"""``meridian harness-mcp agy``: the one-tool server registered in agy's user MCP config.
 
-``agy`` starts one server per ``agy`` process and closes its stdin when it exits, so the
-server's parent is the ``agy`` process whose conversations it will serve. The server holds
-a Meridian row for each (``holds.py``) and runs each tool call as its conversation's row.
+``agy`` is the server's parent and closes its stdin on exit. If a project still loads the
+old plugin server, both servers use the same rows (``holds.py``). Each tool call runs as
+its conversation's row.
 Stdout is the MCP transport: nothing here prints, and each command runs with stdio piped.
 """
 
@@ -77,9 +77,8 @@ def _build_held_server(holds: ConversationHolds | None) -> FastMCP[Any]:
             raise ToolError("agy sent no conversation ID with this call, so nothing ran.")
         if holds is None:
             raise ToolError(
-                "Meridian could not find the agy process that started this server (its "
-                "SessionStart hook did not run), so nothing ran. Check that `meridian mars "
-                "sync` installed the plugin's hooks."
+                "This agy process has no Meridian session, so nothing ran. In a Meridian "
+                "project, run `meridian mars sync` and restart agy to load its hooks."
             )
         try:
             row = await asyncio.to_thread(holds.row_for, root)
@@ -94,7 +93,7 @@ def _build_held_server(holds: ConversationHolds | None) -> FastMCP[Any]:
 
 async def _runner_location(_: ToolContext) -> CallLocation:
     cwd = Path.cwd()
-    # agy can start the plugin executable from its install directory.
+    # A project still carrying the legacy plugin starts its copy in .agy, not the workspace.
     fallback = cwd.parent if cwd.name == ".agy" else cwd
     return os.environ, task_cwd(os.environ, fallback=fallback)
 

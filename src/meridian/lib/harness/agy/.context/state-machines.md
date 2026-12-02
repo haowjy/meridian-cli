@@ -5,8 +5,8 @@ hook passes the loop inline to system Perl because the sandbox hides Meridian an
 the plugin files. The command holds that conversation's watch lock until it exits.
 Only agy wakes the model, in response to the exit of a command the model started.
 
-For `meridian agy`, the parent does not own the hold or the watcher. The plugin still
-keys both by agy's PID and birth token. Before reaping agy, Meridian reads the MCP
+For `meridian agy`, the parent does not own the hold or the watcher. The project
+hook and the user-wide MCP server share the same process key: agy's PID and birth token. Before reaping agy, Meridian reads the MCP
 server's published rows in that process directory. It prints a resume command only
 if they identify one chat; no first prompt means no row, and multiple chats after a
 conversation switch are ambiguous. The notice sweep can delete the process directory
