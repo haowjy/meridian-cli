@@ -15,7 +15,7 @@ from meridian.lib.harness.adapter import (
     HarnessPrelaunchState,
     StreamEvent,
 )
-from meridian.lib.launch.artifact_io import write_projection_artifacts
+from meridian.lib.launch.artifact_io import LifecycleLog, write_projection_artifacts
 from meridian.lib.launch.cancellation import current_spawn_cancellation
 from meridian.lib.launch.composition_spawn import (
     bind_spawn_launch_context,
@@ -492,6 +492,20 @@ async def launch_prepared_spawn(
                 if cancellation is not None and cancellation.exit_code is not None
                 else 1
             )
+
+        if prelaunch_state.warnings:
+            if warning_observer is not None:
+                warnings = dict.fromkeys(
+                    (
+                        *(handoff.resolved_request.warning or "").splitlines(),
+                        *prelaunch_state.warnings,
+                    )
+                )
+                warning_observer("\n".join(warnings))
+            else:
+                LifecycleLog.for_launch(launch)(
+                    event="launch_warnings", phase="pre_exec", warnings=prelaunch_state.warnings
+                )
 
         return await _invoke_runner(
             handoff,

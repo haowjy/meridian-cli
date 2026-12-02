@@ -54,11 +54,11 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
   `OPENCODE_CONFIG_CONTENT`**, built once at bind; connections never rewrite it. Every
   surface that opens or resumes a session must select the reserved policy agent, or the
   session runs without Meridian's permissions.
-- **A harness's user settings file belongs to the person.** An adapter names the file and
-  its entries in `user_settings()`; launch writes them only through
-  `user_settings.ensure_user_settings`, which appends missing entries, keeps every other byte
-  and leaves a file it can't parse alone; never remove or rewrite an entry, and write nothing
-  project-specific there ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
+- **A harness's user settings file belongs to the person.** Never remove or rewrite an
+  entry, and write nothing project-specific there. Claude and OpenCode name their entries in
+  `user_settings()`; the shared writer appends missing entries, keeps every other byte and
+  leaves a file it can't parse alone ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
+  agy uses the hook-safe helper described below.
 - **`env_defaults()` fills missing or blank child values** from the launch context and
   effective child env, never ambient env. Forced adapter policy rides
   `project_launch_env()`.
@@ -90,7 +90,7 @@ validates options and execs in its directory with the adapter's environment over
 The plugin registers the conversation, including new conversations from `/clear`.
 
 `meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
-workspace note, user config setup and the explicit continue-row environment handle.
+workspace note and the explicit continue-row environment handle.
 `project_launch_env` carries the project, agent, profile-delivery and approval handles.
 An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
 copies it to the request and `holds._reopen` checks `resolve_continue_target` before
@@ -232,13 +232,12 @@ same transcript reader as interactive sessions.
   registration when it is missing: the hook runs for a hand-started `agy` too, a per-session
   `--settings` rule would not reach one, registration comes after agy's own start-up writes
   to the file, and `/config` rewrites the file. agy reads the file only at start (probed on
-  1.5.20), so a rule the hook adds applies from the next start, and `meridian agy` adds it
-  too, before starting agy (`PluginPrimaryPorts.before_launch`, which runs once per
-  launch and never for `--dry-run`). A file that doesn't parse is left alone and logged
-  (the hook) or warned about (`meridian agy`). Both call
-  `agy/user_settings.ensure_user_config`, which updates the watcher rule and the
-  user-wide MCP entry independently, writing through symlinks. Neither entry is
-  removed or overwritten. A watcher that cannot see `watch/` or
+  1.5.20), so a rule the hook adds applies from the next start. Meridian also adds it
+  before every agy launch (the plugin-primary port for interactive launches,
+  `prepare_prelaunch` for spawns). Both call the hook's `agy/user_settings.ensure_user_config`, which updates
+  the watcher rule and user-wide MCP entry independently, writing through symlinks. A
+  file that won't parse or a conflicting `meridian` entry stays unchanged and is reported
+  (the hook logs it; launch warns). A watcher that cannot see `watch/` or
   open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
   also read the busy mark and lock at their old places in the process directory, for a
   project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.
@@ -250,14 +249,16 @@ same transcript reader as interactive sessions.
   checks the command before row lookup or subprocess creation. agy's default shell sandbox
   makes `~/.meridian` read-only or hidden, so catalog reads need this route too. The server
   alone adopts and holds rows; the hook only records delivery for an adopted row. The
-  server holds one row per primary conversation
-  through `launch/primary_hold.py`, with no runner PID, so the launch lock is the row's
-  liveness. Stdout is the MCP transport. Each command runs with piped stdio and the identity of
+  server holds one row per primary conversation through `launch/primary_hold.py`,
+  with no runner PID, so the launch lock is the row's liveness. Adoption takes a
+  per-conversation lock separate from the inbox until it binds and publishes the row.
+  A second server in the same agy process (an old plugin copy awaiting sync) uses the
+  published row only while its launch is live; it does not run another sidecar. Stdout is the MCP transport. Each command runs with piped stdio and the identity of
   the calling conversation's row, never the session environment the server inherited
   from the shell that started `agy`. On adoption (including after `--continue`), the
   server asks Mars for the named profile and resolves spawn access as a root launch.
-  Without a resolvable profile, it uses the profileless default. The server keeps
-  the decision in memory, not in the published row file. `call_env` carries a denial
+  Without a resolvable profile, it uses the profileless default. The server publishes
+  the decision with the launch number for other servers of that process. `call_env` carries a denial
   to the CLI without adding a sandbox, network or PID namespace restriction.
   A shell without Meridian IDs can recover that same spawn and chat from its own
   `ANTIGRAVITY_CONVERSATION_ID` (`agy/shell_session.py`). The published hold must match the

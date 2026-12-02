@@ -38,7 +38,7 @@ def _write(path: Path, settings: dict[str, object]) -> None:
     atomic_write_text(path, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
 
 
-def _ensure_watcher_grant() -> None:
+def _watcher_grant(*, write: bool) -> None:
     path = user_settings_path().resolve()
     settings = _read(path)
     permissions = json_object(settings.setdefault("permissions", {}))
@@ -48,45 +48,57 @@ def _ensure_watcher_grant() -> None:
     if allow is None:
         raise SettingsRefused(f"{path}: permissions.allow is not a list")
     grant = f"read_file({watch_root().as_posix()})"
-    if grant not in allow:
+    if write and grant not in allow:
         allow.append(grant)
         _write(path, settings)
 
 
-def _ensure_mcp_server() -> None:
+def _mcp_server(*, write: bool) -> None:
     path = (get_home_path() / ".gemini" / "config" / "mcp_config.json").resolve()
     # agy creates a zero-byte MCP config at startup when none exists.
     settings = _read(path, allow_empty=True)
     servers = json_object(settings.setdefault("mcpServers", {}))
     if servers is None:
         raise SettingsRefused(f"{path}: mcpServers is not an object")
-    if "meridian" not in servers:
+    command = "meridian"
+    args = ["harness-mcp", "agy"]
+    if "meridian" in servers:
+        server = json_object(servers["meridian"])
+        if server is None or server.get("command") != command or server.get("args") != args:
+            raise SettingsRefused(
+                f"{path}: keeping the existing meridian MCP entry; "
+                f'expected command "{command}" with args {json.dumps(args)}'
+            )
+    elif write:
         servers["meridian"] = {
-            "command": "meridian",
-            "args": ["harness-mcp", "agy"],
+            "command": command,
+            "args": args,
             "tools": {"meridian": {"eager": True}},
         }
         _write(path, settings)
 
 
-def ensure_user_config() -> tuple[str, ...]:
-    """Add missing entries independently and return warnings for refused files.
-
-    agy reads these files at startup. ``meridian agy`` writes them before launch;
-    the plugin's registration hook also writes them for hand-started sessions,
-    which pick up the entries on restart. Resolve links before replacing files.
-    """
-
+def _user_config(*, write: bool) -> tuple[str, ...]:
     warnings: list[str] = []
-    for ensure, effect in (
-        (_ensure_watcher_grant, "The message watcher may not be able to read Meridian's state."),
-        (_ensure_mcp_server, "agy may not have the Meridian tool."),
+    for entry, effect in (
+        (_watcher_grant, "The message watcher may not be able to read Meridian's state."),
+        (_mcp_server, "agy may not have the Meridian tool."),
     ):
         try:
-            ensure()
+            entry(write=write)
         except (SettingsRefused, OSError) as exc:
             warnings.append(f"{exc}. {effect}")
     return tuple(warnings)
 
 
-__all__ = ["ensure_user_config"]
+def user_config_warnings() -> tuple[str, ...]:
+    """Check for refused files without writing, so background launch can warn before detaching."""
+    return _user_config(write=False)
+
+
+def ensure_user_config() -> tuple[str, ...]:
+    """Add missing entries before launch and at hook registration, independently."""
+    return _user_config(write=True)
+
+
+__all__ = ["ensure_user_config", "user_config_warnings"]

@@ -429,12 +429,11 @@ an empty success. Scoped `ask` rules become denies so the model can report the r
 `approval: never` skips permission prompts, but does not bypass deny rules.
 agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project
 and `/tmp` writes remain possible, but Meridian writes under `~/.meridian` fail
-read-only. To use the Meridian MCP tool from a headless agy spawn, start
-`meridian agy` once on the machine to install the user-wide registration, then exit
-it and run:
+read-only. Meridian registers the MCP tool before starting agy, including for
+background spawns. For example:
 
 ```bash
-meridian spawn -m neon -p 'Use mcp_meridian_meridian to run spawn list.'
+meridian spawn -m neon --approval never -p 'Use mcp_meridian_meridian to run spawn list.'
 ```
 
 The tool uses the spawn's own Meridian identity even in an unsynced checkout.
@@ -471,14 +470,19 @@ agents again.
 
 ### What an interactive session can do
 
-`meridian agy` adds the server `meridian` to agy's user-wide
-`~/.gemini/config/mcp_config.json` before launch. The project's registration hook
+Meridian adds the server `meridian` to agy's user-wide
+`~/.gemini/config/mcp_config.json` before launching agy. The project's registration hook
 also adds it if you start plain `agy`. Since agy reads the file at startup, restart
-agy to pick up an entry the hook added. Meridian leaves existing server entries
-alone. If the config is malformed, Meridian leaves it untouched and warns on
-launch (the hook logs to `agy/hook-errors.log` under Meridian's state directory).
-Once registered, the tool is listed from the first turn. A plain agy session
-without the project hooks can see it, but it cannot run Meridian commands.
+agy to pick up an entry the hook added. Meridian keeps existing server entries and
+warns if the `meridian` command or args differ from what it expects, or if it cannot
+read the config. The hook logs these warnings to `agy/hook-errors.log` under
+Meridian's state directory.
+
+Once registered, the server starts in every agy session on the machine, and the
+tool is listed from the first turn. A plain agy session without the project hooks
+can see it, but it cannot run Meridian commands. The next Meridian launch of agy
+restores the entry after `agy mcp remove meridian`; to stop it for good, follow the
+[uninstall steps](../README.md#uninstalling).
 
 The model calls `mcp_meridian_meridian` with the arguments after `meridian` in
 `args` (for example, `{"args":["work","show"]}`). It allows `spawn`, `message`,

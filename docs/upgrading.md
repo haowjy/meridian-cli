@@ -14,12 +14,14 @@ available from turn one as `mcp_meridian_meridian`.
 After installing, run `meridian mars sync` in every project where you synced an
 agy plugin with the previous release. This removes the old Meridian server from
 `.agy/mcp_config.json` and keeps the project hooks. Without the sync, agy can show
-both tools and still miss the cache on turn two.
+both tools and still miss the cache on turn two, but calls to either tool use
+the same Meridian session. Mars only prunes entries it wrote. If you copied the
+old `meridian` server into `.agy/mcp_config.json` yourself, remove that entry
+by hand and leave any other servers in the file.
 
-Next, close any open agy sessions and start `meridian agy` once to add the
-user-wide entry before agy starts. If you start plain `agy` in a synced project
-instead, the registration hook adds the entry, but the tool won't be available
-until you restart agy. Update any agy permissions that name the old tool to
+Restart open agy sessions after syncing. Meridian adds the user-wide entry before
+any agy launch, including background spawns. If you start plain `agy` in a synced
+project and the entry is missing, the registration hook adds it for the next restart. Update any agy permissions that name the old tool to
 use `mcp_meridian_meridian`. No session or transcript data changes.
 See [Antigravity setup](harnesses.md#agy-antigravity).
 

@@ -1,8 +1,8 @@
 """``meridian harness-mcp agy``: the one-tool server registered in agy's user MCP config.
 
-``agy`` starts one server per ``agy`` process and closes its stdin when it exits, so the
-server's parent is the ``agy`` process whose conversations it will serve. The server holds
-a Meridian row for each (``holds.py``) and runs each tool call as its conversation's row.
+``agy`` is the server's parent and closes its stdin on exit. If a project still loads the
+old plugin server, both servers use the same rows (``holds.py``). Each tool call runs as
+its conversation's row.
 Stdout is the MCP transport: nothing here prints, and each command runs with stdio piped.
 """
 
@@ -93,7 +93,7 @@ def _build_held_server(holds: ConversationHolds | None) -> FastMCP[Any]:
 
 async def _runner_location(_: ToolContext) -> CallLocation:
     cwd = Path.cwd()
-    # agy can start the plugin executable from its install directory.
+    # A project still carrying the legacy plugin starts its copy in .agy, not the workspace.
     fallback = cwd.parent if cwd.name == ".agy" else cwd
     return os.environ, task_cwd(os.environ, fallback=fallback)
 

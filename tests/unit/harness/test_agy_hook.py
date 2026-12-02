@@ -589,3 +589,28 @@ def test_launch_directory_handle_files_the_row_under_the_launch_project(
 
     assert request is not None
     assert request["cwd"] == str(project)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"command": "custom-meridian", "args": ["harness-mcp", "agy"]},
+        {"command": "meridian", "args": ["different"]},
+    ],
+)
+def test_hook_warns_without_overwriting_a_conflicting_mcp_server(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch, entry: dict[str, object]
+) -> None:
+    monkeypatch.setenv("HOME", str(agy_home))
+    path = agy_home / ".gemini" / "config" / "mcp_config.json"
+    write_private_json(path, {"mcpServers": {"meridian": entry}})
+    original = path.read_bytes()
+
+    run_hook("SessionStart", os.getpid(), _payload("c1", agy_home, cwd=str(agy_home)))
+
+    assert path.read_bytes() == original
+    assert (
+        f"{path}: keeping the existing meridian MCP entry; "
+        'expected command "meridian" with args ["harness-mcp", "agy"]'
+        in (agy_root() / "hook-errors.log").read_text()
+    )

@@ -641,9 +641,16 @@ def run_primary_launch(
             assert launch_result.command_cwd is not None
             require_terminal(str(launch_result.plugin_hosted_harness))
             note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
-            warnings = (
-                tuple(item for item in (continue_warning, launch_result.warning, note) if item)
-                + plugin_ports.before_launch()
+            prepared_warnings = (launch_result.warning or "").splitlines()
+            warnings = dict.fromkeys(
+                warning
+                for warning in (
+                    continue_warning,
+                    *prepared_warnings,
+                    note,
+                    *plugin_ports.before_launch(),
+                )
+                if warning
             )
             env = dict(launch_result.command_env)
             if continue_source is not None and parse_ref(normalized_continue_ref).kind in {

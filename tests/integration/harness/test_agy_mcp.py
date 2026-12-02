@@ -32,3 +32,96 @@ async def test_agy_runner_serves_meridian_without_a_plugin_held_row(tmp_path: Pa
         (content,) = result.content
         assert isinstance(content, TextContent)
         assert "Usage: meridian " in content.text
+
+
+def test_two_servers_adopt_one_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from meridian.lib.harness.agy.holds import ConversationHolds
+    from meridian.lib.harness.agy.state import request_path, write_private_json
+    from meridian.lib.state import session_store
+
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "meridian"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "project"
+    project.mkdir()
+    proc = tmp_path / "process"
+    conversation = "agy-conversation"
+    write_private_json(request_path(proc, conversation), {"role": "primary", "cwd": str(project)})
+    native_chats = session_store.native_chats
+    first_read = Event()
+    next_read = Event()
+
+    def overlap_reads(root: Path, native_id: str) -> tuple[str, ...]:
+        chats = native_chats(root, native_id)
+        if native_id == conversation and not chats:
+            if first_read.is_set():
+                next_read.set()
+            else:
+                first_read.set()
+                next_read.wait(1)
+        return chats
+
+    monkeypatch.setattr(session_store, "native_chats", overlap_reads)
+    first, second = ConversationHolds(proc), ConversationHolds(proc)
+    try:
+        with ThreadPoolExecutor() as pool:
+            first_result = pool.submit(first.row_for, conversation)
+            assert first_read.wait(10)
+            second_result = pool.submit(second.row_for, conversation)
+            row = first_result.result()
+            peer_row = second_result.result()
+        assert native_chats(row.runtime_root, conversation) == (row.chat_id,)
+        assert peer_row == row
+    finally:
+        first.close()
+        second.close()
+
+
+def test_first_background_launch_registers_mcp_before_exec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import os
+    import subprocess
+
+    from tests.support.executables import prepend_fake_executables
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "state"))
+    prepend_fake_executables(monkeypatch, tmp_path, "agy")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "meridian.toml").write_text('[project]\nid = "agy-mcp-bg"\n')
+    fake_agy = tmp_path / "fake-bin" / "agy"
+    fake_agy.write_text(
+        "#!/bin/sh\n"
+        'if [ -n "$_MERIDIAN_AGY_RUNNER" ]; then\n'
+        '  cat "$HOME/.gemini/config/mcp_config.json" > mcp-at-start.json\n'
+        "fi\n"
+    )
+
+    def meridian(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            module_argv("meridian", *args),
+            cwd=project,
+            env=os.environ.copy(),
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+
+    launched = meridian(
+        "--json", "--harness", "agy", "spawn", "--bg", "-m", "gemini-4-hydrogen-low", "-p", "test"
+    )
+    assert launched.returncode == 0, launched.stderr
+    spawn_id = json.loads(launched.stdout)["spawn_id"]
+    # The fake harness emits no session; wait for the worker to leave its snapshot and exit.
+    meridian("spawn", "wait", spawn_id)
+    config = json.loads((project / "mcp-at-start.json").read_text())
+    assert config["mcpServers"]["meridian"]["args"] == ["harness-mcp", "agy"]

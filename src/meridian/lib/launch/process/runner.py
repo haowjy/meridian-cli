@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -882,6 +883,8 @@ def run_harness_process(
                 except NativeSessionUnavailable as exc:
                     # The adapter knows the native session id; the user knows the chat.
                     raise exc.for_ref(chat_id) from exc
+                for warning in prelaunch_state.warnings:
+                    print(f"warning: {warning}", file=sys.stderr)
                 if prelaunch_state.env_overrides:
                     child_env.update(prelaunch_state.env_overrides)
                 command = harness_adapter.resolve_primary_command(
