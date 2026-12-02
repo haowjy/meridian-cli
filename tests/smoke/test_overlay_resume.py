@@ -2,7 +2,8 @@
 
 Uses the real Claude login, copied into a scratch Claude config directory, so the launch's
 edit to Claude's user settings and the session it leaves stay out of the real ``~/.claude``.
-Skipped when ``claude`` is not installed or not logged in; outside the default gate.
+Opt in with ``--live`` or ``MERIDIAN_LIVE_TESTS=1``. Skipped when ``claude`` is not
+installed or not logged in.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.live]
 
 
 def test_claude_resumes_meridian_session(tmp_path: Path) -> None:

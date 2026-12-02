@@ -97,7 +97,8 @@ echo "PASS: config set/get/reset"
 
 # Explicit project targeting must win over inherited control/task context.
 _other_project="$SMOKE_ROOT/project-b"
-mkdir -p "$_other_project/.meridian"
+mkdir -p "$_other_project"
+_cli -C "$_other_project" config init >/dev/null
 _before_scope=$(_cli config get defaults.max_depth)
 _cli -C "$_other_project" config set defaults.max_depth 2 >/dev/null
 _other_config=$(_cli -C "$_other_project" config get defaults.max_depth)
