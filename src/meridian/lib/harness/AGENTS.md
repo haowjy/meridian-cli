@@ -285,14 +285,16 @@ same transcript reader as interactive sessions.
   the entry would wait for the person's next prompt and tell them they are away, so `send`
   returns False, the sidecar returns the slot, and a dropped reminder stays owed
   (`Stretch.reminder_owed`) for the next turn end. The sidecar spends a slot before `send` and
-  leaves it spent if the send is cancelled. The wording mirrors the Claude mod's without `compact-now` (`agy` cannot compact on
-  demand); the wake notice, not the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar
+  leaves it spent if the send is cancelled. The wording mirrors the Claude mod's. The reminder only
+  offers `compact-now` after verifying the terminal recorded by the hook; the wake notice, not
+  the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar
   (`idle/keepwarm.py`; in-memory record, none after a restart), one lead after
   each non-return turn end. The sensor remembers the ids it sent; a turn whose steps carry one
-  is reported with `IdleEvent.prompt_replies`, from which core reads `stop-waiting`. The ping turn
+  is reported with `IdleEvent.prompt_replies`, from which core reads the choice. The ping turn
   is not kept read-only: `PreToolUse` carries no read-only flag, a known gap.
-  A typed `/compact` (its summary is a model call that ends like a turn) is reported as a
-  `user_prompt` event, which closes the stretch and arms none; `/clear` writes nothing to the
+  A person's `/compact` closes the stretch and arms none; one typed by Meridian, or an
+  automatic compaction's checkpoint, ends the prompts without counting as a return.
+  `/clear` writes nothing to the
   old conversation and starts another, so the sensor reads the TUI's `flock` on
   `~/.gemini/antigravity-cli/presence/<conversation>.lock` (dropped on `/clear` and on exit; a
   missing file or failed probe counts as held), reports `user_prompt` once when it is gone, and reports

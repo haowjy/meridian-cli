@@ -44,3 +44,23 @@ stateDiagram-v2
   does not wake for the same unacknowledged results. The stamp is not consumption:
   results remain owed until acknowledged or read by an observing command. On restart
   the server can offer unacknowledged results again.
+
+## State reminder compaction
+
+The hook records the terminal address when it registers a conversation, from inherited
+environment only. In tmux inside herdr the pane is the target, not the outer terminal.
+Old requests with no terminal still get a reminder without the choice.
+
+The sensor offers `compact-now` only when the address resolves to the registered agy
+process: the process birth matches, it is at or below the terminal's reported process,
+its TTY matches, and its job is in the foreground. A launcher can be above agy even when
+agy owns the screen (`meridian agy` keeps a parent). Before typing, the sensor checks
+ownership again and requires the agy footer and an empty prompt box. It also needs the
+conversation's presence lock and an unchanged transcript since the reminder's reply.
+The sensor does not clear a draft, retry a send, or type after the deadline.
+A terminal snapshot cannot lock out simultaneous keystrokes from the person.
+
+The sensor looks for the `/compact` step it just submitted and agy's following
+`CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
+command's exit code. A checkpoint ends the prompts; the sensor does not treat its own
+`/compact` as a user return. The sidecar logs the outcome in the launch's `debug.jsonl`.

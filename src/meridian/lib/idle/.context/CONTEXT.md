@@ -44,11 +44,18 @@ delays it. The notice goes out before `remind` is decided. The mod, not core,
 acts on the reminder's reply: a last line `compact-now` makes it compact the
 session while the cache is warm, once the box is quiet; it measures its own
 cold-cache deadline from the reminder's turn and stops if another compaction
-lands first. Core never compacts and does not see the choice.
+lands first. Core does not see the Claude mod's choice.
 
 The sidecar hands `remind` to a sensor that takes prompts (`PromptSink` in
 `harness/idle_types.py`); core names no harness. agy's sensor queues the reminder in the
-conversation's inbox, so it waits for the session's next model call and offers no `compact-now`.
+conversation's inbox when its watcher can wake it. The reminder offers `compact-now`
+only with a terminal the sensor verified. The sensor reports which prompt the reply answered;
+core reads the same last-line choices as the Claude mod. A `CompactSink` acts on
+`compact-now` only from an offered reminder, never a ping. That choice ends the prompts
+even if the compaction is skipped. A separate task waits ten seconds after the reminder's
+turn, within that turn's cache deadline (lead plus warning window minus the one-minute
+margin). A return or teardown cancels it. The sink rechecks the conversation and box
+before typing. A checkpoint ends prompts without implying a return.
 
 Keepwarm for such a sensor is timed here, not in a mod: `Keepwarm` (`keepwarm.py`) holds one
 in-memory `Stretch` record and sends every prompt through one `_send_next`; the coordinator

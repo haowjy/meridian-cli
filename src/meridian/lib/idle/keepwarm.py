@@ -11,30 +11,32 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from meridian.lib.harness.idle_types import IdleEvent, PromptSink, SidecarContext
+from meridian.lib.harness.idle_types import CompactSink, IdleEvent, PromptSink, SidecarContext
 from meridian.lib.idle.service import ArmResult, IdleService
 
 if TYPE_CHECKING:
     from meridian.lib.idle.sidecar import SidecarClock
 
 STOP = "stop-waiting"
+COMPACT = "compact-now"
+Choice = Literal["stop-waiting", "compact-now"]
+COMPACT_QUIET_MS = 10_000
 # Every check before a ping stops this long before the cache would expire.
 EXPIRY_MARGIN_MS = 60_000
 
 _QUOTES = (("'", "'"), ('"', '"'), ("\u2018", "\u2019"), ("\u201c", "\u201d"), ("`", "`"))
 
 
-def reply_stops(reply: str) -> bool:
-    """Whether the reply's last non-empty line is ``stop-waiting``, alone or in one pair of
-    quotes or backticks (``stop-waiting.`` is not)."""
+def reply_choice(reply: str) -> Choice | None:
+    """The last non-empty line, alone or inside one pair of quotes or backticks."""
 
-    lines = reply.strip().splitlines()
+    lines = reply.strip().split("\n")
     line = lines[-1].strip() if lines else ""
     for opening, closing in _QUOTES:
         if len(line) >= 2 and line.startswith(opening) and line.endswith(closing):
             line = line[len(opening) : len(line) - len(closing)]
             break
-    return line == STOP
+    return line if line in (STOP, COMPACT) else None
 
 
 @dataclass
@@ -82,6 +84,7 @@ class Keepwarm:
         harness: str,
         busy: Callable[[], Awaitable[bool]],
         report: Callable[[BaseException], None],
+        report_compaction: Callable[[str], None],
     ) -> None:
         self._sink = sink
         self._ctx = ctx
@@ -90,8 +93,10 @@ class Keepwarm:
         self._harness = harness
         self._busy = busy
         self._report = report
+        self._report_compaction = report_compaction
         self._stretch: Stretch | None = None
         self._ping_task: asyncio.Task[None] | None = None
+        self._compact_task: asyncio.Task[None] | None = None
 
     async def on_warn(self, arm: ArmResult, *, remind: bool, due_ms: int) -> None:
         """The warning acted: send the state reminder, else ping 1 when keepwarm is on. The
@@ -101,7 +106,7 @@ class Keepwarm:
         if kw is None:
             # A sidecar with no record sends the reminder and no pings.
             assert arm.stretch is not None
-            kw = Stretch(arm.stretch, limit=0)
+            kw = self._stretch = Stretch(arm.stretch, limit=0)
         else:
             kw.warned = True
         kw.reminder_owed = kw.reminder_owed or remind
@@ -112,6 +117,9 @@ class Keepwarm:
         """Keep the stretch's record from an arm: its start, its lead, its reply; schedule the
         next ping."""
 
+        await self._cancel_compact(
+            "the user returned" if event.implies_return else "another turn ended"
+        )
         if result.stretch is None:
             return
         policy = (await asyncio.to_thread(self._service.config_for, self._harness)).policy
@@ -123,8 +131,27 @@ class Keepwarm:
         now = self._clock.now_ms()
         if kw.lead_ms is None and result.warn_at is not None:
             kw.lead_ms = result.warn_at - now
-        if any(reply_stops(reply) for reply in event.prompt_replies):
+        choice = next(
+            (
+                choice
+                for reply in event.prompt_replies
+                if (choice := reply_choice(reply)) == STOP
+                or (choice == COMPACT and event.compact_offered)
+            ),
+            None,
+        )
+        if choice is not None:
             kw.ended = True
+        if choice == COMPACT and isinstance(self._sink, CompactSink):
+            if event.implies_return:
+                self._report_compaction("compaction skipped: the user returned")
+            elif kw.lead_ms is None:
+                self._report_compaction("compaction skipped: no cache deadline")
+            else:
+                cold_at = now + kw.lead_ms + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
+                self._compact_task = asyncio.create_task(
+                    self._compact(self._sink, kw, now + COMPACT_QUIET_MS, cold_at)
+                )
         if kw.ended or event.implies_return:
             await self._cancel_ping()
         elif kw.due():
@@ -134,11 +161,47 @@ class Keepwarm:
             cold_at = fire_at + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
             self._ping_task = asyncio.create_task(self._ping_safely(kw, fire_at, cold_at))
 
-    async def close(self) -> None:
-        """A return or teardown: cancel the pending ping and forget the stretch."""
+    async def on_compaction(self) -> None:
+        """A checkpoint ends the stretch's prompts without marking a user return."""
+
+        if self._stretch is not None:
+            self._stretch.ended = True
+        await self._cancel_ping()
+
+    async def close(self, *, reason: str = "the session closed") -> None:
+        """A return or teardown: cancel pending work and forget the stretch."""
 
         self._stretch = None
         await self._cancel_ping()
+        await self._cancel_compact(reason)
+
+    async def _cancel_compact(self, reason: str) -> None:
+        task = self._compact_task
+        self._compact_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            self._report_compaction(f"compaction skipped: {reason}")
+
+    async def _compact(self, sink: CompactSink, kw: Stretch, quiet_at: int, cold_at: int) -> None:
+        try:
+            await self._clock.sleep_until_ms(min(quiet_at, cold_at))
+            if self._clock.now_ms() >= cold_at:
+                reason = "the cache went cold"
+            elif not self._ctx.tui_alive() or not await self._stretch_open(kw):
+                reason = "the stretch closed"
+            elif await self._busy():
+                reason = "another turn is running"
+            else:
+                reason = await sink.compact(expires_at=cold_at)
+            self._report_compaction(
+                "compacted" if reason is None else f"compaction skipped: {reason}"
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._report(exc)
 
     async def _warn_ms(self) -> int:
         config = await asyncio.to_thread(self._service.config_for, self._harness)
@@ -172,13 +235,16 @@ class Keepwarm:
             return
         # Something else may have closed the stretch (a new process, ``meridian idle return``):
         # only the store says so.
-        states = await asyncio.to_thread(
-            self._service.status, harness=self._harness, session=self._ctx.harness_session_id
-        )
-        if not states or not states[0].stretch_open or states[0].stretch != kw.stretch:
+        if not await self._stretch_open(kw):
             kw.ended = True
             return
         await self._send_next(kw, cold_at=cold_at)
+
+    async def _stretch_open(self, kw: Stretch) -> bool:
+        states = await asyncio.to_thread(
+            self._service.status, harness=self._harness, session=self._ctx.harness_session_id
+        )
+        return bool(states and states[0].stretch == kw.stretch)
 
     async def _send_next(self, kw: Stretch, *, cold_at: int) -> None:
         """Send the stretch's next prompt, an owed reminder else a ping, unless the cache is

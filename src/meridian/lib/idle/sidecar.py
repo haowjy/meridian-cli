@@ -69,6 +69,9 @@ class SensorErrorReporter:
                 },
             )
 
+    def record_compaction(self, message: str) -> None:
+        self._tracer.emit("idle", "idle.compaction", data={"message": message})
+
     def record_session_mismatch(self, *, expected: str, received: str) -> None:
 
         if self._closed:
@@ -202,6 +205,10 @@ class _Coordinator:
                     received=event.harness_session_id,
                 )
             return
+        if event.kind == "compaction":
+            if self.keepwarm is not None:
+                await self.keepwarm.on_compaction()
+            return
         result = await asyncio.to_thread(
             self.service.event,
             event,
@@ -210,7 +217,7 @@ class _Coordinator:
         if event.kind == "user_prompt":
             await self.cancel_schedule()
             if self.keepwarm is not None:
-                await self.keepwarm.close()
+                await self.keepwarm.close(reason="the user returned")
             return
         if isinstance(result, ArmResult):
             # The record first: the arm may start the stage timer that reads it.
@@ -290,6 +297,7 @@ async def run(
             harness=coordinator.harness,
             busy=coordinator.busy,
             report=lambda exc: resolved_error_reporter.record(phase="keepwarm", error=exc),
+            report_compaction=lambda message: resolved_error_reporter.record_compaction(message),
         )
     tasks: set[asyncio.Task[None]] = set()
     if external_events:

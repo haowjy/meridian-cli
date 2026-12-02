@@ -564,10 +564,18 @@ keepwarm_pings = 3    # at most this many per stretch (the reminder takes the fi
 
 With `keepwarm = true`, up to `keepwarm_pings` messages follow the warning, one lead apart. Each
 costs two model calls on your quota. A ping only goes out when the session can be woken, and the
-run ends when you type or the model replies `stop-waiting`. Unlike Claude's ping, `agy`'s ping
+run ends when you type, the model replies `stop-waiting`, or the conversation compacts.
+Unlike Claude's ping, `agy`'s ping
 turn is not read-only, so a model that acts on it runs an ordinary turn. A ping still queued when
 the cache goes cold is dropped. The keys are the `[harness.<harness>.idle]` rows in
 [reference/configuration.md](reference/configuration.md).
+
+To try the state reminder, ask agy to run `meridian work start "Track this fix"` through
+its Meridian tool. With the work item attached, the warning asks the model to update it. In a verified herdr terminal or tmux pane, the reminder
+also offers `compact-now`: after the update, Meridian types `/compact` in that session while
+the cache is warm. Leave the input box empty if you want it to compact while you are away.
+Meridian skips compaction rather than touching a draft or interrupting a new turn. Outside
+herdr or tmux the reminder still asks for the update, but does not offer to compact.
 
 State is under `~/.meridian/agy/`; only its `watch/` folder is visible to `agy`'s sandbox.
 Uninstall steps, including removing the settings rule, are in the repository README.

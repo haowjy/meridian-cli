@@ -204,15 +204,24 @@ With `keepwarm = true` the idle mod sends up to `keepwarm_pings` short prompts a
 warning, so the cache stays warm while you are away. Claude and agy do this today; other
 harnesses accept the keys and ignore them. On a one-hour Anthropic cache one ping keeps it
 warm about 50 minutes longer and costs about a twentieth of rebuilding it, so more than
-about 19 pings costs more than a cold cache. Inside a session, `/keepwarm on|off` changes it
+about 19 pings costs more than a cold cache. In Claude, `/keepwarm on|off` changes it
 until `/clear`, a restart or a resume; the model can't change it. A ping the model answers
 with exactly `stop-waiting` ends that stretch's pings, and so does a compaction.
 
 `state_reminder` makes the warning ask the model to bring its work item up to date (status,
 decisions with reasons, open questions, promises, where it stopped), so a resume days later
 starts from current records. It is sent once per stretch, only when the session has a work
-item and its prompt box is empty. Its turn may write files. With keepwarm off it costs one
-extra turn on a cache you were about to lose: set `state_reminder = false` to avoid it.
+item. Claude waits for an empty prompt box; agy delivers the reminder when its watcher can
+wake the session. The reminder takes the first of the stretch's keepwarm slots. With
+keepwarm off it costs one extra turn on a cache you were about to lose: set
+`state_reminder = false` to avoid it.
+
+After recording its state, the model can end the reminder's reply with `compact-now` to
+compact before you return. Claude offers this choice, as does agy in a verified herdr
+terminal or tmux pane. On agy, Meridian types `/compact` only if the box is visibly empty
+and no turn has started since the reminder. It never clears or submits a draft. With keepwarm
+on, `stop-waiting` ends the stretch's prompts; any other reply keeps waiting. Ordinary
+pings do not offer or act on `compact-now`.
 
 ## Keep the cache warm while agents wait
 

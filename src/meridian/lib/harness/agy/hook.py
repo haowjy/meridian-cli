@@ -314,6 +314,14 @@ def _register(
         "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "registered_at": time.time(),
     }
+    # Inside tmux, HC_TERMINAL_ID identifies the outer terminal, not this pane.
+    if pane := os.environ.get("TMUX_PANE"):
+        request["terminal"] = {
+            "tmux_pane": pane,
+            "tmux_socket": os.environ.get("TMUX", "").partition(",")[0],
+        }
+    elif terminal := os.environ.get("HC_TERMINAL_ID"):
+        request["terminal"] = {"herdr_terminal": terminal}
     write_private_json(request_path(proc_dir, conversation), request)
     return request
 
