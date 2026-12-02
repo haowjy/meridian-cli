@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 from pathlib import Path
-from typing import ClassVar
 
 import pytest
 
@@ -34,11 +33,9 @@ from meridian.lib.launch.request import (
 from meridian.lib.platform.process_scope import fallback as process_scope_fallback
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
-from meridian.lib.state.spawn_signals import write_spawn_signal
 from tests.support.fakes import FakeClock
 from tests.support.launch import build_launch_context
 from tests.support.launch_paths import launch_paths
-from tests.support.pi import FakePiConnection, pi_event
 from tests.support.pi_extensions import configure_pi_extension_projection
 
 streaming_runner_module = importlib.import_module("meridian.lib.launch.streaming_runner")
@@ -323,137 +320,6 @@ class _CodexTerminalWithScopeConnection(_OpenCodeTerminalWithScopeConnection):
     terminal_payload_session_key = "threadId"
 
 
-class _ResidentDeadlineConnection:
-    starts = 0
-    resident_deadlines: ClassVar[list[float]] = []
-
-    def __init__(self, request_handler: object | None = None) -> None:
-        _ = request_handler
-        self.state = "created"
-        self._spawn_id = SpawnId("")
-        self._session_id = "thread-resident-deadline"
-        self._resident_backend = self
-        self.capabilities = ConnectionCapabilities(
-            mid_turn_injection="queue",
-            supports_steer=True,
-            supports_cancel=True,
-            runtime_model_switch=False,
-        )
-
-    @property
-    def harness_id(self) -> HarnessId:
-        return HarnessId.CODEX
-
-    @property
-    def spawn_id(self) -> SpawnId:
-        return self._spawn_id
-
-    @property
-    def session_id(self) -> str | None:
-        return self._session_id
-
-    @property
-    def subprocess_pid(self) -> int | None:
-        return 8282
-
-    @property
-    def primary_event_scope(self) -> None:
-        return None
-
-    def observe_event_semantics(self, semantics: object) -> None:
-        _ = semantics
-
-    def native_task_source(self) -> None:
-        return None
-
-    def drain_plan(self, context: object) -> None:
-        _ = context
-        return None
-
-    @property
-    def resident_backend(self) -> object:
-        return self._resident_backend
-
-    async def start(self, config: ConnectionConfig, spec: ResolvedLaunchSpec) -> None:
-        plan = spec.native_identity
-        if plan is not None and plan.session_id is not None:
-            self._session_id = plan.session_id
-        type(self).starts += 1
-        _ResidentDeadlineConnection.resident_deadlines.append(config.resident_deadline_seconds)
-        self._spawn_id = config.launch.spawn_id
-        self.state = "connected"
-
-    async def stop(
-        self,
-        *,
-        reason: str | None = None,
-        progress: StopProgressCallback | None = None,
-    ) -> StopResult:
-        _ = reason, progress
-        self.state = "stopped"
-        return StopResult()
-
-    def backend_dead(self) -> bool:
-        return False
-
-    def health(self) -> bool:
-        return self.state == "connected"
-
-    async def send_user_message(self, text: str) -> DeliveryKind:
-        _ = text
-        return DeliveryKind.ACKNOWLEDGED
-
-    async def send_cancel(self) -> None:
-        return None
-
-    def set_awaiting_done(self, awaiting_done: bool) -> None:
-        _ = awaiting_done
-
-    async def events(self):  # type: ignore[no-untyped-def]
-        yield RawHarnessEvent(
-            event_type="turn/completed",
-            harness_id="codex",
-            payload={"threadId": self._session_id, "turnId": "turn-1"},
-        )
-        while True:
-            await asyncio.sleep(3600)
-
-
-class _ResidentGuardrailConnection(_ResidentDeadlineConnection):
-    runtime_root = Path()
-
-    @classmethod
-    def reset(cls, runtime_root: Path) -> None:
-        cls.starts = 0
-        cls.runtime_root = runtime_root
-
-    def __init__(self, request_handler: object | None = None) -> None:
-        _ = request_handler
-        super().__init__()
-        self._project_root: Path | None = None
-
-    async def start(self, config: ConnectionConfig, spec: ResolvedLaunchSpec) -> None:
-        await super().start(config, spec)
-        self._project_root = config.control_root
-
-    async def events(self):  # type: ignore[no-untyped-def]
-        project_root = self._project_root
-        assert project_root is not None
-        runtime_root = resolve_project_runtime_root_for_write(project_root)
-        spawn_dir = launch_paths(runtime_root, self._spawn_id).dir
-        spawn_dir.mkdir(parents=True, exist_ok=True)
-        (spawn_dir / "report.md").write_text(
-            "# Done\n\nGuardrail input completed.\n",
-            encoding="utf-8",
-        )
-        write_spawn_signal(launch_paths(type(self).runtime_root, self._spawn_id), "done")
-        yield RawHarnessEvent(
-            event_type="turn/completed",
-            harness_id="codex",
-            payload={"threadId": self._session_id, "turnId": "turn-1"},
-        )
-
-
 class _EndMonotonicFailsClock(FakeClock):
     def __init__(self, start: float = 0.0) -> None:
         super().__init__(start=start)
@@ -464,38 +330,6 @@ class _EndMonotonicFailsClock(FakeClock):
         if self._monotonic_reads >= 2:
             raise RuntimeError("end monotonic unavailable")
         return super().monotonic()
-
-
-class _TimeoutAbortPiConnection(FakePiConnection):
-    """Idle Pi fake whose slow multi-frame abort tail outlives bounded drain."""
-
-    def __init__(self, request_handler: object | None = None) -> None:
-        _ = request_handler
-        super().__init__([])
-        self._stopping = asyncio.Event()
-
-    @property
-    def subprocess_pid(self) -> None:
-        return None
-
-    async def stop(
-        self,
-        *,
-        reason: str | None = None,
-        progress: StopProgressCallback | None = None,
-    ) -> StopResult:
-        self._stopping.set()
-        return await super().stop(reason=reason, progress=progress)
-
-    async def events(self):  # type: ignore[no-untyped-def]
-        await self._stopping.wait()
-        yield pi_event(
-            "agent_end",
-            {"messages": [{"role": "assistant", "stopReason": "aborted"}]},
-        )
-        for index in range(3):
-            await asyncio.sleep(0.8)
-            yield pi_event("message_update", {"abort_tail_frame": index})
 
 
 def _build_request() -> SpawnRequest:

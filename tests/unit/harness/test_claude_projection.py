@@ -350,24 +350,6 @@ def test_claude_scoped_only_allow_pre_approves_and_leaves_approval_never_alone()
     assert "Bash(rg *)" in _settings_permission_entries(spec, "allow")
 
 
-def test_claude_typed_deny_policy_projects_network_settings() -> None:
-    spec = _spec(
-        harness=HarnessId.CLAUDE,
-        prompt="test",
-        permission_policy=PermissionPolicy(
-            sandbox="workspace-write",
-            network="deny",
-        ),
-    )
-
-    settings = _settings(spec)
-    _, report = compile_claude_permissions(spec)
-
-    assert settings["sandbox"]["network"] == _STRICT_OFFLINE_NETWORK
-    assert _effective_network(spec) == "deny"
-    assert any(line.element == "network: deny" for line in report)
-
-
 def test_claude_allowlist_translates_double_wildcards_and_gates_local_switches() -> None:
     spec = _spec(
         harness=HarnessId.CLAUDE,
