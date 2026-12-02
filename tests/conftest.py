@@ -26,11 +26,33 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "e2e: full CLI invocation")
     config.addinivalue_line("markers", "contract: parity/drift checks")
     config.addinivalue_line("markers", "slow: takes >1s")
+    config.addinivalue_line(
+        "markers",
+        "live: requires real harness credentials and may incur model cost "
+        "(opt-in via --live or MERIDIAN_LIVE_TESTS=1)",
+    )
     config.addinivalue_line("markers", "requires_pi_dist: test requires built Pi extension bundles")
     if config.getoption("--runner-history") == "off":
         blind_dir = PACKAGE_ROOT / "tests" / "support" / "runner_history_blind"
         existing = os.environ.get("PYTHONPATH")
         os.environ["PYTHONPATH"] = str(blind_dir) + (os.pathsep + existing if existing else "")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if config.getoption("--live") or os.getenv("MERIDIAN_LIVE_TESTS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return
+
+    skip_live = pytest.mark.skip(
+        reason="live test skipped; pass --live or set MERIDIAN_LIVE_TESTS=1"
+    )
+    for item in items:
+        if item.get_closest_marker("live") is not None:
+            item.add_marker(skip_live)
 
 
 def pytest_runtest_call(item: pytest.Item) -> None:
@@ -47,6 +69,9 @@ def pytest_runtest_call(item: pytest.Item) -> None:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--live", action="store_true", default=False, help="Run tests that may incur model cost"
+    )
     parser.addoption(
         "--runner-history",
         choices=("on", "off"),

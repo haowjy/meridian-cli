@@ -1,5 +1,17 @@
 # Testing
 
+## Test tiers
+
+- Default gate: `uv run pytest-llm` runs `testpaths` from `pyproject.toml` and stops at the first failure.
+- Full automated suite: `uv run pytest tests/` or `tests/smoke/scripts/extended.sh`
+  adds `tests/extended/` and all integration tests.
+- Cheap executable smoke: `tests/smoke/scripts/cli.sh` runs a local CLI workflow
+  with disposable state and no network or model calls.
+- Live tests: select the test path and pass `--live` or set `MERIDIAN_LIVE_TESTS=1`
+  to allow real harness credentials and model calls. Automation skips these by default.
+
+## Test design
+
 Prefer smoke tests over unit tests; a smoke test or probe that calls a model uses a
 cheap one. Keep no new test the user didn't ask for
 (`/testing`). A test you keep or propose protects a hard-to-reach pure core, a named

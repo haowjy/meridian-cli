@@ -60,13 +60,16 @@ Use `uv`, never `pip` or raw `python`.
 
 ```bash
 uv sync --extra dev                              # install
-uv run pytest-llm                                # tests, stops at first failure
-uv run pytest tests/                             # full suite
+uv run pytest-llm                                # default test gate, stops at first failure
+uv run pytest tests/                             # full automated suite
 uv run ruff check . && uv run ruff format .      # lint, format
 uv run --extra dev python -m pyright --warnings  # types: 0 errors, 0 warnings
 uv run python -m meridian.dev.lints              # source-tree rules
 node tools/atlas/check.mjs docs/atlas/atlas.config.mjs   # the system atlas
 ```
+
+The full automated suite skips `live` tests, which use real harness credentials and
+may incur model cost. To opt in, pass `--live` or set `MERIDIAN_LIVE_TESTS=1`.
 
 Pyright (and so the pre-push hook) and the Pi run tests need `node` on `PATH`. Without it
 pyright can't install its runtime and `test_pi_run_boundary.py` fails; an agent's shell may
