@@ -6,6 +6,25 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-02
+
+### Upgrade notes
+- Profiles with no `mode:` now follow the launch: `meridian -a X` starts a primary that may spawn, `meridian spawn -a X` a subagent. Set `mode: subagent` to keep the old behavior for a profile you start directly. Sessions started before the upgrade keep their recorded mode when continued, and rolling back to 0.32.1 still continues them. See [the upgrade guide](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#an-omitted-agent-mode-follows-the-launch).
+- Meridian requires `mars-agents==0.45.1`, which reports a package overriding a Meridian built-in agent as info instead of a warning on every sync. See [the upgrade guide](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#mars-0451-is-required).
+
+### Added
+- Meridian ships three default subagent profiles, `explorer`, `session-miner` and `web-researcher`, with no model of their own: they run on your `default_model` or an `[agents.<name>]` overlay. An installed package with an agent of the same name wins.
+- A session that may spawn and has no `subagents:` list (including `meridian` with no profile) is told about the built-ins, and `meridian spawn subagents` lists them.
+
+### Changed
+- `meridian spawn subagents --format json` adds a top-level `source` (`"declared"`, `"builtin"` or `null`). From a session that may not spawn, the default list is empty with `empty: "cannot_spawn"`; `--all` and `NAME` still work.
+- A profile's `harness-overrides.meridian-cli.capabilities.spawn: true` now grants spawning even without a `subagents:` list.
+- The per-launch `meridian` MCP tool leaves out its spawn hint when the session may not spawn.
+- A refused spawn now says "this session may not spawn" rather than naming the agent profile, since a profileless child has none.
+
+### Fixed
+- In an interactive Antigravity window, a conversation whose agent may not spawn is now refused `meridian spawn` through the shared `meridian` MCP tool, as it already was in the shell and on Claude and Codex; `meridian spawn subagents` there reports `cannot_spawn`.
+
 ## [0.32.1] - 2026-12-02
 
 ### Fixed
