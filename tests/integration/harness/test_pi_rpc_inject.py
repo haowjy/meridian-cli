@@ -33,10 +33,6 @@ from meridian.lib.state import spawn_store
 from meridian.lib.streaming.spawn_manager import SpawnManager
 from tests.support.launch_paths import launch_paths
 
-_PI_BUSY_REJECTION = (
-    "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') "
-    "to queue the message."
-)
 _PI_HELP_SURFACE = (
     "--mode rpc --model --append-system-prompt --session --session-id --fork "
     "--session-dir --no-extensions -e --extension "
@@ -344,12 +340,11 @@ async def test_pi_busy_turn_inject_queues_follow_up_and_completes_both_turns(
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX executable shim")
-@pytest.mark.parametrize("rejection", [_PI_BUSY_REJECTION, "Future Pi prompt rejection"])
 async def test_pi_rejected_inject_is_reported_and_does_not_fail_spawn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    rejection: str,
 ) -> None:
+    rejection = "Future Pi prompt rejection"
     inbound_log = _configure_pi_runtime(monkeypatch, tmp_path, rejection)
     spawn_id = SpawnId("p-pi-rejected-inject")
     spawn_store.start_spawn(

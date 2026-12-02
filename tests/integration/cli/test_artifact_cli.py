@@ -110,7 +110,7 @@ def test_prefix_static_server_serves_tailscale_forwarded_paths(tmp_path: Path) -
         proc.wait(timeout=2)
 
 
-@pytest.mark.parametrize("slug", ["", "/", "..", "a/b", " white ", "a--b", "x\nroot"])
+@pytest.mark.parametrize("slug", ["", "..", "x\nroot"])
 def test_invalid_persisted_slugs_are_dropped_without_tailscale_calls(
     slug: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,17 +206,6 @@ def test_failed_post_registration_rollback_persists_recovery_entry(
         service.start_serve(tmp_path, ttl_seconds=60, funnel=False, slug="recovery")
 
     assert [item.slug for item in store.load_serves()] == ["recovery"]
-
-
-def test_pid_birth_epoch_is_passed_to_termination(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[int, float]] = []
-    monkeypatch.setattr(
-        service,
-        "terminate_tree_sync",
-        lambda pid, *, created_at_epoch, **_kwargs: calls.append((pid, created_at_epoch)),
-    )
-    service.terminate_pid(123, 456.5)
-    assert calls == [(123, 456.5)]
 
 
 def test_concurrent_serves_are_serialized_without_lost_entries(

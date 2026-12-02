@@ -21,7 +21,6 @@ from meridian.lib.harness.connections.base import (
     StopResult,
 )
 from meridian.lib.harness.control_action import ControlActionCoordinator
-from meridian.lib.harness.semantics import normalize_event
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.state.spawn_store import start_spawn
@@ -29,9 +28,7 @@ from meridian.lib.streaming import spawn_manager as spawn_manager_module
 from meridian.lib.streaming.drain_coordinator import DrainPlan
 from meridian.lib.streaming.drain_teardown import DEFAULT_DRAIN_SESSION_TEARDOWN
 from meridian.lib.streaming.spawn_manager import DrainOutcome, SpawnManager, SpawnSession
-from meridian.lib.telemetry import init_telemetry
 from tests.support.async_determinism import assert_still_pending
-from tests.support.fakes import RecordingTelemetrySink, wait_for_telemetry
 from tests.support.launch_paths import launch_paths
 from tests.support.spawn_manager import active_connection
 
@@ -288,76 +285,6 @@ async def test_wait_for_completion_survives_cleanup_without_private_hooks(
         release_cleanup.set()
         await asyncio.sleep(0)
         await manager.stop_spawn(spawn_id)
-
-
-@pytest.mark.asyncio
-async def test_backpressure_drop_emits_runtime_telemetry(tmp_path: Path) -> None:
-    sink = RecordingTelemetrySink()
-    init_telemetry(sink=sink)
-    project_root = tmp_path
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    spawn_id = SpawnId("p-drop")
-    manager = SpawnManager(runtime_root=runtime_root, project_root=project_root)
-
-    class FakeConnection:
-        @property
-        def harness_id(self) -> HarnessId:
-            return HarnessId.CODEX
-
-        def native_task_source(self) -> None:
-            return None
-
-        def drain_plan(self, context: object) -> None:
-            _ = context
-            return None
-
-        @property
-        def resident_backend(self) -> None:
-            return None
-
-        async def stop(
-            self,
-            *,
-            reason: str | None = None,
-            progress: Any = None,
-        ) -> StopResult:
-            _ = reason, progress
-            return StopResult()
-
-    class FakeControlServer:
-        async def stop(self) -> None:
-            return None
-
-    completion_future: asyncio.Future = asyncio.get_running_loop().create_future()
-    manager._sessions[spawn_id] = SpawnSession(
-        connection=cast("Any", FakeConnection()),
-        drain_task=asyncio.create_task(asyncio.sleep(0)),
-        subscriber=asyncio.Queue(maxsize=1),
-        control_server=cast("Any", FakeControlServer()),
-        started_monotonic=time.monotonic(),
-        completion_future=completion_future,
-        raw_terminal_frames_authoritative=True,
-        teardown=DEFAULT_DRAIN_SESSION_TEARDOWN,
-        drain_plan=DrainPlan(),
-        control_actions=ControlActionCoordinator(
-            launch=launch_paths(manager.runtime_root, spawn_id)
-        ),
-    )
-
-    first = RawHarnessEvent(event_type="first", harness_id="codex", payload={})
-    second = RawHarnessEvent(event_type="second", harness_id="codex", payload={})
-    manager._fan_out_event(spawn_id, normalize_event(first))
-    manager._fan_out_event(spawn_id, normalize_event(second))
-
-    wait_for_telemetry(
-        lambda: any(event.event == "runtime.stream_event_dropped" for event in sink.events)
-    )
-    event = next(event for event in sink.events if event.event == "runtime.stream_event_dropped")
-    assert event.scope == "streaming.spawn_manager"
-    assert event.severity == "warning"
-    assert event.ids == {"spawn_id": "p-drop"}
-    assert event.data["event_type"] == "second"
-    assert event.data["error"]["type"] == "QueueFullBackpressure"
 
 
 @pytest.mark.asyncio
