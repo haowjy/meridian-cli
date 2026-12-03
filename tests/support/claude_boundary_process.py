@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 ENTRY_SESSION_TOKEN = "__MERIDIAN_ENTRY_SESSION_ID__"
@@ -37,11 +36,10 @@ def main() -> None:
             text=True,
             check=True,
         )
-    wait_file = config.get("wait_file")
-    if wait_file:
-        deadline = time.monotonic() + 10
-        while not Path(wait_file).exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
+    with Path(config["ready_pipe"]).open("wb") as ready:
+        ready.write(b"ready")
+    with Path(config["release_pipe"]).open("rb") as release:
+        release.read(1)
 
 
 if __name__ == "__main__":

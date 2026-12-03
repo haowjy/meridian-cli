@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -28,96 +27,12 @@ from meridian.lib.state.paths import (
     resolve_project_runtime_root_for_write,
 )
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
-    _execute_with_context,
-    _FakeControlSocketServer,
-)
 from tests.support.fakes import FakeClock
 from tests.support.launch_paths import launch_paths
-
-
-class _ClaudeSeedPersistenceConnection:
-    observed_start_session_id: str | None = None
-
-    def __init__(self, request_handler: object | None = None) -> None:
-        _ = request_handler
-        self.state = "created"
-        self._spawn_id = SpawnId("")
-        self._project_root: Path | None = None
-        self.capabilities = ConnectionCapabilities(
-            mid_turn_injection="none",
-            supports_steer=False,
-            supports_cancel=False,
-            runtime_model_switch=False,
-        )
-
-    @property
-    def harness_id(self) -> HarnessId:
-        return HarnessId.CLAUDE
-
-    @property
-    def spawn_id(self) -> SpawnId:
-        return self._spawn_id
-
-    @property
-    def session_id(self) -> str | None:
-        return None
-
-    @property
-    def subprocess_pid(self) -> int | None:
-        return 5252
-
-    @property
-    def primary_event_scope(self) -> None:
-        return None
-
-    def observe_event_semantics(self, semantics: object) -> None:
-        _ = semantics
-
-    def native_task_source(self) -> None:
-        return None
-
-    def drain_plan(self, context: object) -> None:
-        _ = context
-        return None
-
-    @property
-    def resident_backend(self) -> None:
-        return None
-
-    async def start(self, config: ConnectionConfig, spec: ResolvedLaunchSpec) -> None:
-        self._spawn_id = config.launch.spawn_id
-        self._project_root = config.control_root
-        runtime_root = resolve_project_runtime_root_for_write(config.control_root)
-        row = spawn_store.get_spawn(runtime_root, config.launch.spawn_id)
-        assert row is not None
-        self.__class__.observed_start_session_id = row.harness_session_id
-        assert row.harness_session_id == spec.native_identity.session_id
-        self.state = "connected"
-
-    async def stop(self) -> None:
-        self.state = "stopped"
-
-    def health(self) -> bool:
-        return self.state == "connected"
-
-    async def send_user_message(self, text: str) -> DeliveryKind:
-        _ = text
-        return DeliveryKind.ACKNOWLEDGED
-
-    async def send_cancel(self) -> None:
-        return None
-
-    async def events(self):  # type: ignore[no-untyped-def]
-        assert self._project_root is not None
-        runtime_root = resolve_project_runtime_root_for_write(self._project_root)
-        log_dir = launch_paths(runtime_root, self._spawn_id).dir
-        (log_dir / "report.md").write_text("seeded claude complete", encoding="utf-8")
-        yield RawHarnessEvent(
-            event_type="result",
-            harness_id="claude",
-            payload={"type": "result", "result": "seeded claude complete"},
-        )
+from tests.support.streaming_runner import (
+    FakeControlSocketServer,
+    _execute_with_context,
+)
 
 
 class _UnboundOpenCodeConnection:
@@ -198,13 +113,9 @@ class _UnboundOpenCodeConnection:
         )
 
 
-class _OpenCodeConnectSessionConnection:
-    observed_start_session_id: str | None = None
-
+class _OpenCodeConnectSessionConnection(_UnboundOpenCodeConnection):
     def __init__(self, request_handler: object | None = None) -> None:
-        _ = request_handler
-        self.state = "created"
-        self._spawn_id = SpawnId("")
+        super().__init__(request_handler)
         self._session_id = "connect-opencode-session"
         self.capabilities = ConnectionCapabilities(
             mid_turn_injection="queue",
@@ -214,14 +125,6 @@ class _OpenCodeConnectSessionConnection:
         )
 
     @property
-    def harness_id(self) -> HarnessId:
-        return HarnessId.OPENCODE
-
-    @property
-    def spawn_id(self) -> SpawnId:
-        return self._spawn_id
-
-    @property
     def session_id(self) -> str | None:
         return self._session_id
 
@@ -229,56 +132,13 @@ class _OpenCodeConnectSessionConnection:
     def subprocess_pid(self) -> int | None:
         return 7272
 
-    @property
-    def primary_event_scope(self) -> None:
-        return None
-
-    def observe_event_semantics(self, semantics: object) -> None:
-        _ = semantics
-
-    def native_task_source(self) -> None:
-        return None
-
-    def drain_plan(self, context: object) -> None:
-        _ = context
-        return None
-
-    @property
-    def resident_backend(self) -> None:
-        return None
-
     async def start(self, config: ConnectionConfig, spec: ResolvedLaunchSpec) -> None:
         plan = spec.native_identity
         if plan is not None and plan.session_id is not None:
             self._session_id = plan.session_id
-        self._spawn_id = config.launch.spawn_id
         if config.session_id_observer is not None:
             config.session_id_observer(self._session_id)
-        runtime_root = resolve_project_runtime_root_for_write(config.control_root)
-        row = spawn_store.get_spawn(runtime_root, config.launch.spawn_id)
-        assert row is not None
-        self.__class__.observed_start_session_id = row.harness_session_id
-        self.state = "connected"
-
-    async def stop(self) -> None:
-        self.state = "stopped"
-
-    def health(self) -> bool:
-        return self.state == "connected"
-
-    async def send_user_message(self, text: str) -> DeliveryKind:
-        _ = text
-        return DeliveryKind.ACKNOWLEDGED
-
-    async def send_cancel(self) -> None:
-        return None
-
-    async def events(self):  # type: ignore[no-untyped-def]
-        yield RawHarnessEvent(
-            event_type="result",
-            harness_id="opencode",
-            payload={"type": "result", "result": "connect opencode complete"},
-        )
+        await super().start(config, spec)
 
 
 def _build_claude_request() -> SpawnRequest:
@@ -290,19 +150,29 @@ def _build_claude_request() -> SpawnRequest:
 
 
 @pytest.mark.asyncio
-async def test_execute_with_streaming_without_owned_signal_stays_unbound(
+@pytest.mark.parametrize(
+    ("connection_type", "expected_session_id"),
+    [
+        (_UnboundOpenCodeConnection, None),
+        (_OpenCodeConnectSessionConnection, "connect-opencode-session"),
+    ],
+    ids=["unbound-without-observation", "bound-at-connect"],
+)
+async def test_streaming_persists_only_owned_opencode_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    connection_type: type[_UnboundOpenCodeConnection],
+    expected_session_id: str | None,
 ) -> None:
     runtime_root = resolve_project_runtime_root_for_write(tmp_path)
     registry = HarnessRegistry.with_defaults()
     fake_clock = FakeClock(start=1_000.0)
-    _UnboundOpenCodeConnection.observed_start_session_id = None
+    connection_type.observed_start_session_id = None
 
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
+    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", FakeControlSocketServer)
     monkeypatch.setattr(
         "meridian.lib.harness.connections.get_connection_class",
-        lambda _harness_id, _transport_id=TransportId.STREAMING: _UnboundOpenCodeConnection,
+        lambda _harness_id, _transport_id=TransportId.STREAMING: connection_type,
     )
 
     run = Spawn(
@@ -324,86 +194,25 @@ async def test_execute_with_streaming_without_owned_signal_stays_unbound(
         status="queued",
     )
 
-    exit_code = await asyncio.wait_for(
-        _execute_with_context(
-            run,
-            request=SpawnRequest(
-                model="openai/gpt-5.4",
-                harness=HarnessId.OPENCODE.value,
-                prompt="hello",
-            ),
-            project_root=tmp_path,
-            runtime_root=runtime_root,
-            registry=registry,
-            clock=fake_clock,
+    exit_code = await _execute_with_context(
+        run,
+        request=SpawnRequest(
+            model="openai/gpt-5.4",
+            harness=HarnessId.OPENCODE.value,
+            prompt="hello",
         ),
-        timeout=15.0,
+        project_root=tmp_path,
+        runtime_root=runtime_root,
+        registry=registry,
+        clock=fake_clock,
     )
 
     row = spawn_store.get_spawn(runtime_root, run.spawn_id)
     # The fake run fails; the persisted identity below is the contract under test.
     assert exit_code == 1
     assert row is not None
-    assert row.harness_session_id is None
-    assert row.harness_session_id == _UnboundOpenCodeConnection.observed_start_session_id
-
-
-@pytest.mark.asyncio
-async def test_execute_with_streaming_persists_opencode_session_id_at_connect(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_root = resolve_project_runtime_root_for_write(tmp_path)
-    registry = HarnessRegistry.with_defaults()
-    fake_clock = FakeClock(start=1_000.0)
-    _OpenCodeConnectSessionConnection.observed_start_session_id = None
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
-    monkeypatch.setattr(
-        "meridian.lib.harness.connections.get_connection_class",
-        lambda _harness_id, _transport_id=TransportId.STREAMING: _OpenCodeConnectSessionConnection,
-    )
-
-    run = Spawn(
-        spawn_id=SpawnId("r-opencode-connect-session"),
-        prompt="hello",
-        model=ModelId("openai/gpt-5.4"),
-        status="queued",
-    )
-    spawn_store.start_spawn(
-        runtime_root,
-        chat_id="test-chat-opencode-connect",
-        model=str(run.model),
-        agent="",
-        harness=HarnessId.OPENCODE.value,
-        kind="streaming",
-        prompt=run.prompt,
-        spawn_id=run.spawn_id,
-        launch_mode="foreground",
-        status="queued",
-    )
-
-    exit_code = await asyncio.wait_for(
-        _execute_with_context(
-            run,
-            request=SpawnRequest(
-                model="openai/gpt-5.4",
-                harness=HarnessId.OPENCODE.value,
-                prompt="hello",
-            ),
-            project_root=tmp_path,
-            runtime_root=runtime_root,
-            registry=registry,
-            clock=fake_clock,
-        ),
-        timeout=15.0,
-    )
-
-    row = spawn_store.get_spawn(runtime_root, run.spawn_id)
-    # The fake run fails; the persisted identity below is the contract under test.
-    assert exit_code == 1
-    assert row is not None
-    assert row.harness_session_id == "connect-opencode-session"
-    assert row.harness_session_id == _OpenCodeConnectSessionConnection.observed_start_session_id
+    assert row.harness_session_id == expected_session_id
+    assert row.harness_session_id == connection_type.observed_start_session_id
 
 
 @pytest.mark.asyncio
@@ -417,7 +226,7 @@ async def test_execute_with_streaming_persists_selected_task_cwd_on_projection_f
     external_task_cwd = tmp_path.parent / f"{tmp_path.name}-outside-task"
     external_task_cwd.mkdir(parents=True, exist_ok=True)
 
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
+    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", FakeControlSocketServer)
     monkeypatch.setattr(
         "meridian.lib.harness.connections.get_connection_class",
         lambda _harness_id, _transport_id=TransportId.STREAMING: _UnboundOpenCodeConnection,
@@ -447,21 +256,18 @@ async def test_execute_with_streaming_persists_selected_task_cwd_on_projection_f
         status="queued",
     )
 
-    exit_code = await asyncio.wait_for(
-        _execute_with_context(
-            run,
-            request=SpawnRequest(
-                model="openai/gpt-5.4",
-                harness=HarnessId.OPENCODE.value,
-                prompt="hello",
-            ),
-            project_root=tmp_path,
-            runtime_root=runtime_root,
-            registry=registry,
-            execution_cwd=external_task_cwd,
-            clock=fake_clock,
+    exit_code = await _execute_with_context(
+        run,
+        request=SpawnRequest(
+            model="openai/gpt-5.4",
+            harness=HarnessId.OPENCODE.value,
+            prompt="hello",
         ),
-        timeout=15.0,
+        project_root=tmp_path,
+        runtime_root=runtime_root,
+        registry=registry,
+        execution_cwd=external_task_cwd,
+        clock=fake_clock,
     )
 
     row = spawn_store.get_spawn(runtime_root, run.spawn_id)
@@ -534,44 +340,30 @@ async def test_streaming_claude_exec_receives_prebound_identity(
         spawn_id=str(run.spawn_id),
         startup_attempt_id="attempt-test",
     ) as managed:
-        task = asyncio.create_task(
-            _execute_with_context(
-                run,
-                request=request,
-                project_root=tmp_path,
-                runtime_root=runtime_root,
-                registry=HarnessRegistry.with_defaults(),
-                session_attempt=managed,
-            )
+        code = await _execute_with_context(
+            run,
+            request=request,
+            project_root=tmp_path,
+            runtime_root=runtime_root,
+            registry=HarnessRegistry.with_defaults(),
+            session_attempt=managed,
         )
-        try:
-            async with asyncio.timeout(15):
-                while not argv_log.exists():
-                    if task.done():
-                        await task
-                        pytest.fail("Claude shim never received argv")
-                    await asyncio.sleep(0.01)
-            argv = argv_log.read_text().splitlines()
-            native_id = argv[argv.index("--session-id") + 1]
-            events = [json.loads(line) for line in binding_log.read_text().splitlines()]
-            assert any(row.get("harness_session_id") == native_id for row in events)
-            record = session_store.chat_record(runtime_root, managed.chat_id)
-            assert record is not None
-            assert record.harness_session_id == native_id
-            assert record.native_store == str(
-                tmp_path / "home" / ".claude" / "projects" / project_slug(tmp_path)
-            )
-            code = await asyncio.wait_for(task, 15)
-            assert code == (1 if artifact_mismatch else 0)
-            row = spawn_store.get_spawn(runtime_root, run.spawn_id)
-            assert row is not None and row.run_boundary is not None
-            assert row.run_boundary.status == ("mismatch" if artifact_mismatch else "unresolved")
-            assert (
-                launch_paths(runtime_root, run.spawn_id).report
-            ).read_text().strip() == "# Report\n\ndone"
-            if artifact_mismatch:
-                assert row.terminal.error == "entry_mismatch"
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+        argv = argv_log.read_text().splitlines()
+        native_id = argv[argv.index("--session-id") + 1]
+        events = [json.loads(line) for line in binding_log.read_text().splitlines()]
+        assert any(row.get("harness_session_id") == native_id for row in events)
+        record = session_store.chat_record(runtime_root, managed.chat_id)
+        assert record is not None
+        assert record.harness_session_id == native_id
+        assert record.native_store == str(
+            tmp_path / "home" / ".claude" / "projects" / project_slug(tmp_path)
+        )
+        assert code == (1 if artifact_mismatch else 0)
+        row = spawn_store.get_spawn(runtime_root, run.spawn_id)
+        assert row is not None and row.run_boundary is not None
+        assert row.run_boundary.status == ("mismatch" if artifact_mismatch else "unresolved")
+        assert (
+            launch_paths(runtime_root, run.spawn_id).report
+        ).read_text().strip() == "# Report\n\ndone"
+        if artifact_mismatch:
+            assert row.terminal.error == "entry_mismatch"

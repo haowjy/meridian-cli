@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.agy import inbox
 from meridian.lib.harness.agy.context import is_typed_step, typed_since
 from meridian.lib.harness.agy.state import (
@@ -315,6 +316,7 @@ class AgyIdleSensor:
         stored_turn_id: str | None,
         report_activity: Callable[[TurnActivity], object],
         poll_seconds: float = POLL_SECONDS,
+        clock: Clock | None = None,
     ) -> None:
         self._proc_dir = proc_dir
         # Told each change between a running turn and none, for ``spawn list``'s activity.
@@ -323,6 +325,7 @@ class AgyIdleSensor:
         self._conversation = conversation
         self._turn = TurnState(proc_dir, conversation)
         self._poll_seconds = poll_seconds
+        self._clock = clock if clock is not None else RealClock()
         self._transcript = transcript_path(native_store(), conversation)
         # None until the first read, which takes the whole transcript.
         self._offset: int | None = None
@@ -616,7 +619,7 @@ class AgyIdleSensor:
     async def events(self) -> AsyncIterator[IdleEvent]:
         await asyncio.to_thread(self._observe)
         while True:
-            await asyncio.sleep(self._poll_seconds)
+            await self._clock.sleep(self._poll_seconds)
             state = await asyncio.to_thread(self._observe)
             if not await asyncio.to_thread(conversation_present, self._conversation):
                 if not self._left:

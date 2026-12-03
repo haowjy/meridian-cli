@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.catalog.model_aliases import MarsResultCache
+from meridian.lib.config.loader import load_config
 from meridian.lib.core.domain import AvailableSkillEntry
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import (
     NetworkPolicy,
     SandboxDerivedNetwork,
@@ -16,7 +20,7 @@ from meridian.lib.core.permission_policy import (
 from meridian.lib.core.tools import NativeStatus, ToolAction, ToolRule, split_native
 from meridian.lib.core.types import HarnessId
 from meridian.lib.diagnostics import capture_library_diagnostics
-from meridian.lib.harness.registry import HarnessRegistry
+from meridian.lib.harness.registry import HarnessRegistry, get_default_harness_registry
 from meridian.lib.launch import bundle_adapter
 from meridian.lib.launch.bundle_adapter import LoadedSkillEntry
 from meridian.lib.launch.composition_spawn import compose_spawn_launch_surface
@@ -36,10 +40,20 @@ from meridian.lib.launch.launch_types import (
 from meridian.lib.launch.policies import SpawnAccess
 from meridian.lib.launch.policy_snapshot import build_launch_policy_snapshot
 from meridian.lib.launch.reference import load_reference_items
-from meridian.lib.launch.request import LaunchCompositionSurface, LaunchRuntime, SpawnRequest
+from meridian.lib.launch.request import (
+    LaunchArgvIntent,
+    LaunchCompositionSurface,
+    LaunchRuntime,
+    SessionRequest,
+    SpawnRequest,
+)
 from meridian.lib.state.native_identity import PrecreatedSession
 from meridian.lib.state.paths import resolve_kb_dir
+from tests.support.fakes import FakeClock
 from tests.support.launch_paths import launch_paths
+
+if TYPE_CHECKING:
+    import pytest
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -330,3 +344,174 @@ def assert_task_cwd_instruction(system_prompt: str, task_dir: Path | str) -> Non
     assert '`cd "$MERIDIAN_TASK_DIR"`' not in system_prompt
     assert "set the work item's checkout with `meridian work task-dir`" in system_prompt
     assert "`meridian spawn --task-dir`" in system_prompt
+
+
+class LaunchClock(FakeClock):
+    """Fake clock whose callers can wait for particular timers to arm."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        super().__init__(start)
+        self._armed: dict[float, asyncio.Queue[float]] = {}
+
+    async def sleep_until(self, deadline: float) -> None:
+        delay = deadline - super().monotonic()
+        self._armed.setdefault(delay, asyncio.Queue()).put_nowait(deadline)
+        await super().sleep_until(deadline)
+
+    async def wait_for_timer(self, delay: float) -> float:
+        return await self._armed.setdefault(delay, asyncio.Queue()).get()
+
+    def advance_to(self, deadline: float) -> None:
+        self.advance(deadline - super().monotonic())
+
+
+def write_minimal_mars_config(
+    root: Path, *, target: str = ".claude", agent_copy_harness: HarnessId | None = None
+) -> None:
+    config = f'[settings]\ntargets = ["{target}"]\n'
+    if agent_copy_harness is not None:
+        config += f'\n[settings.meridian.agent_copy]\nharnesses = ["{agent_copy_harness}"]\n'
+    (root / "mars.toml").write_text(config, encoding="utf-8")
+
+
+def primary_launch_context(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    project_root: Path,
+    harness_id: HarnessId,
+    model: str,
+    agent: str | None = None,
+    prompt: str = "primary prompt",
+    extra_args: tuple[str, ...] = (),
+    session: SessionRequest | None = None,
+    execution_cwd: Path | None = None,
+    agent_copy_harness: HarnessId | None = None,
+    agent_opt_out: bool = False,
+    snapshot_session_policy: bool = False,
+    execution_policy: ResolvedExecutionPolicy | None = None,
+    dry_run: bool = True,
+) -> tuple[BuiltLaunchContext, HarnessRegistry]:
+    stub_bundle_request_and_resolve(
+        monkeypatch, model=model, harness=harness_id, execution_policy=execution_policy
+    )
+    write_minimal_mars_config(project_root, agent_copy_harness=agent_copy_harness)
+    registry = get_default_harness_registry()
+    config = load_config(project_root)
+    launch_context = build_launch_context(
+        spawn_id=f"dry-run-primary-{harness_id.value}",
+        request=SpawnRequest(
+            prompt=prompt,
+            model=model,
+            harness=harness_id.value,
+            agent=agent,
+            extra_args=extra_args,
+            session=session or SessionRequest(),
+            agent_opt_out=agent_opt_out,
+            launch_policy_snapshot=(
+                LaunchPolicySnapshot(model=model, harness=harness_id.value)
+                if session is not None and snapshot_session_policy
+                else None
+            ),
+        ),
+        runtime=LaunchRuntime(
+            argv_intent=LaunchArgvIntent.REQUIRED,
+            composition_surface=LaunchCompositionSurface.PRIMARY,
+            config_snapshot=config.model_dump(mode="json", exclude_none=True),
+            runtime_root=(project_root / ".meridian").as_posix(),
+            project_paths_project_root=project_root.as_posix(),
+            project_paths_execution_cwd=(execution_cwd or project_root).as_posix(),
+        ),
+        harness_registry=registry,
+        dry_run=dry_run,
+    )
+    return launch_context, registry
+
+
+PI_HELP = (
+    "--mode rpc --model --append-system-prompt --session --session-id --fork "
+    "--session-dir --no-extensions -e --extension PI_CODING_AGENT_SESSION_DIR"
+)
+
+
+def install_pi_shim(root: Path, *, behavior: str = "ok") -> None:
+    """Only external Pi is fake; bind, argv, journal, transport and exit are real."""
+    scratch = root.parent
+    shim = scratch / "fake-bin" / "pi"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "1.1.0"; exit 0; fi\n'
+        f'if [ "$1" = "--help" ]; then echo {shlex.quote(PI_HELP)}; exit 0; fi\n'
+        f"cp {shlex.quote(str(root / '.meridian' / 'sessions.jsonl'))} "
+        f"{shlex.quote(str(scratch / 'binding-at-exec'))}\n"
+        f'printf "%s\\n" "$@" > {shlex.quote(str(scratch / "argv"))}\n'
+        "id=; source=; session=; rpc=\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        ' case "$1" in\n'
+        " --session-id) shift; id=$1 ;;\n"
+        " --session-dir) shift; store=$1 ;;\n"
+        " --fork) shift; source=$1 ;;\n"
+        " --session) shift; session=$1 ;;\n"
+        " --mode) shift; rpc=$1 ;;\n"
+        " esac; shift\ndone\n"
+        + ("exit 7\n" if behavior == "fail" else "")
+        + 'mkdir -p "$store"\n'
+        + ("header_id=replacement\n" if behavior == "mismatch" else "header_id=$id\n")
+        + ("source=wrong-parent\n" if behavior == "wrong-parent" else "")
+        + 'if [ -n "$id" ]; then\n'
+        ' printf \'{"type":"session","id":"%s","parentSession":"%s"}\\n\' '
+        '"$header_id" "$source" > "$store/1_$id.jsonl"\nfi\n'
+        # Concurrent unrelated writer must not influence the bound key.
+        'printf \'{"type":"session","id":"unrelated-newest"}\\n\''
+        ' > "$store/9_unrelated-newest.jsonl"\n'
+        + (
+            'if [ -n "$session" ]; then printf \'{"type":"session","id":"replacement"}\\n\' '
+            '> "$session"; fi\n'
+            if behavior == "mismatch"
+            else ""
+        )
+        + 'if [ "$rpc" != "rpc" ]; then exit 0; fi\n'
+        "while IFS= read -r line; do\n"
+        ' case "$line" in\n'
+        ' *\'"type":"prompt"\'*)\n'
+        " printf '%s\\n' '{\"type\":\"agent_start\"}' "
+        '\'{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop",'
+        '"content":[{"type":"text","text":"done"}]}]}\' '
+        '\'{"type":"agent_settled","aborted":false}\' ;;\n'
+        ' *\'"type":"abort"\'*) exit 0 ;;\n'
+        " esac\ndone\n"
+    )
+
+
+def pi_launch_context(
+    root: Path,
+    *,
+    primary: bool = True,
+    spawn_id: str = "p42",
+    session: SessionRequest | None = None,
+    extra_args: tuple[str, ...] = (),
+):
+    request = SpawnRequest(
+        harness="pi",
+        model="pi-test",
+        prompt="hello",
+        session=session or SessionRequest(),
+        extra_args=extra_args,
+        launch_policy_snapshot=(
+            LaunchPolicySnapshot(model="pi-test", harness="pi") if session else None
+        ),
+    )
+    return build_launch_context(
+        spawn_id=spawn_id,
+        request=request,
+        runtime=LaunchRuntime(
+            argv_intent=LaunchArgvIntent.REQUIRED,
+            composition_surface=(
+                LaunchCompositionSurface.PRIMARY if primary else LaunchCompositionSurface.DIRECT
+            ),
+            runtime_root=str(root / ".meridian"),
+            project_paths_project_root=str(root),
+            project_paths_execution_cwd=str(root),
+        ),
+        harness_registry=HarnessRegistry.with_defaults(),
+        dry_run=primary,
+    )

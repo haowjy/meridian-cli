@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
@@ -19,12 +18,12 @@ from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
-    _execute_with_context,
-    _FakeControlSocketServer,
-)
-from tests.integration.launch.test_streaming_runner_seed import _ClaudeSeedPersistenceConnection
 from tests.support.launch_paths import launch_paths
+from tests.support.streaming_runner import (
+    ClaudeSeedConnection,
+    FakeControlSocketServer,
+    _execute_with_context,
+)
 
 
 @pytest.mark.asyncio
@@ -54,7 +53,7 @@ async def test_streaming_initial_identity(
     observed_id = ""
     expected_store = None
 
-    class Connection(_ClaudeSeedPersistenceConnection):
+    class Connection(ClaudeSeedConnection):
         @property
         def session_id(self) -> str:
             return observed_id
@@ -86,7 +85,7 @@ async def test_streaming_initial_identity(
     ) -> type[Connection]:
         return Connection
 
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
+    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", FakeControlSocketServer)
     monkeypatch.setattr("meridian.lib.harness.connections.get_connection_class", connection_class)
     request = SpawnRequest(
         model="claude-sonnet-4-6",
@@ -130,16 +129,13 @@ async def test_streaming_initial_identity(
         spawn_id=str(run.spawn_id),
         startup_attempt_id="attempt-entry",
     ) as managed:
-        exit_code = await asyncio.wait_for(
-            _execute_with_context(
-                run,
-                request=request,
-                project_root=tmp_path,
-                runtime_root=runtime_root,
-                registry=HarnessRegistry.with_defaults(),
-                session_attempt=managed,
-            ),
-            timeout=15,
+        exit_code = await _execute_with_context(
+            run,
+            request=request,
+            project_root=tmp_path,
+            runtime_root=runtime_root,
+            registry=HarnessRegistry.with_defaults(),
+            session_attempt=managed,
         )
         record = session_store.chat_record(runtime_root, managed.chat_id)
         assert record is not None
@@ -198,7 +194,7 @@ async def test_later_switch_does_not_rebind_or_fail_entry(
     runtime_root = resolve_project_runtime_root_for_write(tmp_path)
     expected_id = ""
 
-    class Connection(_ClaudeSeedPersistenceConnection):
+    class Connection(ClaudeSeedConnection):
         _config: ConnectionConfig
         _native_id: str
 
@@ -232,7 +228,7 @@ async def test_later_switch_does_not_rebind_or_fail_entry(
     ) -> type[Connection]:
         return Connection
 
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
+    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", FakeControlSocketServer)
     monkeypatch.setattr("meridian.lib.harness.connections.get_connection_class", connection_class)
     request = SpawnRequest(model="claude-sonnet-4-6", harness="claude", prompt="hello")
     run = Spawn(
@@ -268,16 +264,13 @@ async def test_later_switch_does_not_rebind_or_fail_entry(
         startup_attempt_id="attempt-entry",
     ) as managed:
         with capture_logs() as logs:
-            exit_code = await asyncio.wait_for(
-                _execute_with_context(
-                    run,
-                    request=request,
-                    project_root=tmp_path,
-                    runtime_root=runtime_root,
-                    registry=HarnessRegistry.with_defaults(),
-                    session_attempt=managed,
-                ),
-                timeout=15,
+            exit_code = await _execute_with_context(
+                run,
+                request=request,
+                project_root=tmp_path,
+                runtime_root=runtime_root,
+                registry=HarnessRegistry.with_defaults(),
+                session_attempt=managed,
             )
         record = session_store.chat_record(runtime_root, managed.chat_id)
         assert record is not None

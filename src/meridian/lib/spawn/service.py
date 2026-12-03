@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import structlog
 
-from meridian.lib.core.clock import RealClock
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.domain import (
     CANCEL_GRACE_SECS,
     SpawnStatus,
@@ -207,9 +207,12 @@ class SpawnApplicationService:
         self,
         runtime_root: Path,
         lifecycle_service: SpawnLifecycleService,
+        *,
+        clock: Clock | None = None,
     ) -> None:
         self._runtime_root = runtime_root
         self._lifecycle = lifecycle_service
+        self._clock = clock if clock is not None else RealClock()
 
     @property
     def runtime_root(self) -> Path:
@@ -256,7 +259,7 @@ class SpawnApplicationService:
         One deadline covers every wait: ``_CANCEL_GRACE_SECS`` for the runner to stop on
         SIGTERM, then ``_CANCEL_KILL_SECS`` after SIGKILL.
         """
-        grace_end = time.monotonic() + _CANCEL_GRACE_SECS
+        grace_end = self._clock.monotonic() + _CANCEL_GRACE_SECS
         deadline = grace_end + _CANCEL_KILL_SECS
 
         # Observe once. The stored row is read, not the derived one: a dead launch with no
@@ -350,7 +353,9 @@ class SpawnApplicationService:
     ) -> SpawnRecord | None:
         """Wait for the launch's outcome, claiming it when its runner is gone."""
         while True:
-            poll = await wait_until(self._runtime_root, row.id, row.launch_number, until=until)
+            poll = await wait_until(
+                self._runtime_root, row.id, row.launch_number, until=until, clock=self._clock
+            )
             if isinstance(poll, Finished):
                 return poll.row
             if isinstance(poll, Running):
@@ -359,9 +364,9 @@ class SpawnApplicationService:
             if ended is not None:
                 return ended
             # Someone else took the lock between the poll and the claim.
-            if time.monotonic() >= until:
+            if self._clock.monotonic() >= until:
                 return None
-            await asyncio.sleep(POLL_INTERVAL_SECS)
+            await self._clock.sleep(POLL_INTERVAL_SECS)
 
     async def _end_dead_launch(
         self,
@@ -378,6 +383,7 @@ class SpawnApplicationService:
                 primary_metadata,
                 managed_if_unrecorded=_runs_managed_primary(stored),
                 until=deadline,
+                clock=self._clock,
             )
 
         ended = await self.finalize_dead_launch(

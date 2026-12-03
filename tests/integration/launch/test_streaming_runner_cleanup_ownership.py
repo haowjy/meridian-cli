@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -16,16 +15,15 @@ from meridian.lib.platform.process_scope import fallback as process_scope_fallba
 from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
+from tests.support.fakes import FakeClock
+from tests.support.streaming_runner import (
+    FakeControlSocketServer,
     _build_opencode_request,
     _execute_with_context,
-    _FakeControlSocketServer,
     _OpenCodeTerminalWithScopeConnection,
-    _pi_extension_projection_fixture,
 )
-from tests.support.fakes import FakeClock
 
-_pi_extension_projection_fixture = _pi_extension_projection_fixture
+pytestmark = pytest.mark.usefixtures("pi_extension_projection")
 
 
 @pytest.mark.asyncio
@@ -58,7 +56,7 @@ async def test_execute_with_streaming_routes_backend_cleanup_through_stop_spawn(
         return object()
 
     monkeypatch.setattr(process_scope_fallback, "terminate_tree_sync", _fake_terminate_tree_sync)
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
+    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", FakeControlSocketServer)
 
     def _get_connection_class(
         _harness_id: HarnessId,
@@ -90,16 +88,13 @@ async def test_execute_with_streaming_routes_backend_cleanup_through_stop_spawn(
         status="queued",
     )
 
-    exit_code = await asyncio.wait_for(
-        _execute_with_context(
-            run,
-            request=_build_opencode_request(),
-            project_root=tmp_path,
-            runtime_root=runtime_root,
-            registry=registry,
-            clock=fake_clock,
-        ),
-        timeout=15.0,
+    exit_code = await _execute_with_context(
+        run,
+        request=_build_opencode_request(),
+        project_root=tmp_path,
+        runtime_root=runtime_root,
+        registry=registry,
+        clock=fake_clock,
     )
 
     assert exit_code == 0

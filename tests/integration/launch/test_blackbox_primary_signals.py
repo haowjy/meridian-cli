@@ -15,17 +15,14 @@ from meridian.lib.platform.launch_gate import ProcessIdentity
 def test_signal_during_blackbox_wait_cancels_zero_exit(tmp_path: Path) -> None:
     wait_started = threading.Event()
     stop_requested = threading.Event()
-    fallback_signal_seen = False
 
     class FakeRunningProcess:
         identity = ProcessIdentity(pid=1234, birth_epoch=0.0, pgid=1234)
         terminate_calls = 0
 
         def wait(self) -> LaunchedProcess:
-            nonlocal fallback_signal_seen
             wait_started.set()
-            while not stop_requested.wait(0.01) and not fallback_signal_seen:
-                pass
+            assert stop_requested.wait(timeout=30), "black-box wait never stopped"
             return LaunchedProcess(exit_code=0, pid=self.identity.pid)
 
         def terminate(self) -> None:
@@ -51,8 +48,7 @@ def test_signal_during_blackbox_wait_cancels_zero_exit(tmp_path: Path) -> None:
             return running
 
     def fallback_handler(_signum: int, _frame: object) -> None:
-        nonlocal fallback_signal_seen
-        fallback_signal_seen = True
+        stop_requested.set()
 
     previous_handler = signal.signal(signal.SIGTERM, fallback_handler)
     sender = threading.Thread(
@@ -72,7 +68,8 @@ def test_signal_during_blackbox_wait_cancels_zero_exit(tmp_path: Path) -> None:
         )
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
-        sender.join(timeout=1)
+        sender.join(timeout=30)
+        assert not sender.is_alive()
 
     assert result.cancelled is True
     assert result.exit_code == 143
@@ -135,7 +132,8 @@ def test_keyboard_interrupt_during_blackbox_wait_stops_wait_thread(tmp_path: Pat
                 tmp_path / "launcher.log",
             )
     finally:
-        sender.join(timeout=1)
+        sender.join(timeout=30)
+        assert not sender.is_alive()
 
     assert wait_returned.is_set()
     assert running.terminate_calls == 1

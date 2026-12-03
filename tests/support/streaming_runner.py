@@ -8,8 +8,6 @@ import asyncio
 import importlib
 from pathlib import Path
 
-import pytest
-
 from meridian.lib.core.delivery import DeliveryKind
 from meridian.lib.core.domain import Spawn
 from meridian.lib.core.types import HarnessId, SpawnId
@@ -32,23 +30,15 @@ from meridian.lib.launch.request import (
 )
 from meridian.lib.platform.process_scope import fallback as process_scope_fallback
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot
+from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.support.launch import build_launch_context
 from tests.support.launch_paths import launch_paths
-from tests.support.pi_extensions import configure_pi_extension_projection
 
 streaming_runner_module = importlib.import_module("meridian.lib.launch.streaming_runner")
 
 
-@pytest.fixture(autouse=True)
-def _pi_extension_projection_fixture(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    configure_pi_extension_projection(monkeypatch, tmp_path)
-
-
-class _FakeControlSocketServer:
+class FakeControlSocketServer:
     def __init__(self, socket_path: Path, route: object) -> None:
         _ = route
         self.socket_path = socket_path
@@ -164,8 +154,7 @@ class _ReportThenHangConnection:
                 "turnId": "turn-1",
             },
         )
-        while True:
-            await asyncio.sleep(3600)
+        await asyncio.Event().wait()
 
 
 class _OpenCodeTerminalWithScopeConnection:
@@ -366,3 +355,87 @@ async def _execute_with_context(
         launch=launch_paths(runtime_root, run.spawn_id),
         **kwargs,
     )
+
+
+class ClaudeSeedConnection:
+    observed_start_session_id: str | None = None
+
+    def __init__(self, request_handler: object | None = None) -> None:
+        _ = request_handler
+        self.state = "created"
+        self._spawn_id = SpawnId("")
+        self._project_root: Path | None = None
+        self.capabilities = ConnectionCapabilities(
+            mid_turn_injection="none",
+            supports_steer=False,
+            supports_cancel=False,
+            runtime_model_switch=False,
+        )
+
+    @property
+    def harness_id(self) -> HarnessId:
+        return HarnessId.CLAUDE
+
+    @property
+    def spawn_id(self) -> SpawnId:
+        return self._spawn_id
+
+    @property
+    def session_id(self) -> str | None:
+        return None
+
+    @property
+    def subprocess_pid(self) -> int | None:
+        return 5252
+
+    @property
+    def primary_event_scope(self) -> None:
+        return None
+
+    def observe_event_semantics(self, semantics: object) -> None:
+        _ = semantics
+
+    def native_task_source(self) -> None:
+        return None
+
+    def drain_plan(self, context: object) -> None:
+        _ = context
+        return None
+
+    @property
+    def resident_backend(self) -> None:
+        return None
+
+    async def start(self, config: ConnectionConfig, spec: ResolvedLaunchSpec) -> None:
+        self._spawn_id = config.launch.spawn_id
+        self._project_root = config.control_root
+        runtime_root = resolve_project_runtime_root_for_write(config.control_root)
+        row = spawn_store.get_spawn(runtime_root, config.launch.spawn_id)
+        assert row is not None
+        self.__class__.observed_start_session_id = row.harness_session_id
+        assert row.harness_session_id == spec.native_identity.session_id
+        self.state = "connected"
+
+    async def stop(self) -> None:
+        self.state = "stopped"
+
+    def health(self) -> bool:
+        return self.state == "connected"
+
+    async def send_user_message(self, text: str) -> DeliveryKind:
+        _ = text
+        return DeliveryKind.ACKNOWLEDGED
+
+    async def send_cancel(self) -> None:
+        return None
+
+    async def events(self):  # type: ignore[no-untyped-def]
+        assert self._project_root is not None
+        runtime_root = resolve_project_runtime_root_for_write(self._project_root)
+        log_dir = launch_paths(runtime_root, self._spawn_id).dir
+        (log_dir / "report.md").write_text("seeded claude complete", encoding="utf-8")
+        yield RawHarnessEvent(
+            event_type="result",
+            harness_id="claude",
+            payload={"type": "result", "result": "seeded claude complete"},
+        )
