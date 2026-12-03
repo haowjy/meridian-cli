@@ -55,7 +55,7 @@ class Session:
             clock=self.clock,
         )
 
-    async def play_turn(self, *, readopted: bool, typed: bool) -> None:
+    async def hold(self, *, readopted: bool) -> None:
         ctx = SidecarContext(
             harness_id=HarnessId.AGY,
             harness_session_id=CONVERSATION,
@@ -65,11 +65,12 @@ class Session:
             tui_alive=lambda: True,
             launch=LaunchPaths(self.root / "runtime", SpawnId("p1"), None),
         )
+        await run_hold_idle(self.sensor, ctx, readopted=readopted, clock=self.clock)
+
+    async def play_turn(self, *, readopted: bool, typed: bool) -> None:
         self.mark.touch()
         async with asyncio.TaskGroup() as group:
-            task = group.create_task(
-                run_hold_idle(self.sensor, ctx, readopted=readopted, clock=self.clock)
-            )
+            task = group.create_task(self.hold(readopted=readopted))
             deadline = await self.clock.wait_for_timer(SENSOR_POLL_SECONDS)
             if typed:
                 self.write(
@@ -108,6 +109,17 @@ async def test_a_wake_does_not_count_as_a_return(session: Session, readopted: bo
     assert after.anchor > typed.anchor
     if readopted:
         assert after.last_turn_id == "0"
+
+
+@pytest.mark.asyncio
+async def test_a_hold_stopped_before_its_first_turn_ends_closes_cleanly(session: Session) -> None:
+    # No stretch is open yet: the user quit while the first turn ran.
+    session.mark.touch()
+    async with asyncio.TaskGroup() as group:
+        task = group.create_task(session.hold(readopted=False))
+        await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+        task.cancel()
+    assert task.cancelled()
 
 
 @pytest.mark.asyncio
