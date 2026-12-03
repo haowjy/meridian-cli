@@ -11,6 +11,19 @@
 - Live tests: select the test path and pass `--live` or set `MERIDIAN_LIVE_TESTS=1`
   to allow real harness credentials and model calls. Automation skips these by default.
 
+## Where a test goes
+
+A test lives in the lowest tier that can check its contract:
+
+- `unit/`: pure decisions as tables of cases; no I/O, threads or real time.
+- `contract/`: wire and disk formats against recorded fixtures, without the real binary.
+- `integration/`: one real boundary called in-process: the state store on a real
+  filesystem, an adapter on a recorded native store, a command through the in-process
+  CLI runner.
+- `platform/` and `extended/platform/`: what only exists across processes: signals,
+  process groups, cross-process locks, the agy watcher.
+- `smoke/`: the real CLI end to end.
+
 ## Test design
 
 Prefer smoke tests over unit tests; a smoke test or probe that calls a model uses a
@@ -21,8 +34,16 @@ coverage and remove weaker duplicates.
 
 Make flaky tests deterministic or delete them; do not hide them with retries,
 longer timeouts or load-dependent skips. Before deleting one, verify that another
-test catches the behavior. Use `FakeClock` for elapsed time and poll for the
-condition rather than sleeping before assertions.
+test catches the behavior.
+
+No test waits on real time to decide its result. Production code that waits takes a
+`Clock` (`src/meridian/lib/core/clock.py`), defaulting to the real one; a test passes
+`tests/support/fakes.py::FakeClock` and calls `advance`. Wait for an event instead of
+sleeping: a step-handled callback, a byte a fake process writes to a pipe, or
+`tests/support/process_observation.py::until`. Wait for one before asserting that
+something did not happen, or the assertion passes without checking anything. A test's
+timeout is only a hang guard: use `process_observation.HANG_GUARD`, which a passing run
+never reaches.
 
 Before deleting, merging or moving tests, run
 `uv run --extra dev python -m meridian.dev.coverage_diff` and restore each lost check it
