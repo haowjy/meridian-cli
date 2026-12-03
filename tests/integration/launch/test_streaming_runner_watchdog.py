@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,12 +15,13 @@ from meridian.lib.core.types import HarnessId, ModelId, SpawnId, TransportId
 from meridian.lib.harness.connections.base import ConnectionConfig
 from meridian.lib.harness.launch_spec import ResolvedLaunchSpec
 from meridian.lib.harness.registry import HarnessRegistry
-from meridian.lib.launch import constants as launch_constants
 from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.state.spawn.model import FOREGROUND_LAUNCH_MODE
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
+from tests.support.launch import LaunchClock
+from tests.support.launch_paths import launch_paths
+from tests.support.streaming_runner import (
     _build_request,
     _execute_with_context,
     _FakeControlSocketServer,
@@ -29,8 +29,6 @@ from tests.integration.launch.streaming_runner_support import (
     _ReportThenHangConnection,
     streaming_runner_module,
 )
-from tests.support.fakes import FakeClock
-from tests.support.launch_paths import launch_paths
 
 _pi_extension_projection_fixture = _pi_extension_projection_fixture
 
@@ -68,7 +66,8 @@ async def test_report_watchdog_wakes_immediately_on_completion(
     completion_event = asyncio.Event()
     manager = _WatchdogManager()
     spawn_id = SpawnId("report-completion")
-    monkeypatch.setattr(streaming_runner_module, "REPORT_WATCHDOG_POLL_SECONDS", 60.0)
+    clock = LaunchClock()
+    monkeypatch.setattr(streaming_runner_module, "REPORT_WATCHDOG_POLL_SECONDS", 8.0)
 
     task = asyncio.create_task(
         streaming_runner_module._report_watchdog(
@@ -76,12 +75,13 @@ async def test_report_watchdog_wakes_immediately_on_completion(
             completion_event=completion_event,
             manager=manager,
             spawn_id=spawn_id,
+            clock=clock,
         )
     )
-    await asyncio.sleep(0)
+    await clock.wait_for_timer(8.0)
     completion_event.set()
 
-    assert await asyncio.wait_for(task, timeout=2.0) is False
+    assert await task is False
     assert manager.stop_calls == []
 
 
@@ -117,7 +117,8 @@ async def test_streaming_attempt_bounds_backend_startup_with_no_events(
         model=ModelId("gpt-5.3-codex"),
         status="running",
     )
-    attempt = await asyncio.wait_for(
+    clock = LaunchClock()
+    task = asyncio.create_task(
         streaming_runner_module._run_streaming_attempt(
             run=run,
             launch=launch_paths(tmp_path, run.spawn_id),
@@ -138,26 +139,25 @@ async def test_streaming_attempt_bounds_backend_startup_with_no_events(
             signal_event=asyncio.Event(),
             received_signal=[None],
             timeout_seconds=None,
-            startup_timeout_seconds=0.01,
+            startup_timeout_seconds=8.0,
             event_observer=None,
             stream_stdout_to_terminal=False,
             lifecycle_service=_LifecycleRecorder(),  # type: ignore[arg-type]
+            clock=clock,
         ),
-        timeout=3.0,
     )
 
-    assert attempt.start_error == "startup phase timeout after 0.010s"
+    clock.advance_to(await clock.wait_for_timer(8.0))
+    attempt = await task
+    assert attempt.start_error == "startup phase timeout after 8.000s"
     assert start_cancelled.is_set()
 
 
-class _EndMonotonicFailsClock(FakeClock):
-    def __init__(self, start: float = 0.0) -> None:
-        super().__init__(start=start)
-        self._monotonic_reads = 0
+class _EndMonotonicFailsClock(LaunchClock):
+    finalizing = False
 
     def monotonic(self) -> float:
-        self._monotonic_reads += 1
-        if self._monotonic_reads >= 2:
+        if self.finalizing:
             raise RuntimeError("end monotonic unavailable")
         return super().monotonic()
 
@@ -171,16 +171,28 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
 ) -> None:
     runtime_root = resolve_project_runtime_root_for_write(tmp_path)
     registry = HarnessRegistry.with_defaults()
-    fake_clock = (_EndMonotonicFailsClock if clock_fails else FakeClock)(start=1_000.0)
+    fake_clock = (_EndMonotonicFailsClock if clock_fails else LaunchClock)(start=1_000.0)
+
+    monkeypatch.setattr(streaming_runner_module, "REPORT_WATCHDOG_POLL_SECONDS", 100.0)
+    report_written = asyncio.Event()
+
+    class ReportConnection(_ReportThenHangConnection):
+        async def events(self):
+            async for event in super().events():
+                report_written.set()
+                yield event
+
+        async def stop(self, **kwargs):
+            result = await super().stop(**kwargs)
+            if isinstance(fake_clock, _EndMonotonicFailsClock):
+                fake_clock.finalizing = True
+            return result
 
     monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
     monkeypatch.setattr(
         "meridian.lib.harness.connections.get_connection_class",
-        lambda _harness_id, _transport_id=TransportId.STREAMING: _ReportThenHangConnection,
+        lambda _harness_id, _transport_id=TransportId.STREAMING: ReportConnection,
     )
-    monkeypatch.setattr(launch_constants, "REPORT_WATCHDOG_POLL_SECONDS", 0.001)
-    monkeypatch.setattr(launch_constants, "REPORT_WATCHDOG_GRACE_SECONDS", 0.001)
-    importlib.reload(streaming_runner_module)
 
     run = Spawn(
         spawn_id=SpawnId("r-watchdog"),
@@ -201,7 +213,7 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
         status="queued",
     )
 
-    exit_code = await asyncio.wait_for(
+    task = asyncio.create_task(
         _execute_with_context(
             run,
             request=_build_request(),
@@ -210,10 +222,17 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
             registry=registry,
             clock=fake_clock,
         ),
-        timeout=15.0,
     )
 
-    assert exit_code == 0
+    await report_written.wait()
+    # The drain wrote its report before the watchdog can see it, or the first
+    # polling timer is already armed. Drive that optional poll and then grace.
+    async with asyncio.timeout(30):
+        while not task.done():
+            if (deadline := fake_clock.next_deadline()) is not None:
+                fake_clock.advance_to(deadline)
+            await asyncio.sleep(0)
+    assert await task == 0
     row = spawn_store.get_spawn(runtime_root, run.spawn_id)
     assert row is not None
     assert row.status == "succeeded"

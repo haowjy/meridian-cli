@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +40,7 @@ from meridian.lib.launch.reference import load_reference_items
 from meridian.lib.launch.request import LaunchCompositionSurface, LaunchRuntime, SpawnRequest
 from meridian.lib.state.native_identity import PrecreatedSession
 from meridian.lib.state.paths import resolve_kb_dir
+from tests.support.fakes import FakeClock
 from tests.support.launch_paths import launch_paths
 
 
@@ -330,3 +332,22 @@ def assert_task_cwd_instruction(system_prompt: str, task_dir: Path | str) -> Non
     assert '`cd "$MERIDIAN_TASK_DIR"`' not in system_prompt
     assert "set the work item's checkout with `meridian work task-dir`" in system_prompt
     assert "`meridian spawn --task-dir`" in system_prompt
+
+
+class LaunchClock(FakeClock):
+    """Fake clock whose callers can wait for particular timers to arm."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        super().__init__(start)
+        self._armed: dict[float, asyncio.Queue[float]] = {}
+
+    async def sleep_until(self, deadline: float) -> None:
+        delay = deadline - super().monotonic()
+        self._armed.setdefault(delay, asyncio.Queue()).put_nowait(deadline)
+        await super().sleep_until(deadline)
+
+    async def wait_for_timer(self, delay: float) -> float:
+        return await self._armed.setdefault(delay, asyncio.Queue()).get()
+
+    def advance_to(self, deadline: float) -> None:
+        self.advance(deadline - super().monotonic())

@@ -82,6 +82,7 @@ from meridian.lib.launch.runner_helpers import (
 )
 from meridian.lib.launch.session_scope import SessionAttempt
 from meridian.lib.launch.streaming.terminal_arbitrator import TriggerKind, arbitrate_terminal
+from meridian.lib.launch.timing import launch_timeout
 from meridian.lib.platform.signals import (
     STOP_SIGNALS,
     signal_coordinator,
@@ -322,12 +323,15 @@ async def _consume_subscriber_events(
             )
 
 
-async def _wait_for_event_or_timeout(event: asyncio.Event, timeout_seconds: float) -> bool:
+async def _wait_for_event_or_timeout(
+    event: asyncio.Event, timeout_seconds: float, *, clock: Clock | None = None
+) -> bool:
 
     if event.is_set():
         return True
     try:
-        await asyncio.wait_for(event.wait(), timeout=timeout_seconds)
+        async with launch_timeout(timeout_seconds, clock=clock):
+            await event.wait()
     except TimeoutError:
         return event.is_set()
     return True
@@ -340,20 +344,23 @@ async def _report_watchdog(
     manager: SpawnManager,
     spawn_id: SpawnId,
     grace_seconds: float = REPORT_WATCHDOG_GRACE_SECONDS,
+    clock: Clock | None = None,
 ) -> bool:
     while not report_path.exists():
         if await _wait_for_event_or_timeout(
             completion_event,
             REPORT_WATCHDOG_POLL_SECONDS,
+            clock=clock,
         ):
             return False
 
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + grace_seconds
-    while (remaining := deadline - loop.time()) > 0:
+    now = asyncio.get_running_loop().time if clock is None else clock.monotonic
+    deadline = now() + grace_seconds
+    while (remaining := deadline - now()) > 0:
         if await _wait_for_event_or_timeout(
             completion_event,
             min(REPORT_WATCHDOG_POLL_SECONDS, remaining),
+            clock=clock,
         ):
             return False
 
@@ -371,9 +378,13 @@ async def _report_watchdog(
     return True
 
 
-async def _runner_heartbeat(*, launch: LaunchPaths, completion_event: asyncio.Event) -> None:
+async def _runner_heartbeat(
+    *, launch: LaunchPaths, completion_event: asyncio.Event, clock: Clock | None = None
+) -> None:
     # A quiet turn needs activity timestamps so crash recovery does not report its start as end.
-    while not await _wait_for_event_or_timeout(completion_event, RUNNER_HEARTBEAT_SECONDS):
+    while not await _wait_for_event_or_timeout(
+        completion_event, RUNNER_HEARTBEAT_SECONDS, clock=clock
+    ):
         with suppress(OSError):
             os.utime(launch.runner_lifecycle)
 
@@ -385,10 +396,11 @@ async def _start_spawn_with_timeout(
     run_spec: ResolvedLaunchSpec,
     timeout_seconds: float,
     event_hook: Callable[[RawHarnessEvent], None] | None = None,
+    clock: Clock | None = None,
 ) -> HarnessConnection[Any]:
 
     try:
-        async with asyncio.timeout(timeout_seconds):
+        async with launch_timeout(timeout_seconds, clock=clock):
             return await manager.start_spawn(config, run_spec, event_hook=event_hook)
     except TimeoutError as exc:
         raise StartupPhaseTimeout(timeout_seconds) from exc
@@ -549,6 +561,7 @@ async def _run_streaming_attempt(
     on_running: Callable[[HarnessConnection[Any]], None] | None = None,
     event_hook: AttemptFold | None = None,
     attempt_facts: AttemptFacts | None = None,
+    clock: Clock | None = None,
 ) -> _AttemptRuntime:
     completion_task: asyncio.Task[DrainOutcome | None] | None = None
     timeout_task: asyncio.Task[None] | None = None
@@ -593,6 +606,7 @@ async def _run_streaming_attempt(
             run_spec=run_spec,
             timeout_seconds=startup_timeout_seconds,
             event_hook=observe_event,
+            clock=clock,
         )
         terminal_event_capture = (
             terminal_event_future
@@ -628,17 +642,18 @@ async def _run_streaming_attempt(
         if budget_tracker is not None:
             budget_task = asyncio.create_task(budget_signal.wait())
         if timeout_seconds is not None and timeout_seconds > 0:
-            timeout_task = asyncio.create_task(asyncio.sleep(timeout_seconds))
+            timeout_task = asyncio.create_task((clock or RealClock()).sleep(timeout_seconds))
         watchdog_task = asyncio.create_task(
             _report_watchdog(
                 report_path=launch.report,
                 completion_event=completion_event,
                 manager=manager,
                 spawn_id=run.spawn_id,
+                clock=clock,
             )
         )
         heartbeat_task = asyncio.create_task(
-            _runner_heartbeat(launch=launch, completion_event=completion_event)
+            _runner_heartbeat(launch=launch, completion_event=completion_event, clock=clock)
         )
         decision = await arbitrate_terminal(
             completion_task=completion_task,
@@ -712,7 +727,8 @@ async def _run_streaming_attempt(
                     terminated_by_report_watchdog = bool(watchdog_task.result())
             else:
                 try:
-                    await asyncio.wait_for(asyncio.shield(watchdog_task), timeout=2.0)
+                    async with launch_timeout(2.0, clock=clock):
+                        await asyncio.shield(watchdog_task)
                     terminated_by_report_watchdog = bool(watchdog_task.result())
                 except (TimeoutError, asyncio.CancelledError):
                     pass
@@ -1024,6 +1040,7 @@ async def execute_with_streaming(
                             on_running=record_started,
                             event_hook=fold,
                             attempt_facts=facts,
+                            clock=clock,
                         )
                     runner_phase[0] = "processing_attempt"
                     conclusion.failure_reason = None

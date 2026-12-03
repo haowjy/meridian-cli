@@ -19,12 +19,12 @@ from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
+from tests.integration.launch.test_streaming_runner_seed import _ClaudeSeedPersistenceConnection
+from tests.support.launch_paths import launch_paths
+from tests.support.streaming_runner import (
     _execute_with_context,
     _FakeControlSocketServer,
 )
-from tests.integration.launch.test_streaming_runner_seed import _ClaudeSeedPersistenceConnection
-from tests.support.launch_paths import launch_paths
 
 
 @pytest.mark.asyncio

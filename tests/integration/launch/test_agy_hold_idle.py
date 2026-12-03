@@ -2,8 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import aclosing
 from pathlib import Path
 from types import MappingProxyType
 
@@ -16,8 +15,10 @@ from meridian.lib.harness.idle_types import SidecarContext
 from meridian.lib.launch.hold_idle import run_hold_idle
 from meridian.lib.state.idle_store import IdleState, IdleStore
 from meridian.lib.state.paths import LaunchPaths
+from tests.support.launch import LaunchClock
 
 CONVERSATION = "c1"
+SENSOR_POLL_SECONDS = 1.0
 
 
 class Session:
@@ -25,75 +26,64 @@ class Session:
         self.root = root
         self.proc = root / "proc"
         self.proc.mkdir()
-        busy_path(self.proc, CONVERSATION).parent.mkdir(parents=True)
+        self.mark = busy_path(self.proc, CONVERSATION)
+        self.mark.parent.mkdir(parents=True)
         self.transcript = (
             native_store() / CONVERSATION / ".system_generated" / "logs" / "transcript_full.jsonl"
         )
         self.transcript.parent.mkdir(parents=True)
         self.steps = 0
         self.store = IdleStore(root=root / "idle")
+        self.clock = LaunchClock(start=1_800_000_000)
 
     def state(self) -> IdleState | None:
         return self.store.read("agy", CONVERSATION)
 
-    async def turn(self, *, typed: bool) -> None:
-        """A turn: the mark is created, the transcript grows, the mark goes."""
-
-        busy_path(self.proc, CONVERSATION).touch()
-        await asyncio.sleep(0.1)
-        step = (
-            {
-                "source": "USER_EXPLICIT",
-                "type": "USER_INPUT",
-                "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>",
-            }
-            if typed
-            else {"source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "task exited"}
-        )
+    def write(self, **step: object) -> None:
         step |= {"step_index": self.steps, "created_at": "2026-11-23T22:15:50Z"}
         with self.transcript.open("a") as handle:
             handle.write(json.dumps(step) + "\n")
         self.steps += 1
-        await asyncio.sleep(0.05)
-        busy_path(self.proc, CONVERSATION).unlink()
 
-    async def run(
-        self, until: asyncio.Event, *, readopted: bool = False, watch: asyncio.Future[None]
-    ) -> None:
+    def sensor(self, stored: str | None = None) -> AgyIdleSensor:
+        return AgyIdleSensor(
+            self.proc,
+            CONVERSATION,
+            stored_turn_id=stored,
+            report_activity=lambda _activity: None,
+            poll_seconds=SENSOR_POLL_SECONDS,
+            clock=self.clock,
+        )
+
+    async def play_turn(self, *, readopted: bool, typed: bool) -> None:
         ctx = SidecarContext(
             harness_id=HarnessId.AGY,
             harness_session_id=CONVERSATION,
             env=MappingProxyType(
                 {"MERIDIAN_HOME": str(self.root), "MERIDIAN_PROJECT_DIR": str(self.root)}
             ),
-            tui_alive=lambda: not until.is_set(),
+            tui_alive=lambda: True,
             launch=LaunchPaths(self.root / "runtime", SpawnId("p1"), None),
         )
-        task = asyncio.create_task(
-            run_hold_idle(
-                lambda stored: AgyIdleSensor(
-                    self.proc,
-                    CONVERSATION,
-                    stored_turn_id=stored,
-                    report_activity=lambda _activity: None,
-                    poll_seconds=0.02,
-                ),
-                ctx,
-                readopted=readopted,
+        self.mark.touch()
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(
+                run_hold_idle(self.sensor, ctx, readopted=readopted, clock=self.clock)
             )
-        )
-        await watch
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-
-
-async def _until(check: Callable[[], bool]) -> None:
-    for _ in range(300):
-        if check():
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("the idle state never reached the expected shape")
+            deadline = await self.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+            if typed:
+                self.write(
+                    source="USER_EXPLICIT",
+                    type="USER_INPUT",
+                    content="<USER_REQUEST>\nhi\n</USER_REQUEST>",
+                )
+            else:
+                self.write(source="SYSTEM", type="SYSTEM_MESSAGE", content="task exited")
+            self.mark.unlink()
+            self.clock.advance_to(deadline)
+            # The sensor only requests another poll after its consumer has handled the turn.
+            await self.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+            task.cancel()
 
 
 @pytest.fixture
@@ -103,70 +93,25 @@ def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
     return Session(tmp_path)
 
 
-def _drive(session: Session, *, readopted: bool, script: Callable[[], Awaitable[None]]) -> None:
-    async def main() -> None:
-        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-
-        async def play() -> None:
-            await script()
-            done.set_result(None)
-
-        player = asyncio.create_task(play())
-        await session.run(asyncio.Event(), readopted=readopted, watch=done)
-        await player
-
-    asyncio.run(main())
-
-
-def test_a_restarted_sensor_does_not_take_a_wake_for_a_return(session: Session) -> None:
-    async def first() -> None:
-        await asyncio.sleep(0.1)
-        await session.turn(typed=True)
-        await _until(lambda: (s := session.state()) is not None and s.last_turn_id == "0")
-
-    busy_path(session.proc, CONVERSATION).touch()
-    _drive(session, readopted=False, script=first)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readopted", [False, True], ids=["new-process", "same-process"])
+async def test_a_wake_does_not_count_as_a_return(session: Session, readopted: bool) -> None:
+    await session.play_turn(readopted=False, typed=True)
     typed = session.state()
     assert typed is not None
+    assert typed.last_turn_id == "0"
 
-    async def second() -> None:
-        await asyncio.sleep(0.1)
-        busy_path(session.proc, CONVERSATION).touch()
-        await session.turn(typed=False)
-        await asyncio.sleep(0.3)
-
-    # A new agy process: the stretch is closed, the sidecar's first arm opens the next one,
-    # and the wake must continue that one instead of opening a third.
-    _drive(session, readopted=False, script=second)
+    await session.play_turn(readopted=readopted, typed=False)
     after = session.state()
     assert after is not None
-    assert after.stretch == typed.stretch + 1
+    assert after.stretch == typed.stretch + (not readopted)
+    assert after.anchor > typed.anchor
+    if readopted:
+        assert after.last_turn_id == "0"
 
 
-def test_a_wake_after_a_same_process_readoption_continues_the_stretch(session: Session) -> None:
-    async def first() -> None:
-        await asyncio.sleep(0.1)
-        await session.turn(typed=True)
-        await _until(lambda: (s := session.state()) is not None and s.last_turn_id == "0")
-
-    busy_path(session.proc, CONVERSATION).touch()
-    _drive(session, readopted=False, script=first)
-    typed = session.state()
-    assert typed is not None
-
-    async def second() -> None:
-        await asyncio.sleep(0.1)
-        await session.turn(typed=False)
-        await _until(lambda: (s := session.state()) is not None and s.anchor > typed.anchor)
-
-    _drive(session, readopted=True, script=second)
-    after = session.state()
-    assert after is not None
-    assert after.stretch == typed.stretch
-    assert after.last_turn_id == "0"
-
-
-def test_the_reply_to_a_prompt_meridian_sent_is_reported_with_the_turn_end(
+@pytest.mark.asyncio
+async def test_the_reply_to_a_prompt_meridian_sent_is_reported_with_the_turn_end(
     session: Session,
 ) -> None:
     import os
@@ -175,92 +120,56 @@ def test_the_reply_to_a_prompt_meridian_sent_is_reported_with_the_turn_end(
     from meridian.lib.harness.agy.state import watch_lock_path
     from meridian.lib.platform import fcntl
 
-    sensor = AgyIdleSensor(
-        session.proc,
-        CONVERSATION,
-        stored_turn_id=None,
-        report_activity=lambda _activity: None,
-        poll_seconds=0.02,
-    )
+    sensor = session.sensor()
     lock = watch_lock_path(session.proc, CONVERSATION)
     lock.parent.mkdir(parents=True, exist_ok=True)
-
-    def write_turn(first: str, reply: str) -> None:
-        steps = (
-            {"type": "SYSTEM_MESSAGE", "content": first},
-            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": reply},
+    fd = os.open(lock, os.O_RDONLY | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # a watcher runs
+    try:
+        assert await sensor.send(
+            "ping", stop_offered=True, compact_min_tokens=100_000, expires_at=2**62
         )
-        with session.transcript.open("a") as handle:
-            for step in steps:
-                step |= {"step_index": session.steps, "created_at": "2026-11-23T22:15:50Z"}
-                handle.write(json.dumps(step) + "\n")
-                session.steps += 1
+    finally:
+        os.close(fd)
+    (entry,) = inbox.claim(CONVERSATION, None, proc_dir=session.proc)
 
-    async def end_turn() -> None:
-        busy_path(session.proc, CONVERSATION).unlink()
-        await asyncio.sleep(0.2)
-        busy_path(session.proc, CONVERSATION).touch()  # the next turn starts
-        await asyncio.sleep(0.2)
+    async def end_turn(first: str, reply: str) -> tuple[str, ...]:
+        session.mark.touch()
+        next_event = asyncio.create_task(anext(events))
+        deadline = await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+        # The first stream observation and later busy probes both see the turn start.
+        assert await sensor.busy()
+        session.write(type="SYSTEM_MESSAGE", content=first)
+        session.write(type="PLANNER_RESPONSE", source="MODEL", content=reply)
+        session.mark.unlink()
+        session.clock.advance_to(deadline)
+        return (await next_event).prompt_replies
 
-    async def main() -> list[tuple[str, ...]]:
-        replies: list[tuple[str, ...]] = []
-
-        async def collect() -> None:
-            async for event in sensor.events():
-                replies.append(event.prompt_replies)
-                if len(replies) == 2:
-                    return
-
-        task = asyncio.create_task(collect())
-        await asyncio.sleep(0.1)
-        fd = os.open(lock, os.O_RDONLY | os.O_CREAT)
-        fcntl.flock(fd, fcntl.LOCK_EX)  # a watcher runs
-        try:
-            assert await sensor.send(
-                "ping", stop_offered=True, compact_min_tokens=100_000, expires_at=2**62
-            )
-        finally:
-            os.close(fd)
-        (entry,) = inbox.claim(CONVERSATION, None, proc_dir=session.proc)
-        busy_path(session.proc, CONVERSATION).touch()  # the wake's turn starts
-        await asyncio.sleep(0.1)
-        write_turn(f"[meridian:{entry.id}] ping", "ok\nstop-waiting")
-        await end_turn()
-        write_turn("task exited", "later")
-        await end_turn()
-        await asyncio.wait_for(task, 3)
-        return replies
-
-    # The turn that carried the marker reports its reply; the next one reports none.
-    assert asyncio.run(main()) == [("ok\nstop-waiting",), ()]
+    async with aclosing(sensor.events()) as events:
+        assert await end_turn(f"[meridian:{entry.id}] ping", "ok\nstop-waiting") == (
+            "ok\nstop-waiting",
+        )
+        assert await end_turn("task exited", "later") == ()
 
 
-def test_the_sensor_is_busy_from_the_mark_going_until_the_turn_end_is_reported(
+@pytest.mark.asyncio
+async def test_the_sensor_is_busy_from_the_mark_going_until_the_turn_end_is_reported(
     session: Session,
 ) -> None:
-    sensor = AgyIdleSensor(
-        session.proc,
-        CONVERSATION,
-        stored_turn_id=None,
-        report_activity=lambda _activity: None,
-        poll_seconds=0.5,
-    )
-
-    async def main() -> tuple[bool, bool, bool]:
-        session.transcript.touch()
-        events = sensor.events()
-        busy_path(session.proc, CONVERSATION).touch()
+    sensor = session.sensor()
+    session.transcript.touch()
+    async with aclosing(sensor.events()) as events:
+        session.mark.touch()
         assert await sensor.busy()
-        first = asyncio.ensure_future(anext(events))
-        await asyncio.sleep(0.05)
-        busy_path(session.proc, CONVERSATION).unlink()
-        gone = await sensor.busy()  # before the poll reports the end: still busy
+        first = asyncio.create_task(anext(events))
+        deadline = await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+        session.mark.unlink()
+        assert await sensor.busy()
+        session.clock.advance_to(deadline)
         await first
-        reported = await sensor.busy()  # yielded, the consumer has not asked for more yet
-        nxt = asyncio.ensure_future(anext(events))
-        await asyncio.sleep(0.7)
-        after = await sensor.busy()
-        nxt.cancel()
-        return gone, reported, after
-
-    assert asyncio.run(main()) == (True, True, False)
+        assert await sensor.busy()  # the consumer has not asked the sensor to resume its yield
+        async with asyncio.TaskGroup() as group:
+            next_event = group.create_task(anext(events))
+            await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+            assert not await sensor.busy()
+            next_event.cancel()

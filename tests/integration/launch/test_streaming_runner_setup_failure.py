@@ -15,14 +15,14 @@ from meridian.lib.launch import constants as launch_constants
 from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
+from tests.support.fakes import FakeClock
+from tests.support.launch_paths import launch_paths
+from tests.support.streaming_runner import (
     _build_request,
     _execute_with_context,
     _pi_extension_projection_fixture,
     _ReportThenHangConnection,
 )
-from tests.support.fakes import FakeClock
-from tests.support.launch_paths import launch_paths
 
 _pi_extension_projection_fixture = _pi_extension_projection_fixture
 

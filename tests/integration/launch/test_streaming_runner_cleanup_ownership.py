@@ -16,14 +16,14 @@ from meridian.lib.platform.process_scope import fallback as process_scope_fallba
 from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
+from tests.support.fakes import FakeClock
+from tests.support.streaming_runner import (
     _build_opencode_request,
     _execute_with_context,
     _FakeControlSocketServer,
     _OpenCodeTerminalWithScopeConnection,
     _pi_extension_projection_fixture,
 )
-from tests.support.fakes import FakeClock
 
 _pi_extension_projection_fixture = _pi_extension_projection_fixture
 

@@ -20,6 +20,7 @@ from typing import Any
 
 import structlog
 
+from meridian.lib.core.clock import Clock
 from meridian.lib.core.delivery import MessageRoute
 from meridian.lib.core.event_hooks import run_event_hooks
 from meridian.lib.core.types import HarnessId
@@ -38,6 +39,7 @@ from meridian.lib.harness.registry import get_process_ports
 from meridian.lib.harness.semantics import normalize_event
 from meridian.lib.idle import sidecar as idle_sidecar
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.launch.timing import launch_timeout
 from meridian.lib.platform.launch_gate import ProcessIdentity
 from meridian.lib.platform.process_scope.base import (
     ProcessScopeSnapshot,
@@ -207,8 +209,10 @@ class PrimaryAttachLauncher:
         on_running: Callable[[ProcessIdentity], None] | None = None,
         fold: AttemptFold | None = None,
         session_id_observer: Callable[[str], None] | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self._launch = launch
+        self._clock = clock
         self._spawn_id = launch.spawn_id
         self._connection = connection
         self._tui_command_builder = tui_command_builder
@@ -684,10 +688,8 @@ class PrimaryAttachLauncher:
         await self._terminate_tui_scope(reason=reason)
         running_process.terminate()
         try:
-            await asyncio.wait_for(
-                asyncio.shield(launch_task),
-                timeout=_TUI_LAUNCH_DRAIN_TIMEOUT_SECONDS,
-            )
+            async with launch_timeout(_TUI_LAUNCH_DRAIN_TIMEOUT_SECONDS, clock=self._clock):
+                await asyncio.shield(launch_task)
         except TimeoutError:
             logger.warning(
                 "primary_attach.tui_drain_timeout",
@@ -696,10 +698,8 @@ class PrimaryAttachLauncher:
             running_process.terminate()
             running_process.cancel_wait()
             try:
-                await asyncio.wait_for(
-                    asyncio.shield(launch_task),
-                    timeout=_TUI_WAIT_CANCEL_TIMEOUT_SECONDS,
-                )
+                async with launch_timeout(_TUI_WAIT_CANCEL_TIMEOUT_SECONDS, clock=self._clock):
+                    await asyncio.shield(launch_task)
             except TimeoutError:
                 logger.error(
                     "primary_attach.tui_wait_cancel_timeout",

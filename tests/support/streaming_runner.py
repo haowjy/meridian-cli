@@ -164,8 +164,7 @@ class _ReportThenHangConnection:
                 "turnId": "turn-1",
             },
         )
-        while True:
-            await asyncio.sleep(3600)
+        await asyncio.Event().wait()
 
 
 class _OpenCodeTerminalWithScopeConnection:

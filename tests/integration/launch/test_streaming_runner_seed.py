@@ -28,12 +28,12 @@ from meridian.lib.state.paths import (
     resolve_project_runtime_root_for_write,
 )
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
-from tests.integration.launch.streaming_runner_support import (
+from tests.support.fakes import FakeClock
+from tests.support.launch_paths import launch_paths
+from tests.support.streaming_runner import (
     _execute_with_context,
     _FakeControlSocketServer,
 )
-from tests.support.fakes import FakeClock
-from tests.support.launch_paths import launch_paths
 
 
 class _ClaudeSeedPersistenceConnection:
