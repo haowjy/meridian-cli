@@ -24,6 +24,10 @@ longer timeouts or load-dependent skips. Before deleting one, verify that anothe
 test catches the behavior. Use `FakeClock` for elapsed time and poll for the
 condition rather than sleeping before assertions.
 
+Before deleting, merging or moving tests, run
+`uv run --extra dev python -m meridian.dev.coverage_diff` and restore each lost check it
+reports; its `-h` explains the verdicts and what it can't see.
+
 Source-tree structural checks belong in `src/meridian/dev/lints.py`, not tests.
 
 Tests that spawn the real CLI need a fake harness executable on `PATH`: Mars
