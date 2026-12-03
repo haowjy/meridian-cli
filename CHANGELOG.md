@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.5] - 2026-12-03
+
+### Security
+- OpenCode V1 and V2 now refuse invalid permission replies instead of turning an unrecognized decision into a one-time approval.
+
 ## [0.33.4] - 2026-12-03
 
 ### Changed
