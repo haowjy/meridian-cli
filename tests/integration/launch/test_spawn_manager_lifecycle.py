@@ -127,6 +127,9 @@ async def test_start_spawn_cancellation_during_registration_stops_connection(
     start_task.cancel()
     await cleanup_started.wait()
     start_task.cancel()
+    cancel_dispatched = asyncio.Event()
+    asyncio.get_running_loop().call_soon(cancel_dispatched.set)
+    await cancel_dispatched.wait()
     assert not start_task.done()
     assert not connection_stopped.is_set()
 

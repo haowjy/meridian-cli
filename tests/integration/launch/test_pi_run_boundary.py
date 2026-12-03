@@ -128,11 +128,13 @@ def install_boundary_shim(root: Path, shape: str) -> None:
     if shape == "late-quit":
         # Pi abort stops the turn, not the RPC process. Quit is published only
         # during the later process shutdown, after terminal turn publication.
+        abort_pipe = root / "abort-received"
+        os.mkfifo(abort_pipe)
         shim.write_text(
             shim.read_text()
             .replace(
                 "*) exit 0 ;;",
-                f"*) touch {shlex.quote(str(root / 'abort-received'))} ;;",
+                f"*) printf a > {shlex.quote(str(abort_pipe))} ;;",
             )
             .replace(
                 'if [ "$rpc" != "rpc" ]; then exit 0; fi',
@@ -507,12 +509,16 @@ async def test_rpc_post_attempt_boundary(
                 timer.cancel()
                 pytest.fail(f"Pi run ended before its abort deadline: {await task}")
             deadline = timer.result()
-            async with asyncio.timeout(30):
-                while not (root / "abort-received").exists():
-                    if task.done():
-                        await task
-                        pytest.fail("Pi quit before seeing the abort request")
-                    await asyncio.sleep(0.005)
+            stream = asyncio.StreamReader()
+            fd = os.open(root / "abort-received", os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as pipe:
+                transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                    lambda: asyncio.StreamReaderProtocol(stream), pipe
+                )
+                try:
+                    assert await stream.readexactly(1) == b"a"
+                finally:
+                    transport.close()
             abort_clock.advance_to(deadline)
         code = await task
         assert code == (0 if shape in {"switch", "late-quit", "connection-switch"} else 1)
