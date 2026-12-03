@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import signal
 import subprocess
@@ -18,7 +17,6 @@ from meridian.lib.launch.process.pty_launcher import PtyProcessLauncher
 from meridian.lib.launch.process.subprocess_launcher import SubprocessProcessLauncher
 from meridian.lib.platform.launch_gate import LaunchGate
 from tests.conftest import posix_only
-from tests.support.fakes import FakeClock
 from tests.support.process_observation import HANG_GUARD, named_pipe, read_ready, wait_exit
 
 pytestmark = posix_only
@@ -56,10 +54,8 @@ def test_wait_before_go_reaps_without_exec(tmp_path: Path, launcher_type, action
                 os.waitpid(pid, 0)
 
 
-@pytest.mark.asyncio
-async def test_guardian_grace_ignores_hostile_path(tmp_path: Path) -> None:
+def test_guardian_grace_ignores_hostile_path(tmp_path: Path) -> None:
     grace = 0.6
-    clock = FakeClock()
     entered = tmp_path / "grace-entered"
     release = tmp_path / "grace-release"
     ready = tmp_path / "ready"
@@ -95,20 +91,8 @@ async def test_guardian_grace_ignores_hostile_path(tmp_path: Path) -> None:
             assert float(read_ready(waiting, 128)) == grace
             assert child.poll() is None, "KILL preceded the grace expiry"
 
-            sleeping = asyncio.Event()
-
-            async def expire() -> None:
-                sleeping.set()
-                await clock.sleep(grace)
-                os.write(release_fd, b"expired\n")
-
-            task = asyncio.create_task(expire())
-            try:
-                await sleeping.wait()
-                clock.advance(grace)
-                await task
-            finally:
-                task.cancel()
+            # The helper stands in for the grace sleep; releasing it ends the grace.
+            os.write(release_fd, b"expired\n")
             assert child.wait(timeout=HANG_GUARD) == -signal.SIGKILL
         finally:
             gate.close()

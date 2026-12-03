@@ -52,10 +52,11 @@ launch = start_spawn(
     prompt="test",
     status="running",
 )
+# The harness and its descendant ignore TERM, so only the guardian's KILL ends them.
 command = (
     "/bin/sh",
     "-c",
-    'trap "" HUP; "$1" -c "import signal; signal.pause()" & echo "$$ $!" > executed; wait',
+    'trap "" TERM HUP; "$1" -c "import signal; signal.pause()" & echo "$$ $!" > executed; wait',
     "harness", sys.executable,
 )
 
