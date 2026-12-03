@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from meridian.lib.core.delivery import DeliveryError, DeliveryKind
+from meridian.lib.harness.connections.pi_rpc import PiRpcConnection
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.state.native_identity import NativeIdentity
 from tests.support.pi_rpc import PiRpcHarness
@@ -44,7 +45,7 @@ async def test_pi_rpc_redacts_secret_like_cli_args(
     env.pop("MERIDIAN_PI_BINARY")
     env["PATH"] = os.pathsep.join((str(tmp_path), env["PATH"]))
     rpc.config = replace(rpc.config, child_env=env, pi_session_role=None)
-    async with rpc.process() as connection:
+    async with rpc.process(PiRpcConnection()) as connection:
         events = connection.events()
         try:
             first = await asyncio.wait_for(anext(events), 10)

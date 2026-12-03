@@ -253,4 +253,5 @@ __all__ = [
     "STDIO_STDERR_TAIL_MAX_BYTES",
     "ManagedStdioProcess",
     "launch_managed_stdio",
+    "wait_with_clock",
 ]

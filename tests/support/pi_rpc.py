@@ -88,12 +88,15 @@ class PiRpcHarness:
         start_row(root, str(self.spawn_id), HarnessId.PI, None)
 
     @asynccontextmanager
-    async def process(self) -> AsyncIterator[PiRpcConnection]:
+    async def process(
+        self, connection: PiRpcConnection | None = None
+    ) -> AsyncIterator[PiRpcConnection]:
+        connection = connection or self.connection
         try:
-            await self.connection.start(self.config, self.spec)
-            yield self.connection
+            await connection.start(self.config, self.spec)
+            yield connection
         finally:
-            await self.connection.stop()
+            await connection.stop()
 
     @asynccontextmanager
     async def manager(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SpawnManager]:
