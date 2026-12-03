@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-12-03
+
+### Upgrade notes
+- Restart open Antigravity windows after upgrading to get the new idle compaction behavior. See [Antigravity goes quiet after a failed idle compaction](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#antigravity-goes-quiet-after-a-failed-idle-compaction).
+
+### Fixed
+- Auto-release finds newly merged pull requests and includes their notes without waiting for GitHub to link the merge commit back to the PR.
+- Antigravity's `compact-now` goes to the end of the draft and puts captured lines back without sending them, even if compaction is skipped. It waits up to three minutes for confirmation.
+- When Antigravity can't compact an idle conversation, it tells you why even if the cache is already cold, then stops waking for messages and finished spawns until you type again.
+
 ## [0.33.1] - 2026-12-02
 
 ### Upgrade notes
