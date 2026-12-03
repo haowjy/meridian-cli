@@ -11,9 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from meridian.lib.state import spawn_store
+from meridian.lib.state.launch_lock import lock_path, shared_try
 from meridian.lib.streaming.control_socket import socket_directory
 from tests.conftest import posix_only
 from tests.support.machine_ids import plant_id_claims
+from tests.support.process_observation import named_pipe, read_ready, until
 
 _CLI_TIMEOUT_SECONDS = 20
 
@@ -45,6 +48,7 @@ def _run_fake_claude_spawn(
             f"{shlex.quote(str(report_path))}\n"
             "fi\n"
         )
+    completion = tmp_path / "harness-exit"
     fake_claude = fake_bin / "claude"
     fake_claude.write_text(
         "#!/bin/sh\n"
@@ -58,7 +62,8 @@ def _run_fake_claude_spawn(
         '"session_id":"%s"}\\n\' "$session_id"\n'
         'printf \'{"type":"result","subtype":"success",'
         '"result":"fallback assistant","session_id":"%s"}\\n\' '
-        '"$session_id"\n',
+        '"$session_id"\n'
+        f"printf E > {shlex.quote(str(completion))}\n",
         encoding="utf-8",
     )
     fake_claude.chmod(0o755)
@@ -97,12 +102,19 @@ def _run_fake_claude_spawn(
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    output = run(
-        "spawn", *launch_flags, "-a", "", "-m", "claude-haiku-4-5", "-p", "report selection"
-    )
-    if output["status"] == "running":
-        # Drain the worker before pytest removes its runtime.
-        run("spawn", "wait", str(output["spawn_id"]))
+    with named_pipe(completion) as fd:
+        output = run(
+            "spawn", *launch_flags, "-a", "", "-m", "claude-haiku-4-5", "-p", "report selection"
+        )
+        if output["status"] == "running":
+            assert read_ready(fd, 1) == b"E"
+            spawn_id = str(output["spawn_id"])
+            # The harness has finished writing; the detached worker still owns
+            # the launch lock until it publishes the result and cleans up.
+            launch_lock = lock_path(runtime_root, spawn_id)
+            until(lambda: shared_try(launch_lock))
+            row = spawn_store.get_spawn(runtime_root, spawn_id)
+            assert row is not None and row.status == "succeeded"
     return output
 
 
