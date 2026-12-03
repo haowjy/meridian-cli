@@ -1,4 +1,4 @@
-"""Characterize Pi's reconciled-descendant and private-work authority."""
+"""Pi completion waits on reconciled descendants and its private work evidence."""
 
 from __future__ import annotations
 
@@ -121,3 +121,36 @@ async def test_pi_tree_only_descendant_triggers_process_exit_cleanup(
         assert started.cleanups == ["pi_process_exit_with_tracked_children"]
     finally:
         await started.coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_pi_eof_during_stabilization_cannot_bypass_child_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    live_launches,
+) -> None:
+    started = await _start_pi(tmp_path, monkeypatch)
+    coordinator = started.coordinator
+    try:
+        await started.await_refresh()
+        await coordinator.handle_aux_wake()
+        terminal = await _assess_terminal(started)
+        start_row(tmp_path, "p-after-candidate", HarnessId.CODEX, "p1", launch_lock=live_launches())
+
+        assert terminal.recorded_outcome is None
+        assert coordinator.handle_close(intentional_stop=False) == _SUCCESS
+        assert coordinator.should_defer_close() is True
+
+        started.clock.advance(0.05)
+        requested = await coordinator.handle_timeout()
+        assert requested.recorded_outcome is None
+        await started.await_refresh()
+        refreshed = await coordinator.handle_aux_wake()
+        started.clock.advance(0.001)
+        rejected = await coordinator.handle_timeout()
+
+        assert refreshed.recorded_outcome is None
+        assert rejected.recorded_outcome is None
+        assert coordinator.classify_outstanding_work().spawn_children is True
+    finally:
+        await coordinator.stop()
