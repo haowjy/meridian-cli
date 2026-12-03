@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -38,6 +40,10 @@ async def test_pi_rpc_redacts_secret_like_cli_args(
             extra_args=("--api-key", "secret-value", "--profile", "safe"),
         ),
     )
+    env = dict(rpc.config.child_env)
+    env.pop("MERIDIAN_PI_BINARY")
+    env["PATH"] = os.pathsep.join((str(tmp_path), env["PATH"]))
+    rpc.config = replace(rpc.config, child_env=env, pi_session_role=None)
     async with rpc.process() as connection:
         events = connection.events()
         try:
@@ -50,6 +56,14 @@ async def test_pi_rpc_redacts_secret_like_cli_args(
             assert "--api-key" in command
             assert "secret-value" not in command
             assert "<redacted>" in command
+            async with asyncio.timeout(10):
+                while (await anext(events)).event_type != "session":
+                    pass
+                await connection.stop(reason="test")
+                remainder = [event async for event in events]
+                assert all(
+                    event.payload.get("phase") != "session_event_absent" for event in remainder
+                )
         finally:
             await events.aclose()
 
