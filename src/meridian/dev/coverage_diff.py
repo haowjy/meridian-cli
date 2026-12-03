@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Sequence
@@ -80,10 +81,15 @@ class Run:
     failures: list[str] = field(default_factory=lambda: [])
 
 
+class Interrupted(Exception):
+    """The audit is stopping; a probe in flight has no verdict."""
+
+
 @dataclass(frozen=True)
 class Runner:
     scratch: Path
     timeout: int
+    stopping: threading.Event = field(default_factory=threading.Event)
 
     @staticmethod
     def runtime(root: Path) -> Path:
@@ -113,26 +119,29 @@ class Runner:
         }
         if config is not None:
             env["COVERAGE_DIFF_CONFIG"] = str(config)
+        if self.stopping.is_set():
+            raise Interrupted
         # A detached child can keep a pipe open after pytest exits or times out.
-        with (
-            tempfile.TemporaryFile(dir=home) as log,
-            subprocess.Popen(
+        with tempfile.TemporaryFile(dir=home) as log:
+            process = subprocess.Popen(
                 [sys.executable, "-B", "-m", *args],
                 cwd=root,
                 env=env,
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
-            ) as process,
-        ):
+            )
             try:
-                process.wait(timeout=self.timeout)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+                exited = self._wait(process)
+            finally:
+                # Kill the owned group before reaping its leader and releasing its id:
+                # pytest can exit while a test's child is still running.
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
-                if isinstance(exc, KeyboardInterrupt):
-                    raise
+            if self.stopping.is_set():
+                raise Interrupted
+            if not exited:
                 return Run(-1, f"timed out after {self.timeout}s")
             log.seek(0)
             output = log.read().decode(errors="replace")
@@ -141,6 +150,16 @@ class Runner:
             if line.startswith(FAILURE_PREFIX):
                 failures = cast("list[str]", json.loads(line.removeprefix(FAILURE_PREFIX)))
         return Run(process.returncode, output, failures)
+
+    def _wait(self, process: subprocess.Popen[bytes]) -> bool:
+        """Wait without reaping; False on timeout or when the audit stops."""
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline and not self.stopping.is_set():
+            exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if exited is not None and exited.si_pid != 0:
+                return True
+            time.sleep(0.05)
+        return False
 
     def pytest(self, root: Path, *args: str, config: Path | None = None) -> Run:
         return self.run(
@@ -367,13 +386,20 @@ def audit(root: Path, scratch: Path, base_ref: str, jobs: int, timeout: int) -> 
             new.files.get(probe.path, FileCoverage(set(), set(), {})),
         )
 
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
+    pool = ThreadPoolExecutor(max_workers=jobs)
+    try:
         for probe, (status, detail) in zip(probes, pool.map(check, probes), strict=True):
             points = ", ".join(map(str, probe.points))
             print(
                 f"{status}: {probe.path}:{points} ({probe.edit.description}); {detail}", flush=True
             )
             counts[status] += 1
+    except BaseException:
+        # Stop running probes now; a queued probe must not start after an interrupt.
+        runner.stopping.set()
+        raise
+    finally:
+        pool.shutdown(cancel_futures=True)
     print(
         "Breaks: "
         + ", ".join(
@@ -389,6 +415,10 @@ def positive(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("must be positive")
     return number
+
+
+def _interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -432,6 +462,10 @@ the tests still run as your user.""",
     )
     args = parser.parse_args(argv)
     started = time.monotonic()
+    # Turn a terminating signal into the same cleanup as Ctrl-C: kill the test
+    # process groups and remove the scratch copies.
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, _interrupt)
     try:
         root = Path(
             os.fsdecode(git(Path.cwd(), "rev-parse", "--show-toplevel").rstrip(b"\n"))
@@ -444,6 +478,9 @@ the tests still run as your user.""",
     except (AuditError, OSError) as exc:
         print(f"coverage diff: {exc}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("coverage diff: interrupted; scratch copies removed", file=sys.stderr)
+        return 130
     finally:
         print(f"Elapsed: {time.monotonic() - started:.1f}s")
 
