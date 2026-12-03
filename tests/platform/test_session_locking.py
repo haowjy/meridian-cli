@@ -5,7 +5,6 @@ from __future__ import annotations
 import multiprocessing
 import os
 import threading
-import time
 from pathlib import Path
 from typing import IO, Any
 
@@ -21,6 +20,8 @@ from meridian.lib.state import lock_gc, spawn_store
 from meridian.lib.state.spawn.repository import write_state_locked
 from meridian.lib.state.spawn_aggregate import delete_published_spawn
 from tests.conftest import posix_only
+from tests.support.process_observation import read_ready, wait_exit
+from tests.support.state_fixtures import lock_contention_observer
 
 
 @posix_only
@@ -53,7 +54,7 @@ def test_acquire_file_lock_retries_when_lock_path_is_replaced(
 
 
 @posix_only
-def test_unlink_validated_lock_race(tmp_path: Path) -> None:
+def test_unlink_validated_lock_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lock_path = tmp_path / "race.lock"
     gc_handle = acquire_file_lock(lock_path)
     gc_inode = os.fstat(gc_handle.fileno()).st_ino
@@ -68,16 +69,19 @@ def test_unlink_validated_lock_race(tmp_path: Path) -> None:
         assert release_acquirer.wait(timeout=5)
         release_file_lock(handle)
 
+    contended = threading.Event()
+    monkeypatch.setattr(
+        locking, "_acquire_blocking", lock_contention_observer(lock_path, contended.set)
+    )
     contender = threading.Thread(target=acquire_after_gc)
     contender.start()
-    time.sleep(0.05)
-    assert not acquired.is_set()
-
-    assert unlink_validated_lock(lock_path, gc_handle)
-    assert not acquired.is_set()
-    lock_path.touch()
-    release_file_lock(gc_handle)
     try:
+        assert contended.wait(timeout=5)
+        assert not acquired.is_set()
+        assert unlink_validated_lock(lock_path, gc_handle)
+        lock_path.touch()
+        release_file_lock(gc_handle)
+        monkeypatch.undo()
         assert acquired.wait(timeout=5)
         assert acquirer_inode != [gc_inode]
         path_stat = lock_path.stat()
@@ -86,6 +90,8 @@ def test_unlink_validated_lock_race(tmp_path: Path) -> None:
         with pytest.raises(TimeoutError):
             acquire_file_lock(lock_path, timeout=0)
     finally:
+        if not gc_handle.closed:
+            release_file_lock(gc_handle)
         release_acquirer.set()
         contender.join(timeout=5)
     assert not contender.is_alive()
@@ -153,44 +159,38 @@ def test_sweeper_vs_republication(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         prompt="republished",
     )
 
-    active_mutators = 0
-    max_active_mutators = 0
-    guard = threading.Lock()
-    mutation_barrier = threading.Barrier(3)
+    mutating, release_first, contended = (threading.Event() for _ in range(3))
     errors: list[BaseException] = []
 
-    def mutate() -> None:
-        nonlocal active_mutators, max_active_mutators
-        mutation_barrier.wait(timeout=5)
+    def pause_mutation(record: Any) -> Any:
+        mutating.set()
+        assert release_first.wait(timeout=5)
+        return record
 
-        def observe_serialization(record: Any) -> Any:
-            nonlocal active_mutators, max_active_mutators
-            with guard:
-                active_mutators += 1
-                max_active_mutators = max(max_active_mutators, active_mutators)
-            time.sleep(0.05)
-            with guard:
-                active_mutators -= 1
-            return record
-
+    def mutate(change) -> None:
         try:
-            write_state_locked(runtime_root / "spawns", spawn_id, observe_serialization)
+            write_state_locked(runtime_root / "spawns", spawn_id, change)
         except BaseException as exc:
             errors.append(exc)
 
-    mutators = [threading.Thread(target=mutate) for _ in range(2)]
-    for mutator in mutators:
-        mutator.start()
-    mutation_barrier.wait(timeout=5)
-    for mutator in mutators:
-        mutator.join(timeout=5)
-
-    release_sweeper.set()
-    sweeper.join(timeout=5)
-    assert not sweeper.is_alive()
-    assert all(not mutator.is_alive() for mutator in mutators)
+    first = threading.Thread(target=mutate, args=(pause_mutation,))
+    second = threading.Thread(target=mutate, args=(lambda row: row,))
+    first.start()
+    try:
+        assert mutating.wait(timeout=5), errors
+        monkeypatch.setattr(
+            locking, "_acquire_blocking", lock_contention_observer(target_lock, contended.set)
+        )
+        second.start()
+        assert contended.wait(timeout=5), errors
+    finally:
+        release_first.set()
+        release_sweeper.set()
+        for thread in (first, second, sweeper):
+            if thread.ident is not None:
+                thread.join(timeout=5)
+                assert not thread.is_alive()
     assert errors == []
-    assert max_active_mutators == 1
 
 
 def _fork_while_release_is_paused(lock_path: Path, ready_fd: int, stop_fd: int) -> None:
@@ -243,10 +243,10 @@ def test_fork_during_release_does_not_inherit_lock(
     os.close(ready_write)
     os.close(stop_read)
     try:
-        assert os.read(ready_read, 5) == b"ready"
-        deadline = time.monotonic() + 5
-        while worker.exitcode is None and time.monotonic() < deadline:
-            time.sleep(0.01)
+        assert read_ready(ready_read, 5) == b"ready"
+        assert worker.pid is not None
+        wait_exit(worker.pid)
+        worker.join()
         assert worker.exitcode == 0
         contender = acquire_file_lock(lock_path, timeout=0)
         release_file_lock(contender)

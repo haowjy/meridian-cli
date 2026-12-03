@@ -19,3 +19,10 @@ def _isolate_config_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     monkeypatch.delenv("MERIDIAN_PROJECT_DIR", raising=False)
     monkeypatch.delenv("MERIDIAN_CONFIG", raising=False)
     monkeypatch.setenv("MERIDIAN_HOME", (tmp_path / "user-home").as_posix())
+
+
+@pytest.fixture
+def project_root(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    return repo

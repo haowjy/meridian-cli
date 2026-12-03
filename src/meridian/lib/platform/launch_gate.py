@@ -14,6 +14,7 @@ before the runner reaps the harness and sends stop.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import signal
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -33,7 +34,8 @@ unset _MERIDIAN_GATE_FD _MERIDIAN_GATE_SCOPE _MERIDIAN_GATE_GRACE
 IFS= read -r g <&9 || exit 125; [ "$g" = go ] || exit 125
 ( ( exec </dev/null >/dev/null 2>&1; trap '' HUP; IFS= read -r m <&9; [ "$m" = stop ] && exit 0
     if [ "$scope" = group ]; then
-      PATH=/usr/bin:/bin; export PATH; trap '' TERM; kill -TERM 0; sleep "$grace"; kill -KILL 0
+      PATH=/usr/bin:/bin; export PATH; trap '' TERM; kill -TERM 0
+      __GUARDIAN_WAIT__ "$grace"; kill -KILL 0
     else
       kill -TERM "$h"
     fi ) & )
@@ -68,11 +70,18 @@ class SpawnKwargs(TypedDict):
 class LaunchGate:
     """Own the runner side of the protocol; a no-op on legacy Windows."""
 
-    def __init__(self, *, group: bool = True, grace_seconds: float = 2.0) -> None:
+    def __init__(
+        self,
+        *,
+        group: bool = True,
+        grace_seconds: float = 2.0,
+        _grace_wait: tuple[str, ...] = ("sleep",),
+    ) -> None:
         self._read_fd, self._write_fd = (-1, -1) if IS_WINDOWS else os.pipe()
         self._lock = Lock()
         self.group = group
         self.grace_seconds = grace_seconds
+        self._script = GATE_STUB.replace("__GUARDIAN_WAIT__", shlex.join(_grace_wait))
 
     @property
     def read_fd(self) -> int:
@@ -131,7 +140,7 @@ class LaunchGate:
     def command(self, command: Sequence[str]) -> tuple[str, ...]:
         if IS_WINDOWS:
             return tuple(command)
-        return ("/bin/sh", "-c", GATE_STUB, "meridian-launch-gate", *command)
+        return ("/bin/sh", "-c", self._script, "meridian-launch-gate", *command)
 
     def environment(self, env: Mapping[str, str]) -> dict[str, str]:
         if IS_WINDOWS:

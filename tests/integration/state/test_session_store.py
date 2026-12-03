@@ -21,6 +21,8 @@ from meridian.lib.state import session_store
 from meridian.lib.state.native_binding import Bound, Conflict, Same
 from meridian.lib.state.native_identity import NativeKeyFields
 from tests.conftest import posix_only
+from tests.support.process_observation import HANG_GUARD
+from tests.support.state_fixtures import state_root
 
 
 def _crash_session_cleanup_during_append(runtime_root: Path) -> None:
@@ -36,12 +38,6 @@ def _crash_session_cleanup_during_append(runtime_root: Path) -> None:
 
     session_store.append_chat_rows = append_partial_then_crash  # type: ignore[assignment]
     session_store.cleanup_stale_sessions(runtime_root)
-
-
-def _state_root(tmp_path: Path) -> Path:
-    state_dir = tmp_path / ".meridian"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir
 
 
 def _write_session_start(
@@ -77,7 +73,7 @@ def _write_session_start(
 def test_cleanup_cannot_delete_concurrently_restarted_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     chat_id = "c10"
     old_generation = "old-generation"
     _write_session_start(
@@ -141,7 +137,7 @@ def test_cleanup_reads_the_log_without_holding_a_dead_chats_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A dead chat's lock held across the log read made a continue see it as running."""
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     _write_session_start(runtime_root=runtime_root, chat_id="c10", session_instance_id="gen")
     sessions_dir = runtime_root / "sessions"
     sessions_dir.mkdir(parents=True)
@@ -166,7 +162,7 @@ def test_cleanup_reads_the_log_without_holding_a_dead_chats_lock(
 
 @pytest.mark.skipif(os.name != "posix", reason="requires a POSIX subprocess and SIGKILL")
 def test_cleanup_repairs_torn_event_tail_before_retrying_stop(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     chat_id = "c-torn"
     generation = "torn-generation"
     _write_session_start(
@@ -195,7 +191,7 @@ def test_cleanup_repairs_torn_event_tail_before_retrying_stop(tmp_path: Path) ->
         args=(runtime_root,),
     )
     process.start()
-    process.join(timeout=5)
+    process.join(timeout=HANG_GUARD)
     assert process.exitcode == -signal.SIGKILL
     assert (
         (runtime_root / "sessions.jsonl")
@@ -213,7 +209,7 @@ def test_cleanup_repairs_torn_event_tail_before_retrying_stop(tmp_path: Path) ->
 
 
 def test_native_binding_is_immutable(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     chat_id = session_store.start_session(
         runtime_root,
         harness="claude",
@@ -265,7 +261,7 @@ def test_native_binding_is_immutable(tmp_path: Path) -> None:
 def test_concurrent_native_binding_has_one_winner(tmp_path: Path) -> None:
     from tests.support.process_race import run_spawn_race_or_skip
 
-    root = _state_root(tmp_path)
+    root = state_root(tmp_path)
     chat_id = session_store.start_session(root, "claude", "", "sonnet").chat_id
     try:
         results = run_spawn_race_or_skip(

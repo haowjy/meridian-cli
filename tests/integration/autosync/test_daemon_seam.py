@@ -4,28 +4,19 @@ the state Python reads back."""
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
 
 from meridian.lib.autosync import state as autosync
 from meridian.lib.platform.python_module import installed_executable
+from tests.support.process_observation import until
 
 _GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
 
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run([*_GIT, *args], cwd=cwd, check=True, capture_output=True)
-
-
-def _wait(done: object, timeout_s: float = 20.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if done():  # type: ignore[operator]
-            return
-        time.sleep(0.1)
-    raise AssertionError("timed out waiting for the daemon")
 
 
 def test_a_registered_project_is_synced_and_read_back(
@@ -58,22 +49,29 @@ def test_a_registered_project_is_synced_and_read_back(
     contexts = autosync.git_contexts(project)
     assert [c.name for c in contexts] == ["kb"]
 
+    def status() -> autosync.CloneSync:
+        [row] = autosync.clone_syncs(
+            contexts,
+            running=autosync.daemon_running(),
+            service_is_off=False,
+            file=autosync.read_daemon_file(),
+            written_at=written_at,
+            record_file=autosync.record_path(project).name,
+        )
+        return row
+
+    waiting = status()
+    assert (waiting.state, waiting.note) == ("pending", autosync.NOT_RUNNING_NOTE)
+
     proc = subprocess.Popen([daemon, "run", "--home", str(home), "--no-wait"])
     try:
 
         def synced() -> bool:
-            [status] = autosync.clone_syncs(
-                contexts,
-                running=autosync.daemon_running(),
-                service_is_off=False,
-                file=autosync.read_daemon_file(),
-                written_at=written_at,
-                record_file=autosync.record_path(project).name,
-            )
-            answered = (status.entry or {}).get("answered")
-            return status.state == "synced" and isinstance(answered, str) and answered >= written_at
+            row = status()
+            answered = (row.entry or {}).get("answered")
+            return row.state == "synced" and isinstance(answered, str) and answered >= written_at
 
-        _wait(synced)
+        until(synced)
         assert (contexts[0].clone_path / "kb" / "a.md").read_text() == "a\n"
         assert autosync.read_daemon_file().text("version")
     finally:

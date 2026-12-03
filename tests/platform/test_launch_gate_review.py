@@ -6,7 +6,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -18,7 +17,7 @@ from meridian.lib.launch.process.pty_launcher import PtyProcessLauncher
 from meridian.lib.launch.process.subprocess_launcher import SubprocessProcessLauncher
 from meridian.lib.platform.launch_gate import LaunchGate
 from tests.conftest import posix_only
-from tests.platform.test_launch_gate import _alive, _until
+from tests.support.process_observation import HANG_GUARD, named_pipe, read_ready, wait_exit
 
 pytestmark = posix_only
 
@@ -39,7 +38,7 @@ def test_wait_before_go_reaps_without_exec(tmp_path: Path, launcher_type, action
         try:
             if action == "kill":
                 os.kill(pid, signal.SIGKILL)
-                _until(lambda: not _alive(pid))
+                wait_exit(pid)
             else:
                 running.cancel_wait()
             result = running.wait()
@@ -57,32 +56,49 @@ def test_wait_before_go_reaps_without_exec(tmp_path: Path, launcher_type, action
 
 def test_guardian_grace_ignores_hostile_path(tmp_path: Path) -> None:
     grace = 0.6
-    marker = tmp_path / "ready"
-    gate = LaunchGate(grace_seconds=grace)
-    child = subprocess.Popen(
-        **gate.spawn_kwargs(
-            (
-                sys.executable,
-                "-c",
-                "import signal,time,pathlib; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
-                f"pathlib.Path({str(marker)!r}).touch(); time.sleep(60)",
-            ),
-            {"PATH": "/nonexistent"},
-        ),
+    entered = tmp_path / "grace-entered"
+    release = tmp_path / "grace-release"
+    ready = tmp_path / "ready"
+    helper = tmp_path / "guardian-wait"
+    helper.write_text(
+        f"#!/bin/sh\ncommand -v sleep >/dev/null || exit 86\n"
+        f"printf '%s\\n' \"$1\" > '{entered}'\n"
+        f"read -r release < '{release}'\n"
     )
-    gate.adopt(child.pid)
-    try:
-        gate.open()
-        _until(marker.exists)
-        start = time.monotonic()
-        gate.close()
-        assert child.wait(timeout=5) == -signal.SIGKILL
-        assert time.monotonic() - start >= grace * 0.9
-    finally:
-        gate.close()
-        with suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
-        child.wait()
+    helper.chmod(0o755)
+    gate = LaunchGate(grace_seconds=grace, _grace_wait=(str(helper),))
+    with (
+        named_pipe(entered) as waiting,
+        named_pipe(release) as release_fd,
+        named_pipe(ready) as live,
+    ):
+        child = subprocess.Popen(
+            **gate.spawn_kwargs(
+                (
+                    sys.executable,
+                    "-c",
+                    "import signal,pathlib; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                    f"pathlib.Path({str(ready)!r}).write_text('ready'); signal.pause()",
+                ),
+                {"PATH": "/nonexistent"},
+            ),
+        )
+        gate.adopt(child.pid)
+        try:
+            gate.open()
+            assert read_ready(live, 128) == b"ready"
+            gate.close()
+            assert float(read_ready(waiting, 128)) == grace
+            assert child.poll() is None, "KILL preceded the grace expiry"
+
+            # The helper stands in for the grace sleep; releasing it ends the grace.
+            os.write(release_fd, b"expired\n")
+            assert child.wait(timeout=HANG_GUARD) == -signal.SIGKILL
+        finally:
+            gate.close()
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=HANG_GUARD)
 
 
 def test_live_runner_with_only_stale_files_survives_reconciliation(tmp_path: Path) -> None:
@@ -123,7 +139,7 @@ def test_live_runner_with_only_stale_files_survives_reconciliation(tmp_path: Pat
     )
     try:
         assert holder.stdout is not None
-        assert holder.stdout.readline() == b"held\n"
+        assert read_ready(holder.stdout.fileno(), 128) == b"held\n"
         spawn_store.update_spawn(
             runtime,
             spawn_id=spawn_id,
@@ -147,4 +163,4 @@ def test_live_runner_with_only_stale_files_survives_reconciliation(tmp_path: Pat
     finally:
         if holder.poll() is None:
             holder.kill()
-        holder.wait(timeout=5)
+        holder.wait(timeout=HANG_GUARD)

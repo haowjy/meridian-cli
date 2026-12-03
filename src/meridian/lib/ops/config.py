@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 from typing import Literal, cast
 
@@ -58,7 +57,7 @@ logger = structlog.get_logger(__name__)
 class ConfigInitInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    project_root: str | None = None
+    project_root: str
 
 
 class ConfigInitOutput(BaseModel):
@@ -560,12 +559,7 @@ def ensure_state_bootstrap_sync(project_root: Path) -> ConfigInitOutput:
 
 
 def config_init_sync(payload: ConfigInitInput) -> ConfigInitOutput:
-    if payload.project_root:
-        project_root = Path(payload.project_root).expanduser().resolve()
-    else:
-        env_root = os.getenv("MERIDIAN_PROJECT_DIR", "").strip()
-        project_root = Path(env_root).expanduser().resolve() if env_root else Path.cwd().resolve()
-    return ensure_state_bootstrap_sync(project_root)
+    return ensure_state_bootstrap_sync(Path(payload.project_root))
 
 
 def config_show_sync(payload: ConfigShowInput) -> ConfigShowOutput:

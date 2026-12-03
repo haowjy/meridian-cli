@@ -19,12 +19,6 @@ def _clear_state_root_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("_MERIDIAN_RUNTIME_DIR", raising=False)
 
 
-def _repo(tmp_path: Path) -> Path:
-    project_root = tmp_path / "repo"
-    project_root.mkdir()
-    return project_root
-
-
 def _build_workspace_launch_context(
     *,
     project_root: Path,
@@ -53,9 +47,9 @@ def _build_workspace_launch_context(
 
 def test_user_global_workspace_config_is_ignored_for_snapshot_and_launch(
     tmp_path: Path,
+    project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _repo(tmp_path)
     user_workspace_root = tmp_path / "user-workspace-root"
     user_workspace_root.mkdir()
     user_config_path = tmp_path / "user-config.toml"

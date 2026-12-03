@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from functools import cache
 from pathlib import Path
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from meridian.lib.state.retention_archive import (
 )
 from meridian.lib.state.retention_restore import restore_archive
 from tests.support.launch_paths import launch_paths
+from tests.support.state_fixtures import spawn_row
 
 
 def _selected_archive_locations(index: HistoryIndex, history_id: str, *, destination=None):
@@ -39,17 +41,7 @@ def _terminal(root: Path) -> str:
     )
 
     native_id = f"native-{root.name}"
-    key = str(
-        spawn_store.start_spawn(
-            root,
-            chat_id="c1",
-            model="test",
-            agent="coder",
-            harness="codex",
-            harness_session_id=native_id,
-            prompt="hello",
-        ).spawn_id
-    )
+    key = spawn_row(root, harness_session_id=native_id)
     spawn_store.finalize_spawn(root, key, status="succeeded", exit_code=0, origin="runner")
     events = [
         {
@@ -336,15 +328,36 @@ def test_restore_conflicts_with_changed_native_session_metadata(tmp_path: Path) 
         restore_archive(root, tmp_path / "zips" / receipt.zip_name, (str(state.history_id),))
 
 
+@pytest.fixture(scope="module")
+def archive_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("verified-archive")
+
+
+@pytest.fixture
+def verified_archive(archive_source: Path) -> tuple[Path, tuple[str, ...]]:
+    return _verified_archive(archive_source)
+
+
+# Cached rather than module-scoped, so it is built inside a test's isolated environment.
+# Every user only reads the archive and restores into its own destination.
+@cache
+def _verified_archive(tmp_path: Path) -> tuple[Path, tuple[str, ...]]:
+    root = tmp_path / "source"
+    key = _terminal(root)
+    output = archive_history(root, destination=tmp_path / "zips", refs=(key,), apply=True)
+    archive = Path(output.archives[0])
+    assert verify_archive(archive).records
+    return archive, output.reclaimed
+
+
 @pytest.mark.parametrize("damage", ["traversal", "duplicate", "missing", "changed"])
-def test_damaged_zip_cannot_publish_restore(tmp_path: Path, damage: str) -> None:
+def test_damaged_zip_cannot_publish_restore(
+    tmp_path: Path, verified_archive: tuple[Path, tuple[str, ...]], damage: str
+) -> None:
     import warnings
     import zipfile
 
-    root = tmp_path / "runtime"
-    key = _terminal(root)
-    result = archive_history(root, destination=tmp_path / "zips", refs=(key,), apply=True)
-    original = Path(result.archives[0])
+    original, reclaimed = verified_archive
     damaged = tmp_path / f"{damage}.zip"
     with zipfile.ZipFile(original) as source, zipfile.ZipFile(damaged, "w") as output:
         for entry in source.infolist():
@@ -363,7 +376,7 @@ def test_damaged_zip_cannot_publish_restore(tmp_path: Path, damage: str) -> None
                 output.writestr(source.infolist()[0], source.read(source.infolist()[0]))
     destination = tmp_path / "fresh"
     with pytest.raises(ValueError):
-        restore_archive(destination, damaged, result.reclaimed)
+        restore_archive(destination, damaged, reclaimed)
     assert not (destination / "spawns").exists()
     assert verify_archive(original).records
 
@@ -394,19 +407,16 @@ def test_interrupted_recursive_reclaim_keeps_verified_zip_readable(
 
 @pytest.mark.parametrize("field", ["spawn_id", "history_id"])
 def test_restore_checks_nullable_session_identity_without_enrichment(
-    tmp_path: Path, field: str
+    tmp_path: Path, verified_archive: tuple[Path, tuple[str, ...]], field: str
 ) -> None:
-    root = tmp_path / "source"
-    key = _terminal(root)
-    output = archive_history(root, destination=tmp_path / "zips", refs=(key,), apply=True)
-    archive = Path(output.archives[0])
+    archive, reclaimed = verified_archive
     fresh = tmp_path / "fresh"
-    local = restore_archive(fresh, archive, output.reclaimed)[0]
+    local = restore_archive(fresh, archive, reclaimed)[0]
     event = json.loads((fresh / "sessions.jsonl").read_bytes())
     event["record"][field] = None
     (fresh / "sessions.jsonl").write_text(json.dumps(event) + "\n")
     with pytest.raises(ValueError, match="metadata changed"):
-        restore_archive(fresh, archive, output.reclaimed)
+        restore_archive(fresh, archive, reclaimed)
     recapture = archive_history(fresh, destination=tmp_path / "second", refs=(local,), apply=True)
     assert not recapture.reclaimed
     assert recapture.errors and "metadata changed" in recapture.errors[0]

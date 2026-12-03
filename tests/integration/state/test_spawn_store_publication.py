@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from meridian.lib.core.domain import SpawnStatus, TokenUsage
+from meridian.lib.core.domain import TokenUsage
 from meridian.lib.ops.pruning import (
     StaleSpawnArtifact,
     prune_stale_spawn_artifacts,
@@ -39,33 +39,13 @@ from meridian.lib.state.spawn_store import (
     start_spawn,
     update_spawn,
 )
+from tests.support.state_fixtures import spawn_row, state_root
 
 
-def _state_root(tmp_path: Path) -> Path:
-    state_dir = tmp_path / ".meridian"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir
-
-
-def _start_test_spawn(runtime_root: Path, *, spawn_id: str, status: SpawnStatus = "running") -> str:
-    resolved_status = (
-        "running" if status in {"succeeded", "failed", "cancelled", "timed_out"} else status
-    )
-    resolved_spawn_id = str(
-        start_spawn(
-            runtime_root,
-            chat_id="c1",
-            model="gpt-5.4",
-            agent="coder",
-            harness="codex",
-            prompt="hello",
-            spawn_id=spawn_id,
-            status=resolved_status,
-        ).spawn_id
-    )
-    if status == "succeeded":
-        finalize_spawn(runtime_root, resolved_spawn_id, "succeeded", 0, origin="runner")
-    return resolved_spawn_id
+def _succeeded_spawn(root: Path, *, spawn_id: str) -> str:
+    key = spawn_row(root, spawn_id=spawn_id)
+    finalize_spawn(root, key, "succeeded", 0, origin="runner")
+    return key
 
 
 @contextmanager
@@ -96,7 +76,7 @@ def _paused_initial_publication(
 
     def create_spawn() -> None:
         try:
-            _start_test_spawn(runtime_root, spawn_id=spawn_id)
+            spawn_row(runtime_root, spawn_id=spawn_id)
         except BaseException as exc:
             errors.append(exc)
 
@@ -117,7 +97,7 @@ def test_gc_waits_for_in_progress_publication_and_preserves_published_row(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
     spawn_id = "p7"
     gc_lock_contended = threading.Event()
@@ -172,7 +152,7 @@ def test_pruning_revalidates_stale_active_snapshot_after_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
     spawn_id = "p7"
 
@@ -218,7 +198,7 @@ def test_pruning_does_not_split_spawn_lock_identity(tmp_path: Path) -> None:
     """A pruned artifact must not let a second writer lock a new inode."""
     # Pre-fix failure: ``assert [True] == [False]`` — the contender acquired
     # the recreated path while this thread still held the unlinked old inode.
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
     spawn_id = "p7"
     artifact_path = paths.spawns_dir / spawn_id
@@ -259,11 +239,11 @@ def test_start_spawn_rejects_explicit_id_outside_spawn_namespace(
     tmp_path: Path,
     invalid_spawn_id: str,
 ) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
 
     with pytest.raises(ValueError, match="Invalid spawn ID"):
-        _start_test_spawn(runtime_root, spawn_id=invalid_spawn_id)
+        spawn_row(runtime_root, spawn_id=invalid_spawn_id)
 
     assert scan_spawn_ids(paths.spawns_dir) == []
     assert not (runtime_root / "escaped").exists()
@@ -271,10 +251,10 @@ def test_start_spawn_rejects_explicit_id_outside_spawn_namespace(
 
 
 def test_start_spawn_explicit_id_collision_preserves_existing_row(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
     spawn_id = "p7"
-    _start_test_spawn(runtime_root, spawn_id=spawn_id)
+    spawn_row(runtime_root, spawn_id=spawn_id)
     spawn_dir = paths.spawns_dir / spawn_id
     before = {
         path.relative_to(spawn_dir).as_posix(): path.read_bytes()
@@ -307,7 +287,7 @@ def test_start_spawn_explicit_id_collision_preserves_existing_row(tmp_path: Path
 
 
 def test_delete_published_spawn_rejects_staging_container(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
     staged_row = paths.spawns_dir / ".staging" / "p7-123-deadbeef"
     staged_row.mkdir(parents=True)
@@ -321,9 +301,12 @@ def test_delete_published_spawn_rejects_staging_container(tmp_path: Path) -> Non
 
 
 def test_pruning_preserves_spawn_with_pending_cleanup_claim(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
-    spawn_id = _start_test_spawn(runtime_root, spawn_id="p7", status="succeeded")
+    spawn_id = _succeeded_spawn(
+        runtime_root,
+        spawn_id="p7",
+    )
     claim_path = paths.spawns_dir / spawn_id / "reaper_cleanup_claim.json"
     claim_path.write_text('{"v":1,"scopes":[]}\n', encoding="utf-8")
     stale = [
@@ -365,7 +348,7 @@ def test_new_spawn_layout(tmp_path: Path) -> None:
     """A new spawn is state v4 with launch 1 in ``launches/1/``; a v3 row keeps its files at
     the top; ``reopen_spawn`` converts a v3 row only under its lock; nothing printed names
     ``launches/``."""
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     with LaunchSlot() as slot:
         launch = start_spawn(
             runtime_root,

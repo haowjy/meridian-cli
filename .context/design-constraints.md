@@ -33,7 +33,7 @@ Details: [lib/state/AGENTS.md](../src/meridian/lib/state/AGENTS.md) and the KB's
 `state/durability-and-locking.md`.
 
 **Checked by** `tests/platform/test_atomic.py`,
-`tests/integration/state/test_jsonl_tail_repair.py`, `test_lock_gc.py` and
+`tests/integration/state/test_journal_storage.py`, `test_lock_gc.py` and
 `test_spawn_store_publication.py`.
 
 `lib/platform/atomic.py` holds the one `atomic_write_text`. It keeps an existing

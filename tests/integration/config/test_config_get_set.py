@@ -9,6 +9,7 @@ import pytest
 
 import meridian.lib.ops.config as config_module
 from meridian.lib.config.loader import load_config
+from meridian.lib.config.preserving_edit import project_config_lock_path
 from meridian.lib.ops.config import (
     ConfigGetInput,
     ConfigInitInput,
@@ -21,26 +22,19 @@ from meridian.lib.ops.config import (
     config_set_sync,
     config_show_sync,
 )
-
-
-def _repo(tmp_path: Path) -> Path:
-    project_root = tmp_path / "repo"
-    project_root.mkdir()
-    return project_root
+from meridian.lib.platform import locking
+from tests.support.state_fixtures import lock_contention_observer
 
 
 def test_config_set_and_identity_creation_share_one_transaction(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    project_root = _repo(tmp_path)
     config_path = project_root / "meridian.toml"
     config_path.write_text("[defaults]\nmax_depth = 4\n", encoding="utf-8")
-    monkeypatch.setenv("MERIDIAN_HOME", (tmp_path / "user-home").as_posix())
 
     config_edit_entered = Event()
     release_config_edit = Event()
-    identity_started = Event()
-    identity_finished = Event()
+    identity_contended = Event()
     identity_ids: list[str | None] = []
     failures: list[BaseException] = []
     original_set_scalar_option = config_module.set_scalar_option
@@ -69,23 +63,28 @@ def test_config_set_and_identity_creation_share_one_transaction(
         try:
             from meridian.lib.state.project_identity import ensure_project_identity
 
-            identity_started.set()
             identity_ids.append(ensure_project_identity(project_root).id)
         except BaseException as exc:
             failures.append(exc)
-        finally:
-            identity_finished.set()
 
     config_thread = Thread(target=set_config)
     identity_thread = Thread(target=create_identity)
     config_thread.start()
-    assert config_edit_entered.wait(timeout=5)
-    identity_thread.start()
-    assert identity_started.wait(timeout=5)
-    assert not identity_finished.wait(timeout=0.1)
-    release_config_edit.set()
-    config_thread.join(timeout=5)
-    identity_thread.join(timeout=5)
+    try:
+        assert config_edit_entered.wait(timeout=5)
+        lock_path = project_config_lock_path(project_root, tmp_path / "user-home")
+        monkeypatch.setattr(
+            locking,
+            "_acquire_blocking",
+            lock_contention_observer(lock_path, identity_contended.set),
+        )
+        identity_thread.start()
+        assert identity_contended.wait(timeout=5), failures
+    finally:
+        release_config_edit.set()
+        config_thread.join(timeout=5)
+        if identity_thread.ident is not None:
+            identity_thread.join(timeout=5)
 
     assert not config_thread.is_alive()
     assert not identity_thread.is_alive()
@@ -95,8 +94,7 @@ def test_config_set_and_identity_creation_share_one_transaction(
     assert payload["project"]["id"] == identity_ids[0]
 
 
-def test_config_get_text_stays_one_line_for_unminted_project(tmp_path: Path) -> None:
-    project_root = _repo(tmp_path)
+def test_config_get_text_stays_one_line_for_unminted_project(project_root: Path) -> None:
     (project_root / "meridian.toml").write_text("[defaults]\nmax_depth = 3\n", encoding="utf-8")
 
     result = config_get_sync(
@@ -183,6 +181,7 @@ def test_config_get_text_stays_one_line_for_unminted_project(tmp_path: Path) -> 
 )
 def test_config_show_get_and_loader_report_same_winning_source(
     tmp_path: Path,
+    project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     project_toml: str | None,
     local_toml: str | None,
@@ -193,7 +192,6 @@ def test_config_show_get_and_loader_report_same_winning_source(
     expected_source: str,
     expected_env_var: str | None,
 ) -> None:
-    project_root = _repo(tmp_path)
     if project_toml is not None:
         (project_root / "meridian.toml").write_text(project_toml, encoding="utf-8")
     if local_toml is not None:
@@ -221,8 +219,9 @@ def test_config_show_get_and_loader_report_same_winning_source(
         assert loaded.primary.agent == expected_value
 
 
-def test_config_set_preserves_dynamic_sections_comments_and_unknown_content(tmp_path: Path) -> None:
-    project_root = _repo(tmp_path)
+def test_config_set_preserves_dynamic_sections_comments_and_unknown_content(
+    project_root: Path,
+) -> None:
     config_path = project_root / "meridian.toml"
     original = (
         "# top-level comment\n"
@@ -274,8 +273,7 @@ def test_config_set_preserves_dynamic_sections_comments_and_unknown_content(tmp_
     assert load_config(project_root).primary.agent == "coder"
 
 
-def test_config_set_spawn_deny_headless_harnesses_empty_list_round_trip(tmp_path: Path) -> None:
-    project_root = _repo(tmp_path)
+def test_config_set_spawn_deny_headless_harnesses_empty_list_round_trip(project_root: Path) -> None:
     config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
 
     set_result = config_set_sync(
@@ -325,10 +323,11 @@ def _assert_siblings_survive(project_root: Path, harness: str) -> None:
     assert profile.idle.keepwarm_pings == 2
 
 
+@pytest.mark.parametrize("harness", ["claude", "codex"])
 @pytest.mark.parametrize("shape", sorted(_HARNESS_SHAPES))
-def test_config_set_and_reset_harness_wait_keep_sibling_tables(tmp_path: Path, shape: str) -> None:
-    harness = "claude"
-    project_root = _repo(tmp_path)
+def test_config_set_and_reset_harness_wait_keep_sibling_tables(
+    project_root: Path, harness: str, shape: str
+) -> None:
     config_path = project_root / "meridian.toml"
     config_path.write_text(_HARNESS_SHAPES[shape].format(h=harness), encoding="utf-8")
     key = f"harness.{harness}.wait_yield_seconds"
@@ -378,9 +377,8 @@ def test_config_set_and_reset_harness_wait_keep_sibling_tables(tmp_path: Path, s
     ],
 )
 def test_config_set_under_an_inline_table_writes_valid_toml(
-    tmp_path: Path, original: str, key: str, value: str
+    project_root: Path, original: str, key: str, value: str
 ) -> None:
-    project_root = _repo(tmp_path)
     config_path = project_root / "meridian.toml"
     config_path.write_text(original, encoding="utf-8")
     root = project_root.as_posix()
@@ -391,8 +389,9 @@ def test_config_set_under_an_inline_table_writes_valid_toml(
     assert str(config_get_sync(ConfigGetInput(project_root=root, key=key)).value).lower() == value
 
 
-def test_config_set_refuses_to_replace_a_table_and_leaves_file_unchanged(tmp_path: Path) -> None:
-    project_root = _repo(tmp_path)
+def test_config_set_refuses_to_replace_a_table_and_leaves_file_unchanged(
+    project_root: Path,
+) -> None:
     config_path = project_root / "meridian.toml"
     original = "[defaults.max_depth]\nx = 1\n"
     config_path.write_text(original, encoding="utf-8")
@@ -406,8 +405,9 @@ def test_config_set_refuses_to_replace_a_table_and_leaves_file_unchanged(tmp_pat
     assert config_path.read_text(encoding="utf-8") == original
 
 
-def test_config_init_scaffold_with_appended_harness_idle_table_still_edits(tmp_path: Path) -> None:
-    project_root = _repo(tmp_path)
+def test_config_init_scaffold_with_appended_harness_idle_table_still_edits(
+    project_root: Path,
+) -> None:
     config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
     config_path = project_root / "meridian.toml"
     with config_path.open("a", encoding="utf-8") as handle:
@@ -431,9 +431,8 @@ def test_config_init_scaffold_with_appended_harness_idle_table_still_edits(tmp_p
     assert load_config(project_root).harness.claude.idle.keepwarm_pings == 2
 
 
-def test_config_get_rejects_a_retired_routing_key(tmp_path: Path) -> None:
-    project = _repo(tmp_path)
-    config_init_sync(ConfigInitInput(project_root=project.as_posix()))
+def test_config_get_rejects_a_retired_routing_key(project_root: Path) -> None:
+    config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
 
     with pytest.raises(ValueError, match="Unknown config key"):
-        config_get_sync(ConfigGetInput(project_root=project.as_posix(), key="defaults.model"))
+        config_get_sync(ConfigGetInput(project_root=project_root.as_posix(), key="defaults.model"))

@@ -4,7 +4,7 @@
 
 Covers: start, get, list, update, next_id, reserve, record_launch_facts, and
 attempt-exit and runner-exit metadata writes. Finalization and concurrency live in
-test_spawn_store_finalize.py.
+test_spawn_store_concurrency.py.
 """
 
 from __future__ import annotations
@@ -15,34 +15,12 @@ import pytest
 
 from meridian.lib.bootstrap.runtime_state import ensure_runtime_dirs
 from meridian.lib.state.paths import RuntimePaths
-from meridian.lib.state.spawn_store import (
-    start_spawn,
-)
 from tests.conftest import posix_only
-
-
-def _state_root(tmp_path: Path) -> Path:
-    state_dir = tmp_path / ".meridian"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir
-
-
-def _start_test_spawn(runtime_root: Path, *, spawn_id: str | None = None) -> str:
-    return str(
-        start_spawn(
-            runtime_root,
-            chat_id="c1",
-            model="gpt-5.4",
-            agent="coder",
-            harness="codex",
-            prompt="hello",
-            spawn_id=spawn_id,
-        ).spawn_id
-    )
+from tests.support.state_fixtures import spawn_row, state_root
 
 
 def test_runtime_startup_removes_only_abandoned_stages(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
     final_spawn_dir = paths.spawns_dir / "p1"
     final_spawn_dir.mkdir(parents=True)
@@ -60,10 +38,9 @@ def test_runtime_startup_removes_only_abandoned_stages(tmp_path: Path) -> None:
 
 
 @posix_only
-def test_runtime_startup_does_not_follow_symlinked_staging_container(
-    tmp_path: Path,
-) -> None:
-    runtime_root = _state_root(tmp_path)
+@pytest.mark.parametrize("startup", [True, False], ids=["runtime-startup", "start-spawn"])
+def test_staging_container_symlink_cannot_touch_target(tmp_path: Path, startup: bool) -> None:
+    runtime_root = state_root(tmp_path)
     paths = RuntimePaths.from_root_dir(runtime_root)
     paths.spawns_dir.mkdir()
     outside_dir = tmp_path / "outside"
@@ -73,25 +50,12 @@ def test_runtime_startup_does_not_follow_symlinked_staging_container(
     staging_dir = paths.spawns_dir / ".staging"
     staging_dir.symlink_to(outside_dir, target_is_directory=True)
 
-    ensure_runtime_dirs(runtime_root)
+    if startup:
+        ensure_runtime_dirs(runtime_root)
+        assert not staging_dir.is_symlink()
+    else:
+        with pytest.raises(NotADirectoryError, match="staging container must be a real directory"):
+            spawn_row(runtime_root, spawn_id="p1")
+        assert not (paths.spawns_dir / "p1").exists()
 
     assert victim.read_text(encoding="utf-8") == "keep\n"
-    assert not staging_dir.is_symlink()
-
-
-@posix_only
-def test_start_spawn_rejects_symlinked_staging_container(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
-    paths = RuntimePaths.from_root_dir(runtime_root)
-    paths.spawns_dir.mkdir()
-    outside_dir = tmp_path / "outside"
-    outside_dir.mkdir()
-    victim = outside_dir / "keep.txt"
-    victim.write_text("keep\n", encoding="utf-8")
-    (paths.spawns_dir / ".staging").symlink_to(outside_dir, target_is_directory=True)
-
-    with pytest.raises(NotADirectoryError, match="staging container must be a real directory"):
-        _start_test_spawn(runtime_root, spawn_id="p1")
-
-    assert victim.read_text(encoding="utf-8") == "keep\n"
-    assert not (paths.spawns_dir / "p1").exists()
