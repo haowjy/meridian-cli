@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from asyncio.subprocess import PIPE
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
@@ -27,6 +27,7 @@ from meridian.lib.harness.connections.base import (
 from meridian.lib.harness.connections.managed_stdio import (
     ManagedStdioProcess,
     launch_managed_stdio,
+    wait_with_clock,
 )
 from meridian.lib.harness.connections.pi_rpc_stream import (
     PI_RPC_READ_CHUNK_BYTES,
@@ -96,24 +97,6 @@ class PiRpcTimingPolicy:
     prompt_ack_timeout_seconds: float = 30.0
     eof_exit_timeout_seconds: float = 1.0
     clock: Clock | None = None
-
-    async def wait_for[T](self, operation: Awaitable[T], deadline: float) -> T:
-        clock = self.clock
-        if clock is None:
-            return await asyncio.wait_for(operation, max(0.0, deadline - _REAL_CLOCK.monotonic()))
-
-        pending = asyncio.ensure_future(operation)
-        timeout = asyncio.create_task(clock.sleep_until(deadline))
-        try:
-            await asyncio.wait((pending, timeout), return_when=asyncio.FIRST_COMPLETED)
-            if pending.done():
-                return pending.result()
-            timeout.result()
-            raise TimeoutError
-        finally:
-            pending.cancel()
-            timeout.cancel()
-            await asyncio.gather(pending, timeout, return_exceptions=True)
 
 
 _REAL_CLOCK = RealClock()
@@ -312,19 +295,10 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
 
         await self._send_abort_message()
         child = self._child
-        exited_during_abort_grace = True
-        if child is not None:
-            if self._timing.clock is None:
-                exited_during_abort_grace = await child.wait_for_exit(
-                    timeout=self._timing.abort_grace_seconds
-                )
-            elif (process := child.process) is not None and process.returncode is None:
-                try:
-                    await self._timing.wait_for(
-                        process.wait(), self._clock.monotonic() + self._timing.abort_grace_seconds
-                    )
-                except TimeoutError:
-                    exited_during_abort_grace = False
+        exited_during_abort_grace = child is None or await child.wait_for_exit(
+            timeout=self._timing.abort_grace_seconds,
+            clock=self._timing.clock,
+        )
         if not exited_during_abort_grace and progress is not None:
             await progress(
                 "quiescent_stop_escalating",
@@ -412,7 +386,11 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
                     if deadline is None:
                         frame = await anext(frames)
                     else:
-                        frame = await self._timing.wait_for(anext(frames), deadline)
+                        frame = await wait_with_clock(
+                            anext(frames),
+                            max(0.0, deadline - self._clock.monotonic()),
+                            clock=self._timing.clock,
+                        )
                 except TimeoutError:
                     inbox.put(
                         self._lifecycle_phase_event(

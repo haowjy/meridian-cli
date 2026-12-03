@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import suppress
 from io import BufferedWriter
 from pathlib import Path
 from typing import Final
 
+from meridian.lib.core.clock import Clock
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.connections.base import ConnectionConfig
 from meridian.lib.harness.connections.managed_backend import (
@@ -21,6 +22,25 @@ from meridian.lib.platform.launch_gate import LaunchGate
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot, ScopedProcessHandle
 
 STDIO_STDERR_TAIL_MAX_BYTES: Final[int] = 16 * 1024
+
+
+async def wait_with_clock[T](operation: Awaitable[T], timeout: float, *, clock: Clock | None) -> T:
+    if clock is None:
+        return await asyncio.wait_for(operation, timeout)
+
+    deadline = clock.monotonic() + timeout
+    pending = asyncio.ensure_future(operation)
+    timer = asyncio.create_task(clock.sleep_until(deadline))
+    try:
+        await asyncio.wait((pending, timer), return_when=asyncio.FIRST_COMPLETED)
+        if pending.done():
+            return pending.result()
+        timer.result()
+        raise TimeoutError
+    finally:
+        pending.cancel()
+        timer.cancel()
+        await asyncio.gather(pending, timer, return_exceptions=True)
 
 
 class ManagedStdioProcess:
@@ -78,12 +98,12 @@ class ManagedStdioProcess:
     def stderr_log_path(self) -> Path | None:
         return self._stderr_log_path
 
-    async def wait_for_exit(self, *, timeout: float) -> bool:
+    async def wait_for_exit(self, *, timeout: float, clock: Clock | None = None) -> bool:
         process = self._process
         if process is None or process.returncode is not None:
             return True
         try:
-            await asyncio.wait_for(process.wait(), timeout=timeout)
+            await wait_with_clock(process.wait(), timeout, clock=clock)
             return True
         except TimeoutError:
             return False
