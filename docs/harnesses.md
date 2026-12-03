@@ -584,9 +584,9 @@ Leave the terminal alone while compaction is running. Outside herdr or tmux, the
 still asks for the update but does not offer to compact.
 
 When Meridian stops sending idle prompts, agy gets one last notice. That includes
-a `stop-waiting` reply, the reply to the last ping or reminder, compaction (even
-if Meridian had to skip the attempt), and a warning that comes too late to send
-an idle prompt. If keepwarm is off and there's no reminder to send, the warning
+a `stop-waiting` reply, the turn that receives the last ping or reminder (even
+if it produces no text reply), a `compact-now` attempt (even if Meridian had to
+skip it), and a warning that comes too late to send an idle prompt. If keepwarm is off and there's no reminder to send, the warning
 ends idle waiting without either prompt. If you've already returned, Meridian
 doesn't send a separate notice for the stretch that just ended.
 
@@ -614,10 +614,10 @@ keepwarm_pings = 3    # at most this many per stretch (the reminder takes the fi
 With `keepwarm = true`, Meridian sends up to `keepwarm_pings` prompts at and after the
 warning, one lead apart. A prompt normally takes two model calls: one to answer and one
 to rearm the watcher. The final notice is one more call, without a rearm. A ping only goes
-out when the session can be woken. Keepwarm pings stop when you return, the model chooses
-`stop-waiting` or `compact-now`, or agy compacts the main conversation, whether by
-`/compact` or automatically. Unlike Claude's ping, agy's ping runs an ordinary turn
-that can use tools. A ping still queued when the cache goes cold is dropped. See the
+out when the session can be woken. Typing `/compact` counts as a return and ends
+the old stretch. If agy compacts automatically, for example while handling a finished
+spawn, that doesn't retire the watcher or cancel any remaining idle prompts. Unlike
+Claude's ping, agy's ping runs an ordinary turn that can use tools. A ping still queued when the cache goes cold is dropped. See the
 `[harness.<harness>.idle]` keys in [the configuration reference](reference/configuration.md).
 
 State is under `~/.meridian/agy/`; only its `watch/` folder is visible to `agy`'s sandbox.

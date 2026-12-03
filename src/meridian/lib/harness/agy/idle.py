@@ -6,8 +6,8 @@ removes it (``TurnState`` below reads it, and an Esc). When the mark goes, the s
 reads the transcript past the offset it has already read and reports the turn: a typed
 ``USER_INPUT`` step means the person came back, while a wake appends only a
 ``SYSTEM_MESSAGE`` and continues the stretch the last typed turn opened. A typed ``/compact``
-is a return that opens no stretch unless this sensor submitted it. A main-conversation
-checkpoint ends the stretch's prompts without implying a return. A TUI that leaves a
+is a return that opens no stretch. The sensor's own ``/compact`` reports its outcome
+through ``compact()``; automatic compaction does not change turn accounting. A TUI that leaves a
 conversation (e.g. ``/clear``) ends its stretch and reports nothing until it holds it again.
 """
 
@@ -411,8 +411,9 @@ class AgyIdleSensor:
         return True
 
     def _queue(self, text: str, expires_at: int, compact_offered: bool) -> None:
-        entry = inbox.enqueue(self._conversation, text, None, expires_at=expires_at)
+        # Enqueue wakes the watcher. Don't consume its turn before recording the prompt ID.
         with self._observe_lock:
+            entry = inbox.enqueue(self._conversation, text, None, expires_at=expires_at)
             self._prompts[entry.id] = compact_offered
 
     async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
@@ -645,8 +646,7 @@ class AgyIdleSensor:
             if result is None:
                 return None
             steps, end = result
-            compacted = _checkpoint(steps)
-            if checkpoint_only and not compacted:
+            if checkpoint_only and not _checkpoint(steps):
                 return None
             self._offset = end
             shown_at, compact_offered = self._read_delivered_prompt(steps)
@@ -658,25 +658,29 @@ class AgyIdleSensor:
                 if not submitted:
                     self._last_user_turn = turn.typed_step
                     self._user_text = turn.user_text
-            if returned or compacted:
+            if returned:
                 self._prompts.clear()
-            self._compact_offset = end if compact_offered and not (returned or compacted) else None
-            if returned and not submitted and (turn.user_text or "").strip() == _COMPACT:
+            if submitted:
+                # compact() owns the outcome. A turn end here would cancel that task.
+                self._unreported = False
+                return None
+            if returned and (turn.user_text or "").strip() == _COMPACT:
                 kind = "user_prompt"
-            elif submitted or checkpoint_only:
-                kind = "compaction"
+            elif checkpoint_only:
+                return None
             else:
                 kind = "turn_end"
+            self._compact_offset = end if compact_offered and not returned else None
             return IdleEvent(
                 kind=kind,
                 harness_session_id=self._conversation,
                 turn_id=turn.typed_step,
-                implies_return=returned and not submitted,
-                returned_at_ms=turn.typed_at_ms if returned and not submitted else None,
+                implies_return=returned,
+                returned_at_ms=turn.typed_at_ms if returned else None,
                 last_user_text=self._user_text,
                 last_assistant_text=turn.assistant_text,
+                prompt_delivered=shown_at is not None and not returned,
                 prompt_replies=turn.replies if not returned else (),
-                compacted=compacted,
                 compact_offered=compact_offered,
             )
 

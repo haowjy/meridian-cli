@@ -50,9 +50,10 @@ offered it. The mod waits for a quiet prompt box, measures its cold-cache deadli
 from the reminder's turn, and stops if another compaction lands first.
 
 For sensors like agy's, the sidecar times prompts through `Keepwarm` (`keepwarm.py`).
-The sensor delivers prompts through `PromptSink` and reports replies in
-`IdleEvent.prompt_replies`, which `Keepwarm` parses. `CompactSink` is the sensor's
-optional compaction capability. `Keepwarm` acts on `compact-now` only if the reminder
+The sensor queues prompts through `PromptSink`. On turn end it reports delivery separately
+from any text replies, so `Keepwarm` can end after the last prompt even without a reply.
+`CompactSink` is the sensor's optional compaction capability. `Keepwarm` acts on
+`compact-now` only if the reminder
 offered it, never on a ping. The choice ends the prompts even if compaction is skipped.
 A separate task waits ten seconds after the reminder's turn, within that turn's cache
 deadline (lead plus warning window minus one minute). Another turn cancels the attempt.
@@ -69,10 +70,11 @@ if owed (it counts toward `keepwarm_pings` when keepwarm is on), otherwise the f
 ping if keepwarm is on. Each later prompt is due one
 lead after a non-return turn end (using the lead from the arm that placed the warning).
 `_end_waiting` ends the in-memory prompt record once; it doesn't close the store's idle
-stretch or change the push and warning schedule. It calls the sink after a checkpoint in
-a waiting turn, a `stop-waiting` reply, a compaction outcome, the reply to the last prompt,
-or when there is nothing to send at the warning or the prompt deadline has passed. The store must still have that
-stretch open. An undelivered prompt does not count against the limit if the sensor reports
-it could not queue it. A sidecar that restarts mid-stretch can send
+stretch or change the push and warning schedule. It calls the sink on a
+`stop-waiting` reply, an idle compaction outcome, the end of the turn that received the
+last prompt, or when there is nothing to send at the warning or the prompt deadline
+has passed. Automatic compaction is an ordinary turn end and doesn't stop prompts
+on its own. The store must still have that stretch open. A prompt doesn't count against
+the limit if the sensor reports it could not queue it. A sidecar that restarts mid-stretch can send
 a reminder if a warning acts, but records a zero ping limit for that stretch.
 Core's `done["warn"]` persists, so an acted warning is not replayed.

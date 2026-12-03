@@ -40,7 +40,7 @@ class BackgroundTask:
 class IdleEvent:
     """One harness observation relevant to an idle stretch."""
 
-    kind: Literal["turn_end", "user_prompt", "compaction"]
+    kind: Literal["turn_end", "user_prompt"]
     harness_session_id: str
     turn_id: str | None
     implies_return: bool = False
@@ -52,14 +52,14 @@ class IdleEvent:
     last_assistant_text: str | None = None
     provider: str | None = None
     background_tasks: tuple[BackgroundTask, ...] = ()
+    # The turn received a prompt from PromptSink, even if there was no text reply.
+    prompt_delivered: bool = False
     # Every reply without a tool call from a turn that answered a prompt Meridian sent through
     # ``PromptSink`` (a keepwarm ping or the state reminder); core reads its choice from them.
     # All of them, since a ``Stop`` continuation (restarting the watcher) answers last.
     prompt_replies: tuple[str, ...] = ()
     # These replies answered a reminder that offered compaction, never an ordinary ping.
     compact_offered: bool = False
-    # A normal turn can compact without losing its turn end or its next idle schedule.
-    compacted: bool = False
 
 
 @dataclass(frozen=True)

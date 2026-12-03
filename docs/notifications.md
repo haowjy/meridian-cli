@@ -208,7 +208,10 @@ harnesses accept the keys and ignore them. On a one-hour Anthropic cache one pin
 warm about 50 minutes longer and costs about a twentieth of rebuilding it, so more than
 about 19 pings costs more than a cold cache. In Claude, `/keepwarm on|off` changes it
 until `/clear`, a restart or a resume; the model can't change it. A ping reply ending in
-`stop-waiting` stops the pings, as does compaction of the main conversation.
+`stop-waiting` stops the pings. Compaction of the main conversation also stops
+Claude's pings. In agy, automatic compaction during a turn leaves
+the watcher running and doesn't cancel any remaining prompts, so finished spawns
+can still wake the session.
 
 `state_reminder` makes the warning ask the model to bring its work item up to date (status,
 decisions with reasons, open questions, promises, where it stopped), so a resume days later
@@ -230,8 +233,9 @@ the work item:
 - Any other reply keeps waiting if there are prompts left.
 
 When agy's idle prompts end, Meridian tells the model why the watcher is stopping, even
-if compaction was skipped or the warning couldn't send a reminder or ping. Messages and
-finished spawns no longer wake that session. Type another prompt to restart the watcher.
+if its `compact-now` attempt was skipped, the last prompt's turn had no text reply,
+or the warning couldn't send a reminder or ping. Messages and finished spawns no longer
+wake that session. Type another prompt to restart the watcher.
 See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an example.
 
 A small or unknown context doesn't need a compaction offer: the reminder still asks for the

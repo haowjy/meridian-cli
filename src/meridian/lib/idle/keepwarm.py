@@ -144,9 +144,6 @@ class Keepwarm:
                 await self._end_waiting(kw, None)
             limit = policy.keepwarm_pings if policy.keepwarm else 0
             kw = self._stretch = Stretch(result.stretch, limit)
-        if event.compacted and not event.implies_return:
-            await self.on_compaction()
-            return
         now = self._clock.now_ms()
         if kw.lead_ms is None and result.warn_at is not None:
             kw.lead_ms = result.warn_at - now
@@ -174,9 +171,7 @@ class Keepwarm:
                 return
             if choice == STOP:
                 await self._end_waiting(kw, "You chose stop-waiting.")
-            elif event.prompt_replies and kw.sent and kw.next_kind() is None:
-                # A prompt is queued for an idle watcher. Its wake consumes the
-                # prompt before another idle watcher can receive a later slot.
+            elif event.prompt_delivered and kw.sent and kw.next_kind() is None:
                 await self._end_waiting(kw, _NO_PROMPTS)
         await self._cancel_ping()
         if not event.implies_return and kw.due():
@@ -211,16 +206,6 @@ class Keepwarm:
                 )
         except Exception as exc:
             self._report(exc)
-
-    async def on_compaction(self) -> None:
-        """An observed checkpoint ends prompts unless an idle compaction owns the outcome."""
-
-        if self._pending_compaction is not None and not self._pending_compaction[1].done():
-            # agy can report our own checkpoint before compact() returns it and its offset.
-            return
-        await self._cancel_ping()
-        if self._stretch is not None:
-            await self._end_waiting(self._stretch, "The conversation was compacted.")
 
     async def close(self, *, reason: str = "the session closed") -> None:
         """A return or teardown: cancel pending work and forget the stretch."""

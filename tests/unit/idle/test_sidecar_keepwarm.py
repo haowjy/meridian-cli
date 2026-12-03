@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from meridian.lib.config.models import MeridianConfig
+from meridian.lib.harness.agy.idle import AgyIdleSensor
 from meridian.lib.harness.idle_types import CompactionOutcome, IdleEvent
 from meridian.lib.idle import keepwarm, sidecar
 from tests.unit.idle.test_service import Clock, Sender, service
+
+if TYPE_CHECKING:
+    from pytest import MonkeyPatch
 
 SESSION = "c1"
 
@@ -71,16 +76,15 @@ def _turn(
     typed: str | None = None,
     replies: tuple[str, ...] = (),
     compact_offered: bool = False,
-    compacted: bool = False,
 ) -> IdleEvent:
     return IdleEvent(
         kind="turn_end",
         harness_session_id=SESSION,
         turn_id=typed,
         implies_return=typed is not None,
+        prompt_delivered=bool(replies),
         prompt_replies=replies,
         compact_offered=compact_offered,
-        compacted=compacted,
     )
 
 
@@ -202,15 +206,7 @@ def test_only_a_reminder_that_offered_compaction_can_trigger_it() -> None:
     assert ping.compactions == 0
     assert ping.sent == [("ping", True)] * 3
 
-    class CheckpointBeforeOutcome(CompactSensor):
-        async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
-            await self.events_in.put(
-                IdleEvent(kind="compaction", harness_session_id=SESSION, turn_id=None)
-            )
-            await asyncio.sleep(0)
-            return await super().compact(expires_at=expires_at)
-
-    reminder = CheckpointBeforeOutcome(CompactionOutcome(notice_offset=42))
+    reminder = CompactSensor(CompactionOutcome(notice_offset=42))
     _run(reminder, [_turn(typed="1"), _COMPACT_REPLY, _turn()], work_item=True)
     assert reminder.compactions == 1
     assert reminder.sent == [("reminder", True)]
@@ -353,12 +349,47 @@ def test_a_warn_lead_of_a_minute_or_less_sends_no_prompt_at_all() -> None:
     ]
 
 
-def test_a_checkpoint_in_a_waiting_turn_ends_the_stretch() -> None:
-    sensor = Sensor()
-    _run(sensor, [_turn(typed="1"), _turn(compacted=True), _turn()])
+def _agy_turn(
+    tmp_path: Path, monkeypatch: MonkeyPatch, steps: list[dict[str, object]], *, prompt: bool
+) -> IdleEvent:
+    sensor = AgyIdleSensor(tmp_path, SESSION, stored_turn_id="1", report_activity=lambda _: None)
+    if prompt:
+        sensor._prompts["ping"] = False
+    monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (steps, 1))
+    event = sensor._turn_end()
+    assert event is not None
+    return event
 
-    assert sensor.sent == [("ping", True)]
-    assert sensor.notices == [(1, "The conversation was compacted.")]
+
+def test_auto_compaction_during_a_child_result_turn_leaves_idle_prompts_owed(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    child_turn = _agy_turn(
+        tmp_path,
+        monkeypatch,
+        [{"type": "SYSTEM_MESSAGE", "content": "A child finished."}, {"type": "CHECKPOINT"}],
+        prompt=False,
+    )
+    sensor = Sensor()
+    _run(sensor, [_turn(typed="1"), child_turn, _turn(replies=("Still waiting.",)), child_turn])
+
+    assert sensor.sent == [("ping", True)] * 3
+    assert sensor.notices == []
+
+
+def test_the_last_idle_prompt_ends_waiting_even_without_a_text_reply(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    ping_turn = _agy_turn(
+        tmp_path,
+        monkeypatch,
+        [{"type": "SYSTEM_MESSAGE", "content": "[meridian:ping]"}],
+        prompt=True,
+    )
+    sensor = Sensor()
+    _run(sensor, [_turn(typed="1"), ping_turn], pings=1)
+
+    assert sensor.notices == [(1, "Meridian has no more idle prompts for this stretch.")]
 
 
 def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> None:
@@ -369,7 +400,7 @@ def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> 
             raise OSError("inbox unavailable")
 
     sensor = CannotNotify()
-    sender = _run(sensor, [_turn(compacted=True)])
+    sender = _run(sensor, [_turn(replies=("stop-waiting",))])
 
     assert [str(error) for error in sensor.errors] == ["inbox unavailable"]
     assert sender.notices  # the cache warning still fired

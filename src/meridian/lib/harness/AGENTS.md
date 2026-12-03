@@ -301,11 +301,10 @@ same transcript reader as interactive sessions.
   offers `compact-now` when the latest response meets `compact_min_tokens` and the sensor can
   verify the recorded terminal; the wake notice, not the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar
   (`idle/keepwarm.py`; in-memory record, none after a restart), one lead after
-  each non-return turn end. The sensor remembers the ids it sent; a turn whose steps carry one
-  is reported with `IdleEvent.prompt_replies` for the sidecar's `Keepwarm` to parse.
-  Ping turns can use tools: `PreToolUse` carries no read-only flag. Idle core asks the sensor
-  to end waiting after `stop-waiting` or the last prompt. The sensor handles both outcomes
-  of an idle compaction attempt itself, including draft recovery and the notice.
+  each non-return turn end. The sensor remembers the prompt IDs; a transcript marker proves
+  delivery even if the turn has no text reply. Ping turns can use tools: `PreToolUse` carries
+  no read-only flag. Idle core decides when to send the ending notice. The sensor recovers
+  the draft and reports the outcome of an idle compaction attempt to core.
   See [agy's state machines](agy/.context/state-machines.md) for the terminal checks,
   compaction turn accounting and quiet notices.
   `/clear` writes nothing to the old conversation and starts another, so the sensor reads

@@ -90,17 +90,20 @@ The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
 command's exit code. If agy still shows that it's compacting or the pane can't be read,
 the sensor keeps waiting, but stops after at most three minutes. A person's `/compact`
-counts as a return and closes the idle stretch without arming. A standalone checkpoint
-or Meridian's `/compact` ends the prompts without arming or recording a return. A checkpoint
-in a waiting turn ends the prompts but still arms the idle schedule. The sidecar logs the
-compaction outcome in the launch's `debug.jsonl`.
+counts as a return and closes the idle stretch without arming. The sensor consumes
+Meridian's own `/compact` without reporting a turn end: the sidecar would otherwise
+cancel the attempt before its outcome arrives. That outcome ends the prompts and is
+logged in the launch's `debug.jsonl`. An automatic checkpoint in an ordinary turn
+doesn't change its idle accounting, whether the user typed or a wake started the turn.
+A checkpoint seen outside a turn does not by itself arm or end a stretch.
 
 ## Ending idle prompts
 
 The watcher exits to deliver each idle prompt. `Stop` asks for another before the
-sidecar sees the reply. The sidecar decides when idle prompts have ended, even when
-the warning sent neither a ping nor a reminder. It doesn't make that decision in
-`Stop`: the reply can still leave prompts owed.
+sidecar sees the turn end. The transcript marker identifies a delivered prompt even
+when that turn has no text reply. The sidecar ends the prompts after the final delivery
+or another ending, such as a warning that sent neither a ping nor a reminder. `Stop`
+doesn't make that decision: the turn can still leave prompts owed.
 
 Before queuing the last notice, the sensor checks that the conversation is still in
 the terminal and matches the open stretch's last user turn. For an idle compaction it
