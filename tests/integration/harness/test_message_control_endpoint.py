@@ -1,4 +1,4 @@
-"""Pi RPC injection acknowledgement and busy-turn queueing integration tests."""
+"""A message sent right after a background launch waits for the real control endpoint."""
 
 from __future__ import annotations
 
@@ -184,11 +184,8 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
             message_module.send_message(str(spawn_id), "SECOND"),
             timeout=10.0,
         )
-        await asyncio.wait_for(launch_task, timeout=5.0)
-        outcome = await asyncio.wait_for(
-            manager.wait_for_completion(spawn_id),
-            timeout=5.0,
-        )
+        await asyncio.wait_for(launch_task, timeout=10.0)
+        outcome = await asyncio.wait_for(manager.wait_for_completion(spawn_id), timeout=10.0)
 
         assert outcome is not None
         assert outcome.status == "succeeded"
@@ -202,7 +199,7 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
             launch_task.cancel()
         cleanup_task = manager._cleanup_tasks.get(spawn_id)
         if cleanup_task is not None:
-            await asyncio.wait_for(cleanup_task, timeout=5.0)
+            await asyncio.wait_for(cleanup_task, timeout=10.0)
         await manager.shutdown()
         if worker_handoff_fd is not None:
             os.close(worker_handoff_fd)

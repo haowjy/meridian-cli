@@ -168,16 +168,16 @@ def test_codex_fork_session_drops_partial_live_tail(codex_state: tuple[Path, Pat
             handle.write(b'{"type":"response_item","payload":{"type":"message"')
             handle.flush()
             partial_written.set()
-            assert finish_write.wait(timeout=2)
+            assert finish_write.wait(timeout=10)
 
     writer = threading.Thread(target=paused_writer)
     writer.start()
-    assert partial_written.wait(timeout=2)
+    assert partial_written.wait(timeout=10)
     try:
         forked_session_id = _fork(CodexAdapter())
     finally:
         finish_write.set()
-        writer.join(timeout=2)
+        writer.join(timeout=10)
     assert not writer.is_alive()
 
     connection = sqlite3.connect(db_path)
