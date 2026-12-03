@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -97,6 +97,13 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
+async def _answer(
+    process: asyncio.subprocess.Process, text: bytes, timeout_seconds: float
+) -> bytes:
+    stdout, _ = await asyncio.wait_for(process.communicate(text), timeout_seconds)
+    return stdout or b""
+
+
 async def deliver_to_person(
     address: str,
     text: str,
@@ -104,6 +111,7 @@ async def deliver_to_person(
     *,
     env: Mapping[str, str],
     cwd: Path | None,
+    answer: Callable[[asyncio.subprocess.Process, bytes, float], Awaitable[bytes]] = _answer,
 ) -> MessageResult:
     """Run the people program with *env* and *cwd*; both are what ``meridian`` started with."""
 
@@ -131,10 +139,8 @@ async def deliver_to_person(
     # had the text, so a post may have gone out. A failure nobody listed must not read as
     # `failed`, which tells a script to send again.
     try:
-        stdout, _ = await asyncio.wait_for(
-            process.communicate(text.encode("utf-8")), PEOPLE_TIMEOUT_SECONDS
-        )
-        return _parse_answer(stdout or b"", receiver, address)
+        stdout = await answer(process, text.encode("utf-8"), PEOPLE_TIMEOUT_SECONDS)
+        return _parse_answer(stdout, receiver, address)
     except TimeoutError:
         await _stop(process)
         return Failed(

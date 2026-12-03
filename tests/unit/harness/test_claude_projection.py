@@ -100,7 +100,7 @@ def test_claude_projection_emits_a_plain_deny_beside_a_scoped_allow_as_written(
     assert "--permission-mode" not in argv
 
 
-@pytest.mark.parametrize("approval", ["default", "auto", "never"])
+@pytest.mark.parametrize("approval", ["default", "confirm", "auto", "never"])
 def test_claude_bash_deny_beside_a_scoped_allow_never_lets_the_allow_through(
     approval: str,
 ) -> None:

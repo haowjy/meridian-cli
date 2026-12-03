@@ -58,10 +58,12 @@ print "Meridian watcher started.\n";
 while (1) {
     sleep($poll);
     exit if getppid() != $parent;
+    # BUSY_POLL
     next if -e $busy;
     my ($message, $result) = map { signature($_) } @stamps;
     my $has_message = $message ne "" && $message ne $offered[0];
     my $has_result = $result ne "" && $result ne $offered[1];
+    # IDLE_POLL
     next unless $has_message || $has_result;
     print "A Meridian message arrived for this session.\n" if $has_message;
     print "A Meridian child result was ready for this session.\n" if $has_result;
@@ -70,13 +72,21 @@ while (1) {
 """
 
 
-def _command(process: str, conversation: str) -> list[str]:
+def _command(process: str, conversation: str, *, report_polls: bool = False) -> list[str]:
+    # Instrument the observations without substituting a different decision loop.
+    busy = (
+        'if (-e $busy) { print "busy ", join(" ", map { signature($_) } @stamps), "\\n"; }'
+        if report_polls
+        else ""
+    )
+    idle = 'print "idle poll\\n" unless $has_message || $has_result;' if report_polls else ""
+    watcher = _WATCHER.replace("# BUSY_POLL", busy).replace("# IDLE_POLL", idle)
     return [
         "/usr/bin/perl",
         "-MFcntl=:flock",
         "-MTime::HiRes=stat,sleep",
         "-e",
-        " ".join(line.strip() for line in _WATCHER.strip().splitlines()),
+        " ".join(line.strip() for line in watcher.splitlines() if line.strip()),
         "--",
         str(watch_root()),
         process,

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from typing import Literal
 
 from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.idle_types import (
@@ -17,6 +19,12 @@ from meridian.lib.idle.service import ArmResult, IdleService
 from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
 from meridian.lib.observability.debug_tracer import DebugTracer
 from meridian.lib.state.idle_store import IdleState, Stage
+
+type StepHandled = Callable[[Literal["event", "stage", "ping", "compaction"]], None]
+
+
+def _ignore_step(step: str) -> None:
+    pass
 
 
 class SensorErrorReporter:
@@ -98,6 +106,7 @@ class _Coordinator:
     clock: Clock
     harness: str
     error_reporter: SensorErrorReporter
+    step_handled: StepHandled
     schedule_task: asyncio.Task[None] | None = None
     schedule_key: tuple[int, int] | None = None
     session_mismatch_recorded: bool = False
@@ -158,18 +167,18 @@ class _Coordinator:
             await sleep_until_epoch_ms(self.clock, deadline)
             if not self.ctx.tui_alive():
                 return
-            if await self.busy():
-                continue
-            fired = await asyncio.to_thread(
-                self.service.fire,
-                stage,
-                harness=self.harness,
-                session=self.ctx.harness_session_id,
-                stretch=arm.stretch,
-                anchor=arm.anchor,
-            )
-            if stage == "warn" and fired.decision == "act" and self.keepwarm is not None:
-                await self.keepwarm.on_warn(arm, remind=fired.remind, due_ms=deadline)
+            if not await self.busy():
+                fired = await asyncio.to_thread(
+                    self.service.fire,
+                    stage,
+                    harness=self.harness,
+                    session=self.ctx.harness_session_id,
+                    stretch=arm.stretch,
+                    anchor=arm.anchor,
+                )
+                if stage == "warn" and fired.decision == "act" and self.keepwarm is not None:
+                    await self.keepwarm.on_warn(arm, remind=fired.remind, due_ms=deadline)
+            self.step_handled("stage")
 
     async def _drive_safely(self, arm: ArmResult) -> None:
         try:
@@ -216,6 +225,7 @@ async def _consume_events(sensor: IdleSensor, coordinator: _Coordinator) -> None
                 raise
             except BaseException as exc:
                 coordinator.error_reporter.record(phase="event", error=exc)
+            coordinator.step_handled("event")
     except asyncio.CancelledError:
         raise
     except BaseException as exc:
@@ -247,8 +257,12 @@ async def run(
     poll_seconds: float = 5.0,
     error_reporter: SensorErrorReporter | None = None,
     detect_ttl: DetectIdleTtl | None = None,
+    step_handled: StepHandled = _ignore_step,
 ) -> None:
-    """Drive idle policy until launcher teardown; contain every sensor failure."""
+    """Drive idle policy until launcher teardown; contain every sensor failure.
+
+    Report completed steps on the event loop, after their observable effects.
+    """
 
     resolved_clock = clock if clock is not None else RealClock()
     resolved_service = service or IdleService(
@@ -264,6 +278,7 @@ async def run(
         clock=resolved_clock,
         harness=str(ctx.harness_id),
         error_reporter=resolved_error_reporter,
+        step_handled=step_handled,
     )
     external_events = bool(getattr(sensor, "external_events", False))
     coordinator.external_events = external_events
@@ -277,6 +292,7 @@ async def run(
             busy=coordinator.busy,
             report=lambda exc: resolved_error_reporter.record(phase="keepwarm", error=exc),
             report_compaction=lambda message: resolved_error_reporter.record_compaction(message),
+            step_handled=step_handled,
         )
     tasks: set[asyncio.Task[None]] = set()
     if external_events:

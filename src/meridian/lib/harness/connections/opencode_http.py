@@ -9,7 +9,15 @@ import math
 import os
 import socket
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Mapping,
+)
 from dataclasses import replace
 from enum import StrEnum
 from io import BufferedWriter
@@ -22,6 +30,7 @@ import aiohttp
 if TYPE_CHECKING:
     from meridian.lib.observability.debug_tracer import DebugTracer
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.delivery import (
     TUI_MOVED_MESSAGE,
     DeliveryKind,
@@ -85,6 +94,9 @@ from meridian.lib.telemetry.lifecycle import StartupPhase, StartupPhaseEmitter
 logger = logging.getLogger(__name__)
 _STARTUP_STDERR_MAX_BYTES = 16 * 1024
 _ADDRESS_IN_USE_MARKERS = ("address already in use", "address in use", "eaddrinuse")
+
+
+type _WaitForSession = Callable[[Coroutine[Any, Any, str], float], Awaitable[str]]
 
 
 class SessionNotReadyError(RuntimeError):
@@ -1199,15 +1211,18 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
         spec: ResolvedLaunchSpec,
         *,
         timeout_seconds: float,
+        clock: Clock | None = None,
+        wait_for_session: _WaitForSession = asyncio.wait_for,
     ) -> str:
-        deadline = time.monotonic() + max(timeout_seconds, 0.1)
+        clock = clock if clock is not None else RealClock()
+        deadline = clock.monotonic() + max(timeout_seconds, 0.1)
         last_error: Exception | None = None
         while True:
             if self._process_exited():
                 raise self._startup_exit_exception()
             try:
-                remaining = max(0.0, deadline - time.monotonic())
-                session_id = await asyncio.wait_for(self._create_session(spec), timeout=remaining)
+                remaining = max(0.0, deadline - clock.monotonic())
+                session_id = await wait_for_session(self._create_session(spec), remaining)
                 self._last_health_ok = True
                 return session_id
             except TimeoutError as exc:
@@ -1219,11 +1234,11 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
                 ) from exc
             except SessionNotReadyError as exc:
                 last_error = exc
-            if time.monotonic() >= deadline:
+            if clock.monotonic() >= deadline:
                 raise TimeoutError(
                     f"OpenCode session endpoint did not become ready within {timeout_seconds:.1f}s"
                 ) from last_error
-            await asyncio.sleep(0.2)
+            await clock.sleep(0.2)
 
     async def _create_session(self, spec: ResolvedLaunchSpec) -> str:
         """Create or resume an OpenCode session.

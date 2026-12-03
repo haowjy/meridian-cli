@@ -142,6 +142,17 @@ def test_open_shell_scoped_denies_are_best_effort() -> None:
     assert _action(policy, "", "bash") == "deny"
 
 
+def test_unreadable_scope_of_a_scoped_tool_is_refused() -> None:
+    assert (
+        _action(
+            _policy([{"tool": "bash", "pattern": "x *", "action": "allow"}], fail_closed=True), ""
+        )
+        == "deny"
+    )
+    future = _policy([{"tool": "future", "pattern": "safe/*", "action": "allow"}])
+    assert _action(future, "", "future", path="safe/file") == "deny"
+
+
 def test_path_scopes_resolve_dots_and_symlinks(tmp_path: Path) -> None:
     (tmp_path / "src" / "nested").mkdir(parents=True)
     (tmp_path / "outside").mkdir()

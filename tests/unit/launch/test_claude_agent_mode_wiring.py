@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from meridian.lib.core.types import HarnessId
+from meridian.lib.harness.claude import ClaudeAdapter
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.request import LaunchCompositionSurface, LaunchRuntime, SpawnRequest
 from tests.support.fixtures import allow_headless_claude, write_agent
 from tests.support.launch import build_launch_context, stub_bundle_request_and_resolve
@@ -87,3 +89,14 @@ def test_spawn_without_agent_profile_forces_short_ttl(
     )
 
     assert context.binding.environment.final_env.get(_TTL_ENV) == "5m"
+
+
+def test_interactive_launch_does_not_force_short_ttl() -> None:
+    env = ClaudeAdapter().project_launch_env(
+        spec=ResolvedLaunchSpec(interactive=True),
+        system_prompt_path=Path("/launch/system-prompt.md"),
+        env={},
+        primary_mode=False,
+    )
+
+    assert _TTL_ENV not in env

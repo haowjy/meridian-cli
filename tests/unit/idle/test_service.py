@@ -1,94 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from threading import Lock
-from typing import TypeVar
-
 import pytest
 
 from meridian.lib.config.models import MeridianConfig
-from meridian.lib.harness.idle_types import BackgroundTask, CacheTtl, DetectIdleTtl
-from meridian.lib.idle.service import (
-    IdleService,
-    effective,
-    resolve_policy,
-)
-from meridian.lib.notify import RouteReport, RouteResult
-from meridian.lib.state.idle_store import IdleState
-from meridian.plugin_api.types import HookEventName, Notification
-
-T = TypeVar("T")
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.value = 0
-
-    def now_ms(self) -> int:
-        return self.value
-
-
-class MemoryStore:
-    def __init__(self) -> None:
-        self.states: dict[tuple[str, str], IdleState] = {}
-        self.lock = Lock()
-
-    def read(self, harness: str, session: str) -> IdleState | None:
-        return self.states.get((harness, session))
-
-    def mutate(
-        self,
-        harness: str,
-        session: str,
-        mutation: Callable[[IdleState | None], tuple[IdleState | None, T]],
-    ) -> T:
-        with self.lock:
-            key = (harness, session)
-            state, result = mutation(self.states.get(key))
-            if state is not None:
-                self.states[key] = state
-            return result
-
-    def list_states(self) -> tuple[IdleState, ...]:
-        return tuple(self.states.values())
-
-
-class Sender:
-    def __init__(self, *, ok: bool = True) -> None:
-        self.ok = ok
-        self.notices: list[Notification] = []
-
-    def __call__(self, event: HookEventName, notice: Notification) -> RouteReport:
-        _ = event
-        self.notices.append(notice)
-        status = "sent" if self.ok else "failed"
-        return RouteReport(results=(RouteResult(route="test", status=status),))
-
-
-def service(
-    *,
-    sender: Sender | None = None,
-    detect_ttl: DetectIdleTtl | None = None,
-    config: MeridianConfig | None = None,
-    env: dict[str, str] | None = None,
-) -> tuple[IdleService, Clock, MemoryStore, Sender]:
-    resolved_clock = Clock()
-    resolved_store = MemoryStore()
-    resolved_sender = sender or Sender()
-    resolved_env = {"MERIDIAN_SESSION_ROLE": "primary", **(env or {})}
-    return (
-        IdleService(
-            store=resolved_store,
-            config=config or MeridianConfig(),
-            env=resolved_env,
-            now_ms=resolved_clock.now_ms,
-            notify_sender=resolved_sender,
-            detect_ttl=detect_ttl,
-        ),
-        resolved_clock,
-        resolved_store,
-        resolved_sender,
-    )
+from meridian.lib.harness.idle_types import BackgroundTask, CacheTtl
+from meridian.lib.idle.service import effective, resolve_policy
+from tests.support.idle import Sender, service
 
 
 def test_a_harness_warn_minutes_overrides_the_global_one_for_that_harness_only() -> None:
@@ -166,6 +83,26 @@ def test_a_return_reported_at_the_turn_end_still_gets_the_long_turn_delay() -> N
 
     assert armed.push_at == clock.value + 60_000
     assert store.read("example", "s1").push_owed_since_ms == 0  # type: ignore[union-attr]
+
+
+def test_arm_opens_reanchors_and_never_reenables_a_done_stage() -> None:
+    idle, clock, store, sender = service()
+    first = idle.arm(harness="example", session="s1", ttl_seconds=3600)
+    clock.value = first.push_at or 0
+    fired = idle.fire(
+        "push",
+        harness="example",
+        session="s1",
+        stretch=1,
+        anchor=1,
+    )
+    clock.value += 1000
+    second = idle.arm(harness="example", session="s1", ttl_seconds=3600)
+
+    assert fired.decision == "act"
+    assert sender.notices[0].body.splitlines()[0] == "Your turn"
+    assert (second.stretch, second.anchor, second.push_at) == (1, 2, None)
+    assert store.read("example", "s1").done == {"push": "sent"}  # type: ignore[union-attr]
 
 
 def test_replacing_a_scheduled_push_keeps_the_original_owed_time() -> None:
