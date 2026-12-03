@@ -24,7 +24,7 @@ stateDiagram-v2
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
   the turn ends and asks for a watcher if no command holds the lock, including after
-  a wake. Esc can leave the busy mark behind; agy
+  a wake, unless a failed compaction paused asks. Esc can leave the busy mark behind; agy
   will not wake for a background command again until the person types.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
   The inbox owns its stamp. The MCP server polls for finished owed children of its
@@ -57,16 +57,18 @@ The sensor offers `compact-now` only when the address resolves to the registered
 process: the process birth matches, it is at or below the terminal's reported process,
 its TTY matches, and its job is in the foreground. A launcher can be above agy even when
 agy owns the screen (`meridian agy` keeps a parent). Before typing, the sensor checks
-ownership again and checks for the `? for shortcuts` footer and an empty prompt box:
-a bare `>` or agy's `> Auto mode: …` placeholder. It also needs the conversation's
-presence lock and an unchanged transcript since the reminder's reply. Before typing
-or pressing Enter in tmux, it checks `pane_in_mode` and skips if copy mode or another
-pane mode is active. It types `/compact` without Enter, then reads the prompt box again
-and presses Enter only if agy's slash menu is visible and the prompt line shows exactly
-`> /compact`. A keystroke that changes the prompt box between typing and that re-read
-can leave `/compact` in the person's prompt box: Meridian sends no Enter and does not
-erase or retry. The re-read and Enter are not atomic. Meridian sends no Enter after
-the deadline.
+ownership again and requires the conversation's presence lock and an unchanged transcript
+since the reminder's reply. It leaves tmux copy mode; in herdr, `hc read` already reads
+the live screen regardless of a viewer's scroll position. It reads the input box twice
+and touches nothing if the draft changed. End then Ctrl-U clears a draft: Ctrl-U alone
+only removes text before the cursor. The sensor types `/compact` without Enter and checks
+for the slash menu and an exact `> /compact` box before pressing Enter. These reads and
+keystrokes aren't atomic. If interrupted, the sensor doesn't erase or retry the command.
+
+After a confirmed compaction, the sensor retypes the visible draft without Enter,
+only into an empty box in the same idle conversation. A screen capture can't separate
+wrapping from line breaks or recover text scrolled out of view. It also can't retain
+every character through herdr's named keys. Restoring the draft is best effort.
 
 The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
@@ -75,3 +77,21 @@ stretch without arming. A standalone checkpoint or Meridian's `/compact` ends th
 prompts without arming or recording a return. For a checkpoint within a normal turn,
 the turn still arms the idle schedule and its `compacted` flag ends the stretch's
 prompts. The sidecar logs the compaction outcome in the launch's `debug.jsonl`.
+
+
+If an idle compaction fails, the sensor queues one sender-less notice with the skip
+reason and asks the model to relay it. Before changing the inbox stamp it stores the
+transcript offset at `quiet/<conversation>` in the private PID/birth directory. The
+stamp wakes agy through the watcher that exits for it; `Stop` sees the pause and
+doesn't ask for another. If another native task wakes agy first, the hook leaves the
+notice queued until the watcher has exited, even if the notice expires in the meantime.
+It doesn't inject the notice into another process or after a typed prompt, and doesn't
+retry it. An expired notice still ends the watcher but isn't injected. No notice is
+queued for a user return, a changed draft, a running turn, or a conversation or
+transcript that can no longer establish that the attempt still belongs to it.
+
+While paused, inbox messages and finished spawns wait for typed input. The hook
+checks only the transcript past the recorded offset; an explicit user step clears
+the pause before the typed turn's `Stop`. The sensor clears the mark when the TUI drops
+the conversation's presence lock (including on `/clear`); a fresh registration clears
+its own mark, and a different PID/birth never inherits one.

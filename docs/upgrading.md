@@ -29,6 +29,16 @@ To roll back to 0.33.0, close agy, run `agy mcp remove meridian` to remove the
 entry added by Meridian, and run `meridian mars sync` again with 0.33.0 in each
 affected project before restarting agy. That restores the plugin registration.
 
+### Antigravity goes quiet after a failed idle compaction
+
+After upgrading, restart running agy sessions. When the idle reminder's
+`compact-now` can't compact, Meridian asks the model to tell you why and stops
+starting the watcher until you type. No session or transcript data needs migrating:
+the pause only applies to the agy process that attempted the compaction. To go back
+to the earlier behavior, close agy before installing the previous version, then
+reopen the conversation. Any pending skip notice expires at its cache deadline.
+See [idle notices and compaction](harnesses.md#idle-notices-and-keepwarm).
+
 ## 0.33.0
 
 ### An omitted agent mode follows the launch

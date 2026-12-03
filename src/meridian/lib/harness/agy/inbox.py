@@ -26,7 +26,15 @@ from pathlib import Path
 from typing import cast
 
 from meridian.lib.core.delivery import MessageSender
-from meridian.lib.harness.agy.state import agy_root, inbox_path, inbox_stamp_path, inflight_path
+from meridian.lib.harness.agy.state import (
+    agy_root,
+    inbox_path,
+    inbox_stamp_path,
+    inflight_path,
+    quiet_path,
+    watcher_paused,
+)
+from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.platform import fcntl
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
@@ -60,6 +68,10 @@ class InboxEntry:
     # build reading this key's file ignores it.
     expires_at: int | None = None
 
+    # A failed compaction notice is only useful in the agy process that tried to compact,
+    # and only until the person types again.
+    quiet_process: str | None = None
+
     def expired(self) -> bool:
         return self.expires_at is not None and time.time() * 1000 >= self.expires_at
 
@@ -68,7 +80,7 @@ class InboxEntry:
         # one), so the opening says it is addressed to the model and what to do.
         # A message with a sender names the session it came from; a sender-less one
         # (Meridian's own reminder, a sender with no session) says where it is from itself.
-        if self.sender is None and self.expires_at is not None:
+        if self.sender is None and (self.expires_at is not None or self.quiet_process is not None):
             # Meridian's own prompt: the peer framing would add a "received it" line to the reply.
             return f"[meridian:{self.id}] {self.text}"
         source = " from the session named below" if self.sender else ""
@@ -87,6 +99,7 @@ class InboxEntry:
                 "sender": asdict(self.sender) if self.sender else None,
                 "attempts": self.attempts,
                 **({} if self.offset is None else {"offset": self.offset}),
+                **({} if self.quiet_process is None else {"quiet_process": self.quiet_process}),
                 **({"exhausted": True} if self.exhausted else {}),
                 **({} if self.expires_at is None else {"expires_at": self.expires_at}),
             },
@@ -138,8 +151,15 @@ def enqueue(
     sender: MessageSender | None,
     *,
     expires_at: int | None = None,
+    pause_watcher: tuple[Path, int] | None = None,
 ) -> InboxEntry:
-    entry = InboxEntry(id=uuid.uuid4().hex[:12], text=text, sender=sender, expires_at=expires_at)
+    entry = InboxEntry(
+        id=uuid.uuid4().hex[:12],
+        text=text,
+        sender=sender,
+        expires_at=expires_at,
+        quiet_process=pause_watcher[0].name if pause_watcher is not None else None,
+    )
     path = inbox_path(conversation_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(conversation_id, wait=None):
@@ -149,6 +169,12 @@ def enqueue(
             os.fsync(fd)
         finally:
             os.close(fd)
+        if pause_watcher is not None:
+            proc_dir, offset = pause_watcher
+            marker = quiet_path(proc_dir, conversation_id)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            # Stop must see the pause before the inbox stamp lets the watcher wake agy.
+            atomic_write_text(marker, str(offset), durable=False, permissions=PRIVATE_FILE_MODE)
         _stamp(conversation_id)
     return entry
 
@@ -170,6 +196,7 @@ def _read_entries(path: Path) -> list[InboxEntry]:
                     attempts=int(doc.get("attempts", 0)),
                     offset=None if doc.get("offset") is None else int(doc["offset"]),
                     exhausted=bool(doc.get("exhausted", False)),
+                    quiet_process=doc.get("quiet_process"),
                     expires_at=None if doc.get("expires_at") is None else int(doc["expires_at"]),
                 )
             )
@@ -227,7 +254,9 @@ def _merge(*groups: list[InboxEntry]) -> list[InboxEntry]:
     return list(merged.values())
 
 
-def claim(conversation_id: str, transcript_path: str | None) -> list[InboxEntry]:
+def claim(
+    conversation_id: str, transcript_path: str | None, *, proc_dir: Path | None = None
+) -> list[InboxEntry]:
     """Move the queued messages in flight and return them for the hook to inject.
 
     Returns nothing when the queue is empty or another process holds the lock.
@@ -237,9 +266,32 @@ def claim(conversation_id: str, transcript_path: str | None) -> list[InboxEntry]
         if not acquired:
             return []
         inbox = inbox_path(conversation_id)
-        queued = [e for e in _read_entries(inbox) if not e.expired()]
+        entries = _read_entries(inbox)
+        process = None
+        watching = False
+        if (
+            proc_dir is not None
+            and any(e.quiet_process == proc_dir.name for e in entries)
+            and watcher_paused(proc_dir, conversation_id, transcript_path)
+        ):
+            process = proc_dir.name
+            watching = watcher_running(proc_dir, conversation_id, create=False)
+        queued: list[InboxEntry] = []
+        deferred: list[InboxEntry] = []
+        for entry in entries:
+            if entry.quiet_process is not None:
+                if entry.quiet_process != process:
+                    continue
+                if watching:
+                    # Another native task woke agy first. Keep the stamp, even if the
+                    # notice expired, until the watcher itself sees it and exits.
+                    deferred.append(entry)
+                    continue
+            if not entry.expired():
+                queued.append(entry)
         if not queued:
-            _write_inbox(conversation_id, [])
+            if len(deferred) != len(entries) or not deferred:
+                _write_inbox(conversation_id, deferred)
             return []
         offset = _transcript_size(transcript_path)
         batch = [replace(e, attempts=e.attempts + 1, offset=offset) for e in queued]
@@ -248,7 +300,7 @@ def claim(conversation_id: str, transcript_path: str | None) -> list[InboxEntry]
             inflight_path(conversation_id),
             _merge(_read_entries(inflight_path(conversation_id)), batch),
         )
-        _write_inbox(conversation_id, [])
+        _write_inbox(conversation_id, deferred)
         return batch
 
 
@@ -282,9 +334,9 @@ def confirm(conversation_id: str, transcript_path: str | None) -> None:
         start = 0 if None in offsets else min(cast("list[int]", offsets))
         transcript = _read_transcript(transcript_path, start)
         missing = [e for e in checked if f"meridian:{e.id}]".encode() not in transcript]
-        # An expired prompt that was not shown is dropped: re-queueing it would wake the session
-        # for a cache that is already cold.
-        missing = [e for e in missing if not e.expired()]
+        # Don't retry an expired prompt or a one-shot compaction notice: both would wake
+        # a session we meant to leave idle.
+        missing = [e for e in missing if e.quiet_process is None and not e.expired()]
         retry = [e for e in missing if e.attempts < MAX_ATTEMPTS]
         if retry:
             # Inbox first: a crash between the two writes repeats entries, never loses them.

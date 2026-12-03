@@ -564,10 +564,18 @@ To try it, ask agy to run `meridian work start "Track this fix"` through its Mer
 The reminder can offer `compact-now` whether you start the session with `meridian agy`
 or plain `agy` with the Meridian plugin. Start agy in a herdr terminal or tmux pane and
 leave it in the foreground there. If the model chooses `compact-now`, Meridian types
-`/compact` while the cache is warm, only if the prompt box is visibly empty and no new
-turn has started. Meridian skips compaction in tmux copy mode and checks that the prompt
-box still shows only `/compact` before pressing Enter. Outside herdr or tmux, the reminder
-still asks for the update but does not offer to compact.
+`/compact` while the cache is warm. Meridian leaves tmux copy mode and checks the live
+prompt box twice before changing it. If you left a draft, Meridian clears it and tries to
+put it back after compaction, without pressing Enter. A draft can be changed or lost:
+the terminal shows only part of a long draft, wrapping may change, and herdr can only
+retype some characters. If you're typing or a new turn starts, Meridian stops. It presses
+Enter only after checking that the box shows just `/compact`.
+
+If Meridian can't compact an idle conversation, it lets the cache go cold and asks the
+model to tell you why. The notice can expire before the model sees it. Messages and
+finished spawns then wait for your next prompt. Type in the same window to resume, or
+start a new session from its work item and context with `meridian agy --from <chat>`.
+Outside herdr or tmux, the reminder still asks for the update but does not offer to compact.
 
 An `agy` session gets the idle push notice and cache warning like other harnesses
 ([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,

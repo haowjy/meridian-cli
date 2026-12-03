@@ -129,8 +129,11 @@ class PromptSink(Protocol):
 class CompactSink(Protocol):
     """A prompt sink that can compact its own main conversation while idle."""
 
-    async def compact(self, *, expires_at: int) -> str | None:
-        """Compact before the deadline (epoch ms); return a skip reason or None on success."""
+    async def compact(self, *, expires_at: int | None) -> str | None:
+        """Compact before the deadline (epoch ms); None as a deadline means it is unknown.
+
+        Return a skip reason or None on success. The harness owns any model-facing notice.
+        """
         ...
 
 

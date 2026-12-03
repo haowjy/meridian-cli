@@ -42,11 +42,13 @@ from meridian.lib.harness.agy.state import (
     is_safe_id,
     legacy_busy_path,
     process_dir,
+    quiet_path,
     read_json,
     read_seen_offset,
     request_path,
     row_path,
     runs_print_mode,
+    watcher_paused,
     write_private_json,
     write_seen,
 )
@@ -122,7 +124,9 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         _log_error("guidance")
         texts = []
     try:
-        texts.extend(entry.render() for entry in inbox.claim(conversation, transcript))
+        texts.extend(
+            entry.render() for entry in inbox.claim(conversation, transcript, proc_dir=proc_dir)
+        )
     except Exception:
         _log_error("inbox")
     if event == "PreInvocation" and child_stamp_path(proc_dir, conversation).exists():
@@ -161,14 +165,19 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
     """
 
     transcript = payload.get("transcriptPath")
+    transcript = transcript if isinstance(transcript, str) else None
     try:
-        inbox.confirm(conversation, transcript if isinstance(transcript, str) else None)
+        inbox.confirm(conversation, transcript)
     except Exception:
         _log_error("confirm")
     asked = asked_path(proc_dir, conversation)
     try:
         request = read_json(request_path(proc_dir, conversation))
-        if request is not None and request.get("role") != "subagent":
+        if (
+            request is not None
+            and request.get("role") != "subagent"
+            and not watcher_paused(proc_dir, conversation, transcript)
+        ):
             backoff = ask_backoff_path(proc_dir, conversation)
             misses, skips = _read_backoff(backoff)
             if watcher_running(proc_dir, conversation):
@@ -325,6 +334,7 @@ def _register(
         }
     elif terminal := os.environ.get("HC_TERMINAL_ID"):
         request["terminal"] = {"herdr_terminal": terminal}
+    quiet_path(proc_dir, conversation).unlink(missing_ok=True)
     write_private_json(request_path(proc_dir, conversation), request)
     return request
 

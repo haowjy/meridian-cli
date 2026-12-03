@@ -121,6 +121,34 @@ def scan_since(path: str | None, offset: int) -> Scan:
     return Scan(False, offset)
 
 
+def is_typed_step(step: dict[str, object]) -> bool:
+    return step.get("type") == "USER_INPUT" and step.get("source") == "USER_EXPLICIT"
+
+
+def typed_since(path: str | None, offset: int) -> bool:
+    """Check only the steps after the pause. An unreadable or rewound file cannot keep it."""
+
+    try:
+        if not path:
+            return True
+        with Path(path).open("rb") as handle:
+            if offset < 0 or handle.seek(0, 2) < offset:
+                return True
+            handle.seek(offset)
+            for line in handle:
+                if b'"USER_EXPLICIT"' not in line or not line.endswith(b"\n"):
+                    continue
+                try:
+                    step: object = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(step, dict) and is_typed_step(cast("dict[str, object]", step)):
+                    return True
+        return False
+    except OSError:
+        return True
+
+
 def _read(path: str | None, offset: int) -> bytes:
     if not path:
         return b""

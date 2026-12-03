@@ -53,7 +53,7 @@ optional compaction capability. `Keepwarm` acts on `compact-now` only if the rem
 offered it, never on a ping. The choice ends the prompts even if compaction is skipped.
 A separate task waits ten seconds after the reminder's turn, within that turn's cache
 deadline (lead plus warning window minus one minute). A return or teardown cancels it.
-See [agy's state machines](../../harness/agy/.context/state-machines.md) for terminal
+The sink handles model-facing skip notices; core only records the outcome. See [agy's state machines](../../harness/agy/.context/state-machines.md) for terminal
 checks and compaction turn accounting.
 
 `Keepwarm` holds one in-memory `Stretch` and sends every prompt through `_send_next`.
