@@ -1875,6 +1875,7 @@ _APPROVAL_DECISION_TO_RESPONSE: Final[dict[str, str]] = {
     "accept": "once",
     "once": "once",
 }
+_APPROVAL_RESPONSES: Final = frozenset(_APPROVAL_DECISION_TO_RESPONSE.values())
 # Map a native ``reply`` (once/always/reject) into Meridian's decision domain so
 # the broker journals a value consistent with ``respond_request`` callers. Both
 # allow-shaped replies collapse to ``accept``; the raw reply is recorded
@@ -1991,11 +1992,22 @@ def map_approval_decision(
     decision: str,
     payload: Mapping[str, object] | None = None,
 ) -> str:
+    response = _APPROVAL_DECISION_TO_RESPONSE.get(decision)
+    if response is None:
+        allowed = ", ".join(sorted(_APPROVAL_DECISION_TO_RESPONSE))
+        raise ValueError(f"Unknown OpenCode approval decision {decision!r}; expected {allowed}")
+
     if payload is not None:
-        explicit = payload.get("response") or payload.get("reply")
-        if isinstance(explicit, str) and explicit.strip():
-            return explicit.strip()
-    return _APPROVAL_DECISION_TO_RESPONSE.get(decision, "once")
+        for field in ("response", "reply"):
+            if field not in payload:
+                continue
+            explicit = _nonempty_str(payload[field])
+            if explicit not in _APPROVAL_RESPONSES:
+                allowed = ", ".join(sorted(_APPROVAL_RESPONSES))
+                raise ValueError(f"Invalid OpenCode approval {field}; expected {allowed}")
+            return explicit
+
+    return response
 
 
 def _parse_response_body(text_body: str) -> object | None:
