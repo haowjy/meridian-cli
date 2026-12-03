@@ -173,19 +173,25 @@ async def test_v1_resume_with_explicit_model_fails_loudly() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rejected_or_uncertain_session_creation_never_replays_empty_payload() -> None:
-    for response in ((400, {"error": "invalid model"}, ""), ConnectionResetError("lost reply")):
-        connection = QueuedOpenCodeConnection(responses=[response])
-        with pytest.raises((RuntimeError, ConnectionResetError)):
-            await connection._create_session_with_retry(
-                ResolvedLaunchSpec(
-                    model="openai/selected",
-                ),
-                timeout_seconds=1,
-            )
-        assert connection.requests == [
-            ("POST", "/session", {"model": {"id": "selected", "providerID": "openai"}})
-        ]
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        pytest.param((400, {"error": "invalid model"}, ""), RuntimeError, id="rejected"),
+        pytest.param(ConnectionResetError("lost reply"), ConnectionResetError, id="reply-lost"),
+    ],
+)
+async def test_rejected_or_uncertain_session_creation_never_replays_empty_payload(
+    response: tuple[int, object, str] | Exception, error: type[Exception]
+) -> None:
+    connection = QueuedOpenCodeConnection(responses=[response])
+    with pytest.raises(error):
+        await connection._create_session_with_retry(
+            ResolvedLaunchSpec(model="openai/selected"),
+            timeout_seconds=1,
+        )
+    assert connection.requests == [
+        ("POST", "/session", {"model": {"id": "selected", "providerID": "openai"}})
+    ]
 
 
 @pytest.mark.asyncio

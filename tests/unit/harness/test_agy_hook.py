@@ -86,41 +86,50 @@ def _step(kind: str, text: str = "") -> str:
     return json.dumps({"type": kind, "content": text}, separators=(",", ":")) + "\n"
 
 
-@pytest.mark.parametrize("stage", ["registration", "resume", "compaction"])
-def test_guidance_follows_the_model_context(agy_home: Path, stage: str) -> None:
+def test_static_guidance_and_session_facts_are_each_injected_once(agy_home: Path) -> None:
     pid = os.getpid()
+    payload = _payload("c1", agy_home, cwd=str(agy_home))
+
+    # The first call registers the conversation, whatever its event, and carries the guidance.
+    (static,) = _messages(run_hook("PreInvocation", pid, payload))
+    assert "# Meridian capabilities" in static
+    assert run_hook("PreInvocation", pid, payload) is None
+
     proc = process_dir(pid)
     assert proc is not None
+    _acknowledged_row(proc, agy_home)
+    (facts,) = _messages(run_hook("PreInvocation", pid, payload))
+    assert facts.startswith("# Meridian session")
+    assert "MERIDIAN_" not in facts
+    assert run_hook("PreInvocation", pid, payload) is None
+
+
+def test_guidance_follows_the_model_context_across_resume_and_compaction(
+    agy_home: Path,
+) -> None:
+    pid = os.getpid()
     payload = _payload("c1", agy_home, cwd=str(agy_home))
-    if stage == "registration":
-        (static,) = _messages(run_hook("PreInvocation", pid, payload))
-        assert "# Meridian capabilities" in static
-        assert run_hook("PreInvocation", pid, payload) is None
-
-        _acknowledged_row(proc, agy_home)
-        (facts,) = _messages(run_hook("PreInvocation", pid, payload))
-        assert facts.startswith("# Meridian session")
-        assert "MERIDIAN_" not in facts
-        assert run_hook("PreInvocation", pid, payload) is None
-        return
-
     transcript = Path(json.loads(payload)["transcriptPath"])
     transcript.parent.mkdir(parents=True)
+    proc = process_dir(pid)
+    assert proc is not None
     _acknowledged_row(proc, agy_home)
+
+    # A resumed conversation: this process registers it, and the transcript already holds both.
     held = _messages(run_hook("PreInvocation", pid, payload))
     transcript.write_text("".join(_step("SYSTEM_MESSAGE", text) for text in held))
     for directory in ("requests", "briefed", "seen"):
         for path in (proc / directory).glob("*"):
             path.unlink()
-    assert run_hook("PreInvocation", pid, payload) is None  # a new process over retained context
+    assert run_hook("PreInvocation", pid, payload) is None
 
-    if stage == "compaction":
-        with transcript.open("a") as handle:
-            handle.write(_step("CHECKPOINT", "summary"))
-            handle.write('{"type":"USER_INPUT","con')
-        after = _messages(run_hook("PreInvocation", pid, payload))
-        assert [text.startswith("# Meridian") for text in after] == [True, True]
-        assert run_hook("PreInvocation", pid, payload) is None
+    # A compaction drops both; a half-written last line is not read yet.
+    with transcript.open("a") as handle:
+        handle.write(_step("CHECKPOINT", "summary"))
+        handle.write('{"type":"USER_INPUT","con')
+    after = _messages(run_hook("PreInvocation", pid, payload))
+    assert [text.startswith("# Meridian") for text in after] == [True, True]
+    assert run_hook("PreInvocation", pid, payload) is None
 
 
 def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
@@ -532,27 +541,22 @@ def test_agy_reminder_offers_compaction_for_the_latest_context(
 def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> None:
     clock = FakeClock(start=1000)
     now = int(clock.time() * 1000)
-    pid = os.getpid()
-    payload = _payload("c1", agy_home, transcriptPath=None)
-    run_hook("SessionStart", pid, payload, clock=clock)
     inbox.enqueue("c1", "stale", None, expires_at=now - 1)
     live = inbox.enqueue("c1", "live", None, expires_at=now + 60_000)
-    near = inbox.enqueue("c1", "near expiry", None, expires_at=now + 1_000)
+    inbox.enqueue("c1", "near expiry", None, expires_at=now + 1_000)
     # An older build's line has no ``expires_at``; so does a peer message.
     with inbox.inbox_path("c1").open("a") as handle:
         handle.write('{"id":"old","text":"old","sender":null,"attempts":0}\n')
     peer = inbox.enqueue("c1", "from a peer", _sender("p1"))
 
-    claimed = _messages(run_hook("PreInvocation", pid, payload, clock=clock))
-    assert [text.split("]", 1)[0] for text in claimed] == [
-        f"[meridian:{entry_id}" for entry_id in (live.id, near.id, "old", peer.id)
-    ]
+    claimed = inbox.claim("c1", None, proc_dir=agy_home / "proc", clock=clock)
+    assert [e.text for e in claimed] == ["live", "near expiry", "old", "from a peer"]
     assert "received it" not in live.render()
     assert "say in your reply that you received it" in peer.render()
 
-    # No markers reached the transcript; requeue only entries still worth sending.
+    # Shown nowhere, so ``confirm`` re-queues them; one that expired since the claim is dropped.
     clock.advance(1)
-    run_hook("Stop", pid, payload, clock=clock)
+    inbox.confirm("c1", None, clock=clock)
     assert sorted(e.text for e in inbox._read_entries(inbox.inbox_path("c1"))) == [
         "from a peer",
         "live",
