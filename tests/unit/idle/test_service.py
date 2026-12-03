@@ -7,7 +7,7 @@ from typing import TypeVar
 import pytest
 
 from meridian.lib.config.models import MeridianConfig
-from meridian.lib.harness.idle_types import BackgroundTask
+from meridian.lib.harness.idle_types import BackgroundTask, CacheTtl, DetectIdleTtl
 from meridian.lib.idle.service import (
     IdleService,
     effective,
@@ -68,6 +68,7 @@ class Sender:
 def service(
     *,
     sender: Sender | None = None,
+    detect_ttl: DetectIdleTtl | None = None,
     config: MeridianConfig | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[IdleService, Clock, MemoryStore, Sender]:
@@ -82,6 +83,7 @@ def service(
             env=resolved_env,
             now_ms=resolved_clock.now_ms,
             notify_sender=resolved_sender,
+            detect_ttl=detect_ttl,
         ),
         resolved_clock,
         resolved_store,
@@ -212,8 +214,11 @@ def test_stale_anchor_fire_does_not_claim_the_new_anchor_stage() -> None:
     assert store.read("example", "s1").done == {}  # type: ignore[union-attr]
 
 
-def test_arm_stores_trimmed_excerpts_and_the_next_arm_replaces_them() -> None:
-    idle, _, store, _ = service()
+@pytest.mark.parametrize("include_messages", [True, False], ids=["include", "exclude"])
+def test_arm_obeys_excerpt_policy_on_each_turn(include_messages: bool) -> None:
+    idle, _, store, _ = service(
+        config=MeridianConfig.model_validate({"notify": {"include_messages": include_messages}})
+    )
 
     idle.arm(
         harness="example",
@@ -224,9 +229,12 @@ def test_arm_stores_trimmed_excerpts_and_the_next_arm_replaces_them() -> None:
     )
     first = store.read("example", "s1")
     assert first is not None
-    assert first.last_user_text == "hello world"
-    assert first.last_assistant_text is not None
-    assert len(first.last_assistant_text) <= 280
+    if include_messages:
+        assert first.last_user_text == "hello world"
+        assert first.last_assistant_text is not None
+        assert len(first.last_assistant_text) <= 280
+    else:
+        assert (first.last_user_text, first.last_assistant_text) == (None, None)
 
     idle.arm(harness="example", session="s1", ttl_seconds=3600)
     replaced = store.read("example", "s1")
@@ -253,3 +261,66 @@ def test_held_push_stays_owed_until_the_turn_the_work_wakes() -> None:
     woken = idle.arm(harness="example", session="s1", ttl_seconds=3600)
     assert (woken.stretch, woken.anchor) == (held.stretch, held.anchor + 1)
     assert (woken.push_at, woken.warn_at) == (3_060_000, 3_000_000 + 50 * 60_000)
+
+
+def test_arm_resolves_explicit_configured_then_detected_ttl() -> None:
+    detected: list[str] = []
+
+    def detect_ttl(**kwargs: object) -> CacheTtl:
+        detected.append(str(kwargs["session_id"]))
+        return CacheTtl(300, estimated=False)
+
+    idle, _, store, _ = service(detect_ttl=detect_ttl)
+    idle.arm(harness="example", session="explicit", ttl_seconds=600)
+    idle.arm(harness="example", session="detected")
+
+    configured, _, configured_store, _ = service(
+        config=MeridianConfig.model_validate(
+            {"harness": {"codex": {"idle": {"ttl_seconds": 900}}}}
+        ),
+        detect_ttl=detect_ttl,
+    )
+    configured.arm(harness="codex", session="configured")
+
+    assert detected == ["detected"]
+    assert store.read("example", "explicit").ttl_seconds == 600  # type: ignore[union-attr]
+    assert store.read("example", "detected").ttl_seconds == 300  # type: ignore[union-attr]
+    assert configured_store.read("codex", "configured").ttl_seconds == 900  # type: ignore[union-attr]
+    assert store.read("example", "explicit").ttl_estimated is True  # type: ignore[union-attr]
+    assert store.read("example", "detected").ttl_estimated is False  # type: ignore[union-attr]
+    assert configured_store.read("codex", "configured").ttl_estimated is True  # type: ignore[union-attr]
+
+
+def test_return_then_long_turn_uses_the_short_push_delay() -> None:
+    idle, clock, store, _ = service()
+    clock.value = 1_000
+    idle.return_(harness="example", session="s1")
+    clock.value += 120_000
+
+    armed = idle.arm(harness="example", session="s1")
+
+    assert armed.push_at == clock.value + 60_000
+    assert store.read("example", "s1").push_owed_since_ms == 1_000  # type: ignore[union-attr]
+
+    clock.value = armed.push_at
+    idle.fire("push", harness="example", session="s1", stretch=1, anchor=1)
+    assert store.read("example", "s1").push_owed_since_ms is None  # type: ignore[union-attr]
+
+
+def test_effective_env_level_beats_more_specific_file_in_both_directions() -> None:
+    specific_true = MeridianConfig.model_validate(
+        {
+            "harness": {"codex": {"idle": {"enabled": True}}},
+            "idle": {"enabled": False},
+        }
+    )
+    specific_false = MeridianConfig.model_validate(
+        {
+            "harness": {"codex": {"idle": {"enabled": False}}},
+            "idle": {"enabled": True},
+        }
+    )
+
+    assert effective("enabled", "codex", specific_true, {"MERIDIAN_IDLE_ENABLED": "0"}) is False
+    assert effective("enabled", "codex", specific_false, {"MERIDIAN_IDLE_ENABLED": "1"}) is True
+    assert effective("enabled", "codex", specific_true, {}) is True

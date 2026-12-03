@@ -407,3 +407,29 @@ def test_session_log_resolves_tracked_claude_session_refuses_ambient_fallback(
 
     with pytest.raises((ValueError, FileNotFoundError), match=r"missing|not found"):
         session_log_sync(SessionLogInput(ref=ref, project_root=project_root.as_posix(), tail=5))
+
+
+def test_session_log_reads_claude_text_blocks_from_the_recorded_store(tmp_path: Path) -> None:
+    project_root = tmp_path / "repo"
+    project_root.mkdir()
+    native = _write_claude_session(
+        config_root=tmp_path / "claude",
+        project_root=project_root,
+        session_id="session-test",
+        assistant_text="the recorded answer",
+    )
+    runtime_root = resolve_project_runtime_root_for_write(project_root)
+    session_store.start_session(
+        runtime_root,
+        harness="claude",
+        harness_session_id=native.stem,
+        model="test",
+        chat_id="c1",
+        native_store=native.parent.as_posix(),
+    )
+
+    output = session_log_sync(
+        SessionLogInput(ref="c1", project_root=project_root.as_posix(), full=True)
+    )
+
+    assert [(m.role, m.content) for m in output.messages] == [("assistant", "the recorded answer")]

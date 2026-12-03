@@ -221,3 +221,31 @@ async def test_plain_terminal_deadline_is_not_reset_by_later_polls(
     later_poll = await coordinator.handle_timeout()
     assert later_poll.recorded_outcome is None
     assert cleanup_calls == [SpawnId("p1")]
+
+
+@pytest.mark.asyncio
+async def test_terminal_nonterminating_action_wins_and_clears_resident_wait(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coordinator, connection, clock = _coordinator(tmp_path, monkeypatch)
+    start_row(tmp_path, "p2", HarnessId.CODEX, "p1")
+    waiting = await coordinator.handle_terminal_event(_EVENT, _SUCCESS, _TERMINATE)
+    assert waiting.emit_turn_boundary is True
+
+    clock.advance(1.0)
+    cancelled = TerminalEventOutcome(
+        status="cancelled",
+        exit_code=130,
+        error="cancelled",
+    )
+    decision = await coordinator.handle_terminal_event(
+        _EVENT,
+        cancelled,
+        DrainAction(terminate=False, emit_turn_boundary=True),
+    )
+
+    assert decision.recorded_outcome is None
+    assert decision.emit_turn_boundary is True
+    assert coordinator.handle_close(intentional_stop=False) is None
+    assert connection.fake_resident_backend.awaiting_done_values == [True, False]

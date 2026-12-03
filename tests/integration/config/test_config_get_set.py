@@ -429,3 +429,11 @@ def test_config_init_scaffold_with_appended_harness_idle_table_still_edits(tmp_p
         ConfigResetInput(project_root=root, key="harness.claude.wait_yield_seconds")
     ).removed
     assert load_config(project_root).harness.claude.idle.keepwarm_pings == 2
+
+
+def test_config_get_rejects_a_retired_routing_key(tmp_path: Path) -> None:
+    project = _repo(tmp_path)
+    config_init_sync(ConfigInitInput(project_root=project.as_posix()))
+
+    with pytest.raises(ValueError, match="Unknown config key"):
+        config_get_sync(ConfigGetInput(project_root=project.as_posix(), key="defaults.model"))

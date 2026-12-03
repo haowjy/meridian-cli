@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from pathlib import Path
 from typing import cast
 
 import pytest
 
+from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.connections import opencode_http
+from meridian.lib.harness.connections.base import ConnectionConfig
 from meridian.lib.harness.connections.opencode_http import OpenCodeConnection
 from meridian.lib.harness.projections.project_opencode_streaming import (
     HarnessCapabilityMismatch,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from tests.support.async_determinism import AsyncDeterminism
+from tests.support.launch_paths import launch_paths
 
 
 class _TestableOpenCodeConnection(OpenCodeConnection):
@@ -82,18 +86,31 @@ class _PayloadTimeoutOpenCodeConnection(OpenCodeConnection):
 
 
 @pytest.mark.asyncio
-async def test_create_session_omits_model_fields_when_launch_spec_model_is_none() -> None:
-    connection = _TestableOpenCodeConnection(responses=[(200, {"session_id": "sess-none"}, "")])
+@pytest.mark.parametrize("model", [None, "openai/spec-model"])
+async def test_create_session_projects_the_v1_payload(tmp_path: Path, model: str | None) -> None:
+    connection = _TestableOpenCodeConnection(responses=[(200, {"session_id": "sess-new"}, "")])
 
-    await connection._create_session(
-        ResolvedLaunchSpec(
-            prompt="hello",
-        )
+    connection._config = ConnectionConfig(
+        launch=launch_paths(tmp_path, SpawnId("p-test-v1-create")),
+        harness_id=HarnessId.OPENCODE,
+        prompt="hello",
+        control_root=tmp_path,
+        child_env={},
     )
 
-    payload = connection.requests[0][1]
-    assert "model" not in payload
+    session_id = await connection._create_session(
+        ResolvedLaunchSpec(prompt="hello", model=model, agent_name="worker", skills=("skill-a",)),
+    )
+
+    assert session_id == "sess-new"
+    _, payload = connection.requests[0]
+    assert payload["agent"] == "worker"
+    assert payload["skills"] == ["skill-a"]
     assert "modelID" not in payload
+    if model:
+        assert payload["model"] == {"id": "spec-model", "providerID": "openai"}
+    else:
+        assert "model" not in payload
 
 
 @pytest.mark.asyncio
@@ -442,3 +459,37 @@ async def test_respond_request_v1_refuses_unknown_decision_without_posting() -> 
 
     assert connection.requests == []
     assert connection._pending_requests == {"per_1": "ses_1"}
+
+
+@pytest.mark.asyncio
+async def test_create_session_with_retry_resume_retries_404_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    determinism = AsyncDeterminism()
+    determinism.install(monkeypatch, monotonic_modules=(opencode_http,))
+    determinism.install_on_running_loop(monkeypatch)
+    connection = _TestableOpenCodeConnection(
+        responses=[],
+        get_responses=[
+            (404, None, ""),
+            (404, None, ""),
+            (200, {"id": "sess-parent"}, ""),
+        ],
+    )
+    spec = ResolvedLaunchSpec(
+        prompt="hello",
+        continue_session_id="sess-parent",
+    )
+
+    session_id = await connection._create_session_with_retry(spec, timeout_seconds=1.0)
+
+    assert session_id == "sess-parent"
+    assert connection.requests == [("/session/sess-parent", {})] * 3
+
+
+@pytest.mark.asyncio
+async def test_respond_request_v1_raises_without_a_session() -> None:
+    connection = _TestableOpenCodeConnection([])
+
+    with pytest.raises(ValueError, match="No pending OpenCode permission request"):
+        await connection.respond_request("per_missing", "reject")

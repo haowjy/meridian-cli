@@ -26,8 +26,8 @@ from meridian.lib.launch.process.primary_attach import PrimaryAttachError
 from meridian.lib.launch.process.subprocess_launcher import SubprocessProcessLauncher
 from meridian.lib.launch.session_scope import SessionAttempt
 from meridian.lib.platform.launch_gate import ProcessIdentity
-from meridian.lib.state import session_store
-from meridian.lib.state.native_identity import NativeKeyFields
+from meridian.lib.state import session_store, spawn_store
+from meridian.lib.state.native_identity import NativeKey, NativeKeyFields, NativeObservation
 from tests.support.launch_paths import launch_paths
 
 
@@ -187,3 +187,36 @@ def _native_run(root: Path) -> NativeRun:
     assert record is not None
     attempt = SessionAttempt(root, chat_id, record.session_instance_id, None, record)
     return NativeRun(attempt, None, NativeKeyFields("codex"), None, None)
+
+
+def test_native_publication_survives_a_diagnostic_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = session_store.start_session(tmp_path, "claude", "entry", "", native_store="/s").chat_id
+    spawn_id = SpawnId("p1")
+    spawn_store.start_spawn(
+        tmp_path,
+        spawn_id=spawn_id,
+        chat_id=chat,
+        harness="claude",
+        kind="primary",
+        harness_session_id="entry",
+        model="",
+        agent="",
+        prompt="",
+    )
+    record = session_store.chat_record(tmp_path, chat)
+    assert record is not None
+    attempt = SessionAttempt(tmp_path, chat, record.session_instance_id, None, record, spawn_id)
+    run = NativeRun(attempt, None, NativeKeyFields("claude", "/s", "entry"), None, None)
+
+    def unavailable_diagnostic(self: NativeRun, chat_id: str) -> None:
+        raise OSError("diagnostics unavailable")
+
+    monkeypatch.setattr(NativeRun, "_warn_overlap", unavailable_diagnostic)
+    run.apply_observation(NativeObservation(NativeKey("claude", "/s", "resumed"), None, 1))
+
+    row = spawn_store.get_spawn(tmp_path, spawn_id)
+    assert row is not None and row.current_chat_id is not None
+    current = session_store.chat_record(tmp_path, row.current_chat_id)
+    assert current is not None and current.harness_session_id == "resumed"

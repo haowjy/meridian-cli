@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -241,3 +242,42 @@ def test_routed_cli_list_format_json_emits_json(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)[0]["slug"] == "report"
+
+
+def test_concurrent_serves_are_serialized_without_lost_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "serves.json"
+    monkeypatch.setattr(store, "serves_path", lambda: state_path)
+    monkeypatch.setattr(service, "tailscale_serve_ports", lambda: set())
+    monkeypatch.setattr(service, "pick_port", lambda occupied: min({50000, 50001} - set(occupied)))
+
+    class FakeProcess:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+    monkeypatch.setattr(
+        service, "launch_http_server", lambda _directory, port, _slug: FakeProcess(port)
+    )
+    monkeypatch.setattr(service, "wait_for_http_server", lambda _proc, _port: True)
+    monkeypatch.setattr(service, "process_created_epoch", float)
+    monkeypatch.setattr(service, "_tailscale_register", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(service, "tailscale_dns_name", lambda: "host.ts.net")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(
+                service.start_serve,
+                tmp_path,
+                ttl_seconds=60,
+                funnel=False,
+                slug=slug,
+            )
+            for slug in ("one", "two")
+        ]
+        for future in futures:
+            future.result()
+
+    serves = store.load_serves()
+    assert {item.slug for item in serves} == {"one", "two"}
+    assert {item.local_port for item in serves} == {50000, 50001}

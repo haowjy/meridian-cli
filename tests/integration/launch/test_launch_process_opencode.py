@@ -12,6 +12,8 @@ from meridian.lib.config.loader import load_config
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.launch.process import runner as runner_module
 from meridian.lib.launch.process.primary_attach import (
     PrimaryAttachError,
     PrimaryAttachOutcome,
@@ -28,6 +30,7 @@ from meridian.lib.launch.types import SessionMode
 from meridian.lib.platform.launch_gate import ProcessIdentity
 from meridian.lib.state.paths import LaunchPaths
 from tests.support.launch import build_launch_context, stub_bundle_request_and_resolve
+from tests.support.launch_paths import launch_paths
 
 
 def _write_minimal_mars_config(project_root: Path) -> None:
@@ -243,3 +246,34 @@ def test_project_config_opencode_version_selects_v2_without_env(
     assert launch_context.binding.spec.opencode_version == "v2"
     selected = OpenCodeConnection()._select(launch_context.binding.spec)
     assert isinstance(selected, OpenCodeV2Connection)
+
+
+def test_run_primary_attach_preserves_startup_failure_cause(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FailingPrimaryAttachLauncher:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def run(self, **_kwargs: object) -> object:
+            raise TimeoutError("OpenCode session endpoint did not become ready within 12.0s")
+
+    monkeypatch.setattr(runner_module, "PrimaryAttachLauncher", FailingPrimaryAttachLauncher)
+
+    with pytest.raises(PrimaryAttachError) as exc_info:
+        runner_module.run_primary_attach(
+            harness_id=HarnessId.OPENCODE,
+            launch=launch_paths(tmp_path, "p-timeout-cause"),
+            control_root=tmp_path,
+            task_cwd=tmp_path,
+            env={},
+            spec=ResolvedLaunchSpec(),
+            process_launcher=lambda **_kwargs: (1, None),
+        )
+
+    assert str(exc_info.value) == (
+        "Managed primary attach failed for opencode: "
+        "OpenCode session endpoint did not become ready within 12.0s"
+    )
+    assert isinstance(exc_info.value.__cause__, TimeoutError)

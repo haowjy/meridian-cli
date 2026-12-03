@@ -104,10 +104,11 @@ def _run(
     keepwarm_on: bool = True,
     work_item: bool = False,
     pings: int = 3,
+    warn_minutes: int = 3,
 ) -> Sender:
     idle_config = {
         "ttl_seconds": 600,
-        "warn_minutes": 3,
+        "warn_minutes": warn_minutes,
         "keepwarm": keepwarm_on,
         "keepwarm_pings": pings,
     }
@@ -372,3 +373,26 @@ def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> 
 
     assert [str(error) for error in sensor.errors] == ["inbox unavailable"]
     assert sender.notices  # the cache warning still fired
+
+
+def test_a_turn_running_at_the_timer_skips_the_ping_without_a_slot() -> None:
+    sensor = Sensor()
+    sensor.busy_after_send = True  # the ping's turn is still running when the next timer fires
+
+    _run(sensor, [_turn(typed="1"), _turn(), _turn()])
+
+    assert sensor.sent == [("ping", True)]  # the later timers found a turn running
+
+    again = Sensor()
+    _run(again, [_turn(typed="1"), _turn(), _turn()])
+    assert len(again.sent) == 3  # with no running turn each end sends the next ping
+
+
+def test_a_warn_lead_of_a_minute_or_less_sends_no_prompt_at_all() -> None:
+    sensor = Sensor()
+    _run(sensor, [_turn(typed="1"), _turn()], work_item=True, warn_minutes=1)
+
+    assert sensor.sent == []
+    assert sensor.notices == [
+        (0, "It is too late to send an idle prompt before the cache goes cold.")
+    ]

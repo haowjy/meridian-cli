@@ -641,3 +641,22 @@ def test_owned_claude_observations_publish_current_chat_while_running(
         assert (store / f"{source_session_id}.jsonl").read_text() == (
             json.dumps({"sessionId": source_session_id}) + "\n"
         )
+
+
+def test_identity_error_before_spawn_allocation_does_not_assert(tmp_path, monkeypatch):
+    from meridian.lib.spawn.lifecycle import SpawnLifecycleService
+    from meridian.lib.state.native_identity import NativeEntryMismatch, NativeKeyFields
+
+    context, registry = _build_primary_launch_context(
+        project_root=tmp_path, harness_id=HarnessId.CLAUDE, model="claude-sonnet-4-5"
+    )
+
+    def refuse(*args, **kwargs):
+        raise NativeEntryMismatch(
+            NativeKeyFields(session_id="first"), NativeKeyFields(session_id="other")
+        )
+
+    monkeypatch.setattr(SpawnLifecycleService, "start", refuse)
+    outcome = run_harness_process(context, registry, prepared=context.prepared)
+    assert outcome.exit_code == 1
+    assert outcome.primary_spawn_id is None

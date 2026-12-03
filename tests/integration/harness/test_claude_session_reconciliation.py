@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from meridian.lib.harness.claude import ClaudeAdapter
-from meridian.lib.harness.claude_sessions import project_slug
+from meridian.lib.harness.claude_sessions import claude_transcript_first_cwd, project_slug
 from meridian.lib.state.native_identity import NativeIdentity
 
 
@@ -122,3 +122,7 @@ def test_claude_reconciliation_preserves_recorded_id_for_existing_same_project_s
         started_at_epoch=now - 1,
     )
     assert observation.trampoline_successor_id is None
+
+
+def test_claude_cwd_lookup_tolerates_a_missing_transcript(tmp_path: Path) -> None:
+    assert claude_transcript_first_cwd(tmp_path / "not-yet-created.jsonl") is None

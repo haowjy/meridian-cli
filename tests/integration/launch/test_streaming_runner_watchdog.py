@@ -150,14 +150,28 @@ async def test_streaming_attempt_bounds_backend_startup_with_no_events(
     assert start_cancelled.is_set()
 
 
+class _EndMonotonicFailsClock(FakeClock):
+    def __init__(self, start: float = 0.0) -> None:
+        super().__init__(start=start)
+        self._monotonic_reads = 0
+
+    def monotonic(self) -> float:
+        self._monotonic_reads += 1
+        if self._monotonic_reads >= 2:
+            raise RuntimeError("end monotonic unavailable")
+        return super().monotonic()
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("clock_fails", [False, True], ids=["clock-works", "clock-fails"])
 async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    clock_fails: bool,
 ) -> None:
     runtime_root = resolve_project_runtime_root_for_write(tmp_path)
     registry = HarnessRegistry.with_defaults()
-    fake_clock = FakeClock(start=1_000.0)
+    fake_clock = (_EndMonotonicFailsClock if clock_fails else FakeClock)(start=1_000.0)
 
     monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
     monkeypatch.setattr(
@@ -205,5 +219,7 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
     assert row.status == "succeeded"
     assert row.terminal.exit_code == 0
     assert row.terminal.error is None
+    if clock_fails:
+        assert row.terminal.duration_secs == 0.0
     report = launch_paths(runtime_root, str(run.spawn_id)).report.read_text(encoding="utf-8")
     assert "Watchdog fallback completed." in report

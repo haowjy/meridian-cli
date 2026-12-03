@@ -129,6 +129,40 @@ def test_child_events_before_parent_user_do_not_supply_run_facts():
     assert facts.native_turn_ids == ("parent",)
 
 
+def test_v1_report_replaces_the_previous_assistant_message() -> None:
+    fold = OPENCODE_EXTRACTOR.create_fold()
+    for session, message_id, text, expected in (
+        ("ses_parent", "first", "earlier reply", "earlier reply"),
+        ("ses_child", "child", "nested reply", "earlier reply"),
+        ("ses_parent", "second", "final reply", "final reply"),
+    ):
+        _fold(
+            fold,
+            {
+                "type": "message.updated",
+                "properties": {
+                    "info": {"role": "assistant", "sessionID": session, "id": message_id}
+                },
+            },
+        )
+        _fold(
+            fold,
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "sessionID": session,
+                        "messageID": message_id,
+                        "type": "text",
+                        "text": text,
+                    },
+                },
+            },
+        )
+        assert fold.facts.first_session_id == "ses_parent"
+        assert fold.facts.final_text == expected
+
+
 def _fold(fold, payload):
     fold(
         RawHarnessEvent(

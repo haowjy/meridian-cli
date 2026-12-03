@@ -481,6 +481,7 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     [
         ({"type": "PLANNER_RESPONSE", "input_tokens": 2, "cache_read_tokens": 99_998}, True),
         ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 99_998}, False),
+        ({"type": "PLANNER_RESPONSE", "content": "usage missing"}, False),
         ({"type": "CHECKPOINT"}, False),
     ],
 )

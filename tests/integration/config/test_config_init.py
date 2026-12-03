@@ -148,3 +148,21 @@ def test_runtime_bootstrap_git_source_without_remote_falls_back_to_local_dirs(
     assert (project_root / ".meridian" / "work").is_dir()
     assert (project_root / ".meridian" / "archive" / "work").is_dir()
     assert (project_root / ".meridian" / "kb").is_dir()
+
+
+def test_config_init_uses_env_project_root_when_path_not_provided(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env_project_root = _repo(tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.setenv("MERIDIAN_PROJECT_DIR", env_project_root.as_posix())
+    monkeypatch.chdir(cwd)
+
+    result = config_init_sync(ConfigInitInput())
+
+    assert result.path == (env_project_root / "meridian.toml").as_posix()
+    assert (env_project_root / "meridian.toml").is_file()
+    assert not (cwd / "meridian.toml").exists()
+    assert not (env_project_root / "mars.toml").exists()

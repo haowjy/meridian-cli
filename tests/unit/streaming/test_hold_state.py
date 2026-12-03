@@ -762,6 +762,13 @@ def test_nudge_text(
     assert not any(part in text for part in hidden), text
 
 
+def test_nudge_identifies_the_unread_child_needed_before_finish() -> None:
+    text = nudge_text(RESET, (), (SECOND,), has_candidate=True, skips_ask=False, active_turn=False)
+
+    assert SECOND.spawn_id in text
+    assert "meridian spawn done" in text
+
+
 # state, action, deadline: 300 s after now while `answer` is open, otherwise the window
 DEADLINES: list[tuple[HoldState, ProfileAction, float | None]] = [
     (RESET, "wait", 900.0),

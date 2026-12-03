@@ -17,6 +17,7 @@ from meridian.lib.spawn.cleanup import (
 from meridian.lib.state import spawn_store
 from meridian.lib.state.process_scope_projection import (
     is_scope_released,
+    mark_scope_released,
     record_scope,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -145,3 +146,22 @@ def test_session_lease_cleanup_uses_birth_checked_os_liveness(
     assert is_scope_released(launch_paths(tmp_path, SpawnId(record.id)), scope.release_id) is (
         not expected_skip
     )
+
+
+def test_spawn_cleanup_does_not_signal_an_already_released_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from meridian.lib.spawn import cleanup as process_cleanup
+
+    record = _persist_spawn(tmp_path)
+    released = _scope("released")
+    launch = launch_paths(tmp_path, SpawnId(record.id))
+    record_scope(launch, released)
+    mark_scope_released(launch, released.release_id)
+
+    def unexpected_signal(*args: object, **kwargs: object) -> CleanupResult:
+        pytest.fail("cleanup attempted to signal a released scope")
+
+    monkeypatch.setattr(process_cleanup, "terminate_scope_sync", unexpected_signal)
+    [result] = terminate_spawn_scopes(tmp_path, record, reason="reaper")
+    assert result.skip_reason == "already_released"

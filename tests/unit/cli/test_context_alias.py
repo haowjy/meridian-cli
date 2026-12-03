@@ -56,3 +56,16 @@ def test_extra_context_with_capitals_resolves_by_any_spelling(
     assert context_dir_sync("MyNotes") == (root / "notes").as_posix()
     with pytest.raises(Exception, match="mynotes"):
         context_dir_sync("bogus")
+
+
+def test_context_ignores_stale_active_work_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from meridian.lib.ops.context import ContextInput, context_sync
+
+    _docs_repo(tmp_path, monkeypatch)
+    monkeypatch.setenv("MERIDIAN_ACTIVE_WORK_ID", "gone-item")
+    monkeypatch.setenv("MERIDIAN_ACTIVE_WORK_DIR", str(tmp_path / "oldwork"))
+    text = context_sync(ContextInput()).format_text()
+    assert "oldwork" not in text
+    assert "work: (no active work item" in text

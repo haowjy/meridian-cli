@@ -70,6 +70,8 @@ def test_tools_view_shows_tool_traffic_under_the_same_ordinals(tmp_path: Path) -
         (5, "assistant", "found the error"),
     ]
 
+    assert "Tool calls, output and injected messages" in " ".join(output.hints)
+
     output = _log(tmp_path, full=True, tools=True)
 
     assert [(index, role) for index, role, _ in _view(output)][1:] == [

@@ -11,8 +11,14 @@ import pytest
 
 from meridian.lib.harness.opencode_transcript import (
     OpenCodeV2StorageTranscriptProvider,
+    detect_opencode_db_schema,
+    extract_last_assistant_report,
     iter_opencode_db_events,
+    iter_opencode_db_session_events,
     iter_opencode_v2_db_events,
+    opencode_db_any_session_exists,
+    opencode_db_v2_session_exists,
+    read_last_model,
 )
 from meridian.lib.harness.transcript import (
     iter_transcript_events,
@@ -139,11 +145,7 @@ def test_raw_projection_keeps_compaction_and_checkpoint_setup(
     [
         {"type": "text", "text": 42},
         {"type": {}},
-        {
-            "type": "tool",
-            "tool": "bash",
-            "state": {"status": "completed", "input": 42, "output": "out"},
-        },
+        {"type": "future-material", "text": "unknown"},
     ],
 )
 def test_raw_projection_preserves_supported_content_beside_diagnostic(
@@ -233,6 +235,7 @@ def test_v2_rows_read_into_transcript_types(tmp_path: Path) -> None:
     assert session_row["parent_id"] == "ses_parent"
     assert session_row["idle_outcome"] == "succeeded"
 
+    assert extract_last_assistant_report(events) == "hello"
     parsed = parse_transcript_events_with_prologues(events)
     messages = [message for segment in parsed.segments for message in segment]
     assert [message.role for message in messages] == [
@@ -277,3 +280,24 @@ def test_provider_selection_is_schema_aware(tmp_path: Path) -> None:
     v1_file.parent.mkdir(parents=True)
     v1_file.write_text("{}\n")
     assert provider.supports(v1_file) is False
+
+
+def test_missing_table_and_fresh_db_are_graceful(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.db"
+    with sqlite3.connect(empty):
+        pass
+
+    assert list(iter_opencode_v2_db_events(session_id=_SESSION, db_path=empty)) == []
+    assert read_last_model(_SESSION, db_path=empty) is None
+    assert opencode_db_v2_session_exists(session_id=_SESSION, db_path=empty) is False
+    assert opencode_db_any_session_exists(session_id=_SESSION, db_path=empty) is False
+    assert detect_opencode_db_schema(tmp_path / "not-created.db") is None
+
+    no_messages = _write_v2(tmp_path, messages=[])
+    with sqlite3.connect(no_messages) as connection:
+        connection.execute("DROP TABLE session_message")
+    assert list(iter_opencode_v2_db_events(session_id=_SESSION, db_path=no_messages)) == []
+    assert list(iter_opencode_db_session_events(session_id=_SESSION, db_path=no_messages)) == []
+
+    missing_session = _write_v2(tmp_path / "other")
+    assert list(iter_opencode_v2_db_events(session_id="ses_nope", db_path=missing_session)) == []

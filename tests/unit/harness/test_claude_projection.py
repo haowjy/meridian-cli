@@ -14,7 +14,7 @@ from meridian.lib.core.permission_policy import (
     build_permission_policy,
     network_policy_name,
 )
-from meridian.lib.core.tools import PROJECT_ORIGIN
+from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.projections.permissions_claude import (
     compile_claude_permissions,
@@ -133,20 +133,25 @@ def test_claude_bash_deny_beside_a_scoped_allow_never_lets_the_allow_through(
         assert "Bash(meridian spawn done *)" in _settings_permission_entries(spec, "allow")
 
 
-def test_claude_projection_keeps_passthrough_agent_when_native_agents_enabled() -> None:
+@pytest.mark.parametrize("agents_disabled", [False, True], ids=["enabled", "disabled"])
+def test_claude_passthrough_agent_respects_native_agent_policy(agents_disabled: bool) -> None:
+    rules = (
+        (tool_rule("agent", "deny", "Agent").model_copy(update={"origin": PLATFORM_ORIGIN}),)
+        if agents_disabled
+        else ()
+    )
     spec = _spec(
         harness=HarnessId.CLAUDE,
         prompt="test",
-        permission_policy=PermissionPolicy(),
+        permission_policy=PermissionPolicy(rules=rules),
         extra_args=("--allowedTools", "Agent,Agent(custom),Bash(meridian spawn *)"),
     )
 
-    assert _settings_permission_entries(spec, "allow") == (
-        "mcp__meridian__meridian",
-        "Agent",
-        "Agent(custom)",
-        "Bash(meridian spawn *)",
-    )
+    allowed = _settings_permission_entries(spec, "allow")
+    assert "Bash(meridian spawn *)" in allowed
+    assert "mcp__meridian__meridian" in allowed
+    assert ("Agent" in allowed) is not agents_disabled
+    assert ("Agent(custom)" in allowed) is not agents_disabled
 
 
 def test_claude_meridian_report_distinguishes_command_precedence() -> None:
@@ -394,3 +399,17 @@ def test_claude_projection_loads_selected_plugin_dirs(
         command[index + 1] for index, token in enumerate(command) if token == "--plugin-dir"
     )
     assert projected_dirs == plugin_dirs
+
+
+def test_claude_projection_does_not_exclude_spawn_when_sandbox_is_disabled() -> None:
+    spec = _spec(
+        harness=HarnessId.CLAUDE,
+        prompt="test",
+        permission_policy=PermissionPolicy(
+            platform_rules=(PlatformRule(kind="meridian-commands", commands=(_COMPLETION_GRANT,)),),
+            sandbox="danger-full-access",
+        ),
+    )
+
+    settings = _settings(spec)
+    assert settings["sandbox"] == {"enabled": False}
