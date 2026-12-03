@@ -181,7 +181,7 @@ async def test_pi_inject_ack_outcomes(
             else:
                 with pytest.raises(DeliveryError, match=rejection):
                     await manager.deliver(rpc.spawn_id, "SECOND", source="test")
-        await rpc.stabilize()
+        await rpc.stabilize(settled_turns=len(prompts) - 1)
         outcome = await asyncio.wait_for(manager.wait_for_completion(rpc.spawn_id), 10)
         assert outcome is not None and outcome.status == "succeeded"
 

@@ -16,6 +16,7 @@ from meridian.lib.harness.connections.pi_rpc import PiRpcConnection, PiRpcTiming
 from meridian.lib.harness.pi_drain import PiDrainCoordinator
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.streaming import spawn_manager
+from meridian.lib.streaming.drain_coordinator import DrainStep
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.spawn_manager import SpawnManager
 from tests.support.fakes import FakeClock
@@ -52,6 +53,7 @@ class PiRpcHarness:
         self.clock = FakeClock(100.0)
         self.commands = root / "commands.jsonl"
         self.output: list[RawHarnessEvent] = []
+        self.settled_turns = 0
         self.connection = PiRpcConnection(timing=PiRpcTimingPolicy(clock=self.clock))
         self.spec = spec or ResolvedLaunchSpec(harness="pi", prompt=prompt)
         shim = root / "pi"
@@ -95,8 +97,12 @@ class PiRpcHarness:
 
     @asynccontextmanager
     async def manager(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SpawnManager]:
+        def on_step(step: DrainStep) -> None:
+            if isinstance(step, RawHarnessEvent) and step.event_type == "agent_settled":
+                self.settled_turns += 1
+
         def build(**kwargs):
-            plan = build_drain_plan(**kwargs, clock=self.clock)
+            plan = build_drain_plan(**kwargs, clock=self.clock, on_step=on_step)
             assert isinstance(plan.coordinator, PiDrainCoordinator)
             self.coordinator = plan.coordinator
             return plan
@@ -123,9 +129,12 @@ class PiRpcHarness:
         finally:
             await manager.shutdown()
 
-    async def stabilize(self) -> None:
+    async def stabilize(self, settled_turns: int = 1) -> None:
         await wait_until(
-            lambda: self.coordinator._coordinator.state.phase == "stabilizing",
+            lambda: (
+                self.settled_turns == settled_turns
+                and self.coordinator._coordinator.state.phase == "stabilizing"
+            ),
             description="Pi stabilization after assessed evidence",
         )
         await self.advance_timer()
