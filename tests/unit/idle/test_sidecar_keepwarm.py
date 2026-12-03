@@ -12,7 +12,10 @@ from meridian.lib.config.models import MeridianConfig
 from meridian.lib.harness.agy.idle import AgyIdleSensor
 from meridian.lib.harness.idle_types import CompactionOutcome, IdleEvent
 from meridian.lib.idle import keepwarm, sidecar
-from tests.unit.idle.test_service import Clock, Sender, service
+from meridian.lib.idle.service import IdleService
+from meridian.lib.idle.timeline import epoch_ms
+from tests.support.fakes import FakeClock
+from tests.unit.idle.test_service import MemoryStore, Sender
 
 if TYPE_CHECKING:
     from pytest import MonkeyPatch
@@ -20,12 +23,19 @@ if TYPE_CHECKING:
 SESSION = "c1"
 
 
-class JumpClock(Clock):
-    """Sleeping to a deadline moves time there at once."""
+class KeepwarmClock(FakeClock):
+    """Sleeping to a deadline moves time there at once, as the event-driven rewrite
+    of these tests will replace."""
 
-    async def sleep_until_ms(self, deadline_ms: int) -> None:
-        self.value = max(self.value, deadline_ms)
+    async def sleep_until(self, deadline: float) -> None:
+        if deadline > self.monotonic():
+            self.advance(deadline - self.monotonic())
         await asyncio.sleep(0)
+
+    async def sleep(self, seconds: float) -> None:
+        # Only the store poll uses a relative sleep. Park it until teardown so
+        # it doesn't jump past prompt deadlines while the service runs in a thread.
+        await asyncio.Future[None]()
 
 
 class Sensor:
@@ -104,11 +114,16 @@ def _run(
         "keepwarm_pings": pings,
     }
     config = MeridianConfig.model_validate({"harness": {"agy": {"idle": idle_config}}})
-    svc, clock, _, sender = service(config=config)
+    clock = KeepwarmClock(start=1_000.0)
+    sender = Sender()
+    svc = IdleService(
+        store=MemoryStore(),
+        config=config,
+        env={"MERIDIAN_SESSION_ROLE": "primary"},
+        now_ms=lambda: epoch_ms(clock),
+        notify_sender=sender,
+    )
     svc._has_work_item = lambda: work_item  # type: ignore[method-assign]
-    jump = JumpClock()
-    jump.value = clock.value = 1_000_000
-    svc._now_ms = lambda: jump.value  # type: ignore[method-assign]
     alive = {"yes": True}
     ctx = SimpleNamespace(
         harness_id="agy",
@@ -124,8 +139,7 @@ def _run(
                 sensor,  # type: ignore[arg-type]
                 ctx,  # type: ignore[arg-type]
                 service=svc,
-                clock=jump,
-                poll_seconds=100,
+                clock=clock,
                 error_reporter=SimpleNamespace(  # type: ignore[arg-type]
                     record=lambda *, phase, error: sensor.errors.append(error),
                     record_session_mismatch=lambda **_: None,

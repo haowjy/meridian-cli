@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Protocol
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.idle_types import (
     DetectIdleTtl,
     IdleEvent,
@@ -15,25 +14,9 @@ from meridian.lib.harness.idle_types import (
 )
 from meridian.lib.idle.keepwarm import Keepwarm
 from meridian.lib.idle.service import ArmResult, IdleService
+from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
 from meridian.lib.observability.debug_tracer import DebugTracer
 from meridian.lib.state.idle_store import IdleState, Stage
-
-
-class SidecarClock(Protocol):
-    """Clock seam for deterministic absolute-deadline tests."""
-
-    def now_ms(self) -> int: ...
-
-    async def sleep_until_ms(self, deadline_ms: int) -> None: ...
-
-
-class _RealClock:
-    def now_ms(self) -> int:
-        return int(time.time() * 1000)
-
-    async def sleep_until_ms(self, deadline_ms: int) -> None:
-        delay = max(0.0, (deadline_ms - self.now_ms()) / 1000)
-        await asyncio.sleep(delay)
 
 
 class SensorErrorReporter:
@@ -112,7 +95,7 @@ class _Coordinator:
     sensor: IdleSensor
     ctx: SidecarContext
     service: IdleService
-    clock: SidecarClock
+    clock: Clock
     harness: str
     error_reporter: SensorErrorReporter
     schedule_task: asyncio.Task[None] | None = None
@@ -172,7 +155,7 @@ class _Coordinator:
         ]
         stages.sort()
         for deadline, stage in stages:
-            await self.clock.sleep_until_ms(deadline)
+            await sleep_until_epoch_ms(self.clock, deadline)
             if not self.ctx.tui_alive():
                 return
             if await self.busy():
@@ -241,7 +224,7 @@ async def _consume_events(sensor: IdleSensor, coordinator: _Coordinator) -> None
 
 async def _poll_store(coordinator: _Coordinator, poll_seconds: float) -> None:
     while coordinator.ctx.tui_alive():
-        await asyncio.sleep(poll_seconds)
+        await coordinator.clock.sleep(poll_seconds)
         try:
             states = await asyncio.to_thread(
                 coordinator.service.status,
@@ -260,17 +243,17 @@ async def run(
     ctx: SidecarContext,
     *,
     service: IdleService | None = None,
-    clock: SidecarClock | None = None,
+    clock: Clock | None = None,
     poll_seconds: float = 5.0,
     error_reporter: SensorErrorReporter | None = None,
     detect_ttl: DetectIdleTtl | None = None,
 ) -> None:
     """Drive idle policy until launcher teardown; contain every sensor failure."""
 
-    resolved_clock = clock if clock is not None else _RealClock()
+    resolved_clock = clock if clock is not None else RealClock()
     resolved_service = service or IdleService(
         env=ctx.env,
-        now_ms=resolved_clock.now_ms,
+        now_ms=lambda: epoch_ms(resolved_clock),
         detect_ttl=detect_ttl,
     )
     resolved_error_reporter = error_reporter or SensorErrorReporter(ctx)
@@ -335,4 +318,4 @@ async def run(
                 resolved_error_reporter.close()
 
 
-__all__ = ["SensorErrorReporter", "SidecarClock", "run"]
+__all__ = ["SensorErrorReporter", "run"]

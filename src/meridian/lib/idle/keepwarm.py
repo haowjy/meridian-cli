@@ -9,8 +9,9 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
+from meridian.lib.core.clock import Clock
 from meridian.lib.harness.idle_types import (
     CompactionOutcome,
     CompactSink,
@@ -19,10 +20,8 @@ from meridian.lib.harness.idle_types import (
     SidecarContext,
 )
 from meridian.lib.idle.service import ArmResult, IdlePolicyConfig, IdleService
+from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
 from meridian.lib.state.idle_store import IdleState
-
-if TYPE_CHECKING:
-    from meridian.lib.idle.sidecar import SidecarClock
 
 STOP = "stop-waiting"
 COMPACT = "compact-now"
@@ -89,7 +88,7 @@ class Keepwarm:
         *,
         ctx: SidecarContext,
         service: IdleService,
-        clock: SidecarClock,
+        clock: Clock,
         harness: str,
         busy: Callable[[], Awaitable[bool]],
         report: Callable[[BaseException], None],
@@ -144,7 +143,7 @@ class Keepwarm:
                 await self._end_waiting(kw, None)
             limit = policy.keepwarm_pings if policy.keepwarm else 0
             kw = self._stretch = Stretch(result.stretch, limit)
-        now = self._clock.now_ms()
+        now = epoch_ms(self._clock)
         if kw.lead_ms is None and result.warn_at is not None:
             kw.lead_ms = result.warn_at - now
         choice = next(
@@ -252,8 +251,8 @@ class Keepwarm:
         self, sink: CompactSink, kw: Stretch, quiet_at: int, cold_at: int | None
     ) -> None:
         try:
-            await self._clock.sleep_until_ms(
-                quiet_at if cold_at is None else min(quiet_at, cold_at)
+            await sleep_until_epoch_ms(
+                self._clock, quiet_at if cold_at is None else min(quiet_at, cold_at)
             )
             if not self._ctx.tui_alive() or await self._open_state(kw) is None:
                 outcome = CompactionOutcome(skip_reason="the stretch closed")
@@ -291,7 +290,7 @@ class Keepwarm:
         """One later prompt, one lead after a turn that ended in this stretch. A turn running
         then skips it without a slot: that turn's own end schedules the next."""
 
-        await self._clock.sleep_until_ms(fire_at)
+        await sleep_until_epoch_ms(self._clock, fire_at)
         if not self._ctx.tui_alive() or kw.ended:
             return
         if await self._busy():
@@ -320,7 +319,7 @@ class Keepwarm:
             if not kw.sent:
                 await self._end_waiting(kw, _NO_PROMPTS)
             return
-        if self._clock.now_ms() >= cold_at:
+        if epoch_ms(self._clock) >= cold_at:
             await self._end_waiting(
                 kw, "It is too late to send an idle prompt before the cache goes cold."
             )

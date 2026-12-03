@@ -82,7 +82,7 @@ class AsyncDeterminism:
     ) -> None:
         for module in monotonic_modules:
             monkeypatch.setattr(module.time, "monotonic", self.clock.monotonic)
-        monkeypatch.setattr(asyncio, "sleep", self._fake_sleep)
+        monkeypatch.setattr(asyncio, "sleep", self.sleep)
 
     def install_on_running_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Patch the already-running loop's ``time()`` (call from inside async test)."""
@@ -91,9 +91,6 @@ class AsyncDeterminism:
 
     async def sleep(self, delay: float = 0.0) -> None:
         """Advance the fake clock by *delay* and yield one event-loop tick."""
-        await self._fake_sleep(delay)
-
-    async def _fake_sleep(self, delay: float = 0.0) -> None:
         if delay > 0:
             self.clock.advance(delay)
         await _real_asyncio_sleep(0)
