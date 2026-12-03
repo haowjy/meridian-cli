@@ -897,10 +897,13 @@ def version_location_violations(sources: Sources) -> list[Violation]:
     ]
 
 
-# `meridian mars hook`, run before every agy tool call, imports these modules (the
-# entrypoint at load, `mars_launch` in the fast path) and must stay at stdlib cost: one
-# module-level pydantic import adds ~50 ms to every shell command.
-_HOOK_FAST_PATH_ROOTS = ("meridian/cli/entrypoint.py", "meridian/lib/mars_launch.py")
+# A harness starts these paths before every agy tool call or statusline repaint.
+# A module-level dependency like pydantic adds its import cost to each invocation.
+_FAST_PATH_ROOTS = (
+    "meridian/cli/entrypoint.py",
+    "meridian/lib/mars_launch.py",
+    "meridian/lib/statusline/render.py",
+)
 
 
 def _module_level_imports(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
@@ -937,17 +940,16 @@ def _package_dotted(path: str) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def hook_fast_path_import_violations(sources: Sources) -> list[Violation]:
-    """Reject a non-stdlib import reachable at load time from the `mars hook` fast path."""
+def fast_path_import_violations(sources: Sources) -> list[Violation]:
+    """Reject a non-stdlib import reachable at load time from a per-event CLI fast path."""
 
     modules = {module.path: module for module in sources.python_modules}
     paths = frozenset(modules)
-    if not all(root in paths for root in _HOOK_FAST_PATH_ROOTS):
-        return []
+    roots = [root for root in _FAST_PATH_ROOTS if root in paths]
     stdlib = sys.stdlib_module_names
     violations: dict[tuple[str, str], Violation] = {}
-    importer: dict[str, str | None] = dict.fromkeys(_HOOK_FAST_PATH_ROOTS)
-    pending: list[str] = list(_HOOK_FAST_PATH_ROOTS)
+    importer: dict[str, str | None] = dict.fromkeys(roots)
+    pending = roots.copy()
     seen: set[str] = set()
 
     def reach(found: str, by: str) -> None:
@@ -995,9 +997,8 @@ def hook_fast_path_import_violations(sources: Sources) -> list[Violation]:
                         Violation(
                             path,
                             node.lineno,
-                            f"`{top}` loads on the `meridian mars hook` fast path, which runs "
-                            f"before every agy tool call ({chain(path)}): import it inside the "
-                            "function that uses it.",
+                            f"`{top}` loads on a per-event CLI fast path ({chain(path)}): "
+                            "keep its imports stdlib-only.",
                         ),
                     )
     return list(violations.values())
@@ -1250,7 +1251,7 @@ CHECKS: tuple[Check, ...] = (
     stale_context_env_allowlist,
     caller_env_read_violations,
     version_location_violations,
-    hook_fast_path_import_violations,
+    fast_path_import_violations,
     doc_pointer_violations,
 )
 

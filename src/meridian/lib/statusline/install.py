@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
@@ -19,7 +20,6 @@ from meridian.lib.harness.user_settings import (
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.statusline.fast_config import statusline_user_home
 
-_HARNESSES = ("claude", "agy", "pi", "opencode", "codex")
 _STATUS_LINE = ("statusLine",)
 
 type _State = Literal["installed", "custom", "not_installed", "unsupported"]
@@ -31,8 +31,20 @@ class HarnessStatuslineStatus:
     supported: bool
     state: _State
     settings_path: Path | None
-    current_command: str | None
     has_backup: bool
+    detail: str
+
+
+type _Outcome = Literal[
+    "installed", "already_installed", "not_installed", "skipped", "restored", "removed", "error"
+]
+
+
+@dataclass(frozen=True)
+class StatuslineChange:
+    harness: str
+    outcome: _Outcome
+    settings_path: Path | None
     detail: str
 
 
@@ -50,7 +62,7 @@ def _current_command(value: JsonValue) -> str | None:
 
 def _unsupported(harness: str) -> HarnessStatuslineStatus:
     return HarnessStatuslineStatus(
-        harness, False, "unsupported", None, None, False, "No bundled statusline for this harness."
+        harness, False, "unsupported", None, False, "No bundled statusline for this harness."
     )
 
 
@@ -71,15 +83,14 @@ def _json_status(
     current: tuple[bool, JsonValue],
 ) -> HarnessStatuslineStatus:
     present, value = current
-    command = _current_command(value)
     state: _State
-    if command == _command(harness):
+    if _current_command(value) == _command(harness):
         state, detail = "installed", "Meridian's statusline command is installed."
     elif present:
         state, detail = "custom", "The harness has a custom statusLine entry."
     else:
         state, detail = "not_installed", "No statusLine entry."
-    return HarnessStatuslineStatus(harness, True, state, path, command, backup.is_file(), detail)
+    return HarnessStatuslineStatus(harness, True, state, path, backup.is_file(), detail)
 
 
 def _pi_status(path: Path, state: _State) -> HarnessStatuslineStatus:
@@ -88,7 +99,7 @@ def _pi_status(path: Path, state: _State) -> HarnessStatuslineStatus:
         "custom": "A file with the extension's name already exists. It was left unchanged.",
         "not_installed": "Meridian's Pi extension is not installed.",
     }
-    return HarnessStatuslineStatus("pi", True, state, path, None, False, details[state])
+    return HarnessStatuslineStatus("pi", True, state, path, False, details[state])
 
 
 def _backup_path(home: Path, harness: str) -> Path:
@@ -121,11 +132,7 @@ def get_statusline_statuses(
     home = user_home or statusline_user_home()
     targets = statusline_targets()
     statuses: list[HarnessStatuslineStatus] = []
-    for harness in _HARNESSES:
-        if harness not in targets:
-            statuses.append(_unsupported(harness))
-            continue
-        path, _ = targets[harness]
+    for harness, (path, _) in targets.items():
         backup = _backup_path(home, harness)
         try:
             status = (
@@ -139,22 +146,19 @@ def get_statusline_statuses(
                 True,
                 "custom",
                 path,
-                None,
                 backup.is_file(),
                 f"Cannot read {path}: {error}",
             )
         statuses.append(status)
-    return tuple(statuses)
+    return (*statuses, _unsupported("opencode"), _unsupported("codex"))
 
 
-def _change_json(
-    harness: str, path: Path, backup: Path, *, install: bool
-) -> HarnessStatuslineStatus:
+def _change_json(harness: str, path: Path, backup: Path, *, install: bool) -> tuple[_Outcome, str]:
     current = read_object_entry(path, _STATUS_LINE)
-    status = _json_status(harness, path, backup, current)
+    managed = _current_command(current[1]) == _command(harness)
     if install:
-        if status.state == "installed":
-            return replace(status, detail="Meridian's statusline command was already installed.")
+        if managed:
+            return "already_installed", "Meridian's statusline command is already installed."
         had_entry, previous = current
         # The backup must commit before the user's setting can be overwritten.
         atomic_write_text(
@@ -162,76 +166,86 @@ def _change_json(
             json.dumps({"v": 1, "had_entry": had_entry, "previous": previous}) + "\n",
             permissions=PRIVATE_FILE_MODE,
         )
-        value = {"type": "command", "command": _command(harness)}
-        set_object_entry(path, _STATUS_LINE, value)
-        return _json_status(harness, path, backup, (True, value))
+        set_object_entry(path, _STATUS_LINE, {"type": "command", "command": _command(harness)})
+        return "installed", "Saved the previous setting and installed Meridian's statusline."
 
     saved = _read_backup(backup)
-    if saved is None and status.state != "installed":
-        return status
+    if saved is None and not managed:
+        return "not_installed", "No Meridian statusline to uninstall."
 
     restore, previous = saved if saved is not None else (False, None)
     if restore:
-        if status.state == "installed" or current != saved:
+        if managed or current != saved:
             set_object_entry(path, _STATUS_LINE, previous)
     else:
         remove_object_entry(path, _STATUS_LINE)
     backup.unlink(missing_ok=True)
-    return replace(
-        _json_status(harness, path, backup, (restore, previous)),
-        detail="Restored the previous statusLine." if restore else "Removed Meridian's statusLine.",
-    )
+    if restore:
+        return "restored", "Restored the previous statusLine."
+    return "removed", "Removed Meridian's statusLine."
 
 
-def _change_pi(path: Path, *, install: bool) -> HarnessStatuslineStatus:
+def _change_pi(path: Path, *, install: bool) -> tuple[_Outcome, str]:
     state = _pi_state(path)
     if install and state == "not_installed":
         atomic_write_text(path, PI_EXTENSION)
-        state = "installed"
-    elif not install and state == "installed":
+        return "installed", "Installed Meridian's Pi extension."
+    if state == "installed":
+        if install:
+            return "already_installed", "Meridian's Pi extension is already installed."
         path.unlink()
-        state = "not_installed"
-    return _pi_status(path, state)
+        return "removed", "Removed Meridian's Pi extension."
+    if state == "custom":
+        return "skipped", "A file with the extension's name already exists. It was left unchanged."
+    return "not_installed", "No Meridian extension to uninstall."
 
 
 def _change_statuslines(
     harnesses: Sequence[str] | None, user_home: Path | None, *, install: bool
-) -> tuple[HarnessStatuslineStatus, ...]:
+) -> tuple[StatuslineChange, ...]:
     home = user_home or statusline_user_home()
     targets = statusline_targets()
-    if harnesses is None:
-        harnesses = tuple(
-            harness
-            for harness, (_, root) in targets.items()
-            if root.is_dir() or (not install and _backup_path(home, harness).is_file())
-        )
-    statuses: list[HarnessStatuslineStatus] = []
-    for harness in dict.fromkeys(harnesses):
+    changes: list[StatuslineChange] = []
+    for harness in targets if harnesses is None else dict.fromkeys(harnesses):
         if harness not in targets:
-            statuses.append(_unsupported(harness))
+            changes.append(StatuslineChange(harness, "skipped", None, "Unsupported harness."))
             continue
-        path, _ = targets[harness]
-        with user_settings_transaction(path):
-            status = (
-                _change_pi(path, install=install)
-                if harness == "pi"
-                else _change_json(harness, path, _backup_path(home, harness), install=install)
+        path, root = targets[harness]
+        backup = _backup_path(home, harness)
+        try:
+            detected = (
+                harnesses is not None
+                or root.is_dir()
+                or (shutil.which(harness) is not None if install else backup.is_file())
             )
-        statuses.append(status)
-    return tuple(statuses)
+            if detected:
+                with user_settings_transaction(path):
+                    outcome, detail = (
+                        _change_pi(path, install=install)
+                        if harness == "pi"
+                        else _change_json(harness, path, backup, install=install)
+                    )
+            elif install:
+                outcome, detail = "skipped", "Harness not detected."
+            else:
+                outcome, detail = "not_installed", "No harness settings or statusline backup."
+        except (OSError, ValueError) as error:
+            outcome, detail = "error", str(error)
+        changes.append(StatuslineChange(harness, outcome, path, detail))
+    return tuple(changes)
 
 
 def install_statuslines(
     harnesses: Sequence[str] | None = None, *, user_home: Path | None = None
-) -> tuple[HarnessStatuslineStatus, ...]:
-    """Install into existing harness config roots, or explicitly named harnesses."""
+) -> tuple[StatuslineChange, ...]:
+    """Install for detected harnesses, or explicitly named harnesses."""
 
     return _change_statuslines(harnesses, user_home, install=True)
 
 
 def uninstall_statuslines(
     harnesses: Sequence[str] | None = None, *, user_home: Path | None = None
-) -> tuple[HarnessStatuslineStatus, ...]:
+) -> tuple[StatuslineChange, ...]:
     """Restore saved settings or remove a managed statusline with no backup."""
 
     return _change_statuslines(harnesses, user_home, install=False)

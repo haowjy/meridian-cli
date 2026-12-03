@@ -83,6 +83,10 @@ and so are command hooks and hook rows for machine events such as `inbox.receive
 can configure only builtins. Meridian runs commands
 outside the harness sandbox, so a repository's file must not be able to name a program.
 
+The statusline renderer reads `[statusline]` from the user file, never the
+project layers. Saved Claude and agy entries live in
+`~/.meridian/statusline/backups/<harness>.json` until uninstall.
+
 - Kind: files
 - Paths: `src/meridian/lib/config`
 - Docs: [configuration](../reference/configuration.md)

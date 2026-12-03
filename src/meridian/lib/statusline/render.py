@@ -153,10 +153,14 @@ def render_statusline(
 
 
 def run_render_fast_path(argv: Sequence[str]) -> int:
-    if len(argv) != 2 or argv[0] != "--harness" or argv[1] not in {"claude", "agy"}:
+    harness = ""
+    if len(argv) == 2 and argv[0] == "--harness":
+        harness = argv[1]
+    elif len(argv) == 1 and argv[0].startswith("--harness="):
+        harness = argv[0].partition("=")[2]
+    if harness not in {"claude", "agy"}:
         print("Usage: meridian statusline render --harness {claude,agy}", file=sys.stderr)
         return 2
-    harness = argv[1]
     try:
         raw = sys.stdin.read()
     except (OSError, UnicodeError):

@@ -929,6 +929,22 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         agent_route="none",
         needs_project=_never,
     ),
+    _write_rootless(("statusline",), "Customize harness statuslines.", needs_project=_never),
+    _read_rootless(
+        ("statusline", "status"), "Show statusline setup.", effect="none", needs_project=_never
+    ),
+    _write_rootless(
+        ("statusline", "install"), "Install bundled statuslines.", needs_project=_never
+    ),
+    _write_rootless(
+        ("statusline", "uninstall"), "Uninstall bundled statuslines.", needs_project=_never
+    ),
+    _read_rootless(
+        ("statusline", "render"),
+        "Render one harness statusline.",
+        effect="none",
+        needs_project=_never,
+    ),
     _read_rootless(
         ("config",),
         "Show configuration commands.",

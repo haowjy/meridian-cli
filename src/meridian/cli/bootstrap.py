@@ -133,6 +133,8 @@ def extract_global_options(
     command = _first_positional_token_with_index(argv)
     mars_at = command[0] if command is not None and command[1] == "mars" else None
 
+    statusline_at = command[0] if command is not None and command[1] == "statusline" else None
+
     index = start = kept = 0
     while True:
         # A step that moved past tokens and kept none removed a global option.
@@ -221,6 +223,16 @@ def extract_global_options(
             if not machine:
                 raise SystemExit("--machine requires a non-empty value")
             index += 1
+            continue
+        if (
+            statusline_at is not None
+            and index > statusline_at
+            and (arg == "--harness" or arg.startswith("--harness="))
+        ):
+            # This flag selects a statusline target, not a harness to launch.
+            end = index + (2 if arg == "--harness" else 1)
+            cleaned.extend(argv[index:end])
+            index = end
             continue
         if arg == "--harness":
             if index + 1 >= len(argv):

@@ -39,6 +39,13 @@ def main() -> None:
     if sys.argv[1:3] == ["mars", "hook"]:
         _exec_mars_hook(sys.argv[2:])
 
+    if sys.argv[1:3] == ["statusline", "render"] and not any(
+        token in {"-h", "--help"} for token in sys.argv[3:]
+    ):
+        from meridian.lib.statusline.render import run_render_fast_path
+
+        raise SystemExit(run_render_fast_path(sys.argv[3:]))
+
     from meridian.cli.bootstrap import meridian_managed_env_default
 
     with meridian_managed_env_default():

@@ -15,6 +15,7 @@ from meridian.cli.app_tree import (
     report_app,
     session_app,
     spawn_app,
+    statusline_app,
     streaming_app,
     task_dir_app,
     telemetry_app,
@@ -133,6 +134,12 @@ def _register_work() -> None:
     from meridian.cli.work_cmd import register_work_commands
 
     register_work_commands(work_app)
+
+
+def _register_statusline() -> None:
+    from meridian.cli.statusline_cmd import register_statusline_commands
+
+    register_statusline_commands(statusline_app)
 
 
 def _register_config() -> None:
@@ -272,6 +279,7 @@ REGISTRATION_HANDLERS: dict[str, Callable[[], None]] = {
     "session": _register_session,
     "work": _register_work,
     "config": _register_config,
+    "statusline": _register_statusline,
     "hooks": _register_hooks,
     "task-dir": _register_task_dir,
     "models": _register_models,
