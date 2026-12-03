@@ -206,18 +206,6 @@ def _claude_config_root() -> Path:
     return resolve_claude_config_root(os.environ, Path.cwd())
 
 
-def _claude_projects_root() -> Path:
-    return _claude_config_root() / "projects"
-
-
-def _claude_history_path() -> Path:
-    return _claude_config_root() / "history.jsonl"
-
-
-def _claude_project_dir(project_root: Path) -> Path:
-    return _claude_projects_root() / project_slug(project_root)
-
-
 def candidate_claude_project_dirs(
     project_root: Path,
     config_root_hint: Path | None = None,
@@ -374,15 +362,10 @@ def _find_tui_trampoline_successor_session_id(
     project_root: Path,
     recorded_session_id: str,
     started_at_epoch: float | None,
-    native_store: Path | None = None,
+    native_store: Path,
 ) -> str | None:
-    history_path = (
-        native_store.parent.parent / "history.jsonl"
-        if native_store is not None
-        else _claude_history_path()
-    )
-    project_dir = native_store or _claude_project_dir(project_root)
-    if not history_path.is_file() or not project_dir.is_dir():
+    history_path = native_store.parent.parent / "history.jsonl"
+    if not history_path.is_file() or not native_store.is_dir():
         return None
 
     looking_for_successor = False
@@ -429,7 +412,7 @@ def _find_tui_trampoline_successor_session_id(
                 if session_id in prior_same_project_session_ids:
                     return None
                 if not _valid_successor_transcript(
-                    project_dir=project_dir,
+                    project_dir=native_store,
                     session_id=session_id,
                     history_display=display,
                     history_timestamp=successor_timestamp,
@@ -479,16 +462,15 @@ def reconcile_tui_trampoline_session_id(
     *,
     project_root: Path,
     recorded_session_id: str,
-    started_at_epoch: float | None = None,
-    native_store: Path | None = None,
+    started_at_epoch: float | None,
+    native_store: Path,
 ) -> str | None:
     """Diagnose a TUI trampoline successor without changing the recorded identity."""
 
     normalized_session_id = recorded_session_id.strip()
     if not normalized_session_id:
         return None
-    project_dir = native_store or _claude_project_dir(project_root)
-    transcript_path = project_dir / f"{normalized_session_id}.jsonl"
+    transcript_path = native_store / f"{normalized_session_id}.jsonl"
     if transcript_path.is_file():
         return normalized_session_id
     trampoline_successor_id = _find_tui_trampoline_successor_session_id(

@@ -11,7 +11,7 @@ from meridian.lib.streaming import descendant_evidence as descendant_evidence_mo
 from meridian.lib.streaming.descendant_evidence import ReconciledDescendantEvidence
 from tests.support import legacy_rows
 from tests.support.history import warm_history_index
-from tests.support.resident_drain import start_row
+from tests.support.pi import start_row
 
 
 def test_reconciled_descendant_evidence_reports_invalid_rows_as_unknown(

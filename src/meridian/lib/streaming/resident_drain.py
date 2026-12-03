@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import structlog
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.delivery import Deliver, DeliveryRefused, TransportDead
 from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.semantics import EventSemantics, TerminalEventOutcome
@@ -449,13 +449,14 @@ class ResidentDrainCoordinator(CompletionCoordinator):
         poll_seconds: float | None,
         rearm_budget: int | None,
         cancel_descendants: Callable[[SpawnId], Awaitable[set[str]]],
+        clock: Clock | None = None,
     ) -> ResidentDrainCoordinator:
         if deadline_seconds <= 0:
             raise ValueError("resident completion deadline must be positive")
         runtime_root = launch.runtime_root
         spawn_id = launch.spawn_id
         resolved_poll = poll_seconds if poll_seconds and poll_seconds > 0 else 5.0
-        clock = time.monotonic
+        monotonic = (clock or RealClock()).monotonic
         if native is None and backend is None:
             raise ValueError("a hold needs a native task source or resident backend control")
         evidence = HoldEvidence(
@@ -466,7 +467,7 @@ class ResidentDrainCoordinator(CompletionCoordinator):
                     reads_unread=True,
                 ),
                 poll_seconds=resolved_poll,
-                clock=clock,
+                clock=monotonic,
             ),
             native=native,
         )
@@ -481,7 +482,7 @@ class ResidentDrainCoordinator(CompletionCoordinator):
             deadline_seconds=deadline_seconds,
             grace_seconds=ASK_GRACE_SECONDS,
             rearm_budget=rearm_budget,
-            clock=clock,
+            clock=monotonic,
         )
         return cls(
             evidence=evidence,
@@ -490,7 +491,7 @@ class ResidentDrainCoordinator(CompletionCoordinator):
                 spawn_id=spawn_id,
                 cancel_descendants=cancel_descendants,
             ),
-            clock=clock,
+            clock=monotonic,
         )
 
     @property

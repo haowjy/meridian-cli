@@ -197,6 +197,7 @@ class DescendantRefreshOwner:
         self._requested = 0
         self._next_due: float | None = None
         self._wakes: asyncio.Queue[None] = asyncio.Queue()
+        self._committed = asyncio.Event()
         self._closed = True
         self._generation = 0
         self._signature: object = None
@@ -240,6 +241,7 @@ class DescendantRefreshOwner:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self._next_due = None
+        self._committed.set()
         self._wakes.put_nowait(None)
 
     def request(self) -> int:
@@ -257,6 +259,14 @@ class DescendantRefreshOwner:
 
     def validated(self, request: int) -> bool:
         return self._snapshot is not None and self._snapshot.completed_request >= request
+
+    async def wait_until_validated(self, request: int) -> None:
+        """Observe a specific refresh without consuming the coordinator's wake."""
+        while not self.validated(request):
+            if self._closed:
+                raise RuntimeError("descendant refresh closed before committing")
+            self._committed.clear()
+            await self._committed.wait()
 
     @property
     def next_due_at(self) -> float | None:
@@ -328,6 +338,7 @@ class DescendantRefreshOwner:
                 # Policy callback failures cannot strand the owner or suppress
                 # the completion wake; the coordinator will still reevaluate.
                 logger.exception("Descendant refresh commit callback failed")
+        self._committed.set()
         self._wakes.put_nowait(None)
         if self._requested > self._task_request:
             self._schedule()

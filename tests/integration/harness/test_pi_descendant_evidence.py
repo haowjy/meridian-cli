@@ -1,4 +1,4 @@
-"""Characterize Pi's reconciled-descendant and private-work authority."""
+"""Pi completion waits on reconciled descendants and its private work evidence."""
 
 from __future__ import annotations
 
@@ -15,28 +15,12 @@ from meridian.lib.streaming.drain_coordinator import DrainTerminalDecision
 from meridian.lib.streaming.drain_policy import DrainAction
 from tests.support import legacy_rows
 from tests.support.launch_paths import launch_paths
-from tests.support.pi import PiDrainScenario, pi_event, write_json
-from tests.support.resident_drain import start_row
+from tests.support.pi import PiDrainScenario, pi_event, start_row, write_json
 
 _AGENT_END = pi_event("agent_settled")
 _SUCCESS = TerminalEventOutcome(status="succeeded", exit_code=0)
 _TERMINATE = DrainAction(terminate=True, emit_turn_boundary=False)
 _start_pi = PiDrainScenario.start
-
-
-async def _finish_after_refresh(started: PiDrainScenario):  # type: ignore[no-untyped-def]
-    decision = None
-    for _ in range(5):
-        await asyncio.wait_for(started.coordinator.wait_for_aux_wake(), timeout=5)
-        decision = await started.coordinator.handle_aux_wake()
-        if decision.recorded_outcome is not None:
-            return decision
-        started.clock.advance(0.05)
-        decision = await started.coordinator.handle_timeout()
-        if decision.recorded_outcome is not None:
-            return decision
-    assert decision is not None
-    return decision
 
 
 async def _assess_terminal(started: PiDrainScenario) -> DrainTerminalDecision:
@@ -64,7 +48,7 @@ async def test_pi_tree_authority_waits_for_finalizing_child_publication_and_cons
         )
         started.clock.advance(0.25)
         await started.coordinator.handle_timeout()
-        await started.coordinator.wait_for_aux_wake()
+        await started.await_refresh()
         unpublished = await started.coordinator.handle_aux_wake()
         assert unpublished.recorded_outcome is None
         assert any(
@@ -73,22 +57,41 @@ async def test_pi_tree_authority_waits_for_finalizing_child_publication_and_cons
         )
         spawn_store.finalize_spawn(tmp_path, SpawnId("p2"), "succeeded", 0, origin="runner")
         child_runner.close()
-        write_json(
-            tmp_path / "spawns" / "p1" / "observed-spawns.json",
-            {
-                "v": 1,
-                "spawn_id": "p1",
-                "observed_spawn_ids": ["p2"],
-            },
-        )
-        started.clock.advance(0.25)
-        ready = await started.coordinator.handle_timeout()
-        started.clock.advance(0.05)
-        await started.coordinator.handle_timeout()
-        stabilized = await _finish_after_refresh(started)
+        watcher = started.coordinator._evidence.quiescence_tracker._disk_watcher
+        assert watcher is not None
+        waiting = asyncio.Event()
 
-        assert ready.recorded_outcome is None
-        assert stabilized.recorded_outcome == _SUCCESS
+        async def wait_for_disk_change() -> None:
+            waiting.set()
+            await watcher.wait_for_change()
+
+        wake = asyncio.create_task(wait_for_disk_change())
+        try:
+            await waiting.wait()
+            write_json(
+                tmp_path / "spawns" / "p1" / "observed-spawns.json",
+                {
+                    "v": 1,
+                    "spawn_id": "p1",
+                    "observed_spawn_ids": ["p2"],
+                },
+            )
+            await watcher.force_rescan()
+            await asyncio.wait_for(wake, 10)
+        finally:
+            wake.cancel()
+            await asyncio.gather(wake, return_exceptions=True)
+
+        waiting.clear()
+        next_wake = asyncio.create_task(wait_for_disk_change())
+        try:
+            await waiting.wait()
+            assert not next_wake.done(), "the watcher delivered the same change twice"
+        finally:
+            next_wake.cancel()
+            await asyncio.gather(next_wake, return_exceptions=True)
+
+        assert await started.settle() == _SUCCESS
     finally:
         child_runner.close()
         await started.coordinator.stop()
@@ -118,3 +121,36 @@ async def test_pi_tree_only_descendant_triggers_process_exit_cleanup(
         assert started.cleanups == ["pi_process_exit_with_tracked_children"]
     finally:
         await started.coordinator.stop()
+
+
+@pytest.mark.asyncio
+async def test_pi_eof_during_stabilization_cannot_bypass_child_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    live_launches,
+) -> None:
+    started = await _start_pi(tmp_path, monkeypatch)
+    coordinator = started.coordinator
+    try:
+        await started.await_refresh()
+        await coordinator.handle_aux_wake()
+        terminal = await _assess_terminal(started)
+        start_row(tmp_path, "p-after-candidate", HarnessId.CODEX, "p1", launch_lock=live_launches())
+
+        assert terminal.recorded_outcome is None
+        assert coordinator.handle_close(intentional_stop=False) == _SUCCESS
+        assert coordinator.should_defer_close() is True
+
+        started.clock.advance(0.05)
+        requested = await coordinator.handle_timeout()
+        assert requested.recorded_outcome is None
+        await started.await_refresh()
+        refreshed = await coordinator.handle_aux_wake()
+        started.clock.advance(0.001)
+        rejected = await coordinator.handle_timeout()
+
+        assert refreshed.recorded_outcome is None
+        assert rejected.recorded_outcome is None
+        assert coordinator.classify_outstanding_work().spawn_children is True
+    finally:
+        await coordinator.stop()

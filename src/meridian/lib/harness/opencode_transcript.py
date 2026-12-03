@@ -795,21 +795,6 @@ def extract_last_assistant_report(events: Iterable[dict[str, object]]) -> str | 
     return last_assistant
 
 
-def extract_last_assistant_report_from_session_path(path: Path) -> str | None:
-
-    def _no_json(
-        path: Path,
-        *,
-        current: Callable[[], bool] | None = None,
-        validation: TranscriptValidation | None = None,
-    ) -> Iterator[dict[str, object]]:
-        del path, current, validation
-        return iter(())
-
-    provider = OpenCodeStorageTranscriptProvider(iter_json_events=_no_json)
-    return extract_last_assistant_report(provider.iter_events(path))
-
-
 __all__ = [
     "OpenCodeDbSchema",
     "OpenCodeStorageTranscriptProvider",
@@ -818,7 +803,6 @@ __all__ = [
     "db_schema",
     "detect_opencode_db_schema",
     "extract_last_assistant_report",
-    "extract_last_assistant_report_from_session_path",
     "interpret_opencode_v2_record",
     "iter_opencode_db_events",
     "iter_opencode_db_session_events",

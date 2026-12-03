@@ -33,10 +33,7 @@ from meridian.lib.streaming.completion_contracts import CompletionCleanupRequest
 from meridian.lib.streaming.control_socket import ControlSocketServer, control_socket_path
 from meridian.lib.streaming.drain_coordinator import DrainPlan
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
-from meridian.lib.streaming.drain_policy import (
-    TURN_BOUNDARY_EVENT_TYPE,
-    DrainPolicy,
-)
+from meridian.lib.streaming.drain_policy import TURN_BOUNDARY_EVENT_TYPE
 from meridian.lib.streaming.spawn_dispatch import dispatch_start
 from meridian.lib.streaming.spawn_drain_loop import (
     SpawnDrainLoop,
@@ -123,7 +120,6 @@ class SpawnManager:
         config: ConnectionConfig,
         spec: ResolvedLaunchSpec,
         *,
-        drain_policy: DrainPolicy | None = None,
         event_hook: EventHook | None = None,
     ) -> HarnessConnection[Any]:
 
@@ -172,7 +168,6 @@ class SpawnManager:
 
         try:
             connection = await self._start_connection(config, spec)
-            resolved_policy = drain_policy
             control_server = self._control_server_factory(
                 spawn_id,
                 socket_path,
@@ -186,8 +181,6 @@ class SpawnManager:
                 receiver=connection,
                 config=config,
             )
-            if resolved_policy is not None:
-                drain_plan = drain_plan.with_policy(resolved_policy)
             # Declare once, before any event drains, which `spawn done`/`rearm`
             # signals this plan consumes; the CLI refuses the rest.
             write_accepted_signals(launch, drain_plan.accepted_signals)

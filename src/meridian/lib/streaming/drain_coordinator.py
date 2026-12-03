@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from meridian.lib.streaming.drain_policy import DrainAction, DrainPolicy, SingleTurnDrainPolicy
@@ -11,6 +11,7 @@ from meridian.lib.streaming.drain_teardown import (
 )
 
 if TYPE_CHECKING:
+    from meridian.lib.core.clock import Clock
     from meridian.lib.harness.connections.base import RawHarnessEvent
     from meridian.lib.harness.semantics import NormalizedHarnessEvent, TerminalEventOutcome
     from meridian.lib.state.spawn_signals import SpawnSignalKind
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 
 # What a terminal event does to the retained report text.
 ReportStep = Literal["capture", "clear", "keep"]
+type DrainStep = RawHarnessEvent | Literal["aux", "timeout", "eof"]
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,9 @@ class DrainPlan:
     """Complete drain-loop configuration for one active spawn."""
 
     coordinator: DrainCoordinator | None = None
+    clock: Clock | None = None
+    # Synchronous observation after a wake has changed the coordinator state.
+    on_step: Callable[[DrainStep], None] | None = None
     policy: DrainPolicy | None = None
     raw_terminal_frames_authoritative: bool = True
     on_policy_selected: Callable[[DrainPolicy], None] | None = None
@@ -83,9 +88,6 @@ class DrainPlan:
 
     def selected_policy(self) -> DrainPolicy:
         return self.policy or SingleTurnDrainPolicy()
-
-    def with_policy(self, policy: DrainPolicy) -> DrainPlan:
-        return replace(self, policy=policy)
 
 
 class DrainCoordinator(Protocol):

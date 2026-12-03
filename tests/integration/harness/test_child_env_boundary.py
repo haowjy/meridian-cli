@@ -23,63 +23,34 @@ from meridian.lib.state.paths import (
 )
 from tests.support.launch_paths import launch_paths
 
-_PI_HELP = (
-    "--mode rpc --model --append-system-prompt --session --session-id --fork "
-    "--session-dir --no-extensions -e --extension PI_CODING_AGENT_SESSION_DIR"
-)
 
-
-def _write_recording_harness(path: Path, *, harness: HarnessId) -> None:
-    main_protocol = (
-        "for line in sys.stdin:\n"
-        "    payload = json.loads(line)\n"
-        "    if payload.get('type') == 'prompt':\n"
-        "        print(json.dumps({'type': 'agent_start'}), flush=True)\n"
-        "        print(json.dumps({'type': 'agent_end', 'messages': "
-        "[{'role': 'assistant', 'stopReason': 'stop'}]}), flush=True)\n"
-        "        print(json.dumps({'type': 'agent_settled', 'aborted': False}), flush=True)\n"
-        "    elif payload.get('type') == 'abort':\n"
-        "        raise SystemExit(0)\n"
-        if harness is HarnessId.PI
-        else "for _line in sys.stdin:\n    pass\n"
-    )
-    version_output = "pi 1.1.0" if harness is HarnessId.PI else "2.1.0"
-    help_branch = (
-        f"if '--help' in sys.argv[1:]:\n    print({_PI_HELP!r})\n    raise SystemExit(0)\n"
-        if harness is HarnessId.PI
-        else ""
-    )
+def _write_recording_claude(path: Path) -> None:
     path.write_text(
         f"#!{sys.executable}\n"
-        "import json\n"
-        "import os\n"
-        "import sys\n"
+        "import json, os, sys\n"
         "with open(os.environ['HARNESS_ENV_LOG'], 'a', encoding='utf-8') as handle:\n"
         "    handle.write(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}) + '\\n')\n"
-        "if '--version' in sys.argv[1:]:\n"
-        f"    print({version_output!r})\n"
-        "    raise SystemExit(0)\n"
-        f"{help_branch}"
-        f"{main_protocol}",
+        "if '--version' in sys.argv[1:]: print('2.1.0'); raise SystemExit(0)\n"
+        "for _line in sys.stdin: pass\n",
         encoding="utf-8",
     )
     path.chmod(0o755)
 
 
 async def _wait_for_records(path: Path, count: int) -> list[dict[str, object]]:
-    for _ in range(100):
-        if path.exists():
-            # The child appends JSONL while this observer polls. A visible file
-            # can still end in an unfinished write; only consume committed lines.
-            records = [
-                json.loads(line)
-                for line in path.read_text().splitlines(keepends=True)
-                if line.endswith("\n")
-            ]
-            if len(records) >= count:
-                return records
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"expected {count} harness environment records at {path}")
+    async with asyncio.timeout(10):
+        while True:
+            if path.exists():
+                # The child appends JSONL while this observer polls. A visible file
+                # can still end in an unfinished write; only consume committed lines.
+                records = [
+                    json.loads(line)
+                    for line in path.read_text().splitlines(keepends=True)
+                    if line.endswith("\n")
+                ]
+                if len(records) >= count:
+                    return records
+            await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -89,7 +60,7 @@ async def test_claude_probe_and_main_process_share_sanitized_bound_environment(
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _write_recording_harness(bin_dir / "claude", harness=HarnessId.CLAUDE)
+    _write_recording_claude(bin_dir / "claude")
     env_log = tmp_path / "claude-env.jsonl"
     bound_home = tmp_path / "bound-home"
     child_env = build_harness_child_env(

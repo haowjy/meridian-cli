@@ -151,3 +151,51 @@ def write_opencode_db_session_with_parts(
                     ),
                 )
         connection.commit()
+
+
+V2_SESSION_ID = "ses_v2_fixture"
+V2_MESSAGES: list[tuple[str, dict[str, object]]] = [
+    ("user", {"time": {"created": 1}, "text": "say hi"}),
+    (
+        "assistant",
+        {
+            "time": {"created": 2},
+            "agent": "build",
+            "model": {"id": "mimo-v2.5-free", "providerID": "opencode"},
+            "content": [
+                {"type": "text", "text": "hello"},
+                {
+                    "type": "tool",
+                    "name": "shell",
+                    "state": {
+                        "status": "completed",
+                        "input": {"command": "echo hi"},
+                        "content": [{"type": "text", "text": "hi\n"}],
+                    },
+                },
+            ],
+        },
+    ),
+    ("idle", {"time": {"created": 3}, "outcome": "succeeded"}),
+]
+
+
+def write_v2_fixture(
+    tmp_path: Path,
+    *,
+    session_id: str = V2_SESSION_ID,
+    messages: list[tuple[str, dict[str, object]]] | None = None,
+    model: dict[str, object] | None = None,
+    parent_id: str | None = None,
+    idle_outcome: str | None = None,
+) -> Path:
+    path = tmp_path / "opencode.db"
+    write_opencode_v2_db_session(
+        db_path=path,
+        session_id=session_id,
+        messages=V2_MESSAGES if messages is None else messages,
+        model={"id": "mimo-v2.5-free", "providerID": "opencode"} if model is None else model,
+        parent_id=parent_id,
+        idle_outcome=idle_outcome,
+    )
+    return path

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -12,8 +12,6 @@ from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.pi_disk_watcher import PiDiskWatcher
 from meridian.lib.harness.semantics import TerminalEventOutcome, normalize_event
 from meridian.lib.streaming.drain_policy import DrainAction
-from tests.support.async_determinism import wait_until
-from tests.support.history import warm_history_index
 from tests.support.pi import PiDrainScenario, pi_event, write_json
 
 
@@ -53,31 +51,7 @@ def bash_file(*, status: str = "exited", consumed: float | None = None) -> dict[
 
 
 async def scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> PiDrainScenario:
-    warm_history_index(root)
-    started = await PiDrainScenario.start(root, monkeypatch, patch_clock=False)
-    core = started.coordinator._coordinator
-    core._clock = started.clock.monotonic
-    started.coordinator._profile._clock = started.clock.monotonic
-    started.coordinator._evidence._refresh._clock = started.clock.monotonic
-    await started.idle()
-    for _ in range(100):
-        if started.coordinator._evidence._refresh._snapshot is not None:
-            break
-        await asyncio.sleep(0.025)
-    return started
-
-
-async def settle(started: PiDrainScenario):  # type: ignore[no-untyped-def]
-    for _ in range(80):
-        await asyncio.sleep(0.025)
-        decision = await started.coordinator.handle_aux_wake()
-        if decision.recorded_outcome:
-            return decision.recorded_outcome
-        started.clock.advance(0.05)
-        decision = await started.coordinator.handle_timeout()
-        if decision.recorded_outcome:
-            return decision.recorded_outcome
-    return None
+    return await PiDrainScenario.start(root, monkeypatch, mark_idle=True)
 
 
 @pytest.mark.parametrize("work_kind", ["child", "bash"])
@@ -98,15 +72,15 @@ async def test_done_cannot_skip_owed_result_or_notice_response(
     try:
         await started.terminal()
         started.clock.advance(6)
-        assert await settle(started) is None
+        assert await started.settle() is None
         assert started.nudges == []
         # Native smoke: a generic nudge caused done before the notice arrived.
         await started.observe("agent_start")
         started.done()
         assert (await started.timeout()).recorded_outcome is None
-        assert await settle(started) is None
+        assert await started.settle() is None
         await started.idle()
-        assert await settle(started) is None  # idle done still cannot waive the result
+        assert await started.settle() is None  # idle done still cannot waive the result
         write_private(
             tmp_path,
             "launch-receipts.json",
@@ -116,7 +90,7 @@ async def test_done_cannot_skip_owed_result_or_notice_response(
                 "messages": {"notice": [work_id]},
             },
         )
-        assert await settle(started) is None
+        assert await started.settle() is None
         await started.observe(
             "message_start",
             {
@@ -127,7 +101,7 @@ async def test_done_cannot_skip_owed_result_or_notice_response(
                 },
             },
         )
-        assert await settle(started) is None  # causal ACK must not end its active turn
+        assert await started.settle() is None  # causal ACK must not end its active turn
         observation = tmp_path / "pi-bash" / "p1" / "delivery-observations.json"
         assert json.loads(observation.read_text())["observed_message_ids"] == ["notice"]
         await started.idle()
@@ -137,7 +111,7 @@ async def test_done_cannot_skip_owed_result_or_notice_response(
             latest,
             DrainAction(terminate=True, emit_turn_boundary=False),
         )
-        assert await settle(started) is latest
+        assert await started.settle() is latest
     finally:
         await started.stop()
 
@@ -153,7 +127,7 @@ async def test_done_waits_for_active_turn_but_can_release_running_background_wor
         await started.terminal()
         await started.observe("agent_start")
         started.done()
-        assert await settle(started) is None
+        assert await started.settle() is None
         await started.idle()
         latest = TerminalEventOutcome(status="succeeded", exit_code=0)
         await started.coordinator.handle_terminal_event(
@@ -161,7 +135,7 @@ async def test_done_waits_for_active_turn_but_can_release_running_background_wor
             latest,
             DrainAction(terminate=True, emit_turn_boundary=False),
         )
-        assert await settle(started) is latest
+        assert await started.settle() is latest
     finally:
         await started.stop()
 
@@ -175,61 +149,39 @@ async def test_explicit_bash_consumption_needs_no_followup(
     started = await scenario(tmp_path, monkeypatch)
     try:
         await started.terminal()
-        outcome = await settle(started)
+        outcome = await started.settle()
         assert outcome is not None and outcome.status == "succeeded"
     finally:
         await started.stop()
 
 
 @pytest.mark.asyncio
-async def test_child_result_is_owed_without_origin_log_or_bash_record(
+@pytest.mark.parametrize("mode", ["background", "foreground"])
+async def test_child_result_admission_depends_on_launch_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["background", "foreground"],
 ) -> None:
     from meridian.lib.state import spawn_store
 
     started = await scenario(tmp_path, monkeypatch)
-    started.row("p2", parent_id="p1", launch_mode="background")
+    started.row("p2", parent_id="p1", launch_mode=mode)
     spawn_store.finalize_spawn(tmp_path, SpawnId("p2"), "succeeded", 0, origin="runner")
     try:
         await started.terminal()
-        assert await settle(started) is None
-        write_json(
-            tmp_path / "spawns" / "p1" / "observed-launches.json",
-            {
-                "v": 1,
-                "spawn_id": "p1",
-                "observed_launches": ["p2:1"],
-                "wait_reservations": {},
-            },
-        )
-        outcome = await settle(started)
-        assert outcome is not None and outcome.status == "succeeded"
-    finally:
-        await started.stop()
-
-
-@pytest.mark.asyncio
-async def test_foreground_child_result_is_not_owed_by_the_drain(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from meridian.lib.state import spawn_store
-
-    started = await scenario(tmp_path, monkeypatch)
-    # A launcher that waited for a foreground child already saw its result; the
-    # watcher never delivers one, so a drain that waited here would burn the whole
-    # delivery window and then fail.
-    started.row("p2", parent_id="p1", launch_mode="foreground")
-    spawn_store.finalize_spawn(tmp_path, SpawnId("p2"), "succeeded", 0, origin="runner")
-    try:
-        await started.terminal()
-        refresh = started.coordinator._evidence._refresh
-        refresh.request()
-        await wait_until(lambda: any(row.id == "p2" for row in refresh.records))
-        evidence = started.coordinator._evidence
-        assert evidence._pending_result_blockers(evidence._private_work_snapshot()) == ()
-        outcome = await settle(started)
+        outcome = await started.settle()
+        if mode == "background":
+            assert outcome is None
+            write_json(
+                tmp_path / "spawns" / "p1" / "observed-launches.json",
+                {
+                    "v": 1,
+                    "spawn_id": "p1",
+                    "observed_launches": ["p2:1"],
+                    "wait_reservations": {},
+                },
+            )
+            outcome = await started.settle()
         assert outcome is not None and outcome.status == "succeeded"
     finally:
         await started.stop()
@@ -330,7 +282,7 @@ async def test_consumed_admission_survives_cold_coordinator_restart(
     started = await scenario(tmp_path, monkeypatch)
     try:
         await started.terminal()
-        outcome = await settle(started)
+        outcome = await started.settle()
         assert outcome is not None and outcome.status == "succeeded"
     finally:
         await started.stop()
@@ -353,7 +305,7 @@ async def test_foreground_ownership_loss_is_unknown_until_explicit_detach(
         )
         value["records"]["b1"]["is_tracked"] = False  # type: ignore[index]
         write_private(tmp_path, "bash-records.json", value)
-        outcome = await settle(started)
+        outcome = await started.settle()
         assert outcome is not None and outcome.status == "succeeded"
     finally:
         await started.stop()

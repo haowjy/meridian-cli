@@ -30,19 +30,9 @@ class SingleTurnDrainPolicy:
         return DrainAction(terminate=True, emit_turn_boundary=False)
 
 
-class PersistentDrainPolicy:
-    """Persistent: succeeded turns emit a boundary and continue; errors/cancels terminate."""
-
-    def classify(self, outcome: TerminalEventOutcome) -> DrainAction:
-        if outcome.status == "succeeded":
-            return DrainAction(terminate=False, emit_turn_boundary=True)
-        return DrainAction(terminate=True, emit_turn_boundary=False)
-
-
 __all__ = [
     "TURN_BOUNDARY_EVENT_TYPE",
     "DrainAction",
     "DrainPolicy",
-    "PersistentDrainPolicy",
     "SingleTurnDrainPolicy",
 ]

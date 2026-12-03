@@ -106,7 +106,7 @@ report text, never another session's transcript (`lib/core/context_ref.py`). Tur
 reaches a notification only when `notify.include_messages` is set.
 
 **Checked by** `tests/integration/harness/test_child_env_boundary.py`, the redaction
-case in `test_pi_integration.py`, and `tests/unit/idle/`.
+case in `test_pi_rpc.py`, and `tests/unit/idle/`.
 
 **Gaps.** Nothing checks guardrail stripping or `config show` redaction. Telemetry has
 no redaction pass: what an event records is up to its emitter. Idle excerpts sit in plain text in the idle state file, a second

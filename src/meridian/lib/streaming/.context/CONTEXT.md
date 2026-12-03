@@ -34,7 +34,10 @@ new candidate replaces it. Pi drops the text with its candidate.
 Terminal outcome precedence is drain success, then an authoritative stop, then the
 remaining drain outcome. Publication precedes best-effort teardown, so slow or failed cleanup cannot
 rewrite the outcome. A stop waits for its own cleanup; shutdown drains the remaining tasks.
-Deadlines use process-local monotonic time and do not survive a crash.
+Deadlines use process-local monotonic time and do not survive a crash. In tests,
+pass a Clock into the drain plan so the coordinator and its waiter use the same time.
+Wait for a requested descendant refresh without consuming the drain's wake, and
+use the plan's step observer when an assertion needs to follow the drain's decision.
 
 ## Control socket
 

@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from asyncio.subprocess import PIPE
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.delivery import DeliveryKind, DeliveryRefused, TransportDead
 from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.bundle import project_subprocess_spec
@@ -27,6 +27,7 @@ from meridian.lib.harness.connections.base import (
 from meridian.lib.harness.connections.managed_stdio import (
     ManagedStdioProcess,
     launch_managed_stdio,
+    wait_with_clock,
 )
 from meridian.lib.harness.connections.pi_rpc_stream import (
     PI_RPC_READ_CHUNK_BYTES,
@@ -95,6 +96,10 @@ class PiRpcTimingPolicy:
     kill_grace_seconds: float = 5.0
     prompt_ack_timeout_seconds: float = 30.0
     eof_exit_timeout_seconds: float = 1.0
+    clock: Clock | None = None
+
+
+_REAL_CLOCK = RealClock()
 
 
 class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
@@ -129,10 +134,9 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         self,
         *,
         timing: PiRpcTimingPolicy | None = None,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._timing = timing or PiRpcTimingPolicy()
-        self._clock = clock
+        self._clock = self._timing.clock or _REAL_CLOCK
         self._state: ConnectionState = "created"
         self._spawn_id: SpawnId = SpawnId("")
         self._child: ManagedStdioProcess | None = None
@@ -143,7 +147,7 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._abort_sent = False
         self._initial_prompt: str = ""
         self._initial_prompt_sent = False
-        self._waiting_for_first_pi_event_after_prompt = False
+        # Set while the initial prompt waits for Pi's first protocol event.
         self._first_event_deadline_monotonic: float | None = None
         self._first_pi_event_received = False
         self._session_event_seen = False
@@ -208,7 +212,6 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         )
         self._initial_prompt = config.prompt
         self._initial_prompt_sent = not bool(config.prompt.strip())
-        self._waiting_for_first_pi_event_after_prompt = False
         self._first_event_deadline_monotonic = None
         self._first_pi_event_received = False
         self._session_event_seen = False
@@ -233,9 +236,8 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
             self._emit_startup_phase(StartupPhase.WAITING_FOR_CONNECTION)
             self._set_state("connected")
             if not self._initial_prompt_sent:
-                self._waiting_for_first_pi_event_after_prompt = True
                 self._first_event_deadline_monotonic = (
-                    self._clock() + self._timing.first_event_timeout_seconds
+                    self._clock.monotonic() + self._timing.first_event_timeout_seconds
                 )
             # Read while writing: either pipe may fill during startup. Arm the
             # first-event deadline before reception can observe an early reply.
@@ -292,7 +294,8 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         await self._send_abort_message()
         child = self._child
         exited_during_abort_grace = child is None or await child.wait_for_exit(
-            timeout=self._timing.abort_grace_seconds
+            timeout=self._timing.abort_grace_seconds,
+            clock=self._timing.clock,
         )
         if not exited_during_abort_grace and progress is not None:
             await progress(
@@ -376,16 +379,16 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         terminal: RawHarnessEvent | None = None
         try:
             while True:
-                timeout = None
-                if self._waiting_for_first_pi_event_after_prompt:
-                    deadline = self._first_event_deadline_monotonic
-                    assert deadline is not None
-                    timeout = max(0.0, deadline - self._clock())
+                deadline = self._first_event_deadline_monotonic
                 try:
-                    if timeout is None:
+                    if deadline is None:
                         frame = await anext(frames)
                     else:
-                        frame = await asyncio.wait_for(anext(frames), timeout)
+                        frame = await wait_with_clock(
+                            anext(frames),
+                            max(0.0, deadline - self._clock.monotonic()),
+                            clock=self._timing.clock,
+                        )
                 except TimeoutError:
                     inbox.put(
                         self._lifecycle_phase_event(
@@ -426,9 +429,8 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
 
     def _receive_protocol_event(self, event: RawHarnessEvent, inbox: PiRpcInbox) -> None:
         self._emit_harness_ready_once()
-        if self._waiting_for_first_pi_event_after_prompt:
+        if self._first_event_deadline_monotonic is not None:
             self._first_pi_event_received = True
-            self._waiting_for_first_pi_event_after_prompt = False
             self._first_event_deadline_monotonic = None
             inbox.put(
                 self._lifecycle_phase_event(
@@ -463,8 +465,7 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
             raise RuntimeError("pi_rpc_stdout_closed_while_process_alive") from None
         if self._state in {"stopping", "stopped"}:
             return None
-        if self._waiting_for_first_pi_event_after_prompt:
-            self._waiting_for_first_pi_event_after_prompt = False
+        if self._first_event_deadline_monotonic is not None:
             self._first_event_deadline_monotonic = None
             inbox.put(
                 self._lifecycle_phase_event(
