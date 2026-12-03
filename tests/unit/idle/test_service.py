@@ -85,6 +85,26 @@ def test_a_return_reported_at_the_turn_end_still_gets_the_long_turn_delay() -> N
     assert store.read("example", "s1").push_owed_since_ms == 0  # type: ignore[union-attr]
 
 
+def test_arm_opens_reanchors_and_never_reenables_a_done_stage() -> None:
+    idle, clock, store, sender = service()
+    first = idle.arm(harness="example", session="s1", ttl_seconds=3600)
+    clock.value = first.push_at or 0
+    fired = idle.fire(
+        "push",
+        harness="example",
+        session="s1",
+        stretch=1,
+        anchor=1,
+    )
+    clock.value += 1000
+    second = idle.arm(harness="example", session="s1", ttl_seconds=3600)
+
+    assert fired.decision == "act"
+    assert sender.notices[0].body.splitlines()[0] == "Your turn"
+    assert (second.stretch, second.anchor, second.push_at) == (1, 2, None)
+    assert store.read("example", "s1").done == {"push": "sent"}  # type: ignore[union-attr]
+
+
 def test_replacing_a_scheduled_push_keeps_the_original_owed_time() -> None:
     idle, clock, store, _ = service()
     idle.return_(harness="example", session="s1")
