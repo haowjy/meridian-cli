@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from meridian.lib.streaming.drain_policy import DrainAction, DrainPolicy, SingleTurnDrainPolicy
@@ -88,9 +88,6 @@ class DrainPlan:
 
     def selected_policy(self) -> DrainPolicy:
         return self.policy or SingleTurnDrainPolicy()
-
-    def with_policy(self, policy: DrainPolicy) -> DrainPlan:
-        return replace(self, policy=policy)
 
 
 class DrainCoordinator(Protocol):
