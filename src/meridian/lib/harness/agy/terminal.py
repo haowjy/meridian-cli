@@ -138,29 +138,31 @@ def _introduces_text(before: Draft, after: Draft) -> bool:
     return not all(char in remaining for char in "".join(after.lines[start:end]))
 
 
+def _slash_box(lines: list[str]) -> tuple[str, ...] | None:
+    if (
+        len(lines) >= 7
+        and lines[-1].lstrip().startswith("esc to cancel")
+        and lines[-2].lstrip() == "↑/↓ Navigate · enter Select · tab Complete"
+    ):
+        for end in range(len(lines) - 3, 1, -1):
+            if set(lines[end - 1]) == {"─"}:
+                return _prompt_lines(lines[:end])
+    return None
+
+
 def _require_compact_box(screen: str) -> None:
     lines = _screen_lines(screen)
-    # Typing /compact opens agy's slash menu, replacing the shortcuts footer.
-    if (
-        len(lines) < 7
-        or not lines[-1].lstrip().startswith("esc to cancel")
-        or lines[-2].lstrip() != "↑/↓ Navigate · enter Select · tab Complete"
-        or lines[-3] != ""
-        or not lines[-4].lstrip().startswith("> /compact  ")
-    ):
-        try:
-            draft = _draft(screen)
-        except TerminalUnavailable:
-            pass
-        else:
-            if _introduces_text(Draft(("/compact",)), draft):
-                raise DraftChanged("the input box changed before pressing Enter")
-        raise TerminalUnavailable("agy did not show its /compact menu after typing")
-    box = _prompt_lines(lines[:-4])
-    if box == ("/compact",):
+    box = _slash_box(lines)
+    # The active suggestion must be /compact as well as the exact text in the box.
+    if box == ("/compact",) and lines[-3] == "" and lines[-4].lstrip().startswith("> /compact  "):
         return
-    if box is not None and _introduces_text(Draft(("/compact",)), Draft(box)):
-        raise DraftChanged("the input box changed before pressing Enter")
+    try:
+        draft = Draft(box) if box is not None else _draft(screen)
+    except TerminalUnavailable:
+        pass
+    else:
+        if _introduces_text(Draft(("/compact",)), draft):
+            raise DraftChanged("the input box changed before pressing Enter")
     raise TerminalUnavailable("agy did not show exactly /compact before Enter")
 
 
@@ -266,53 +268,78 @@ class Terminal:
             raise DraftChanged("tmux is no longer showing the live pane")
         return screen
 
-    async def read_draft(self) -> Draft:
+    async def move_to_draft_end(self) -> None:
+        # agy's Ctrl-End returns from its own scrollback and moves inside a clipped draft.
+        await self._keys("ctrl+end", tmux_keys=("C-End",))
+
+    async def read_draft(self, *, allow_compact: bool = False) -> Draft:
         screen = await self._screen()
         if _COMPACTING.search(screen):
             raise TerminalUnavailable("agy is still painting the compaction")
+        if allow_compact and _slash_box(_screen_lines(screen)) == ("/compact",):
+            return Draft(("/compact",))
         return _draft(screen)
 
-    async def read_after_compaction(self) -> Draft:
-        # agy can write the checkpoint before the input box accepts a paste.
+    async def read_settled_draft(
+        self, *, before: Draft | None = None, allow_compact: bool = False
+    ) -> Draft:
+        # tmux returns after writing keys, not after agy has painted the result.
         for _ in range(_SCREEN_SETTLE_POLLS - 1):
             try:
-                return await self.read_draft()
+                after = await self.read_draft(allow_compact=allow_compact)
             except DraftChanged:
                 raise
             except TerminalUnavailable:
-                await asyncio.sleep(_SCREEN_POLL_SECONDS)
-        return await self.read_draft()
+                pass
+            else:
+                if after != before:
+                    return after
+            await asyncio.sleep(_SCREEN_POLL_SECONDS)
+        return await self.read_draft(allow_compact=allow_compact)
 
-    async def clear_draft(self, draft: Draft) -> None:
-        # Ctrl-U removes one logical line, then its newline on a second press. Allow
-        # for hidden rows, but stop rather than keep typing into a box that won't clear.
-        current = draft
-        for _ in range(2 * (len(draft.lines) + min(draft.above + draft.below, 32)) + 4):
-            if not current.above and len(current.lines) > 1 and not current.lines[0]:
-                # Ctrl-U can't clear anything before the cursor on an empty first line.
-                await self._keys("down", "end", "ctrl+u", tmux_keys=("Down", "End", "C-u"))
-            else:
-                await self._keys("end", "ctrl+u", tmux_keys=("End", "C-u"))
-            # tmux returns after writing keys, not after agy has painted the result.
-            for _ in range(_SCREEN_SETTLE_POLLS):
-                try:
-                    after = await self.read_draft()
-                except DraftChanged:
-                    raise
-                except TerminalUnavailable:
-                    await asyncio.sleep(_SCREEN_POLL_SECONDS)
-                    continue
-                if not after:
-                    return
-                if _introduces_text(current, after):
-                    raise DraftChanged("new text appeared while clearing the draft")
-                if after != current:
-                    current = after
-                    break
-                await asyncio.sleep(_SCREEN_POLL_SECONDS)
-            else:
+    async def clear_draft(self, progress: list[Draft]) -> None:
+        current = progress[-1]
+        # Ctrl-U removes one logical line, then its newline on a second press.
+        # Captured rows include wrapping, so they overcount the needed presses.
+        for _ in range(2 * (len(current.lines) + current.above + current.below) + 4):
+            await self._keys("end", "ctrl+u", tmux_keys=("End", "C-u"))
+            after = await self.read_settled_draft(before=current)
+            if after == current:
                 break
+            if _introduces_text(current, after):
+                raise DraftChanged("new text appeared while clearing the draft")
+            progress.append(after)
+            if not after:
+                return
+            current = after
         raise TerminalUnavailable("agy did not clear the draft")
+
+    async def recover_draft(self, progress: list[Draft], *, remove_compact: bool) -> bool:
+        box = await self.read_settled_draft(allow_compact=remove_compact)
+        if remove_compact and box == Draft(("/compact",)):
+            await self.clear_draft([box])
+            box = Draft()
+        if not progress:
+            return False
+        if not box:
+            await self._type_draft(progress[0])
+            return bool(await self.read_settled_draft(before=box))
+        if box != progress[-1]:
+            if not progress[-1] or _introduces_text(progress[-1], box):
+                raise DraftChanged("the input box changed before the draft could be restored")
+            # The last Ctrl-U can land before its subprocess or screen read fails.
+            progress = [*progress, box]
+        # Clearing stalled with part of the draft still in the box. Undo our known
+        # edits instead of trying to clear the same text again or duplicating it.
+        for expected in reversed(progress[:-1]):
+            await self._keys("ctrl+shift+-", tmux_keys=("C-_",))
+            after = await self.read_settled_draft(before=box)
+            if after == box:
+                raise TerminalUnavailable("agy did not undo the draft clear")
+            if after != expected:
+                raise DraftChanged("the input box changed while undoing the draft clear")
+            box = after
+        return True
 
     async def type_compact(self) -> None:
         if self.kind == "herdr":
@@ -320,14 +347,15 @@ class Terminal:
         else:
             await self._tmux("send-keys", "-t", self.target, "-l", "--", "/compact")
 
-    async def restore_draft(self, draft: Draft) -> None:
-        # A capture does not distinguish wrapped rows from deliberate line breaks.
-        # Never replay a captured control character as a keystroke.
-        text = "".join(char for char in " ".join(draft.lines) if char.isprintable())
+    async def _type_draft(self, draft: Draft) -> None:
+        # Captured control characters are not keystrokes. The capture cannot
+        # distinguish a wrapped row from a deliberate line break.
+        lines = ["".join(char for char in line if char.isprintable()) for line in draft.lines]
         if self.kind == "herdr":
-            if keys := _herdr_keys(text):
-                await _run("hc", "keys", self.target, *keys)
-        elif text:
+            keys = [key for line in lines for key in (*_herdr_keys(line), "ctrl+j")]
+            if len(keys) > 1:
+                await _run("hc", "keys", self.target, *keys[:-1])
+        elif text := "\n".join(lines):
             # Bracketed paste keeps a leading question mark from opening agy's help.
             paste = b"\x1b[200~" + text.encode() + b"\x1b[201~"
             await self._tmux("send-keys", "-t", self.target, "-H", *paste.hex(" ").split())

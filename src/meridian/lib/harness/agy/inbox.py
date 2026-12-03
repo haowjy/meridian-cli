@@ -73,6 +73,7 @@ class InboxEntry:
     quiet_process: str | None = None
 
     def expired(self) -> bool:
+        # The stamp costs a wake even when the cache is cold. Always show a quiet notice.
         return (
             self.quiet_process is None
             and self.expires_at is not None
@@ -161,8 +162,7 @@ def enqueue(
         id=uuid.uuid4().hex[:12],
         text=text,
         sender=sender,
-        # The stamp costs a wake even if the cache is cold. Always show a quiet notice.
-        expires_at=expires_at if quiet is None else None,
+        expires_at=expires_at,
         quiet_process=quiet[0].name if quiet is not None else None,
     )
     path = inbox_path(conversation_id)
