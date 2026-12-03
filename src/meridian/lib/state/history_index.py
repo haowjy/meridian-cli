@@ -371,7 +371,9 @@ def _engine(
             cursor = dbapi_connection.cursor()
             try:
                 cursor.execute("PRAGMA foreign_keys=ON")
-                cursor.execute("PRAGMA synchronous=FULL")
+                # A fresh stage is private until rebuild syncs and publishes it, and a
+                # crash discards it; syncing each statement cost ~100 fsyncs per rebuild.
+                cursor.execute("PRAGMA synchronous=OFF" if fresh else "PRAGMA synchronous=FULL")
                 if not fresh:
                     cursor.execute("PRAGMA journal_mode=WAL")
             finally:
@@ -1041,6 +1043,8 @@ class HistoryIndex:
                 db.execute(text("ANALYZE"))
                 db.commit()
                 self._warn_unsupported_sessions(db)
+            with stage.open("rb") as staged:
+                os.fsync(staged.fileno())
             # The root gate is already held: ordinary readers must never take it
             # while holding a database gate. Catchup/rebuild share catchup.lock.
             with lock_file(self.database_lock, timeout=_remaining(deadline)):
