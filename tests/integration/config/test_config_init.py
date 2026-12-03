@@ -4,7 +4,11 @@
 from pathlib import Path
 
 import pytest
+from cyclopts import App
 
+from meridian.cli.config_cmd import register_config_commands
+from meridian.cli.invocation import GlobalOptions, invocation_scope
+from meridian.cli.output import OutputConfig
 from meridian.lib.ops.config import (
     ConfigInitInput,
     config_init_sync,
@@ -14,16 +18,9 @@ from meridian.lib.state.project_identity import resolve_project_identity
 from tests.support.launch_paths import launch_paths
 
 
-def _repo(tmp_path: Path) -> Path:
-    project_root = tmp_path / "repo"
-    project_root.mkdir()
-    return project_root
-
-
 def test_config_init_creates_meridian_toml_and_is_idempotent(
-    tmp_path: Path,
+    project_root: Path,
 ) -> None:
-    project_root = _repo(tmp_path)
     config_path = project_root / "meridian.toml"
 
     first = config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
@@ -44,9 +41,9 @@ def test_config_init_creates_meridian_toml_and_is_idempotent(
 
 def test_config_init_after_adhoc_use_starts_clean_and_reports_old_root(
     tmp_path: Path,
+    project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _repo(tmp_path)
     user_state_root = tmp_path / "user-state"
     monkeypatch.setenv("MERIDIAN_HOME", user_state_root.as_posix())
 
@@ -69,100 +66,59 @@ def test_config_init_after_adhoc_use_starts_clean_and_reports_old_root(
     assert old_spawn.read_text(encoding="utf-8") == "old scratch history\n"
 
 
-def test_runtime_bootstrap_skips_context_dirs_for_git_backed_sources(
+@pytest.mark.parametrize("has_remote", [True, False], ids=["lazy-clone", "local-fallback"])
+def test_runtime_bootstrap_resolves_git_context_paths(
     tmp_path: Path,
+    project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
+    has_remote: bool,
 ) -> None:
-    """Git-backed context directories are created by the sync daemon, not bootstrap.
-
-    Bootstrap should skip creating these directories because:
-    1. The clone doesn't exist yet (lazy clone approach)
-    2. Creating dirs before clone would leave non-git directories at clone paths
-    """
-    project_root = _repo(tmp_path)
     remote = "https://example.com/acme/context.git"
     clone_path = tmp_path / "clones" / "context"
+    remote_setting = f'remote = "{remote}"\n' if has_remote else ""
     (project_root / "meridian.toml").write_text(
-        "\n".join(
-            [
-                "[context.work]",
-                'source = "git"',
-                f'remote = "{remote}"',
-                'path = ".meridian/work"',
-                'archive = ".meridian/archive/work"',
-                "",
-                "[context.kb]",
-                'source = "git"',
-                f'remote = "{remote}"',
-                'path = ".meridian/kb"',
-                "",
-            ]
-        ),
+        "[context.work]\n"
+        'source = "git"\n'
+        f"{remote_setting}"
+        'path = ".meridian/work"\n'
+        'archive = ".meridian/archive/work"\n'
+        "[context.kb]\n"
+        'source = "git"\n'
+        f"{remote_setting}"
+        'path = ".meridian/kb"\n',
         encoding="utf-8",
     )
 
     def _resolve_clone_path(repo_url: str) -> Path:
         assert repo_url == remote
+        assert has_remote, "bootstrap attempted to resolve a clone without a remote"
         return clone_path
 
     monkeypatch.setattr("meridian.lib.context.resolver.resolve_clone_path", _resolve_clone_path)
-
     ensure_runtime_state_bootstrap_sync(project_root)
 
-    assert not (project_root / ".meridian").exists()
-
-    # Git-backed context directories are NOT created (no clone exists yet)
     assert not clone_path.exists()
-    assert not (clone_path / ".meridian" / "work").exists()
-    assert not (clone_path / ".meridian" / "archive" / "work").exists()
-    assert not (clone_path / ".meridian" / "kb").exists()
+    if has_remote:
+        assert not (project_root / ".meridian").exists()
+    else:
+        for path in ("work", "archive/work", "kb"):
+            assert (project_root / ".meridian" / path).is_dir()
 
 
-def test_runtime_bootstrap_git_source_without_remote_falls_back_to_local_dirs(
+def test_config_init_cli_uses_inherited_project_root(
     tmp_path: Path,
-) -> None:
-    project_root = _repo(tmp_path)
-    # Explicit project-local paths so assertions work regardless of default changes.
-    # The key behavior under test: source=git with no remote should not attempt a
-    # clone, and should create dirs at the configured paths instead.
-    (project_root / "meridian.toml").write_text(
-        "\n".join(
-            [
-                "[context.work]",
-                'source = "git"',
-                'path = ".meridian/work"',
-                'archive = ".meridian/archive/work"',
-                "",
-                "[context.kb]",
-                'source = "git"',
-                'path = ".meridian/kb"',
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    ensure_runtime_state_bootstrap_sync(project_root)
-
-    assert (project_root / ".meridian").is_dir()
-    assert (project_root / ".meridian" / "work").is_dir()
-    assert (project_root / ".meridian" / "archive" / "work").is_dir()
-    assert (project_root / ".meridian" / "kb").is_dir()
-
-
-def test_config_init_uses_env_project_root_when_path_not_provided(
-    tmp_path: Path,
+    project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    env_project_root = _repo(tmp_path)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
-    monkeypatch.setenv("MERIDIAN_PROJECT_DIR", env_project_root.as_posix())
+    monkeypatch.setenv("MERIDIAN_PROJECT_DIR", project_root.as_posix())
     monkeypatch.chdir(cwd)
 
-    result = config_init_sync(ConfigInitInput())
-
-    assert result.path == (env_project_root / "meridian.toml").as_posix()
-    assert (env_project_root / "meridian.toml").is_file()
+    app = App()
+    register_config_commands(app)
+    with invocation_scope(GlobalOptions(output=OutputConfig(format="text"))):
+        app(["init"], result_action="return_value")
+    assert (project_root / "meridian.toml").is_file()
     assert not (cwd / "meridian.toml").exists()
-    assert not (env_project_root / "mars.toml").exists()
+    assert not (project_root / "mars.toml").exists()
