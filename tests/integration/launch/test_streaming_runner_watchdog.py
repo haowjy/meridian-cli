@@ -25,12 +25,11 @@ from tests.support.streaming_runner import (
     FakeControlSocketServer,
     _build_request,
     _execute_with_context,
-    _pi_extension_projection_fixture,
     _ReportThenHangConnection,
     streaming_runner_module,
 )
 
-_pi_extension_projection_fixture = _pi_extension_projection_fixture
+pytestmark = pytest.mark.usefixtures("pi_extension_projection")
 
 
 @dataclass

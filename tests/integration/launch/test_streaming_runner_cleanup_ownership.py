@@ -21,10 +21,9 @@ from tests.support.streaming_runner import (
     _build_opencode_request,
     _execute_with_context,
     _OpenCodeTerminalWithScopeConnection,
-    _pi_extension_projection_fixture,
 )
 
-_pi_extension_projection_fixture = _pi_extension_projection_fixture
+pytestmark = pytest.mark.usefixtures("pi_extension_projection")
 
 
 @pytest.mark.asyncio

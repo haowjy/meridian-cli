@@ -8,8 +8,6 @@ import asyncio
 import importlib
 from pathlib import Path
 
-import pytest
-
 from meridian.lib.core.delivery import DeliveryKind
 from meridian.lib.core.domain import Spawn
 from meridian.lib.core.types import HarnessId, SpawnId
@@ -36,17 +34,8 @@ from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.support.launch import build_launch_context
 from tests.support.launch_paths import launch_paths
-from tests.support.pi_extensions import configure_pi_extension_projection
 
 streaming_runner_module = importlib.import_module("meridian.lib.launch.streaming_runner")
-
-
-@pytest.fixture(autouse=True)
-def _pi_extension_projection_fixture(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    configure_pi_extension_projection(monkeypatch, tmp_path)
 
 
 class FakeControlSocketServer:

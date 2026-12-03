@@ -39,6 +39,11 @@ def _default_sigint() -> Iterator[None]:
 
 
 @pytest.fixture
+def pi_extension_projection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    configure_pi_extension_projection(monkeypatch, tmp_path)
+
+
+@pytest.fixture
 def pi_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "meridian-home"))
