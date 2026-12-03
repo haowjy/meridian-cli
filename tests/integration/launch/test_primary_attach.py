@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+import structlog.testing
 
 from meridian.lib.core.delivery import DeliveryKind
 from meridian.lib.core.types import HarnessId, SpawnId
@@ -455,12 +456,29 @@ async def test_primary_attach_idle_sensor_failures_do_not_change_outcome_or_stde
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("observer_error", [None, RuntimeError("observer failed")])
+@pytest.mark.parametrize(
+    ("observer_error", "sensor_starts"),
+    [
+        (None, True),
+        (RuntimeError("observer failed"), True),
+        # With no idle sensor nothing records the stream end; it is still only logged.
+        (None, False),
+    ],
+    ids=["end", "error", "end-without-sensor"],
+)
 async def test_primary_attach_observer_end_waits_for_tui(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     observer_error: Exception | None,
+    sensor_starts: bool,
 ) -> None:
+    if not sensor_starts:
+
+        def _no_sensor(_ctx: IdleSensorContext) -> RecordingIdleSensor:
+            raise RuntimeError("no idle sensor")
+
+        ports = replace(get_process_ports(HarnessId.OPENCODE), primary_idle_sensor=_no_sensor)
+        monkeypatch.setattr(primary_attach_module, "get_process_ports", lambda _h: ports)
     spawn_dir = tmp_path / "spawns" / "p900-liveness"
     tui_started = asyncio.Event()
     stream_closed = asyncio.Event()
@@ -503,19 +521,24 @@ async def test_primary_attach_observer_end_waits_for_tui(
             env={},
         )
     )
-    try:
-        await stream_closed.wait()
-        assert not run_task.done()
-        assert connection.stop_reasons == []
-        assert terminated_scopes == []
-    finally:
-        process_launcher.release.set()
-        outcome = await run_task
+    with structlog.testing.capture_logs() as logs:
+        try:
+            await stream_closed.wait()
+            assert not run_task.done()
+            assert connection.stop_reasons == []
+            assert terminated_scopes == []
+        finally:
+            process_launcher.release.set()
+            outcome = await run_task
 
     assert outcome.exit_code == 0
     assert connection.stop_reasons == [None]
     assert terminated_scopes == []
     assert _read_metadata(spawn_dir)["tui_pid"] == 5252
+    observer_logs = [log["event"] for log in logs if log["event"].startswith("primary_attach.")]
+    assert observer_logs == (
+        ["primary_attach.observer_failed"] if observer_error else ["primary_attach.observer_ended"]
+    )
 
 
 @pytest.mark.asyncio

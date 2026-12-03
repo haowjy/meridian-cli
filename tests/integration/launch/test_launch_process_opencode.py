@@ -9,6 +9,9 @@ from typing import Any
 import pytest
 
 from meridian.lib.core.types import HarnessId
+from meridian.lib.harness.projections.project_opencode_streaming import (
+    project_opencode_spec_to_session_payload,
+)
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.process import runner as runner_module
@@ -124,6 +127,21 @@ def test_run_harness_process_managed_failure_falls_back_to_black_box(
     assert captured_black_box_cwd == project_root
     assert list(launch_context.runtime_root.rglob("tui.log")) == []
     assert outcome.exit_code == 0
+
+
+def test_opencode_streaming_logs_effort_warning_without_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("DEBUG")
+    payload = project_opencode_spec_to_session_payload(
+        ResolvedLaunchSpec(model="google/gemini-2.5-pro", effort="medium")
+    )
+
+    assert payload["model"] == {"providerID": "google", "id": "gemini-2.5-pro"}
+    assert "effort" not in payload
+    assert (
+        "OpenCode streaming does not support effort override; ignoring effort=medium" in caplog.text
+    )
 
 
 def test_managed_primary_dryrun_has_one_truthful_structured_plan(
