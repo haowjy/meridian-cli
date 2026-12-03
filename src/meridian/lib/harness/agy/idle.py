@@ -457,7 +457,7 @@ class AgyIdleSensor:
             self._submitted_at = submitted_at
             await terminal.press_enter()
             end = await self._confirm_compact(terminal, offset, submitted_at)
-        except (CompactionInterrupted, DraftChanged, TerminalUnavailable) as exc:
+        except (CompactionInterrupted, TerminalUnavailable) as exc:
             reason = str(exc)
         else:
             reason = None
