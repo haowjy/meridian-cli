@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.4] - 2026-12-03
+
+### Changed
+- Antigravity now stops its Meridian watcher when idle prompts end, even if the last prompt gets no text reply, an idle compaction was skipped, or no prompt went out. The model tells you why. Messages and finished spawns wait until you type again or the model restarts the watcher itself. Automatic compaction alone doesn't stop the watcher.
+
 ## [0.33.3] - 2026-12-03
 
 ### Added
