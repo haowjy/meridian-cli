@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from meridian.lib.core.clock import Clock
 from meridian.lib.idle.wake import NO_WAKE, ExpectedWake
 
 
@@ -28,6 +29,16 @@ class Schedule:
 
     push_at: int | None
     warn_at: int | None = None
+
+
+def epoch_ms(clock: Clock) -> int:
+    return int(clock.time() * 1000)
+
+
+async def sleep_until_epoch_ms(clock: Clock, deadline_ms: int) -> None:
+    # A wall-clock change after the sleep starts must not move the timer.
+    delay = max(0, deadline_ms - epoch_ms(clock)) / 1000
+    await clock.sleep_until(clock.monotonic() + delay)
 
 
 def push_delay(now_ms: int, owed_since_ms: int | None, cfg: TimelineConfig) -> int:
@@ -78,4 +89,11 @@ def schedule(
     return Schedule(push_at=push_at, warn_at=warn_at)
 
 
-__all__ = ["Schedule", "TimelineConfig", "push_delay", "schedule"]
+__all__ = [
+    "Schedule",
+    "TimelineConfig",
+    "epoch_ms",
+    "push_delay",
+    "schedule",
+    "sleep_until_epoch_ms",
+]
