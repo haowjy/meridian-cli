@@ -26,6 +26,7 @@ from meridian.lib.harness.semantics import (
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.streaming import spawn_manager
+from meridian.lib.streaming.completion_contracts import WorkAssessment
 from meridian.lib.streaming.drain_coordinator import DrainStep
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.drain_policy import (
@@ -318,6 +319,12 @@ class ResidentDrainHarness:
                     event.event_type if isinstance(event, RawHarnessEvent) else event
                 ) == event_type:
                     return
+
+    async def initial_assessment(self) -> WorkAssessment:
+        await self.await_step("aux")
+        assessment = self._manager_coordinator.state.assessment
+        assert assessment is not None
+        return assessment
 
     def request_refresh(self) -> None:
         self._manager_coordinator._evidence._descendants.request()

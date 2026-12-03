@@ -196,6 +196,9 @@ async def test_plain_terminal_deadline_is_not_reset_by_later_polls(
     terminal = await coordinator.handle_terminal_event(_EVENT, _SUCCESS, _TERMINATE)
     assert terminal.emit_turn_boundary is True
 
+    await refresh_descendants(coordinator)
+    assert (await coordinator.handle_aux_wake()).recorded_outcome is None
+
     clock.advance(4.0)
     first_poll = await coordinator.handle_timeout()
     assert first_poll.recorded_outcome is None

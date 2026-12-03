@@ -187,6 +187,8 @@ async def test_resident_reconciles_finalizing_child_with_durable_report_as_done(
     connection.emit(resident_event(HarnessId.OPENCODE, "session.idle", {}))
 
     try:
+        assessment = await harness.initial_assessment()
+        assert assessment.disposition == "ready", assessment
         await wait_until(lambda: bool(connection.fake_resident_backend.injected_messages))
         await harness.advance(resident_drain.ASK_GRACE_SECONDS + 0.001)
         outcome = await asyncio.wait_for(manager.wait_for_completion(spawn_id), 10)
@@ -304,7 +306,8 @@ async def test_spawn_rearm_op_extends_resident_deadline(
     completion_task = asyncio.create_task(manager.wait_for_completion(spawn_id))
 
     try:
-        await harness.await_step("turn/completed")
+        assessment = await harness.initial_assessment()
+        assert assessment.disposition == "blocked", assessment
         assert connection.fake_resident_backend.awaiting_done_values == [True]
         assert not completion_task.done()
         # Save the rearm below the original deadline. A heartbeat makes the
