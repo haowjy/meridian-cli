@@ -24,6 +24,14 @@ SESSION = "c1"
 
 
 class KeepwarmClock(FakeClock):
+    """Sleeping to a deadline moves time there at once, as the event-driven rewrite
+    of these tests will replace."""
+
+    async def sleep_until(self, deadline: float) -> None:
+        if deadline > self.monotonic():
+            self.advance(deadline - self.monotonic())
+        await asyncio.sleep(0)
+
     async def sleep(self, seconds: float) -> None:
         # Only the store poll uses a relative sleep. Park it until teardown so
         # it doesn't jump past prompt deadlines while the service runs in a thread.

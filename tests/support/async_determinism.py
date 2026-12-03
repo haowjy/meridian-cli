@@ -91,7 +91,9 @@ class AsyncDeterminism:
 
     async def sleep(self, delay: float = 0.0) -> None:
         """Advance the fake clock by *delay* and yield one event-loop tick."""
-        await self.clock.sleep(delay)
+        if delay > 0:
+            self.clock.advance(delay)
+        await _real_asyncio_sleep(0)
 
     def advance(self, seconds: float) -> None:
         self.clock.advance(seconds)
