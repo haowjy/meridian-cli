@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import psutil
@@ -14,24 +15,25 @@ from meridian.lib.ops.spawn.models import (
     SpawnWaitInput,
 )
 from meridian.lib.state import spawn_store
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.conftest import posix_only
+from tests.support.process_observation import HANG_GUARD, read_ready
+from tests.support.runtime_corpus import runtime_root_for
 
 pytestmark = posix_only
-
-
-def _state_root(project_root: Path) -> Path:
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    return runtime_root
 
 
 def test_dead_runner_with_reused_pid_is_not_running(tmp_path: Path) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = _state_root(project_root)
-    unrelated = subprocess.Popen(["sleep", "30"])
+    runtime_root = runtime_root_for(project_root)
+    unrelated = subprocess.Popen(
+        [sys.executable, "-c", "import os, sys; os.write(1, b'R'); sys.stdin.read()"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert unrelated.stdin is not None and unrelated.stdout is not None
     try:
+        assert read_ready(unrelated.stdout.fileno(), 1) == b"R"
         unrelated_birth = psutil.Process(unrelated.pid).create_time()
         spawn_store.start_spawn(
             runtime_root,
@@ -65,5 +67,11 @@ def test_dead_runner_with_reused_pid_is_not_running(tmp_path: Path) -> None:
         assert [(row.spawn_id, row.status) for row in waited.spawns] == [("p1", "failed")]
         assert unrelated.poll() is None
     finally:
-        unrelated.kill()
-        unrelated.wait(timeout=5)
+        unrelated.stdin.close()
+        unrelated.stdout.close()
+        try:
+            assert unrelated.wait(timeout=HANG_GUARD) == 0
+        finally:
+            if unrelated.poll() is None:
+                unrelated.kill()
+                unrelated.wait()

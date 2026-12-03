@@ -11,15 +11,14 @@ from meridian.lib.ops.locate import SpawnHit, locate
 from meridian.lib.ops.spawn.models import SpawnWaitInput
 from meridian.lib.state import spawn_store
 from meridian.lib.state.machine_ids import ids_dir
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.support.launch_paths import launch_paths
+from tests.support.runtime_corpus import runtime_root_for
 
 
 def _project(tmp_path: Path, name: str) -> tuple[Path, Path]:
     project_root = tmp_path / name
     project_root.mkdir()
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
     return project_root, runtime_root
 
 

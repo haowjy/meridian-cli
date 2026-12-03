@@ -17,9 +17,10 @@ from meridian.lib.ops.session_archive import (
 )
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.native_snapshot import TranscriptValidation, read_snapshot
-from meridian.lib.state.paths import LAUNCH_FILE_NAMES, resolve_project_runtime_root_for_write
+from meridian.lib.state.paths import LAUNCH_FILE_NAMES
 from meridian.lib.state.primary_meta import PrimaryMetadata, write_primary_metadata
 from tests.support.launch_paths import launch_paths
+from tests.support.runtime_corpus import runtime_root_for
 
 
 def _snapshot_path(root: Path, key: str) -> Path:
@@ -65,7 +66,7 @@ def test_stop_maintenance_captures_completed_spawn_with_another_chat(
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "home"))
     project = tmp_path / "repo"
     project.mkdir()
-    root = resolve_project_runtime_root_for_write(project)
+    root = runtime_root_for(project)
     native_root = pi_legacy_session_roots()[0]
     native_root.mkdir(parents=True)
     keys: list[str] = []
@@ -126,7 +127,7 @@ def _capture_fixture(tmp_path: Path, monkeypatch, *, native_id: str | None = "ex
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "home"))
     project = tmp_path / "repo"
     project.mkdir()
-    root = resolve_project_runtime_root_for_write(project)
+    root = runtime_root_for(project)
     key = spawn_store.start_spawn(
         root,
         chat_id="c1",
@@ -570,76 +571,25 @@ def test_capture_conflicting_owner_facts_are_conservative_without_cross_harness_
         session_store.stop_session(root, "c2")
 
 
-def test_known_incomplete_pi_tail_does_not_publish(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("stop_reason", ["aborted", "cancel", "cancelled", "canceled", "length"])
+def test_known_incomplete_pi_tail_does_not_publish(tmp_path: Path, monkeypatch, stop_reason: str):
     project, root, key, native = _capture_fixture(tmp_path, monkeypatch)
-    native.write_text(
-        json.dumps({"type": "session", "version": 3, "id": "exact-native"})
-        + "\n"
-        + json.dumps(
-            {
-                "type": "message",
-                "id": "a",
-                "parentId": None,
-                "message": {
-                    "role": "assistant",
-                    "content": "cut short",
-                    "stopReason": "aborted",
-                },
-            }
+    with native.open("a") as stream:
+        stream.write(
+            json.dumps(
+                {
+                    "type": "message",
+                    "id": "a",
+                    "parentId": None,
+                    "message": {
+                        "role": "assistant",
+                        "content": "partial answer",
+                        "stopReason": stop_reason,
+                    },
+                }
+            )
+            + "\n"
         )
-        + "\n"
-    )
-    with pytest.raises(ValueError, match="incomplete"):
-        materialize_native_history(project, root, key)
-    _assert_not_captured(root, key)
-
-
-@pytest.mark.parametrize("stop_reason", ["cancel", "cancelled", "canceled"])
-def test_known_incomplete_pi_cancelled_tail_does_not_publish(
-    tmp_path: Path, monkeypatch, stop_reason: str
-):
-    project, root, key, native = _capture_fixture(tmp_path, monkeypatch)
-    native.write_text(
-        json.dumps({"type": "session", "version": 3, "id": "exact-native"})
-        + "\n"
-        + json.dumps(
-            {
-                "type": "message",
-                "id": "a",
-                "parentId": None,
-                "message": {
-                    "role": "assistant",
-                    "content": "user cancelled",
-                    "stopReason": stop_reason,
-                },
-            }
-        )
-        + "\n"
-    )
-    with pytest.raises(ValueError, match="incomplete"):
-        materialize_native_history(project, root, key)
-    _assert_not_captured(root, key)
-
-
-def test_known_incomplete_pi_truncated_tail_does_not_publish(tmp_path: Path, monkeypatch):
-    project, root, key, native = _capture_fixture(tmp_path, monkeypatch)
-    native.write_text(
-        json.dumps({"type": "session", "version": 3, "id": "exact-native"})
-        + "\n"
-        + json.dumps(
-            {
-                "type": "message",
-                "id": "a",
-                "parentId": None,
-                "message": {
-                    "role": "assistant",
-                    "content": "truncated answer",
-                    "stopReason": "length",
-                },
-            }
-        )
-        + "\n"
-    )
     with pytest.raises(ValueError, match="incomplete"):
         materialize_native_history(project, root, key)
     _assert_not_captured(root, key)
@@ -653,41 +603,41 @@ def _native_file_capture(tmp_path: Path, harness: str, events: list[dict[str, ob
     return native_capture(kind="native_file", harness=harness, session_id="s", path=path)
 
 
-def test_codex_open_task_tail_is_known_incomplete(tmp_path: Path):
-    capture = _native_file_capture(
-        tmp_path,
-        "codex",
-        [
-            {"type": "session_meta", "payload": {"id": "s"}},
-            {"type": "response_item", "payload": {"type": "message", "role": "assistant"}},
-            {"type": "task_started"},
-        ],
-    )
-    list(capture.records())
-    with pytest.raises(ValueError, match="incomplete"):
-        capture.finish()
-
-
-def test_codex_aborted_tail_is_known_incomplete(tmp_path: Path):
-    capture = _native_file_capture(
-        tmp_path,
-        "codex",
-        [
-            {"type": "session_meta", "payload": {"id": "s"}},
-            {"type": "turn_aborted"},
-        ],
-    )
-    list(capture.records())
-    with pytest.raises(ValueError, match="incomplete"):
-        capture.finish()
-
-
-def test_claude_error_tail_is_known_incomplete(tmp_path: Path):
-    capture = _native_file_capture(
-        tmp_path,
-        "claude",
-        [{"type": "result", "is_error": True}],
-    )
+@pytest.mark.parametrize(
+    ("harness", "events"),
+    [
+        pytest.param(
+            "codex",
+            [
+                {"type": "session_meta", "payload": {"id": "s"}},
+                {"type": "response_item", "payload": {"type": "message", "role": "assistant"}},
+                {"type": "task_started"},
+            ],
+            id="codex-open-task",
+        ),
+        pytest.param(
+            "codex",
+            [
+                {"type": "session_meta", "payload": {"id": "s"}},
+                {"type": "turn_aborted"},
+            ],
+            id="codex-aborted",
+        ),
+        pytest.param(
+            "claude",
+            [
+                {"type": "result", "is_error": True},
+            ],
+            id="claude-error",
+        ),
+    ],
+)
+def test_native_file_reports_incomplete_tail(
+    tmp_path: Path,
+    harness: str,
+    events: list[dict[str, object]],
+) -> None:
+    capture = _native_file_capture(tmp_path, harness, events)
     list(capture.records())
     with pytest.raises(ValueError, match="incomplete"):
         capture.finish()
@@ -755,7 +705,7 @@ def _opencode_capture_fixture(
     session_file.write_text("{}", encoding="utf-8")
     project = tmp_path / "repo"
     project.mkdir()
-    root = resolve_project_runtime_root_for_write(project)
+    root = runtime_root_for(project)
     session_store.start_session(
         root,
         harness="opencode",
@@ -822,7 +772,7 @@ def _opencode_v2_capture_fixture(
     session_file.write_text("{}", encoding="utf-8")
     project = tmp_path / "repo"
     project.mkdir()
-    root = resolve_project_runtime_root_for_write(project)
+    root = runtime_root_for(project)
     session_store.start_session(
         root,
         harness="opencode",
@@ -847,7 +797,25 @@ def _opencode_v2_capture_fixture(
     return project, root, key
 
 
-def test_v2_opencode_pending_tool_tail_does_not_publish(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    "extra_content",
+    [
+        pytest.param([], id="missing-completion"),
+        pytest.param(
+            [
+                {
+                    "type": "tool",
+                    "name": "shell",
+                    "state": {"status": "running", "input": {"command": "echo hello"}},
+                }
+            ],
+            id="pending-tool",
+        ),
+    ],
+)
+def test_v2_opencode_incomplete_tail_does_not_publish(
+    tmp_path: Path, monkeypatch, extra_content: list[dict[str, object]]
+):
     project, root, key = _opencode_v2_capture_fixture(
         tmp_path,
         monkeypatch,
@@ -857,34 +825,7 @@ def test_v2_opencode_pending_tool_tail_does_not_publish(tmp_path: Path, monkeypa
                 "assistant",
                 {
                     "time": {"created": 2},
-                    "content": [
-                        {"type": "text", "text": "partial answer..."},
-                        {
-                            "type": "tool",
-                            "name": "shell",
-                            "state": {"status": "running", "input": {"command": "sleep 1"}},
-                        },
-                    ],
-                },
-            ),
-        ],
-    )
-    with pytest.raises(ValueError, match="incomplete"):
-        materialize_native_history(project, root, key)
-    _assert_not_captured(root, key)
-
-
-def test_v2_opencode_missing_completion_outcome_does_not_publish(tmp_path: Path, monkeypatch):
-    project, root, key = _opencode_v2_capture_fixture(
-        tmp_path,
-        monkeypatch,
-        messages=[
-            ("user", {"time": {"created": 1}, "text": "hi"}),
-            (
-                "assistant",
-                {
-                    "time": {"created": 2},
-                    "content": [{"type": "text", "text": "partial answer..."}],
+                    "content": [{"type": "text", "text": "partial answer..."}, *extra_content],
                 },
             ),
         ],

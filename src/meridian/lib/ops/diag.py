@@ -1,6 +1,5 @@
 import os
 import shutil
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -12,6 +11,7 @@ from meridian.lib.catalog.mars_cli import (
     MarsRoot,
 )
 from meridian.lib.config.loader import load_user_config
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.depth import is_root_side_effect_process
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.util import FormatContext
@@ -362,6 +362,7 @@ def _doctor_local(
     project_state_dir: Path,
     retention_days: int,
     now: float,
+    clock: Clock,
     prune: bool,
     kill_orphans: bool,
 ) -> LocalReport:
@@ -439,12 +440,14 @@ def _doctor_local(
             telemetry_dir,
             runtime_root=runtime_root,
             max_age_days=retention_days,
+            clock=clock,
         )
         if prune
         else scan_telemetry_segments(
             telemetry_dir,
             runtime_root=runtime_root,
             max_age_days=retention_days,
+            clock=clock,
         )
     )
     telemetry_cleanup = _telemetry_cleanup_stats(telemetry_retention)
@@ -618,7 +621,7 @@ def _doctor_global(
     )
 
 
-def doctor_sync(payload: DoctorInput) -> DoctorOutput:
+def doctor_sync(payload: DoctorInput, *, clock: Clock | None = None) -> DoctorOutput:
     authority = resolve_runtime_authority_for_read(payload.project_root)
     surface = build_config_surface(authority)
     project_root = surface.project_root
@@ -631,7 +634,8 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
         else None
     )
     retention_days = surface.resolved_config.state.retention_days
-    now = time.time()
+    clock = clock if clock is not None else RealClock()
+    now = clock.time()
     if payload.global_ and not is_root_side_effect_process():
         raise RuntimeError(
             "Global doctor maintenance requires a root Meridian process. "
@@ -645,6 +649,7 @@ def doctor_sync(payload: DoctorInput) -> DoctorOutput:
             project_state_dir=authority.project_state_dir,
             retention_days=retention_days,
             now=now,
+            clock=clock,
             prune=payload.prune,
             kill_orphans=payload.kill_orphans,
         )

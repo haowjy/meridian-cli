@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import re
 import stat
-import time
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
 from meridian.lib.core.types import SpawnId
 from meridian.lib.ops.session_target import resolve_run_sources
@@ -156,19 +156,24 @@ def _judge(
 
 
 def prune_runner_history(
-    root: Path, *, apply: bool = False, after_days: int = PRUNE_AFTER_DAYS
+    root: Path,
+    *,
+    apply: bool = False,
+    after_days: int = PRUNE_AFTER_DAYS,
+    clock: Clock | None = None,
 ) -> RunnerHistoryPrune:
+    clock = clock if clock is not None else RealClock()
     if not apply:
-        return _prune(root, apply=False, after_days=after_days)
+        return _prune(root, apply=False, after_days=after_days, clock=clock)
     with lock_file(root / "history-archives/archive.lock"):
-        result = _prune(root, apply=True, after_days=after_days)
+        result = _prune(root, apply=True, after_days=after_days, clock=clock)
     with suppress(HistoryIndexBusy):
         HistoryIndex(root).catch_up()
     return result
 
 
-def _prune(root: Path, *, apply: bool, after_days: int) -> RunnerHistoryPrune:
-    cutoff = time.time() - after_days * 86400
+def _prune(root: Path, *, apply: bool, after_days: int, clock: Clock) -> RunnerHistoryPrune:
+    cutoff = clock.time() - after_days * 86400
     scan = spawn_store.list_spawns(root)
     rows = sorted(
         overlay_derived(root, scan.records),

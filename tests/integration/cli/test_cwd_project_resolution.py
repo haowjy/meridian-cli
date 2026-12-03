@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
+from tests.support.cli import isolated_cli_env, run_meridian_in_process, run_meridian_subprocess
 from tests.support.executables import prepend_fake_executables
 
 NO_PROJECT_MSG = "No Meridian project found. Run from the project root or pass -C <path>."
@@ -21,21 +20,10 @@ def _run_meridian(
     meridian_home: Path,
     inherited_project_root: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    for key in tuple(env):
-        if key.upper().startswith("MERIDIAN_"):
-            env.pop(key, None)
-    env["MERIDIAN_HOME"] = meridian_home.as_posix()
+    env = isolated_cli_env(meridian_home)
     if inherited_project_root is not None:
         env["MERIDIAN_PROJECT_DIR"] = inherited_project_root.as_posix()
-    return subprocess.run(
-        [sys.executable, "-m", "meridian", *args],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    return run_meridian_subprocess(cwd, env, *args)
 
 
 @pytest.mark.integration
@@ -109,59 +97,48 @@ def cwd_with_mars_only(tmp_path: Path) -> Path:
 
 
 @pytest.mark.integration
-def test_spawn_list_succeeds_without_project_id_and_creates_nothing(
+@pytest.mark.parametrize(
+    ("args", "expected", "forbidden"),
+    [
+        pytest.param(("spawn", "list"), (), (NO_PROJECT_MSG,), id="spawn-list"),
+        pytest.param(
+            ("context",),
+            (
+                "identity_tier: adhoc",
+                "project_id: adhoc.no-project.",
+                "project_identity_source: path",
+                "mars_root:",
+                "mars_scope: user",
+            ),
+            ("Mars roots:",),
+            id="context",
+        ),
+        pytest.param(
+            ("doctor",),
+            (
+                "identity_tier: adhoc",
+                "project_state: no state here",
+                "mars.kind: user",
+            ),
+            (),
+            id="doctor",
+        ),
+    ],
+)
+def test_reads_do_not_materialize_adhoc_state(
     cwd_without_project_id: Path,
     meridian_home: Path,
+    args: tuple[str, ...],
+    expected: tuple[str, ...],
+    forbidden: tuple[str, ...],
 ) -> None:
-    result = _run_meridian(
-        ["spawn", "list"],
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
-    )
+    result = run_meridian_in_process(cwd_without_project_id, isolated_cli_env(meridian_home), *args)
 
     assert result.returncode == 0, result.stderr or result.stdout
-    assert NO_PROJECT_MSG not in (result.stdout + result.stderr)
-    _assert_project_not_initialized(cwd_without_project_id)
-    assert list(meridian_home.iterdir()) == []
-
-
-@pytest.mark.integration
-def test_context_observes_unmaterialized_adhoc_identity_without_writing(
-    cwd_without_project_id: Path,
-    meridian_home: Path,
-) -> None:
-    result = _run_meridian(
-        ["context"],
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert "identity_tier: adhoc" in result.stdout
-    assert "project_id: adhoc.no-project." in result.stdout
-    assert "project_identity_source: path" in result.stdout
-    assert "mars_root:" in result.stdout
-    assert "mars_scope: user" in result.stdout
-    assert "Mars roots:" not in result.stdout
-    _assert_project_not_initialized(cwd_without_project_id)
-    assert list(meridian_home.iterdir()) == []
-
-
-@pytest.mark.integration
-def test_doctor_observes_bare_directory_without_writing(
-    cwd_without_project_id: Path,
-    meridian_home: Path,
-) -> None:
-    result = _run_meridian(
-        ["doctor"],
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
-    )
-
-    assert result.returncode == 0, result.stderr or result.stdout
-    assert "identity_tier: adhoc" in result.stdout
-    assert "project_state: no state here" in result.stdout
-    assert "mars.kind: user" in result.stdout
+    for value in expected:
+        assert value in result.stdout
+    for value in forbidden:
+        assert value not in result.stdout + result.stderr
     assert list(cwd_without_project_id.iterdir()) == []
     assert list(meridian_home.iterdir()) == []
 
@@ -189,113 +166,56 @@ def test_hooks_run_creates_no_state_without_materialized_state(
 
 
 @pytest.mark.integration
-def test_init_succeeds_from_cwd_without_project_id(
-    cwd_without_project_id: Path,
-    meridian_home: Path,
-) -> None:
-    result = _run_meridian(
-        ["--mode", "human", "init"],
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
-    )
-
-    assert result.returncode == 0, result.stderr or result.stdout
-    assert NO_PROJECT_MSG not in (result.stdout + result.stderr)
-    _assert_project_initialized(cwd_without_project_id)
-
-
-@pytest.mark.integration
-def test_init_succeeds_for_explicit_path_from_cwd_without_project_id(
+@pytest.mark.parametrize("explicit", [False, True], ids=["cwd", "explicit-file"])
+def test_init_materializes_the_named_project(
     cwd_without_project_id: Path,
     meridian_home: Path,
     tmp_path: Path,
+    explicit: bool,
 ) -> None:
-    target = tmp_path / "target-project"
-
-    result = _run_meridian(
-        ["--mode", "human", "init", target.as_posix()],
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
+    target = tmp_path / "target-project" if explicit else cwd_without_project_id
+    args = (
+        ("--mode", "human", "init", target.as_posix()) if explicit else ("--mode", "human", "init")
     )
+    result = run_meridian_in_process(cwd_without_project_id, isolated_cli_env(meridian_home), *args)
 
     assert result.returncode == 0, result.stderr or result.stdout
     assert NO_PROJECT_MSG not in (result.stdout + result.stderr)
     _assert_project_initialized(target)
-    _assert_project_not_initialized(cwd_without_project_id)
+    if explicit:
+        _assert_project_not_initialized(cwd_without_project_id)
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("mars_only", [False, True], ids=["bare", "mars-only"])
 @pytest.mark.parametrize(
     "args",
     [
-        ["--mode", "human", "--harness", "opencode", "--agent", "", "--dry-run"],
-        [
-            "--mode",
-            "human",
-            "--harness",
-            "opencode",
-            "spawn",
-            "preview run",
-            "--dry-run",
-        ],
+        ("--mode", "human", "--harness", "opencode", "--agent", "", "--dry-run"),
+        ("--mode", "human", "--harness", "opencode", "spawn", "preview run", "--dry-run"),
     ],
     ids=["launch", "spawn"],
 )
-def test_dry_run_does_not_materialize_adhoc_state(
-    args: list[str],
+def test_dry_run_creates_neither_project_identity_nor_runtime(
+    args: tuple[str, ...],
+    mars_only: bool,
     cwd_without_project_id: Path,
-    meridian_home: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    prepend_fake_executables(monkeypatch, tmp_path, "opencode")
-
-    result = _run_meridian(
-        args,
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
-    )
-
-    assert result.returncode == 0, result.stderr or result.stdout
-    _assert_project_not_initialized(cwd_without_project_id)
-    assert not list((meridian_home / "projects").glob("adhoc.*"))
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["--mode", "human", "--harness", "opencode", "--agent", "", "--dry-run"],
-        [
-            "--mode",
-            "human",
-            "--harness",
-            "opencode",
-            "spawn",
-            "preview run",
-            "--dry-run",
-        ],
-    ],
-    ids=["launch", "spawn"],
-)
-def test_dry_run_does_not_mint_committed_identity(
-    args: list[str],
     cwd_with_mars_only: Path,
     meridian_home: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    cwd = cwd_with_mars_only if mars_only else cwd_without_project_id
     prepend_fake_executables(monkeypatch, tmp_path, "opencode")
 
-    result = _run_meridian(
-        args,
-        cwd=cwd_with_mars_only,
-        meridian_home=meridian_home,
-    )
+    result = run_meridian_in_process(cwd, isolated_cli_env(meridian_home), *args)
 
     assert result.returncode == 0, result.stderr or result.stdout
-    assert not (cwd_with_mars_only / "meridian.toml").exists()
-    assert not (meridian_home / "projects").exists()
+    _assert_project_not_initialized(cwd)
+    if mars_only:
+        assert not (meridian_home / "projects").exists()
+    else:
+        assert not list((meridian_home / "projects").glob("adhoc.*"))
 
 
 @pytest.mark.integration
@@ -364,7 +284,7 @@ def test_project_authoring_errors_without_a_marker(
     cwd_without_project_id: Path,
     meridian_home: Path,
 ) -> None:
-    result = _run_meridian(args, cwd=cwd_without_project_id, meridian_home=meridian_home)
+    result = run_meridian_in_process(cwd_without_project_id, isolated_cli_env(meridian_home), *args)
 
     assert result.returncode == 1
     assert "no project config here; run 'meridian init'" in result.stderr

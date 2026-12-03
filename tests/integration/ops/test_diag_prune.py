@@ -8,6 +8,7 @@ import json
 import multiprocessing
 import os
 from datetime import UTC, datetime, timedelta
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import pytest
@@ -25,27 +26,14 @@ from meridian.lib.ops.pruning import (
 )
 from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.state import session_store, work_repository
-
-
-def _create_project_root(tmp_path: Path) -> Path:
-    project_root = tmp_path / "repo"
-    project_root.mkdir()
-    return project_root
-
-
-def _create_agent_skill_dirs(project_root: Path) -> None:
-    (project_root / "mars.toml").write_text("[settings]\n", encoding="utf-8")
-    (project_root / ".mars" / "agents").mkdir(parents=True, exist_ok=True)
-    (project_root / ".mars" / "skills").mkdir(parents=True, exist_ok=True)
-
-
-def _set_tree_mtime(path: Path, mtime: float) -> None:
-    for current in (path, *path.rglob("*")):
-        os.utime(current, (mtime, mtime))
-
-
-def _set_path_mtime(path: Path, mtime: float) -> None:
-    os.utime(path, (mtime, mtime))
+from tests.support.fakes import FakeClock
+from tests.support.process_observation import HANG_GUARD
+from tests.support.runtime_corpus import (
+    create_project,
+    seed_mars_project,
+    set_mtime,
+    set_tree_mtime,
+)
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -70,14 +58,13 @@ def _seed_adhoc_root(
             }
         ),
     )
-    _set_tree_mtime(runtime_root, mtime)
+    set_tree_mtime(runtime_root, mtime)
     return runtime_root
 
 
 def _hold_session(
     runtime_root: Path,
-    ready: multiprocessing.Event,
-    release: multiprocessing.Event,
+    pipe: Connection,
 ) -> None:
     chat_id = session_store.start_session(
         runtime_root,
@@ -86,9 +73,16 @@ def _hold_session(
         model="test",
         kind="primary",
     ).chat_id
-    ready.set()
-    release.wait(5)
-    session_store.stop_session(runtime_root, chat_id)
+    with pipe:
+        pipe.send_bytes(b"ready")
+        try:
+            pipe.recv_bytes()
+        finally:
+            session_store.stop_session(runtime_root, chat_id)
+        pipe.send_bytes(b"released")
+
+
+_PRUNING_TIME = 1_700_000_000.0
 
 
 def _seed_pruning_layout(
@@ -99,8 +93,8 @@ def _seed_pruning_layout(
 
     Returns (project_root, current_spawn, orphan_root, other_spawn).
     """
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
     user_home = tmp_path / "user-home"
     monkeypatch.setenv("MERIDIAN_HOME", user_home.as_posix())
     monkeypatch.setenv("_MERIDIAN_DEPTH", "0")
@@ -123,43 +117,48 @@ def _seed_pruning_layout(
         current_root / "artifacts" / "p1" / "history.jsonl",
         '{"event":"legacy mirror"}\n',
     )
-    _set_tree_mtime(current_spawn, 1_600_000_000.0)
-    _set_path_mtime(current_root, 1_900_000_000.0)
+    set_tree_mtime(current_spawn, 1_600_000_000.0)
+    set_mtime(current_root, _PRUNING_TIME)
 
     orphan_root = user_home / "projects" / "orphan-uuid"
     _write_text(orphan_root / "state.txt", "orphan")
-    _set_tree_mtime(orphan_root, 1_600_000_000.0)
+    set_tree_mtime(orphan_root, 1_600_000_000.0)
 
     other_root = user_home / "projects" / "other-uuid"
     other_spawn = other_root / "spawns" / "p9"
     _write_text(other_spawn / "history.jsonl", '{"event":"start"}\n')
-    _set_tree_mtime(other_spawn, 1_600_000_000.0)
-    _set_path_mtime(other_root, 1_900_000_000.0)
+    set_tree_mtime(other_spawn, 1_600_000_000.0)
+    set_mtime(other_root, _PRUNING_TIME)
 
     return project_root, current_spawn, orphan_root, other_spawn
 
 
-def test_doctor_prune_only_prunes_current_project_artifacts(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("global_", [False, True], ids=["local", "global"])
+def test_doctor_prune_cleans_only_requested_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, global_: bool
 ) -> None:
-    (
-        project_root,
-        current_spawn,
-        orphan_root,
-        other_spawn,
-    ) = _seed_pruning_layout(tmp_path, monkeypatch)
+    project_root, current_spawn, orphan_root, other_spawn = _seed_pruning_layout(
+        tmp_path, monkeypatch
+    )
+    result = doctor_sync(
+        DoctorInput(project_root=project_root.as_posix(), prune=True, global_=global_),
+        clock=FakeClock(_PRUNING_TIME),
+    )
 
-    result = doctor_sync(DoctorInput(project_root=project_root.as_posix(), prune=True))
-
-    assert result.pruned_orphan_dirs == 0
     assert result.pruned_spawn_artifacts == 1
-    assert result.orphan_project_dirs == ()
     assert result.stale_spawn_artifacts and result.stale_spawn_artifacts[0].spawn_id == "p1"
     assert not current_spawn.exists()
     assert not (current_spawn.parent.parent / "artifacts" / "p1").exists()
-    assert orphan_root.exists(), "orphan dir should NOT be pruned without --global"
     assert other_spawn.exists()
+    if global_:
+        assert result.ok is True
+        assert result.pruned_orphan_dirs == 1
+        assert result.orphan_project_dirs and result.orphan_project_dirs[0].uuid == "orphan-uuid"
+        assert not orphan_root.exists()
+    else:
+        assert result.pruned_orphan_dirs == 0
+        assert result.orphan_project_dirs == ()
+        assert orphan_root.exists()
 
 
 def test_doctor_artifact_retention_preserves_quarantine_and_prunes_stale_row(
@@ -173,39 +172,16 @@ def test_doctor_artifact_retention_preserves_quarantine_and_prunes_stale_row(
     runtime_root = stale_spawn.parent.parent
     quarantined_spawn = runtime_root / "spawns" / "p2"
     _write_text(quarantined_spawn / "state.json", "{}\n")
-    _set_tree_mtime(quarantined_spawn, 1_600_000_000.0)
+    set_tree_mtime(quarantined_spawn, 1_600_000_000.0)
 
-    result = doctor_sync(DoctorInput(project_root=project_root.as_posix(), prune=True))
+    result = doctor_sync(
+        DoctorInput(project_root=project_root.as_posix(), prune=True),
+        clock=FakeClock(_PRUNING_TIME),
+    )
 
     assert result.pruned_spawn_artifacts == 1
     assert not stale_spawn.exists()
     assert quarantined_spawn.exists()
-
-
-def test_doctor_prune_with_global_also_prunes_global_orphan_dirs(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    (
-        project_root,
-        current_spawn,
-        orphan_root,
-        other_spawn,
-    ) = _seed_pruning_layout(tmp_path, monkeypatch)
-    monkeypatch.setenv("_MERIDIAN_DEPTH", "0")
-
-    result = doctor_sync(
-        DoctorInput(project_root=project_root.as_posix(), prune=True, global_=True)
-    )
-
-    assert result.pruned_orphan_dirs == 1
-    assert result.pruned_spawn_artifacts == 1
-    assert result.orphan_project_dirs and result.orphan_project_dirs[0].uuid == "orphan-uuid"
-    assert result.stale_spawn_artifacts and result.stale_spawn_artifacts[0].spawn_id == "p1"
-    assert not orphan_root.exists()
-    assert not current_spawn.exists()
-    assert other_spawn.exists()
-    assert result.ok is True
 
 
 def test_doctor_global_requires_root_side_effect_process(
@@ -228,7 +204,10 @@ def test_doctor_global_requires_root_side_effect_process(
     )
 
     with pytest.raises(RuntimeError, match="Global doctor maintenance requires a root"):
-        doctor_sync(DoctorInput(project_root=project_root.as_posix(), global_=True))
+        doctor_sync(
+            DoctorInput(project_root=project_root.as_posix(), global_=True),
+            clock=FakeClock(_PRUNING_TIME),
+        )
 
     assert current_spawn.exists()
     assert orphan_root.exists()
@@ -241,12 +220,12 @@ def test_global_prune_cannot_unlink_live_session_lock_inode(tmp_path: Path) -> N
     runtime_root.mkdir(parents=True)
     # The forkserver default would carry an earlier test's MERIDIAN_HOME into the child.
     ctx = multiprocessing.get_context("spawn")
-    ready = ctx.Event()
-    release = ctx.Event()
-    process = ctx.Process(target=_hold_session, args=(runtime_root, ready, release))
+    parent, child = ctx.Pipe()
+    process = ctx.Process(target=_hold_session, args=(runtime_root, child))
     process.start()
+    child.close()
     try:
-        assert ready.wait(5)
+        assert parent.poll(HANG_GUARD) and parent.recv_bytes() == b"ready"
         assert scan_orphan_project_dirs(user_home, retention_days=0, now=2_000_000_000.0) == []
 
         orphan = OrphanProjectDir(
@@ -260,12 +239,15 @@ def test_global_prune_cannot_unlink_live_session_lock_inode(tmp_path: Path) -> N
         assert runtime_root.exists()
         with try_lock_file(runtime_root / "sessions" / "c1.lock", reentrant=False) as handle:
             assert handle is None
+        parent.send_bytes(b"release")
+        assert parent.poll(HANG_GUARD) and parent.recv_bytes() == b"released"
+        process.join(HANG_GUARD)
+        assert process.exitcode == 0
     finally:
-        release.set()
-        process.join(5)
+        parent.close()
         if process.is_alive():
-            process.terminate()
-            process.join(5)
+            process.kill()
+            process.join()
 
 
 def test_quarantine_only_project_is_not_pruned(tmp_path: Path) -> None:
@@ -273,7 +255,7 @@ def test_quarantine_only_project_is_not_pruned(tmp_path: Path) -> None:
     runtime_root = user_home / "projects" / "project-uuid"
     quarantined_spawn = runtime_root / "spawns" / "p1"
     _write_text(quarantined_spawn / "state.json", "{}\n")
-    _set_tree_mtime(runtime_root, 1_600_000_000.0)
+    set_tree_mtime(runtime_root, 1_600_000_000.0)
 
     assert scan_orphan_project_dirs(user_home, retention_days=0, now=2_000_000_000.0) == []
 
@@ -383,7 +365,7 @@ def test_adhoc_retention_zero_counts_recent_context_activity(tmp_path: Path) -> 
     )
     context_root = user_home / "context" / runtime_root.name
     work_repository.create_work_item(context_root, "fresh-item", project=tmp_path)
-    _set_tree_mtime(context_root, now - 5)
+    set_tree_mtime(context_root, now - 5)
 
     candidates = scan_adhoc_project_dirs(user_home, retention_days=0, now=now)
 
@@ -448,8 +430,7 @@ def test_doctor_global_lists_non_quiescent_adhoc_state(
     user_home = tmp_path / "user-home"
     monkeypatch.setenv("MERIDIAN_HOME", user_home.as_posix())
     monkeypatch.setenv("_MERIDIAN_DEPTH", "0")
-    monkeypatch.setattr(diag.time, "time", lambda: now)
-    project_root = _create_project_root(tmp_path)
+    project_root = create_project(tmp_path / "repo")
     source_path = tmp_path / "active-bare-dir"
     source_path.mkdir()
     runtime_root = _seed_adhoc_root(
@@ -468,7 +449,8 @@ def test_doctor_global_lists_non_quiescent_adhoc_state(
 
     try:
         report = doctor_sync(
-            DoctorInput(project_root=project_root.as_posix(), global_=True, prune=True)
+            DoctorInput(project_root=project_root.as_posix(), global_=True, prune=True),
+            clock=FakeClock(2_000_000_000),
         )
         assert len(report.adhoc_project_dirs) == 1
         assert report.adhoc_project_dirs[0].project_id == runtime_root.name
@@ -487,8 +469,7 @@ def test_doctor_adhoc_retention_ignores_cwd_project_config(
     user_home = tmp_path / "user-home"
     monkeypatch.setenv("MERIDIAN_HOME", user_home.as_posix())
     monkeypatch.setenv("_MERIDIAN_DEPTH", "0")
-    monkeypatch.setattr(diag.time, "time", lambda: now)
-    project_root = _create_project_root(tmp_path)
+    project_root = create_project(tmp_path / "repo")
     (project_root / "meridian.toml").write_text(
         '[state]\nadhoc_retention_days = 0\n\n[project]\nid = "doctor-project"\n',
         encoding="utf-8",
@@ -503,12 +484,16 @@ def test_doctor_adhoc_retention_ignores_cwd_project_config(
     )
 
     project_value_ignored = doctor_sync(
-        DoctorInput(project_root=project_root.as_posix(), global_=True)
+        DoctorInput(project_root=project_root.as_posix(), global_=True),
+        clock=FakeClock(2_000_000_000),
     )
     assert len(project_value_ignored.adhoc_project_dirs) == 1
     assert not project_value_ignored.adhoc_project_dirs[0].prunable
 
     monkeypatch.setenv("MERIDIAN_STATE_ADHOC_RETENTION_DAYS", "0")
-    env_value_applied = doctor_sync(DoctorInput(project_root=project_root.as_posix(), global_=True))
+    env_value_applied = doctor_sync(
+        DoctorInput(project_root=project_root.as_posix(), global_=True),
+        clock=FakeClock(2_000_000_000),
+    )
     assert len(env_value_applied.adhoc_project_dirs) == 1
     assert env_value_applied.adhoc_project_dirs[0].prunable

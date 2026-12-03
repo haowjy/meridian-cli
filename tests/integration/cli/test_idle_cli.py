@@ -10,19 +10,19 @@ from pathlib import Path
 
 import pytest
 
+from meridian.cli import idle_cmd
+from tests.support.cli import isolated_cli_env, run_meridian_in_process, run_meridian_subprocess
+from tests.support.fakes import FakeClock
+
 _IDENTITY = ("--harness", "claude", "--session", "s1")
 
 
 def _idle_env(tmp_path: Path, *, role: str | None = "primary") -> dict[str, str]:
-    env = os.environ.copy()
-    for key in tuple(env):
-        if key.startswith("MERIDIAN_") or key == "_MERIDIAN_HARNESS":
-            env.pop(key, None)
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
-    env.update(
+    env = isolated_cli_env(
+        home / ".meridian",
         HOME=home.as_posix(),
-        MERIDIAN_HOME=(home / ".meridian").as_posix(),
         MERIDIAN_NOTIFY_PUSH_BACKEND="none",
         MERIDIAN_NOTIFY_EMAIL_BACKEND="none",
         MERIDIAN_IDLE_PUSH_SECONDS="0",
@@ -34,30 +34,22 @@ def _idle_env(tmp_path: Path, *, role: str | None = "primary") -> dict[str, str]
     return env
 
 
-def _run(tmp_path: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-m", "meridian", *args],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _json_success(tmp_path: Path, env: dict[str, str], *args: str) -> object:
-    result = _run(tmp_path, env, *args)
+def _json_success(
+    tmp_path: Path, env: dict[str, str], *args: str, subprocess_: bool = False
+) -> object:
+    run = run_meridian_subprocess if subprocess_ else run_meridian_in_process
+    result = run(tmp_path, env, *args)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stderr == ""
     return json.loads(result.stdout)
 
 
 @pytest.mark.integration
-def test_idle_cli_wire_contract(tmp_path: Path) -> None:
+def test_idle_cli_wire_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env = _idle_env(tmp_path)
     identity = ("--harness", "claude", "--session", "fake-claude-session")
 
-    assert _json_success(tmp_path, env, "idle", "config", "--interactive") == {
+    assert _json_success(tmp_path, env, "idle", "config", "--interactive", subprocess_=True) == {
         "enabled": True,
         "push_seconds": 0,
         "warn_minutes": 10,
@@ -76,11 +68,14 @@ def test_idle_cli_wire_contract(tmp_path: Path) -> None:
         "--implies-return",
         "--turn-id",
         "turn-1",
+        subprocess_=True,
     )
     assert isinstance(armed, dict)
     assert set(armed) == {"stretch", "anchor", "push_at"}
     assert (armed["stretch"], armed["anchor"]) == (1, 1)
     assert isinstance(armed["push_at"], int)
+    clock = FakeClock(start=armed["push_at"] / 1000)
+    monkeypatch.setattr(idle_cmd, "RealClock", lambda: clock)
     assert _json_success(
         tmp_path,
         env,
@@ -98,7 +93,7 @@ def test_idle_cli_wire_contract(tmp_path: Path) -> None:
         "reason": "duplicate-turn",
     }
 
-    status = _json_success(tmp_path, env, "idle", "status", "--json")
+    status = _json_success(tmp_path, env, "idle", "status", "--json", subprocess_=True)
     assert isinstance(status, list) and len(status) == 1
     updated_at_ms = status[0]["updated_at_ms"]
     assert isinstance(updated_at_ms, int)
@@ -119,7 +114,7 @@ def test_idle_cli_wire_contract(tmp_path: Path) -> None:
         "done": {},
         "updated_at_ms": updated_at_ms,
     }
-    human = _run(tmp_path, env, "idle", "status")
+    human = run_meridian_in_process(tmp_path, env, "idle", "status")
     assert human.returncode == 0
     assert human.stderr == ""
     assert human.stdout == (
@@ -127,19 +122,19 @@ def test_idle_cli_wire_contract(tmp_path: Path) -> None:
         f"claude     fake-claude-session            1      1 push={armed['push_at']}\n"
     )
 
+    fire = ("idle", "fire", "push", *identity, "--stretch", "1", "--anchor")
+    assert _json_success(tmp_path, env, *fire, "2", subprocess_=True) == {
+        "decision": "skip",
+        "reason": "stale-anchor",
+    }
+    clock.advance(2)
+    assert _json_success(tmp_path, env, *fire, "1") == {
+        "decision": "act",
+        "reason": "guards-passed",
+    }
     assert _json_success(
-        tmp_path,
-        env,
-        "idle",
-        "fire",
-        "push",
-        *identity,
-        "--stretch",
-        "1",
-        "--anchor",
-        "1",
-    ) == {"decision": "act", "reason": "guards-passed"}
-    assert _json_success(tmp_path, env, "idle", "return", *identity, "--user-prompt") == {
+        tmp_path, env, "idle", "return", *identity, "--user-prompt", subprocess_=True
+    ) == {
         "stretch_closed": True,
         "was_open": True,
     }
@@ -244,7 +239,12 @@ def test_codex_idle_event_chains_user_notify_after_state_update(tmp_path: Path) 
         separators=(",", ":"),
     )
 
-    assert _json_success(tmp_path, env, "idle", "event", "--harness", "codex", payload) == {}
+    assert (
+        _json_success(
+            tmp_path, env, "idle", "event", "--harness", "codex", payload, subprocess_=True
+        )
+        == {}
+    )
     chained_state = json.loads(observed_state.read_text(encoding="utf-8"))
     assert chained_state["last_input_count"] == 1
     assert chained_state["stretch"] == 2
@@ -253,7 +253,12 @@ def test_codex_idle_event_chains_user_notify_after_state_update(tmp_path: Path) 
     assert state_path.is_file()
 
     rejected = json.dumps({"type": "future-codex-event"}, separators=(",", ":"))
-    assert _json_success(tmp_path, env, "idle", "event", "--harness", "codex", rejected) == {}
+    assert (
+        _json_success(
+            tmp_path, env, "idle", "event", "--harness", "codex", rejected, subprocess_=True
+        )
+        == {}
+    )
     assert notify_calls.read_text(encoding="utf-8").splitlines() == [payload, rejected]
 
 
@@ -281,7 +286,7 @@ def test_idle_cli_error_envelopes_and_role_reasons(tmp_path: Path) -> None:
     assert not (Path(env["MERIDIAN_HOME"]) / "idle").exists()
 
     env["MERIDIAN_SESSION_ROLE"] = "primary"
-    invalid = _run(
+    invalid = run_meridian_in_process(
         tmp_path,
         env,
         "idle",
@@ -299,11 +304,11 @@ def test_idle_cli_error_envelopes_and_role_reasons(tmp_path: Path) -> None:
     assert (invalid.returncode, invalid.stderr) == (1, "")
     assert json.loads(invalid.stdout) == {"error": "unknown idle stage: invalid"}
 
-    missing = _run(tmp_path, env, "idle", "arm", "--harness", "claude")
+    missing = run_meridian_in_process(tmp_path, env, "idle", "arm", "--harness", "claude")
     assert (missing.returncode, missing.stderr) == (1, "")
     assert set(json.loads(missing.stdout)) == {"error"}
 
-    missing_value = _run(tmp_path, env, "idle", "arm", "--harness")
+    missing_value = run_meridian_in_process(tmp_path, env, "idle", "arm", "--harness")
     assert (missing_value.returncode, missing_value.stderr) == (1, "")
     assert json.loads(missing_value.stdout) == {"error": "--harness requires a value"}
 
@@ -345,22 +350,8 @@ def test_idle_event_stdin_read_error_uses_json_envelope(tmp_path: Path) -> None:
         os.close(write_fd)
         env = _idle_env(tmp_path)
         env["PYTHONIOENCODING"] = "ascii:strict"
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "meridian",
-                "idle",
-                "event",
-                "--harness",
-                "codex",
-            ],
-            cwd=tmp_path,
-            env=env,
-            stdin=read_fd,
-            capture_output=True,
-            text=True,
-            check=False,
+        result = run_meridian_subprocess(
+            tmp_path, env, "idle", "event", "--harness", "codex", stdin=read_fd
         )
     finally:
         os.close(read_fd)
@@ -371,65 +362,63 @@ def test_idle_event_stdin_read_error_uses_json_envelope(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 def test_idle_mod_path_wire_contract(tmp_path: Path) -> None:
-    result = _run(tmp_path, _idle_env(tmp_path), "idle", "mod-path")
+    result = run_meridian_in_process(tmp_path, _idle_env(tmp_path), "idle", "mod-path")
     assert (result.returncode, result.stderr) == (0, "")
     assert (Path(result.stdout.strip()) / ".claude-plugin" / "plugin.json").is_file()
 
 
-def _idle_config_reply(tmp_path: Path, env: dict[str, str]) -> dict[str, object]:
-    reply = _json_success(tmp_path, env, "idle", "config", "--interactive")
-    assert isinstance(reply, dict)
-    return reply
-
-
 @pytest.mark.integration
-def test_idle_config_keepwarm_global_file_and_per_harness_override(tmp_path: Path) -> None:
-    config = tmp_path / "meridian.toml"
-    config.write_text("[idle]\nkeepwarm = true\nkeepwarm_pings = 2\n")
-    env = _idle_env(tmp_path)
-
-    reply = _idle_config_reply(tmp_path, env)
-    assert (reply["keepwarm"], reply["keepwarm_pings"]) == (True, 2)
-
-    config.write_text(
-        "[idle]\nkeepwarm = true\nkeepwarm_pings = 2\n"
-        "[harness.claude.idle]\nkeepwarm = false\nkeepwarm_pings = 5\n"
-    )
-    reply = _idle_config_reply(tmp_path, env)
-    assert (reply["keepwarm"], reply["keepwarm_pings"]) == (False, 5)
-
-
-@pytest.mark.integration
-def test_idle_config_keepwarm_global_env_and_per_harness_env_override(tmp_path: Path) -> None:
-    (tmp_path / "meridian.toml").write_text("[idle]\nkeepwarm = false\nkeepwarm_pings = 2\n")
-    env = _idle_env(tmp_path)
-    env["MERIDIAN_IDLE_KEEPWARM"] = "true"
-    env["MERIDIAN_IDLE_KEEPWARM_PINGS"] = "4"
-
-    reply = _idle_config_reply(tmp_path, env)
-    assert (reply["keepwarm"], reply["keepwarm_pings"]) == (True, 4)
-
-    env["MERIDIAN_HARNESS_IDLE_KEEPWARM_CLAUDE"] = "0"
-    env["MERIDIAN_HARNESS_IDLE_KEEPWARM_PINGS_CLAUDE"] = "6"
-    reply = _idle_config_reply(tmp_path, env)
-    assert (reply["keepwarm"], reply["keepwarm_pings"]) == (False, 6)
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("pings", ["0", "-2"])
-def test_idle_config_zero_or_negative_keepwarm_pings_turns_keepwarm_off(
-    tmp_path: Path, pings: str
+@pytest.mark.parametrize(
+    ("config", "overrides", "expected"),
+    [
+        pytest.param(
+            "[idle]\nkeepwarm = true\nkeepwarm_pings = 2\n", {}, (True, 2), id="global-file"
+        ),
+        pytest.param(
+            "[idle]\nkeepwarm = true\nkeepwarm_pings = 2\n"
+            "[harness.claude.idle]\nkeepwarm = false\nkeepwarm_pings = 5\n",
+            {},
+            (False, 5),
+            id="harness-file",
+        ),
+        pytest.param(
+            "[idle]\nkeepwarm = false\nkeepwarm_pings = 2\n",
+            {"MERIDIAN_IDLE_KEEPWARM": "true", "MERIDIAN_IDLE_KEEPWARM_PINGS": "4"},
+            (True, 4),
+            id="global-env",
+        ),
+        pytest.param(
+            "[idle]\nkeepwarm = false\nkeepwarm_pings = 2\n",
+            {
+                "MERIDIAN_IDLE_KEEPWARM": "true",
+                "MERIDIAN_IDLE_KEEPWARM_PINGS": "4",
+                "MERIDIAN_HARNESS_IDLE_KEEPWARM_CLAUDE": "0",
+                "MERIDIAN_HARNESS_IDLE_KEEPWARM_PINGS_CLAUDE": "6",
+            },
+            (False, 6),
+            id="harness-env",
+        ),
+        pytest.param(
+            "[idle]\nkeepwarm = true\n[harness.claude.idle]\nkeepwarm_pings = 0\n",
+            {},
+            (False, 3),
+            id="zero",
+        ),
+        pytest.param(
+            "[idle]\nkeepwarm = true\n[harness.claude.idle]\nkeepwarm_pings = -2\n",
+            {},
+            (False, 3),
+            id="negative",
+        ),
+        pytest.param("[idle]\nkeepwarm_pings = 100\n", {}, (False, 100), id="large"),
+    ],
+)
+def test_idle_config_keepwarm(
+    tmp_path: Path, config: str, overrides: dict[str, str], expected: tuple[bool, int]
 ) -> None:
-    (tmp_path / "meridian.toml").write_text(
-        f"[idle]\nkeepwarm = true\n\n[harness.claude.idle]\nkeepwarm_pings = {pings}\n"
+    (tmp_path / "meridian.toml").write_text(config)
+    reply = _json_success(
+        tmp_path, _idle_env(tmp_path) | overrides, "idle", "config", "--interactive"
     )
-    reply = _idle_config_reply(tmp_path, _idle_env(tmp_path))
-    assert (reply["keepwarm"], reply["keepwarm_pings"]) == (False, 3)
-
-
-@pytest.mark.integration
-def test_idle_config_accepts_a_large_keepwarm_pings(tmp_path: Path) -> None:
-    (tmp_path / "meridian.toml").write_text("[idle]\nkeepwarm_pings = 100\n")
-    result = _run(tmp_path, _idle_env(tmp_path), "idle", "config", "--interactive")
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["keepwarm_pings"] == 100
+    assert isinstance(reply, dict)
+    assert (reply["keepwarm"], reply["keepwarm_pings"]) == expected

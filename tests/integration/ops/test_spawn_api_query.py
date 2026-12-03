@@ -13,14 +13,8 @@ from meridian.lib.ops.spawn.models import (
 )
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import acquire, lock_path
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.support.fakes import FakeClock
-
-
-def _state_root(project_root: Path) -> Path:
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    return runtime_root
+from tests.support.runtime_corpus import runtime_root_for
 
 
 @pytest.mark.parametrize("observe", [True, False])
@@ -29,7 +23,7 @@ def test_wait_can_fetch_results_without_consuming_parent_notifications(
 ) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = _state_root(project_root)
+    runtime_root = runtime_root_for(project_root)
     spawn_id = spawn_store.start_spawn(
         runtime_root,
         chat_id="c-wait-observation",
@@ -68,7 +62,7 @@ def test_tool_wait_budget_checkpoints_an_explicit_timeout(
 ) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = _state_root(project_root)
+    runtime_root = runtime_root_for(project_root)
     spawn_id = spawn_store.start_spawn(
         runtime_root,
         chat_id="c-tool-wait",

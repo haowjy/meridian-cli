@@ -108,18 +108,16 @@ def _run_fake_claude_spawn(
 
 @pytest.mark.integration
 @posix_only
-def test_report_prefers_explicit_report_md(tmp_path: Path) -> None:
-    output = _run_fake_claude_spawn(tmp_path, explicit_report="# Explicit\n\nDone.")
-
-    assert output["report"] == "# Explicit\n\nDone."
-
-
-@pytest.mark.integration
-@posix_only
-def test_report_falls_back_to_last_message(tmp_path: Path) -> None:
-    output = _run_fake_claude_spawn(tmp_path, explicit_report=None)
-
-    assert output["report"] == "# Report\n\nfallback assistant"
+@pytest.mark.parametrize(
+    ("report_md", "expected"),
+    [
+        pytest.param("# Explicit\n\nDone.", "# Explicit\n\nDone.", id="explicit"),
+        pytest.param(None, "# Report\n\nfallback assistant", id="assistant-fallback"),
+    ],
+)
+def test_spawn_report_source(tmp_path: Path, report_md: str | None, expected: str) -> None:
+    output = _run_fake_claude_spawn(tmp_path, explicit_report=report_md)
+    assert output["report"] == expected
 
 
 @pytest.mark.integration

@@ -651,31 +651,23 @@ def _opencode_continue_spec_model(
     return spec_models[0]
 
 
-def test_opencode_exact_continue_replay_drops_model_from_spec(
+@pytest.mark.parametrize(
+    ("selection_source", "expected"),
+    [("recorded_selection", None), ("explicit_override", "deepseek/deepseek-flash")],
+)
+def test_opencode_exact_continue_model_projection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    selection_source: str,
+    expected: str | None,
 ) -> None:
     assert (
         _opencode_continue_spec_model(
             tmp_path=tmp_path,
             monkeypatch=monkeypatch,
-            selection_source="recorded_selection",
+            selection_source=selection_source,
         )
-        is None
-    )
-
-
-def test_opencode_exact_continue_explicit_override_keeps_model_in_spec(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert (
-        _opencode_continue_spec_model(
-            tmp_path=tmp_path,
-            monkeypatch=monkeypatch,
-            selection_source="explicit_override",
-        )
-        == "deepseek/deepseek-flash"
+        == expected
     )
 
 

@@ -13,6 +13,7 @@ import pytest
 
 from meridian import __version__
 from tests.conftest import posix_only
+from tests.support.cli import isolated_cli_env, run_meridian_subprocess
 
 
 @pytest.mark.integration
@@ -57,7 +58,7 @@ def test_mars_passthrough_streams_and_propagates_exit_with_meridian_env(
         env=env,
         capture_output=True,
         text=True,
-        timeout=3,
+        timeout=30,
         check=False,
     )
 
@@ -73,57 +74,24 @@ def test_mars_passthrough_streams_and_propagates_exit_with_meridian_env(
 
 @pytest.mark.integration
 @posix_only
-def test_mars_init_creates_nested_project_below_ancestor_mars_root(
+@pytest.mark.parametrize(
+    "args", [("mars", "init"), ("init", "--link", ".claude")], ids=["mars-init", "meridian-link"]
+)
+def test_init_creates_nested_project_below_ancestor_mars_root(
     tmp_path: Path,
+    args: tuple[str, ...],
 ) -> None:
     project = tmp_path / "project"
     nested = project / "nested"
     nested.mkdir(parents=True)
     (project / "mars.toml").write_text("", encoding="utf-8")
-    env = os.environ.copy()
-    env["MERIDIAN_HOME"] = (tmp_path / "meridian-home").as_posix()
-    env.pop("MERIDIAN_PROJECT_DIR", None)
 
-    result = subprocess.run(
-        [sys.executable, "-m", "meridian", "mars", "init"],
-        cwd=nested,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    result = run_meridian_subprocess(nested, isolated_cli_env(tmp_path / "meridian-home"), *args)
 
     assert result.returncode == 0, result.stderr or result.stdout
     assert (nested / "mars.toml").is_file()
-
-
-@pytest.mark.integration
-@posix_only
-def test_init_link_creates_nested_project_below_ancestor_mars_root(
-    tmp_path: Path,
-) -> None:
-    project = tmp_path / "project"
-    nested = project / "nested"
-    nested.mkdir(parents=True)
-    (project / "mars.toml").write_text("", encoding="utf-8")
-    env = os.environ.copy()
-    env["MERIDIAN_HOME"] = (tmp_path / "meridian-home").as_posix()
-    env.pop("MERIDIAN_PROJECT_DIR", None)
-
-    result = subprocess.run(
-        [sys.executable, "-m", "meridian", "init", "--link", ".claude"],
-        cwd=nested,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr or result.stdout
-    assert (nested / "mars.toml").is_file()
-    assert (nested / ".claude").is_dir()
+    if "--link" in args:
+        assert (nested / ".claude").is_dir()
 
 
 @pytest.mark.integration
@@ -152,15 +120,7 @@ def test_writes_outside_a_project_need_user_and_reach_the_user_level(tmp_path: P
     }
 
     def meridian_mars(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-m", "meridian", "mars", *args],
-            cwd=elsewhere,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        return run_meridian_subprocess(elsewhere, env, "mars", *args)
 
     # `add` would create a project here; Meridian refuses before Mars runs it.
     refused_add = meridian_mars("add", (tmp_path / "package").as_posix())

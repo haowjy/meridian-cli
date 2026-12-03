@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.config.history_models import HistoryArchiveConfig
 from meridian.lib.config.loader import load_config
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
 from meridian.lib.core.types import SpawnId
 from meridian.lib.ops.locate import local_id
@@ -280,6 +281,7 @@ def archive_history(
     after_days: int | None = None,
     policy: HistoryArchiveConfig | None = None,
     project_root: Path | None = None,
+    clock: Clock | None = None,
 ) -> SessionArchiveOutput:
     policy = policy or HistoryArchiveConfig()
     _ = project_root
@@ -302,7 +304,8 @@ def archive_history(
         # The published snapshot is the archive source of truth. Explicitly
         # selected records (and age-eligible records during maintenance)
         # must be captured before selection can verify/archive their members.
-        cutoff = datetime.now(UTC) - timedelta(days=after_days)
+        clock = clock if clock is not None else RealClock()
+        cutoff = datetime.fromtimestamp(clock.time(), UTC) - timedelta(days=after_days)
         preparation_required: list[str] = []
         capture_errors: dict[str, str] = {}
         capture_deferred: dict[str, str] = {}
@@ -534,7 +537,9 @@ def archive_history(
         )
 
 
-def session_archive_sync(payload: SessionArchiveInput) -> SessionArchiveOutput:
+def session_archive_sync(
+    payload: SessionArchiveInput, *, clock: Clock | None = None
+) -> SessionArchiveOutput:
     roots = resolve_roots_for_read(payload.project_root)
     if roots is None:
         raise ValueError("No project history")
@@ -549,6 +554,7 @@ def session_archive_sync(payload: SessionArchiveInput) -> SessionArchiveOutput:
                 roots.runtime_root,
                 apply=payload.apply,
                 after_days=PRUNE_AFTER_DAYS if payload.after_days is None else payload.after_days,
+                clock=clock,
             )
         )
     if payload.list_archives:
@@ -575,6 +581,7 @@ def session_archive_sync(payload: SessionArchiveInput) -> SessionArchiveOutput:
         after_days=payload.after_days,
         policy=config,
         project_root=roots.project_root,
+        clock=clock,
     )
 
 

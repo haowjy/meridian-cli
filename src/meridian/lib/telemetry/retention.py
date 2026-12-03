@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import os
-import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.telemetry.router import emit_telemetry
 
 DEFAULT_MAX_AGE_DAYS = 7
@@ -87,10 +87,11 @@ def scan_telemetry_segments(
     *,
     runtime_root: Path | None = None,
     max_age_days: int = _DEFAULT_MAX_AGE_DAYS,
+    clock: Clock | None = None,
 ) -> RetentionStats:
     if not telemetry_dir.is_dir():
         return RetentionStats(0, 0, 0, 0, 0, 0, 0)
-    now = time.time()
+    now = (clock if clock is not None else RealClock()).time()
     max_age_secs = max_age_days * 24 * 60 * 60
     segments = _list_segments(telemetry_dir, runtime_root=runtime_root)
     total_bytes = sum(s.size for s in segments)
@@ -114,9 +115,10 @@ def run_retention_cleanup(
     runtime_root: Path | None = None,
     max_age_days: int = _DEFAULT_MAX_AGE_DAYS,
     max_total_bytes: int = _DEFAULT_MAX_TOTAL_BYTES,
+    clock: Clock | None = None,
 ) -> RetentionStats:
     telemetry_dir.mkdir(parents=True, exist_ok=True)
-    now = time.time()
+    now = (clock if clock is not None else RealClock()).time()
     current_pid = os.getpid()
     segments = _list_segments(telemetry_dir, runtime_root=runtime_root)
     max_age_secs = max_age_days * 24 * 60 * 60
