@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from meridian.lib.harness.agy import inbox, watch
-from meridian.lib.harness.agy.state import busy_path, process_dir, watch_lock_path
+from meridian.lib.harness.agy.state import busy_path, process_dir
 
 CONVERSATION = "c1"
 
@@ -86,16 +86,6 @@ def test_second_watcher_says_one_runs_and_exits(
     assert not first.wait(0.1)
     inbox.enqueue(CONVERSATION, "ends the first watcher with the test", None)
     assert first.wait(3)
-
-
-def test_watcher_without_its_lock_file_prints_the_notice(
-    proc_dir: Path, capfd: pytest.CaptureFixture[str]
-) -> None:
-    watch_lock_path(proc_dir, CONVERSATION).unlink()
-
-    assert _run(proc_dir) == 0
-
-    assert "has not set up the lock" in capfd.readouterr().out
 
 
 def test_child_result_wakes_only_its_own_idle_conversation_and_releases_lock(

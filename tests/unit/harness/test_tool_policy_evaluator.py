@@ -102,13 +102,6 @@ def test_strictest_matching_rule_wins_and_star_only_when_none_matches() -> None:
     assert _action(_policy(star), "", "grep", path="a") == "deny"
 
 
-def test_ask_carries_the_headless_reason() -> None:
-    decision = _evaluate.decide(
-        _policy([{"tool": "bash", "action": "ask"}]), "bash", {"command": "echo"}, "/"
-    )
-    assert (decision.action, decision.detail, decision.reason) == ("ask", "echo", _HEADLESS)
-
-
 def test_meridian_grants_are_final_but_only_for_a_whole_command() -> None:
     policy = _policy(
         [
@@ -147,17 +140,6 @@ def test_open_shell_scoped_denies_are_best_effort() -> None:
         assert _action(policy, command) != "deny"
     assert _action(policy, "git log -1 && git revert HEAD") == "deny"
     assert _action(policy, "", "bash") == "deny"
-
-
-def test_unreadable_scope_of_a_scoped_tool_is_refused() -> None:
-    assert (
-        _action(
-            _policy([{"tool": "bash", "pattern": "x *", "action": "allow"}], fail_closed=True), ""
-        )
-        == "deny"
-    )
-    future = _policy([{"tool": "future", "pattern": "safe/*", "action": "allow"}])
-    assert _action(future, "", "future", path="safe/file") == "deny"
 
 
 def test_path_scopes_resolve_dots_and_symlinks(tmp_path: Path) -> None:

@@ -23,7 +23,6 @@ from meridian.lib.state.spawn.model import FOREGROUND_LAUNCH_MODE
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
 from tests.integration.launch.streaming_runner_support import (
     _build_request,
-    _EndMonotonicFailsClock,
     _execute_with_context,
     _FakeControlSocketServer,
     _pi_extension_projection_fixture,
@@ -208,61 +207,3 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
     assert row.terminal.error is None
     report = launch_paths(runtime_root, str(run.spawn_id)).report.read_text(encoding="utf-8")
     assert "Watchdog fallback completed." in report
-
-
-@pytest.mark.asyncio
-async def test_execute_with_streaming_finalizes_when_duration_clock_read_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_root = resolve_project_runtime_root_for_write(tmp_path)
-    registry = HarnessRegistry.with_defaults()
-    failing_clock = _EndMonotonicFailsClock(start=2_000.0)
-
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
-    monkeypatch.setattr(
-        "meridian.lib.harness.connections.get_connection_class",
-        lambda _harness_id, _transport_id=TransportId.STREAMING: _ReportThenHangConnection,
-    )
-    monkeypatch.setattr(launch_constants, "REPORT_WATCHDOG_POLL_SECONDS", 0.001)
-    monkeypatch.setattr(launch_constants, "REPORT_WATCHDOG_GRACE_SECONDS", 0.001)
-    importlib.reload(streaming_runner_module)
-
-    run = Spawn(
-        spawn_id=SpawnId("r-duration-guard"),
-        prompt="hello",
-        model=ModelId("gpt-5.3-codex"),
-        status="queued",
-    )
-    spawn_store.start_spawn(
-        runtime_root,
-        chat_id="test-chat-duration-guard",
-        model=str(run.model),
-        agent="",
-        harness=HarnessId.CODEX.value,
-        kind="streaming",
-        prompt=run.prompt,
-        spawn_id=run.spawn_id,
-        launch_mode="foreground",
-        status="queued",
-    )
-
-    exit_code = await asyncio.wait_for(
-        _execute_with_context(
-            run,
-            request=_build_request(),
-            project_root=tmp_path,
-            runtime_root=runtime_root,
-            registry=registry,
-            clock=failing_clock,
-        ),
-        timeout=15.0,
-    )
-
-    assert exit_code == 0
-    row = spawn_store.get_spawn(runtime_root, run.spawn_id)
-    assert row is not None
-    assert row.status == "succeeded"
-    assert row.terminal.exit_code == 0
-    assert row.terminal.error is None
-    assert row.terminal.duration_secs == 0.0

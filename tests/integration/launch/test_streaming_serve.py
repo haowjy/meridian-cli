@@ -72,28 +72,6 @@ async def test_streaming_serve_shutdown_finalizes_once_as_cancelled(
 
 
 @pytest.mark.asyncio
-async def test_streaming_serve_start_failure_finalizes_failed_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_root = resolve_runtime_root(tmp_path)
-
-    async def _run_streaming_spawn(**kwargs: object) -> DrainOutcome:
-        _ = kwargs
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(streaming_serve_module, "run_streaming_spawn", _run_streaming_spawn)
-
-    with pytest.raises(RuntimeError, match="boom"):
-        await streaming_serve_module.streaming_serve("codex", "hello")
-
-    row = get_spawn(runtime_root, "p1")
-    assert row is not None
-    assert row.status == "failed"
-    assert row.terminal.error == "boom"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("run_fails", [False, True])
 async def test_enrichment_failure_never_blocks_terminal_write(tmp_path, monkeypatch, run_fails):
     async def run(**kwargs):

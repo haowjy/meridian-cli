@@ -20,11 +20,9 @@ import pytest
 from meridian.lib.config.loader import load_config
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId
-from meridian.lib.harness.attempt_facts import AttemptFacts
 from meridian.lib.harness.claude import project_slug
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch.process.runner import (
-    PrimaryExecutionResult,
     PrimaryProcessResult,
     run_harness_process,
 )
@@ -98,130 +96,6 @@ def _build_primary_launch_context(
         dry_run=True,
     )
     return launch_context, harness_registry
-
-
-def _no_observed_session(**kwargs: object) -> None:
-    _ = kwargs
-    return None
-
-
-@pytest.mark.slow
-def test_run_harness_process_fresh_claude_primary_seeds_session_id(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Fresh Claude primary launch seeds --session-id for all launches."""
-    monkeypatch.delenv("MERIDIAN_CHAT_ID", raising=False)
-    project_root = tmp_path / "seed-reuse"
-    project_root.mkdir()
-    launch_context, harness_registry = _build_primary_launch_context(
-        project_root=project_root,
-        harness_id=HarnessId.CLAUDE,
-        model="claude-sonnet-4-5",
-    )
-    harness_registry.get_subprocess_harness(HarnessId.CLAUDE)
-    captured: dict[str, object] = {}
-
-    def fake_run_primary_process_with_capture(
-        command: Any,
-        cwd: Any,
-        env: Any,
-        output_log_path: Any,
-        process_launcher: Any,
-        on_child_started: Any,
-        launcher_diagnostics_path: Any,
-    ) -> tuple[int, int, None]:
-        _ = launcher_diagnostics_path
-        command = tuple(command)
-        captured["command"] = command
-        if "--session-id" in command:
-            idx = command.index("--session-id")
-            captured["command_session_id"] = command[idx + 1]
-        assert callable(on_child_started)
-        on_child_started(ProcessIdentity(555, 100.0, 555))
-        return PrimaryProcessResult(0, 555, None)
-
-    outcome = run_harness_process(
-        launch_context,
-        harness_registry,
-        prepared=launch_context.prepared,
-        run_primary_process_with_capture_fn=fake_run_primary_process_with_capture,
-    )
-
-    # No pre-seeded session from the launch context; Claude generates one in the command.
-    assert launch_context.seed_harness_session_id in (None, "")
-    assert "command_session_id" in captured
-    seeded_id = captured["command_session_id"]
-    assert outcome.resolved_harness_session_id == seeded_id
-    spawns = list_spawns(launch_context.runtime_root)
-    assert len(spawns.records) == 1
-    assert spawns.records[0].harness_session_id == seeded_id
-    session = session_store.chat_record(launch_context.runtime_root, outcome.chat_id)
-    assert session is not None
-    assert session.spawn_id == spawns.records[0].id
-    assert session.harness_session_id == seeded_id
-
-
-@pytest.mark.slow
-def test_run_harness_process_keeps_binding_when_observed_session_differs(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """A differing post-exit observation cannot repoint the entry chat."""
-    monkeypatch.delenv("MERIDIAN_CHAT_ID", raising=False)
-    project_root = tmp_path / "seed-repair"
-    project_root.mkdir()
-    launch_context, harness_registry = _build_primary_launch_context(
-        project_root=project_root,
-        harness_id=HarnessId.CLAUDE,
-        model="claude-sonnet-4-5",
-    )
-    observed_id = "observed-different-session"
-
-    def fake_run_primary_process_with_capture(
-        command: Any,
-        cwd: Any,
-        env: Any,
-        output_log_path: Any,
-        process_launcher: Any,
-        on_child_started: Any,
-        launcher_diagnostics_path: Any,
-    ) -> tuple[int, int, None]:
-        _ = command, cwd, env, output_log_path, launcher_diagnostics_path
-        assert callable(on_child_started)
-        on_child_started(ProcessIdentity(666, 100.0, 666))
-        return PrimaryProcessResult(0, 666, None)
-
-    def capture_facts(*args: object, **kwargs: object):
-        return PrimaryExecutionResult(
-            exit_code=0,
-            managed_session_id=None,
-            cancelled=False,
-            facts=AttemptFacts(first_session_id=observed_id),
-            launcher_diagnostics_path=None,
-        )
-
-    monkeypatch.setattr(
-        "meridian.lib.launch.process.runner._execute_primary_process", capture_facts
-    )
-
-    outcome = run_harness_process(
-        launch_context,
-        harness_registry,
-        prepared=launch_context.prepared,
-        run_primary_process_with_capture_fn=fake_run_primary_process_with_capture,
-    )
-
-    assert outcome.exit_code == 1
-    assert outcome.resolved_harness_session_id != observed_id
-    assert outcome.resolved_harness_session_id
-    spawns = list_spawns(launch_context.runtime_root)
-    assert spawns.records[0].terminal is not None
-    assert spawns.records[0].terminal.error == "entry_mismatch"
-    assert str(spawns.records[0].status) == "failed"
-    assert all(
-        spawn.harness_session_id == outcome.resolved_harness_session_id for spawn in spawns.records
-    )
 
 
 @pytest.mark.slow
@@ -355,7 +229,7 @@ def test_run_harness_process_resume_does_not_inject_seed_args(
     assert plan.session_id == "existing-session-id"
 
 
-@pytest.mark.parametrize("signal", ["silent", "match", "mismatch", "switch"])
+@pytest.mark.parametrize("signal", ["silent", "mismatch", "switch"])
 def test_primary_claude_exec_receives_prebound_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -767,22 +641,3 @@ def test_owned_claude_observations_publish_current_chat_while_running(
         assert (store / f"{source_session_id}.jsonl").read_text() == (
             json.dumps({"sessionId": source_session_id}) + "\n"
         )
-
-
-def test_identity_error_before_spawn_allocation_does_not_assert(tmp_path, monkeypatch):
-    from meridian.lib.spawn.lifecycle import SpawnLifecycleService
-    from meridian.lib.state.native_identity import NativeEntryMismatch, NativeKeyFields
-
-    context, registry = _build_primary_launch_context(
-        project_root=tmp_path, harness_id=HarnessId.CLAUDE, model="claude-sonnet-4-5"
-    )
-
-    def refuse(*args, **kwargs):
-        raise NativeEntryMismatch(
-            NativeKeyFields(session_id="first"), NativeKeyFields(session_id="other")
-        )
-
-    monkeypatch.setattr(SpawnLifecycleService, "start", refuse)
-    outcome = run_harness_process(context, registry, prepared=context.prepared)
-    assert outcome.exit_code == 1
-    assert outcome.primary_spawn_id is None

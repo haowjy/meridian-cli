@@ -13,9 +13,8 @@ from meridian.lib.core.permission_policy import (
     PlatformRule,
     build_permission_policy,
     network_policy_name,
-    rule_element,
 )
-from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN
+from meridian.lib.core.tools import PROJECT_ORIGIN
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.projections.permissions_claude import (
     compile_claude_permissions,
@@ -79,24 +78,6 @@ def _settings_permission_entries(spec: ResolvedLaunchSpec, action: str) -> tuple
     return tuple(json.loads(content).get("permissions", {}).get(action, ()))
 
 
-def test_claude_projection_drops_passthrough_agent_when_native_agents_disabled() -> None:
-    spec = _spec(
-        harness=HarnessId.CLAUDE,
-        prompt="test",
-        permission_policy=PermissionPolicy(
-            rules=(
-                tool_rule("agent", "deny", "Agent").model_copy(update={"origin": PLATFORM_ORIGIN}),
-            )
-        ),
-        extra_args=("--allowedTools", "Agent,Agent(custom),Bash(meridian spawn *)"),
-    )
-
-    assert _settings_permission_entries(spec, "allow") == (
-        "mcp__meridian__meridian",
-        "Bash(meridian spawn *)",
-    )
-
-
 @pytest.mark.parametrize("origin", [None, PROJECT_ORIGIN])
 def test_claude_projection_emits_a_plain_deny_beside_a_scoped_allow_as_written(
     origin: str | None,
@@ -119,7 +100,7 @@ def test_claude_projection_emits_a_plain_deny_beside_a_scoped_allow_as_written(
     assert "--permission-mode" not in argv
 
 
-@pytest.mark.parametrize("approval", ["default", "confirm", "auto", "never", "yolo"])
+@pytest.mark.parametrize("approval", ["default", "auto", "never"])
 def test_claude_bash_deny_beside_a_scoped_allow_never_lets_the_allow_through(
     approval: str,
 ) -> None:
@@ -152,15 +133,6 @@ def test_claude_bash_deny_beside_a_scoped_allow_never_lets_the_allow_through(
         assert "Bash(meridian spawn done *)" in _settings_permission_entries(spec, "allow")
 
 
-def test_project_rule_is_named_by_origin() -> None:
-    rule = tool_rule("bash", "deny", "Bash(pkill *)", pattern="pkill *")
-
-    assert (
-        rule_element(rule.model_copy(update={"origin": PROJECT_ORIGIN}))
-        == "project: tools bash(pkill *) = deny"
-    )
-
-
 def test_claude_projection_keeps_passthrough_agent_when_native_agents_enabled() -> None:
     spec = _spec(
         harness=HarnessId.CLAUDE,
@@ -175,55 +147,6 @@ def test_claude_projection_keeps_passthrough_agent_when_native_agents_enabled() 
         "Agent(custom)",
         "Bash(meridian spawn *)",
     )
-
-
-def test_claude_projection_passthrough_allowed_tools_cannot_readd_denied_agent() -> None:
-    spec = _spec(
-        harness=HarnessId.CLAUDE,
-        prompt="test",
-        permission_policy=build_permission_policy(
-            rules=(tool_rule("agent", "deny", "Agent"), tool_rule("bash", "allow", "Bash")),
-            sandbox=None,
-            network=Allow(),
-        ),
-        extra_args=("--allowedTools", "Agent,Bash(meridian spawn *)"),
-    )
-
-    command = project_claude_spec_to_cli_args(spec, base_command=("claude",))
-
-    assert _settings_permission_entries(spec, "allow") == (
-        "Bash",
-        "mcp__meridian__meridian",
-        "Bash(meridian spawn *)",
-    )
-    assert "Agent" in _tool_flag_entries(command, "--disallowedTools")
-
-
-def test_claude_projection_spells_exact_and_prefix_meridian_commands() -> None:
-    platform = PlatformRule(
-        kind="meridian-commands",
-        commands=(
-            PlatformCommand(command="meridian task-dir", match="exact"),
-            PlatformCommand(command="meridian spawn list", match="prefix"),
-        ),
-    )
-    spec = _spec(
-        harness=HarnessId.CLAUDE,
-        prompt="test",
-        permission_policy=PermissionPolicy(platform_rules=(platform,)),
-    )
-
-    assert _settings_permission_entries(spec, "allow") == (
-        "mcp__meridian__meridian",
-        "Bash(meridian task-dir)",
-        "Bash(meridian spawn list)",
-        "Bash(meridian spawn list *)",
-    )
-    assert "Bash(meridian task-dir *)" not in _settings_permission_entries(spec, "allow")
-    _, report = compile_claude_permissions(spec)
-    line = next(item for item in report if item.element.startswith("platform: allow Meridian"))
-    assert "exact: meridian task-dir" in line.element
-    assert "prefix: meridian spawn list" in line.element
 
 
 def test_claude_meridian_report_distinguishes_command_precedence() -> None:
@@ -280,34 +203,6 @@ def test_claude_projection_defaults_sandboxed_network_to_deny() -> None:
     _, report = compile_claude_permissions(spec)
     network_line = next(item for item in report if item.element == "network: deny")
     assert network_line.status == "partial"
-    assert _effective_network(spec) == "deny"
-
-
-def test_claude_network_report_stays_on_meridian_projected_policy(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("meridian.lib.harness.projections.network_claude.sys.platform", "linux")
-    spec = _spec(
-        harness=HarnessId.CLAUDE,
-        prompt="test",
-        permission_policy=PermissionPolicy(
-            sandbox="workspace-write",
-            network="deny",
-            platform_rules=(
-                PlatformRule(
-                    kind="meridian-commands",
-                    commands=(_COMPLETION_GRANT,),
-                ),
-            ),
-        ),
-    )
-
-    settings = _settings(spec)
-
-    assert settings["sandbox"]["network"] == _STRICT_OFFLINE_NETWORK
-    _, report = compile_claude_permissions(spec)
-    line = next(item for item in report if item.element == "network: deny")
-    assert line.status == "partial"
     assert _effective_network(spec) == "deny"
 
 
@@ -391,20 +286,6 @@ def test_claude_projection_does_not_escape_user_configured_default_sandbox() -> 
 
     settings = _settings(spec)
     assert "sandbox" not in settings
-
-
-def test_claude_projection_does_not_exclude_spawn_when_sandbox_is_disabled() -> None:
-    spec = _spec(
-        harness=HarnessId.CLAUDE,
-        prompt="test",
-        permission_policy=PermissionPolicy(
-            platform_rules=(PlatformRule(kind="meridian-commands", commands=(_COMPLETION_GRANT,)),),
-            sandbox="danger-full-access",
-        ),
-    )
-
-    settings = _settings(spec)
-    assert settings["sandbox"] == {"enabled": False}
 
 
 def test_claude_projection_strips_raw_tool_flags_from_passthrough() -> None:

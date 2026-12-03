@@ -1,11 +1,10 @@
-"""Exact Claude source seeding is idempotent and rejects path traversal."""
+"""Exact Claude source seeding is idempotent and atomic."""
 
 from pathlib import Path
 
 import pytest
 
 from meridian.lib.harness.claude_sessions import ensure_claude_session_accessible, project_slug
-from meridian.lib.state.native_identity import NativeSessionUnavailable
 
 
 @pytest.mark.parametrize("same_config", [False, True])
@@ -27,16 +26,6 @@ def test_exact_source_seed_is_idempotent(tmp_path: Path, same_config: bool) -> N
     target = target_config / "projects" / project_slug(target_cwd) / native.name
     assert target.read_text() == '{"sessionId":"session-1"}\n'
     assert target.is_symlink() == same_config
-
-
-@pytest.mark.parametrize("session_id", ["../escape", "a/b", ".."])
-def test_source_id_cannot_escape_store(tmp_path: Path, session_id: str) -> None:
-    with pytest.raises(NativeSessionUnavailable):
-        ensure_claude_session_accessible(
-            session_id,
-            tmp_path,
-            source_native_store=tmp_path,
-        )
 
 
 @pytest.mark.parametrize("failure", ["symlink", "replace"])

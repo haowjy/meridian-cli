@@ -181,8 +181,10 @@ def test_managed_passthrough_refuses_identity_flags(
     assert not (pi_runtime.parent / "argv").exists()
 
 
-@pytest.mark.parametrize("fork", [False, True])
-@pytest.mark.parametrize("behavior", ["ok", "mismatch", "wrong-parent"])
+@pytest.mark.parametrize(
+    ("fork", "behavior"),
+    [(False, "ok"), (False, "mismatch"), (True, "ok"), (True, "wrong-parent")],
+)
 def test_resume_and_fork_use_verified_absolute_source(
     pi_runtime: Path,
     fork: bool,

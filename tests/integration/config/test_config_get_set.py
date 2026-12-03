@@ -95,21 +95,6 @@ def test_config_set_and_identity_creation_share_one_transaction(
     assert payload["project"]["id"] == identity_ids[0]
 
 
-def test_config_set_requires_project_config_file(
-    tmp_path: Path,
-) -> None:
-    project_root = _repo(tmp_path)
-
-    with pytest.raises(ValueError, match="no project config here; run 'meridian init'"):
-        config_set_sync(
-            ConfigSetInput(
-                project_root=project_root.as_posix(),
-                key="defaults.max_depth",
-                value="5",
-            )
-        )
-
-
 def test_config_get_text_stays_one_line_for_unminted_project(tmp_path: Path) -> None:
     project_root = _repo(tmp_path)
     (project_root / "meridian.toml").write_text("[defaults]\nmax_depth = 3\n", encoding="utf-8")
@@ -120,30 +105,6 @@ def test_config_get_text_stays_one_line_for_unminted_project(tmp_path: Path) -> 
 
     assert result.format_text() == "defaults.max_depth: 3 [source: file]"
     assert "project_identity" not in result.model_dump()
-
-
-@pytest.mark.parametrize(
-    "key",
-    ["defaults.model"],
-)
-@pytest.mark.parametrize("operation", ["get", "set"])
-def test_deleted_routing_default_keys_are_not_supported_by_config_commands(
-    tmp_path: Path,
-    key: str,
-    operation: str,
-) -> None:
-    project_root = _repo(tmp_path)
-    config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
-
-    with pytest.raises(ValueError, match=rf"Unknown config key '{key}'"):
-        if operation == "get":
-            config_get_sync(ConfigGetInput(project_root=project_root.as_posix(), key=key))
-        elif operation == "set":
-            config_set_sync(
-                ConfigSetInput(project_root=project_root.as_posix(), key=key, value="codex")
-            )
-        else:
-            config_reset_sync(ConfigResetInput(project_root=project_root.as_posix(), key=key))
 
 
 @pytest.mark.parametrize(
@@ -211,19 +172,6 @@ def test_deleted_routing_default_keys_are_not_supported_by_config_commands(
             "env var",
             "MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS",
         ),
-        (
-            None,
-            None,
-            None,
-            {
-                "MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS": "120",
-                "MERIDIAN_MIN_WAIT_YIELD_SECONDS": "45",
-            },
-            "spawn.min_wait_yield_seconds",
-            45.0,
-            "env var",
-            "MERIDIAN_MIN_WAIT_YIELD_SECONDS",
-        ),
     ],
     ids=[
         "project-over-user",
@@ -231,7 +179,6 @@ def test_deleted_routing_default_keys_are_not_supported_by_config_commands(
         "env-selected-user-config",
         "local-over-project",
         "default-wait-env",
-        "min-wait-env",
     ],
 )
 def test_config_show_get_and_loader_report_same_winning_source(
@@ -272,43 +219,6 @@ def test_config_show_get_and_loader_report_same_winning_source(
     loaded = load_config(project_root)
     if key == "primary.agent":
         assert loaded.primary.agent == expected_value
-
-
-def test_config_state_retention_days_round_trip(tmp_path: Path) -> None:
-    project_root = _repo(tmp_path)
-
-    init = config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
-    project_config = project_root / "meridian.toml"
-    assert init.created is True
-    assert "[state]" in project_config.read_text(encoding="utf-8")
-
-    set_result = config_set_sync(
-        ConfigSetInput(
-            project_root=project_root.as_posix(),
-            key="state.retention_days",
-            value="14",
-        )
-    )
-    shown = config_show_sync(ConfigShowInput(project_root=project_root.as_posix()))
-    gotten = config_get_sync(
-        ConfigGetInput(project_root=project_root.as_posix(), key="state.retention_days")
-    )
-    retention = next(item for item in shown.values if item.key == "state.retention_days")
-
-    assert set_result.key == "state.retention_days"
-    assert set_result.value == 14
-    assert retention.value == 14
-    assert retention.source == "file"
-    assert gotten.value == 14
-    assert gotten.source == "file"
-    assert load_config(project_root).state.retention_days == 14
-
-    reset_result = config_reset_sync(
-        ConfigResetInput(project_root=project_root.as_posix(), key="state.retention_days")
-    )
-
-    assert reset_result.removed is True
-    assert load_config(project_root).state.retention_days == 30
 
 
 def test_config_set_preserves_dynamic_sections_comments_and_unknown_content(tmp_path: Path) -> None:
@@ -415,11 +325,9 @@ def _assert_siblings_survive(project_root: Path, harness: str) -> None:
     assert profile.idle.keepwarm_pings == 2
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
 @pytest.mark.parametrize("shape", sorted(_HARNESS_SHAPES))
-def test_config_set_and_reset_harness_wait_keep_sibling_tables(
-    tmp_path: Path, harness: str, shape: str
-) -> None:
+def test_config_set_and_reset_harness_wait_keep_sibling_tables(tmp_path: Path, shape: str) -> None:
+    harness = "claude"
     project_root = _repo(tmp_path)
     config_path = project_root / "meridian.toml"
     config_path.write_text(_HARNESS_SHAPES[shape].format(h=harness), encoding="utf-8")

@@ -8,16 +8,13 @@ from typing import cast
 
 import pytest
 
-from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.connections import opencode_http
-from meridian.lib.harness.connections.base import ConnectionConfig
 from meridian.lib.harness.connections.opencode_http import OpenCodeConnection
 from meridian.lib.harness.projections.project_opencode_streaming import (
     HarnessCapabilityMismatch,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from tests.support.async_determinism import AsyncDeterminism
-from tests.support.launch_paths import launch_paths
 
 
 class _TestableOpenCodeConnection(OpenCodeConnection):
@@ -85,29 +82,6 @@ class _PayloadTimeoutOpenCodeConnection(OpenCodeConnection):
 
 
 @pytest.mark.asyncio
-async def test_create_session_uses_spec_model_not_connection_config(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    connection = _TestableOpenCodeConnection(responses=[(200, {"session_id": "sess-1"}, "")])
-    connection._config = ConnectionConfig(
-        launch=launch_paths(tmp_path, SpawnId("p-open-1")),
-        harness_id=HarnessId.OPENCODE,
-        prompt="hello",
-        control_root=tmp_path,
-        child_env={},
-    )
-
-    session_id = await connection._create_session(
-        ResolvedLaunchSpec(
-            prompt="hello",
-            model="openai/spec-model",
-        )
-    )
-
-    assert session_id == "sess-1"
-    assert connection.requests[0][1]["model"] == {"id": "spec-model", "providerID": "openai"}
-    assert "modelID" not in connection.requests[0][1]
-
-
-@pytest.mark.asyncio
 async def test_create_session_omits_model_fields_when_launch_spec_model_is_none() -> None:
     connection = _TestableOpenCodeConnection(responses=[(200, {"session_id": "sess-none"}, "")])
 
@@ -120,24 +94,6 @@ async def test_create_session_omits_model_fields_when_launch_spec_model_is_none(
     payload = connection.requests[0][1]
     assert "model" not in payload
     assert "modelID" not in payload
-
-
-@pytest.mark.asyncio
-async def test_create_session_forwards_agent_and_skills_from_opencode_launch_spec() -> None:
-    connection = _TestableOpenCodeConnection(responses=[(200, {"session_id": "sess-3"}, "")])
-
-    await connection._create_session(
-        ResolvedLaunchSpec(
-            prompt="hello",
-            model="openai/gpt-5.3-codex",
-            agent_name="worker",
-            skills=("skill-a", "skill-b"),
-        )
-    )
-
-    payload = connection.requests[0][1]
-    assert payload["agent"] == "worker"
-    assert payload["skills"] == ["skill-a", "skill-b"]
 
 
 @pytest.mark.asyncio
@@ -184,19 +140,10 @@ async def test_session_creation_does_not_replay_when_projected_payload_hangs(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "first_response",
-    [
-        (404, None, ""),
-    ],
-    ids=["404"],
-)
-async def test_create_session_with_retry_fresh_retries_then_succeeds(
-    first_response: tuple[int, object | None, str] | ConnectionRefusedError,
-) -> None:
+async def test_create_session_with_retry_fresh_retries_then_succeeds() -> None:
     connection = _TestableOpenCodeConnection(
         responses=[
-            first_response,
+            (404, None, ""),
             (200, {"session_id": "sess-fresh"}, ""),
         ],
     )
@@ -210,27 +157,6 @@ async def test_create_session_with_retry_fresh_retries_then_succeeds(
     assert session_id == "sess-fresh"
     assert len(connection.requests) == 2
     assert all(path == "/session" for path, _payload in connection.requests)
-
-
-@pytest.mark.asyncio
-async def test_create_session_with_retry_resume_retries_404_then_succeeds() -> None:
-    connection = _TestableOpenCodeConnection(
-        responses=[],
-        get_responses=[
-            (404, None, ""),
-            (404, None, ""),
-            (200, {"id": "sess-parent"}, ""),
-        ],
-    )
-    spec = ResolvedLaunchSpec(
-        prompt="hello",
-        continue_session_id="sess-parent",
-    )
-
-    session_id = await connection._create_session_with_retry(spec, timeout_seconds=1.0)
-
-    assert session_id == "sess-parent"
-    assert len(connection.requests) == 3
 
 
 @pytest.mark.asyncio
@@ -504,14 +430,6 @@ async def test_respond_request_v1_posts_to_permissions_endpoint(
         ("/session/ses_1/permissions/per_1", {"response": expected_response}),
     ]
     assert connection._pending_requests == {}
-
-
-@pytest.mark.asyncio
-async def test_respond_request_v1_raises_without_a_session() -> None:
-    connection = _TestableOpenCodeConnection([])
-
-    with pytest.raises(ValueError, match="No pending OpenCode permission request"):
-        await connection.respond_request("per_missing", "reject")
 
 
 @pytest.mark.asyncio

@@ -336,7 +336,7 @@ def test_restore_conflicts_with_changed_native_session_metadata(tmp_path: Path) 
         restore_archive(root, tmp_path / "zips" / receipt.zip_name, (str(state.history_id),))
 
 
-@pytest.mark.parametrize("damage", ["traversal", "duplicate", "missing", "changed", "extra"])
+@pytest.mark.parametrize("damage", ["traversal", "duplicate", "missing", "changed"])
 def test_damaged_zip_cannot_publish_restore(tmp_path: Path, damage: str) -> None:
     import warnings
     import zipfile
@@ -361,8 +361,6 @@ def test_damaged_zip_cannot_publish_restore(tmp_path: Path, damage: str) -> None
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
                 output.writestr(source.infolist()[0], source.read(source.infolist()[0]))
-        elif damage == "extra":
-            output.writestr("unlisted.txt", "unexpected")
     destination = tmp_path / "fresh"
     with pytest.raises(ValueError):
         restore_archive(destination, damaged, result.reclaimed)

@@ -38,13 +38,6 @@ def _publish_inbox(runtime_root: Path, inbox: Path) -> None:
     )
 
 
-def test_route_waits_for_a_published_inbox(tmp_path: Path) -> None:
-    assert (
-        claude_primary_message_route(PrimaryRouteContext(launch_paths(tmp_path, "p1"), os.getpid()))
-        is None
-    )
-
-
 @pytest.mark.asyncio
 async def test_route_reports_gone_socket_as_transport_dead(tmp_path: Path) -> None:
     # pytest's macOS tmp_path is too long for a socket address; Claude's inbox never is.

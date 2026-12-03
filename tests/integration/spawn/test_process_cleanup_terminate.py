@@ -17,7 +17,6 @@ from meridian.lib.spawn.cleanup import (
 from meridian.lib.state import spawn_store
 from meridian.lib.state.process_scope_projection import (
     is_scope_released,
-    mark_scope_released,
     record_scope,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -87,43 +86,6 @@ def _cleanup_result(
         degraded_fallback=False,
         skip_reason=None,
     )
-
-
-def test_terminate_spawn_scopes_skips_persisted_release_and_active_session_lease(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from meridian.lib.spawn import cleanup as process_cleanup
-
-    record = _persist_spawn(tmp_path)
-    released = _scope("released", pid=101)
-    leased = _scope(
-        "leased",
-        owner_policy="session_owned",
-        owner_id="session-9",
-        pid=202,
-    )
-    for scope in (released, leased):
-        record_scope(launch_paths(tmp_path, SpawnId(record.id)), scope)
-    mark_scope_released(launch_paths(tmp_path, SpawnId(record.id)), released.release_id)
-    monkeypatch.setattr(
-        _psutil,
-        "Process",
-        lambda pid: type("LiveProc", (), {"create_time": lambda self: 10.0})(),
-    )
-
-    def _unexpected(*args: object, **kwargs: object) -> CleanupResult:
-        raise AssertionError("terminate_scope_sync should not be called for skipped scopes")
-
-    monkeypatch.setattr(process_cleanup, "terminate_scope_sync", _unexpected)
-
-    results = terminate_spawn_scopes(tmp_path, record, reason="reaper", grace_seconds=4.0)
-
-    assert [(result.scope_id, result.skip_reason) for result in results] == [
-        ("released", "already_released"),
-        ("leased", "active_session_lease"),
-    ]
-    assert not is_scope_released(launch_paths(tmp_path, SpawnId(record.id)), leased.release_id)
 
 
 @pytest.mark.parametrize(

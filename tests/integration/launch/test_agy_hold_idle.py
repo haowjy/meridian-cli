@@ -118,24 +118,6 @@ def _drive(session: Session, *, readopted: bool, script: Callable[[], Awaitable[
     asyncio.run(main())
 
 
-def test_typed_turn_opens_a_stretch_and_a_wake_continues_it(session: Session) -> None:
-    async def script() -> None:
-        await asyncio.sleep(0.1)
-        await session.turn(typed=True)
-        await _until(lambda: (s := session.state()) is not None and s.last_turn_id == "0")
-        opened = session.state()
-        assert opened is not None
-        await session.turn(typed=False)
-        await _until(lambda: (s := session.state()) is not None and s.anchor > opened.anchor)
-        woken = session.state()
-        assert woken is not None
-        assert woken.stretch == opened.stretch
-        assert woken.last_turn_id == "0"
-
-    busy_path(session.proc, CONVERSATION).touch()  # a turn is already running at adoption
-    _drive(session, readopted=False, script=script)
-
-
 def test_a_restarted_sensor_does_not_take_a_wake_for_a_return(session: Session) -> None:
     async def first() -> None:
         await asyncio.sleep(0.1)

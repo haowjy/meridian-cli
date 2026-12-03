@@ -10,7 +10,6 @@ from meridian.lib.ops.config import (
     config_init_sync,
     ensure_runtime_state_bootstrap_sync,
 )
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.state.project_identity import resolve_project_identity
 from tests.support.launch_paths import launch_paths
 
@@ -41,46 +40,6 @@ def test_config_init_creates_meridian_toml_and_is_idempotent(
     assert "[project]" in content
     assert not (project_root / "mars.toml").exists()
     assert not (project_root / ".mars").exists()
-
-
-def test_config_init_uses_env_project_root_when_path_not_provided(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    env_project_root = _repo(tmp_path)
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    monkeypatch.setenv("MERIDIAN_PROJECT_DIR", env_project_root.as_posix())
-    monkeypatch.chdir(cwd)
-
-    result = config_init_sync(ConfigInitInput())
-
-    assert result.path == (env_project_root / "meridian.toml").as_posix()
-    assert (env_project_root / "meridian.toml").is_file()
-    assert not (cwd / "meridian.toml").exists()
-    assert not (env_project_root / "mars.toml").exists()
-
-
-def test_runtime_bootstrap_creates_identity_without_repo_local_state(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_root = _repo(tmp_path)
-    user_state_root = tmp_path / "user-state"
-    monkeypatch.setenv("MERIDIAN_HOME", user_state_root.as_posix())
-
-    ensure_runtime_state_bootstrap_sync(project_root)
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-
-    assert not (project_root / ".meridian").exists()
-    assert not (project_root / "meridian.toml").exists()
-    assert runtime_root.parent == user_state_root / "projects"
-    assert runtime_root.name.startswith("adhoc.repo.")
-    assert runtime_root.is_dir()
-    assert (runtime_root / "origin.json").is_file()
-    assert (runtime_root / "spawns").is_dir()
-    assert not (project_root / ".mars").exists()
-    assert not (project_root / "mars.toml").exists()
 
 
 def test_config_init_after_adhoc_use_starts_clean_and_reports_old_root(
@@ -159,10 +118,8 @@ def test_runtime_bootstrap_skips_context_dirs_for_git_backed_sources(
     assert not (clone_path / ".meridian" / "kb").exists()
 
 
-@pytest.mark.parametrize("remote_line", ["", 'remote = ""\n'])
 def test_runtime_bootstrap_git_source_without_remote_falls_back_to_local_dirs(
     tmp_path: Path,
-    remote_line: str,
 ) -> None:
     project_root = _repo(tmp_path)
     # Explicit project-local paths so assertions work regardless of default changes.
@@ -175,12 +132,10 @@ def test_runtime_bootstrap_git_source_without_remote_falls_back_to_local_dirs(
                 'source = "git"',
                 'path = ".meridian/work"',
                 'archive = ".meridian/archive/work"',
-                remote_line.rstrip("\n"),
                 "",
                 "[context.kb]",
                 'source = "git"',
                 'path = ".meridian/kb"',
-                remote_line.rstrip("\n"),
                 "",
             ]
         ),

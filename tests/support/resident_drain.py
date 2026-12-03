@@ -30,7 +30,6 @@ from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.streaming.drain_policy import (
     TURN_BOUNDARY_EVENT_TYPE,
     DrainAction,
-    DrainPolicy,
 )
 from meridian.lib.streaming.hold_state import IDLE_NUDGE_ANSWER_SECONDS
 from meridian.lib.streaming.resident_drain import ResidentDrainCoordinator
@@ -169,9 +168,6 @@ class FakeResidentConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._state = "failed"
         self._resident_backend.status = LivenessDecision.BACKEND_DEAD
 
-    def mark_stalled(self) -> None:
-        self._resident_backend.status = LivenessDecision.STREAM_STALLED
-
 
 def descendant_cancellation_from_roots(
     project_root: Path,
@@ -188,33 +184,6 @@ def descendant_cancellation_from_roots(
         return await service.cancel_descendants(root_id)
 
     return _cancel_descendants
-
-
-async def awaiting_done_coordinator(
-    tmp_path: Path,
-    connection: HarnessConnection[Any],
-) -> ResidentDrainCoordinator:
-    resident_backend = connection.resident_backend
-    assert resident_backend is not None
-    coordinator = ResidentDrainCoordinator.build(
-        launch=launch_paths(tmp_path, SpawnId("p1")),
-        send_nudge=connection.send_user_message,
-        backend=resident_backend,
-        backend_dead=connection.backend_dead,
-        native=None,
-        deadline_seconds=30.0,
-        poll_seconds=0.01,
-        rearm_budget=None,
-        cancel_descendants=descendant_cancellation_from_roots(tmp_path, tmp_path),
-    )
-    terminal_event = resident_event(connection.harness_id, "agent_end", {})
-    await coordinator.observe_event(normalize_event(terminal_event))
-    await coordinator.handle_terminal_event(
-        terminal_event,
-        TerminalEventOutcome(status="succeeded", exit_code=0),
-        DrainAction(terminate=True, emit_turn_boundary=False),
-    )
-    return coordinator
 
 
 def resident_event(
@@ -285,7 +254,6 @@ async def start_manager(
     project_root: Path | None = None,
     resident_deadline_seconds: float = 30.0,
     resident_poll_seconds: float = 0.01,
-    drain_policy: DrainPolicy | None = None,
 ) -> SpawnManager:
     async def _start_connection(
         config: ConnectionConfig,
@@ -314,7 +282,6 @@ async def start_manager(
             harness=connection.harness_id.value,
             prompt="hello",
         ),
-        drain_policy=drain_policy,
     )
     return manager
 

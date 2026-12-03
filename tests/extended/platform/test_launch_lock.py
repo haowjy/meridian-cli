@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import shlex
@@ -226,9 +225,15 @@ def continue_orphan(runtime: Runtime, *, backend: bool, primary: bool, dry_run: 
     assert not (runtime.root / "runtime/spawns/p2").exists()
 
 
-@pytest.mark.parametrize("primary", [False, True], ids=["spawn", "primary"])
-@pytest.mark.parametrize("dry_run", [False, True], ids=["execute", "dry-run"])
-@pytest.mark.parametrize("backend", [False, True], ids=["stdio", "backend"])
+@pytest.mark.parametrize(
+    ("primary", "dry_run", "backend"),
+    [
+        pytest.param(False, False, False, id="spawn-execute-stdio"),
+        pytest.param(True, False, True, id="primary-execute-backend"),
+        pytest.param(False, True, False, id="spawn-dry-run-stdio"),
+        pytest.param(True, True, True, id="primary-dry-run-backend"),
+    ],
+)
 def test_continue_after_runner_sigkill_sweeps_orphan(
     runtime: Runtime,
     primary: bool,
@@ -342,12 +347,3 @@ def test_concurrent_continue_of_dead_source(runtime: Runtime) -> None:
     runtime.started("p1.2")
     assert runtime.row("p1")["launch"] == {"n": 2}
     assert not (runtime.root / "runtime/spawns/p1/launches/3").exists()
-
-
-def lock_held(path: Path) -> bool:
-    with path.open("r") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-    return False

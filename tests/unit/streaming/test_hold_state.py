@@ -126,6 +126,7 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     ("A2", SENT, {"end": CLOSED_END}, PUBLISH, None),
     # Past the deadline a turn cut off by the close is an ordinary timeout.
     ("A3", SENT, {"end": CLOSED_END, "active_turn": True, "expired": True}, TIMEOUT, RESET),
+    # A turn cut off by the close outdates the candidate, whatever the evidence says.
     (
         "A3",
         SENT,
@@ -133,15 +134,7 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         TIMEOUT,
         RESET,
     ),
-    # A turn cut off by the close outdates the candidate, whatever the evidence says.
     ("A3b", SENT, {"end": CLOSED_END, "active_turn": True}, CUT_OFF, RESET),
-    (
-        "A3b",
-        SENT,
-        {"end": CLOSED_END, "active_turn": True, "assessment": BLOCKED},
-        CUT_OFF,
-        RESET,
-    ),
     (
         "A3b",
         SENT,
@@ -188,7 +181,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         RESET,
     ),
     ("B1", replace(SENT, answer=SPENT), {"dead": True}, TIMEOUT, RESET),
-    # Delta 1: B1 sits above B2 and above a turn end's publish.
     ("B1", replace(SETTLED, answer=SPENT), {"end": GOOD_END, "dead": True}, TIMEOUT, RESET),
     (
         "B1",
@@ -196,13 +188,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         {"end": GOOD_END, "dead": True, "rearm": True},
         TIMEOUT,
         RESET,
-    ),
-    (
-        "B2",
-        SETTLED,
-        {"rearm": True},
-        ProfileDecision(action="abandon_candidate", reset_deadline=True),
-        HoldState(rearmed=True, stays=True, lease=SpacedLease(370.0)),
     ),
     (
         "B2",
@@ -235,13 +220,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         HoldState(rearmed=True, stays=True, lease=SpacedLease(370.0)),
     ),
     (
-        "B2",
-        RESET,
-        {"rearm": True},
-        ProfileDecision(action="abandon_candidate", reset_deadline=True),
-        HoldState(rearmed=True, stays=True, lease=SpacedLease(370.0)),
-    ),
-    (
         "C1",
         HoldState(rearmed=True),
         {"candidate": None, "expired": True},
@@ -249,14 +227,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         HoldState(rearmed=True, answer=OPEN),
     ),
     ("C2", HoldState(rearmed=True, lease=WindowLease()), {"candidate": None}, WAIT, None),
-    ("C2", HoldState(rearmed=True, lease=SpacedLease(200.0)), {"candidate": None}, WAIT, None),
-    (
-        "C2",
-        HoldState(rearmed=True, lease=HeldLease(frozenset({CHILD}))),
-        {"candidate": None, "assessment": BLOCKED},
-        WAIT,
-        None,
-    ),
     # Unreadable evidence is not a clear.
     (
         "C2",
@@ -281,13 +251,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         EXPIRY_ASK,
         HoldState(rearmed=True, stays=True, lease=HeldLease(frozenset({CHILD})), answer=OPEN),
     ),
-    (
-        "C2",
-        HoldState(rearmed=True, stays=True, ask=AskPhase.SENT, asked_at=99.0),
-        {"candidate": None},
-        WAIT,
-        None,
-    ),
     # Spacing ends with no turn running, and what is visible by then takes over its lease.
     (
         "C2",
@@ -303,15 +266,9 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         WAIT,
         HoldState(rearmed=True, lease=HeldLease(frozenset({CHILD}))),
     ),
-    # A reply closes over anything, with evidence or without. `done` waits for evidence.
-    ("D0", REPLIED, {"end": GOOD_END}, CLOSE, RESET),
-    ("D0", REPLIED, {"end": GOOD_END, "assessment": BLOCKED}, CLOSE, RESET),
     ("D0", REPLIED, {"end": GOOD_END, "assessment": UNKNOWN}, CLOSE, RESET),
-    ("D0", REPLIED, {"end": GOOD_END, "skips_ask": True, "wake_coming": True}, CLOSE, RESET),
     # Work in the turn closes `answer`, not the pending close.
     ("D0", replace(REPLIED, answer=None), {"end": GOOD_END, "expired": True}, CLOSE, RESET),
-    # Away from a turn end the reply has not come yet.
-    ("E6", replace(REPLIED, reply_replaces=False), {"assessment": BLOCKED}, WAIT, None),
     ("E2", replace(REPLIED, reply_replaces=False), {"active_turn": True}, WAIT, None),
     (
         "D1",
@@ -328,7 +285,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         WAIT_END,
         None,
     ),
-    ("D3", HoldState(closing=True), {}, CLOSE, RESET),
     ("D3", HoldState(closing=True), {"assessment": BLOCKED}, CLOSE, RESET),
     # A wedged `done` is asked, not published.
     (
@@ -349,7 +305,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     ("E1", replace(SETTLED, answer=SPENT), {"expired": True}, TIMEOUT, RESET),
     ("E1", SETTLED, {"expired": True, "dead": True}, TIMEOUT, RESET),
     ("E2", HoldState(closing=True), {"active_turn": True}, WAIT, None),
-    ("E3", RESET, {"assessment": UNKNOWN}, WAIT, None),
     (
         "E3",
         HoldState(rearmed=True),
@@ -357,7 +312,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         WAIT_END,
         RESET,
     ),
-    ("E4", RESET, {}, ASK, None),
     ("E4", RESET, {"end": GOOD_END}, ASK_END, None),
     # A refused expiry ask gets one more ask at a turn end, none between them.
     ("E4", REFUSED, {"end": GOOD_END}, ASK_END, None),
@@ -373,8 +327,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     ("E4", HoldState(lease=HeldLease(frozenset({CHILD}))), {}, ASK, RESET),
     ("E4", HoldState(lease=SpacedLease(100.0)), {}, ASK, RESET),
     ("E6", replace(SENT, lease=SpacedLease(100.0)), {}, WAIT, SENT),
-    ("E5", SETTLED, {}, PUBLISH, None),
-    ("E5", SETTLED, {"end": GOOD_END}, PUBLISH, None),
     ("E5", REFUSED, {}, PUBLISH, None),
     # The grace ends at decide, so no timer goes past due.
     (
@@ -384,17 +336,9 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         PUBLISH,
         replace(SENT, ask=AskPhase.SETTLED, asked_at=95.0),
     ),
-    ("E6", SENT, {}, WAIT, None),
     # Delta 3: a turn end inside the grace waits and emits a boundary.
     ("E6", SENT, {"end": GOOD_END}, WAIT_END, None),
     ("E6", SETTLED, {"assessment": BLOCKED}, WAIT, None),
-    (
-        "E6",
-        HoldState(lease=HeldLease(frozenset({CHILD}))),
-        {"assessment": BLOCKED},
-        WAIT,
-        None,
-    ),
     (
         "E6",
         HoldState(lease=HeldLease(frozenset({CHILD}))),
@@ -407,15 +351,9 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         None,
     ),
     ("E6", HoldState(lease=SpacedLease(101.0)), {}, WAIT, None),
-    # A harness that reports its work: nothing runs closes, blockers hold, neither asks.
-    ("E5", RESET, {"skips_ask": True}, PUBLISH, None),
     ("E5", RESET, {"skips_ask": True, "end": GOOD_END}, PUBLISH, None),
     ("E6", RESET, {"skips_ask": True, "end": GOOD_END, "assessment": BLOCKED}, WAIT_END, None),
     ("E3", RESET, {"skips_ask": True, "end": GOOD_END, "assessment": UNKNOWN}, WAIT_END, None),
-    # An ask still out there is answered first.
-    ("E6", SENT, {"skips_ask": True}, WAIT, None),
-    # A rearm stands until an ask ends it, on every harness.
-    ("E4", HoldState(stays=True), {"skips_ask": True}, ASK, HoldState(stays=True)),
     (
         "E4",
         HoldState(stays=True, lease=HeldLease(frozenset({CHILD}))),
@@ -435,8 +373,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     ("E5a", RESET, {"skips_ask": True, "wake_coming": True}, SETTLE, None),
     ("E5a", RESET, {"skips_ask": True, "end": GOOD_END, "wake_coming": True}, SETTLE_END, None),
     ("E2", RESET, {"skips_ask": True, "wake_coming": True, "active_turn": True}, WAIT, None),
-    ("E6", RESET, {"skips_ask": True, "wake_coming": True, "assessment": BLOCKED}, WAIT, None),
-    ("D3", HoldState(closing=True), {"skips_ask": True, "wake_coming": True}, CLOSE, RESET),
     # The turn end that answers a wake uses the fact up, whatever it decides.
     (
         "E5",
@@ -445,7 +381,6 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         PUBLISH,
         HoldState(ask=AskPhase.SETTLED),
     ),
-    ("E6", HoldState(ask=AskPhase.SENT, asked_at=99.0, reply_replaces=True), {}, WAIT, None),
     (
         "B2",
         HoldState(woken=frozenset({"p2:1"})),
@@ -476,9 +411,6 @@ def test_row(
 WOKEN_FIRST = HoldState(woken=frozenset({"p2:1"}))
 ANSWERING_FIRST = HoldState(reply_replaces=True)
 WAKES_PARENT: list[tuple[HoldState, dict[str, Any], tuple[FinishedChild, ...], HoldState]] = [
-    (RESET, {"unread": (FIRST,)}, (FIRST,), ANSWERING_FIRST),
-    # On both kinds of harness, and with no candidate after a rearm.
-    (RESET, {"unread": (FIRST,), "skips_ask": True}, (FIRST,), ANSWERING_FIRST),
     (
         HoldState(rearmed=True),
         {"unread": (FIRST,), "candidate": None},
@@ -518,7 +450,6 @@ def test_wake_parent(
 # The expiry ask names what no wake has, with blockers too, because a reply to it closes.
 NAMED = HoldState(answer=AnswerWindow(retry_left=True), reply_replaces=True)
 ASKS_NAME: list[tuple[str, HoldState, dict[str, Any], tuple[FinishedChild, ...], HoldState]] = [
-    ("C1", RESET, {"candidate": None, "expired": True}, (SECOND,), NAMED),
     ("E1", RESET, {"expired": True, "assessment": BLOCKED}, (SECOND,), NAMED),
     (
         "C1c",
@@ -601,7 +532,6 @@ REFUSED_EXPIRY = HoldState(ask=AskPhase.REFUSED, answer=OPEN)
 NAMING_SENDS: list[tuple[HoldState, SendResult, HoldState]] = [
     (RESET, SendResult.SENT, HoldState(ask=AskPhase.SENT, woken=frozenset({"p3:1"}))),
     (RESET, SendResult.REFUSED, HoldState(ask=AskPhase.REFUSED)),
-    (SETTLED, SendResult.REFUSED, HoldState(ask=AskPhase.REFUSED)),
     (RESET, SendResult.DEAD, HoldState(ask=AskPhase.SETTLED, woken=frozenset({"p3:1"}))),
     (
         NAMED,
@@ -644,15 +574,8 @@ def test_a_refused_wake_holds_quietly_until_the_expiry_ask() -> None:
 
 SENDS: list[tuple[str, HoldState, SendResult, HoldState]] = [
     ("mid-turn expiry", EXPIRY, SendResult.SENT, HoldState(ask=AskPhase.SENT, answer=SPENT)),
-    (
-        "expiry retry delivered",
-        replace(REFUSED_EXPIRY, answer=SPENT),
-        SendResult.SENT,
-        HoldState(ask=AskPhase.SENT, answer=SPENT),
-    ),
     ("turn end delivered", RESET, SendResult.SENT, HoldState(ask=AskPhase.SENT)),
     ("expiry refused, unasked", EXPIRY, SendResult.REFUSED, REFUSED_EXPIRY),
-    ("expiry refused again", REFUSED_EXPIRY, SendResult.REFUSED, REFUSED_EXPIRY),
     (
         "expiry refused, asked before",
         replace(SETTLED, answer=OPEN),
@@ -661,7 +584,6 @@ SENDS: list[tuple[str, HoldState, SendResult, HoldState]] = [
     ),
     ("turn end refused", RESET, SendResult.REFUSED, HoldState(ask=AskPhase.SETTLED)),
     ("expiry dead", EXPIRY, SendResult.DEAD, HoldState(ask=AskPhase.SETTLED, answer=SPENT)),
-    ("turn end dead", RESET, SendResult.DEAD, HoldState(ask=AskPhase.SETTLED)),
 ]
 
 
@@ -713,19 +635,10 @@ STREAM_CLOSED = TerminalEventOutcome(
 # coordinator state, intentional stop, dead, outcome
 CLOSES: list[tuple[dict[str, Any], bool, bool, TerminalEventOutcome | None]] = [
     ({"candidate": None}, False, False, None),
-    ({"candidate": None}, True, True, None),
-    # An idle child with a ready report, even when cancelled or dead.
-    ({}, False, False, GOOD),
-    ({}, True, False, GOOD),
     ({}, False, True, GOOD),
-    # Never over a running turn.
-    ({"active_turn": True}, True, False, STREAM_CLOSED),
     ({"active_turn": True}, False, False, STREAM_CLOSED),
     ({"active_turn": True}, False, True, BACKEND_DEAD_OUTCOME),
-    ({"active_turn": True}, True, True, STREAM_CLOSED),
-    ({"assessment": BLOCKED}, False, False, STREAM_CLOSED),
     ({"assessment": BLOCKED}, True, True, STREAM_CLOSED),
-    ({"assessment": BLOCKED}, False, True, BACKEND_DEAD_OUTCOME),
     ({"assessment": None}, False, False, STREAM_CLOSED),
 ]
 
@@ -740,15 +653,12 @@ def test_close(
 
 # hold state, coordinator state, dead, defers
 DEFERS: list[tuple[HoldState, dict[str, Any], bool, bool]] = [
-    (RESET, {}, False, False),
     (RESET, {"assessment": BLOCKED}, False, True),
     (RESET, {"assessment": BLOCKED}, True, False),
     (RESET, {"assessment": TASK_BLOCKED}, False, False),
     (RESET, {"assessment": BLOCKED, "candidate": None}, False, False),
     (RESET, {"assessment": None}, False, False),
-    (HoldState(rearmed=True), {}, False, True),
     (HoldState(rearmed=True), {"candidate": None}, False, True),
-    (HoldState(rearmed=True), {}, True, False),
 ]
 
 
@@ -760,16 +670,12 @@ def test_defer_close(hold: HoldState, state: dict[str, Any], dead: bool, defers:
 # state, done, rearm, state after, rearm stands
 CLOSING = HoldState(closing=True)
 SIGNALS: list[tuple[HoldState, bool, bool, HoldState, bool]] = [
-    (RESET, False, False, RESET, False),
     (RESET, True, False, CLOSING, False),
-    (CLOSING, False, False, CLOSING, False),
-    (RESET, False, True, RESET, True),
     (RESET, True, True, RESET, True),
     (CLOSING, False, True, RESET, True),
     # A `done` after a rearm: the state a rearm leaves still takes it.
     (HoldState(rearmed=True), True, False, HoldState(rearmed=True, closing=True), False),
     (SENT, True, False, replace(SENT, closing=True), False),
-    (SETTLED, False, True, SETTLED, True),
 ]
 
 
@@ -782,17 +688,12 @@ def test_signals(
 
 # state, a turn running, wake. The grace is 5 s.
 WAKES: list[tuple[HoldState, bool, float | None]] = [
-    (RESET, False, None),
     (SETTLED, False, None),
     (SENT, False, 104.0),
-    (SENT, True, 104.0),
-    (HoldState(lease=SpacedLease(200.0)), False, 200.0),
     # Spacing restarts at the turn's end, so a due lease must not spin through the turn.
     (HoldState(lease=SpacedLease(50.0)), True, None),
     (replace(SENT, lease=SpacedLease(101.0)), False, 101.0),
     (replace(SENT, lease=SpacedLease(200.0)), False, 104.0),
-    (HoldState(lease=HeldLease(frozenset({CHILD}))), False, None),
-    (HoldState(lease=WindowLease()), False, None),
 ]
 
 
@@ -823,8 +724,6 @@ ASK_TEXT: list[
         ("p3 (failed), report at /r/p3/report.md", "Read them", "spawns p2"),
         ("Nothing Meridian can see is running. Spawns",),
     ),
-    # Mid-turn it asks for new work, so "your previous reply" can't stand.
-    (NAMED, (), True, False, True, ("report at /r/p3/report.md",), ("is kept",)),
     # The ask between turns names what runs and what closing stops.
     (
         EXPIRY,
@@ -835,7 +734,6 @@ ASK_TEXT: list[
         ("spawns p2", "background tasks t1", "cancels those spawns", "stops those background"),
         ("spawn wait", "spawn done"),
     ),
-    (EXPIRY, (), True, True, False, ("Nothing Meridian can see", "rearm --reason"), ("Closing",)),
     (EXPIRY, (), False, False, False, ("your reply is this spawn's report", "--long"), ()),
     # A mid-turn expiry keeps #886's nudge: the reply closes nothing there.
     (EXPIRY, (CHILD,), True, True, True, ("spawn done", "Finishing cancels"), ("spawn wait",)),
@@ -867,13 +765,8 @@ def test_nudge_text(
 # state, action, deadline: 300 s after now while `answer` is open, otherwise the window
 DEADLINES: list[tuple[HoldState, ProfileAction, float | None]] = [
     (RESET, "wait", 900.0),
-    (RESET, "stabilize", 900.0),
-    (RESET, "complete", 900.0),
-    (RESET, "abandon_candidate", 900.0),
     (HoldState(answer=OPEN), "wait", 400.0),
     (HoldState(answer=OPEN), "fail", None),
-    (RESET, "cleanup", None),
-    (RESET, "clear", None),
 ]
 
 

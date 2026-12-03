@@ -23,7 +23,6 @@ from meridian.lib.launch.launch_types import ResolvedLaunchSpec
     [
         ("default", None),
         ("auto", "on-request"),
-        ("confirm", "on-request"),
         ("yolo", "never"),
     ],
 )

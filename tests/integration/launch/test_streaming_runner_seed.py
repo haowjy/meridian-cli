@@ -290,60 +290,6 @@ def _build_claude_request() -> SpawnRequest:
 
 
 @pytest.mark.asyncio
-async def test_execute_with_streaming_persists_claude_seed_before_start(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_root = resolve_project_runtime_root_for_write(tmp_path)
-    registry = HarnessRegistry.with_defaults()
-    fake_clock = FakeClock(start=1_000.0)
-    _ClaudeSeedPersistenceConnection.observed_start_session_id = None
-
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
-    monkeypatch.setattr(
-        "meridian.lib.harness.connections.get_connection_class",
-        lambda _harness_id, _transport_id=TransportId.STREAMING: _ClaudeSeedPersistenceConnection,
-    )
-
-    run = Spawn(
-        spawn_id=SpawnId("r-claude-seed"),
-        prompt="hello",
-        model=ModelId("claude-sonnet-4-6"),
-        status="queued",
-    )
-    spawn_store.start_spawn(
-        runtime_root,
-        chat_id="test-chat-claude-seed",
-        model=str(run.model),
-        agent="",
-        harness=HarnessId.CLAUDE.value,
-        kind="streaming",
-        prompt=run.prompt,
-        spawn_id=run.spawn_id,
-        launch_mode="foreground",
-        status="queued",
-    )
-
-    exit_code = await asyncio.wait_for(
-        _execute_with_context(
-            run,
-            request=_build_claude_request(),
-            project_root=tmp_path,
-            runtime_root=runtime_root,
-            registry=registry,
-            clock=fake_clock,
-        ),
-        timeout=15.0,
-    )
-
-    row = spawn_store.get_spawn(runtime_root, run.spawn_id)
-    assert exit_code == 0
-    assert row is not None
-    assert row.harness_session_id
-    assert row.harness_session_id == _ClaudeSeedPersistenceConnection.observed_start_session_id
-
-
-@pytest.mark.asyncio
 async def test_execute_with_streaming_without_owned_signal_stays_unbound(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

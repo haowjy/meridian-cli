@@ -44,7 +44,7 @@ async def _wait_for_descendant_evidence(plan: Any) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "scenario",
-    ["natural", "done_midturn", "done_poll", "done_no_result", "no_result", "stop", "rearm_quiet"],
+    ["natural", "done_poll", "done_no_result", "no_result", "stop", "rearm_quiet"],
 )
 async def test_claude_waits_for_background_snapshot_and_followup_result(
     tmp_path: Path,

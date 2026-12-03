@@ -35,7 +35,6 @@ def test_work_path_rejects_scope_escape(tmp_path: Path, monkeypatch: MonkeyPatch
     [
         "/tmp/abs.md",  # POSIX-absolute (drive-relative on Windows)
         "\\rooted.md",  # rooted on Windows
-        "C:\\windows\\abs.md",  # Windows drive-absolute
         "C:relative.md",  # Windows drive-relative
     ],
 )

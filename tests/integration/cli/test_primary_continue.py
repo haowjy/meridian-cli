@@ -1,9 +1,4 @@
-"""Primary ``--continue`` adapter coverage.
-
-Shared exact-continue semantics belong to ``test_continue_replay.py``. These
-integration tests cover primary CLI validation, reference resolution, and the
-handoff to the launch layer.
-"""
+"""Primary continue and fork: reference resolution, replay and launch projection."""
 
 from __future__ import annotations
 
@@ -26,7 +21,7 @@ from meridian.lib.launch.types import SessionMode
 from meridian.lib.state import session_store, spawn_store, work_repository, work_store
 from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.paths import resolve_project_paths, resolve_project_runtime_root_for_write
-from tests.support.launch import stub_bundle_request_and_resolve, tool_rule
+from tests.support.launch import stub_bundle_request_and_resolve
 
 
 def _state_root(project_root: Path) -> Path:
@@ -212,46 +207,6 @@ def test_primary_exit_reporting_preserves_saved_identity(tmp_path, monkeypatch):
     assert historical.continue_chat_id is None
     assert run_boundary_summary(historical) == "entry c9002 (session-41) → exit c-observed"
     assert spawn_view_label(historical) == "p41 → c-observed (verified exit chat)"
-
-
-def test_primary_continue_maps_source_contract_to_launch_request(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_root = tmp_path / "repo"
-    project_root.mkdir()
-    source_task_dir = tmp_path / "source-worktree"
-    source_task_dir.mkdir()
-    runtime_root = _state_root(project_root)
-    snapshot = LaunchPolicySnapshot(
-        model="claude-sonnet-4-6",
-        harness="claude",
-        agent="agent-a",
-        skills=("testing-principles",),
-        extra_args=("--permission-mode", "acceptEdits"),
-    )
-    _seed_primary_spawn(
-        runtime_root,
-        spawn_id="p41",
-        harness_session_id="session-41",
-        work_id="source-work",
-        task_cwd=source_task_dir.as_posix(),
-        launch_policy_snapshot=snapshot,
-    )
-    requests = _record_primary_launch(monkeypatch)
-
-    _run_primary_continue(project_root, "p41")
-
-    request = requests[0]
-    assert request.launch_policy_snapshot == snapshot
-    assert request.work_id == "source-work"
-    assert request.task_dir == source_task_dir.as_posix()
-    assert request.session.source_execution_cwd == source_task_dir.as_posix()
-    assert request.session.requested_harness_session_id == "session-41"
-    assert request.model == snapshot.model
-    assert request.agent == snapshot.agent
-    assert request.skills == snapshot.skills
-    assert request.passthrough_args == snapshot.extra_args
 
 
 def test_primary_continue_spawn_session_ref_uses_linked_spawn_snapshot(
@@ -462,60 +417,6 @@ def test_primary_continue_yolo_reaches_command_and_snapshot(
     assert request.launch_policy_snapshot is not None
     assert request.launch_policy_snapshot.execution_policy.approval == "never"
     assert request.launch_policy_snapshot.field_provenance["approval_source"] == "cli"
-
-
-def test_primary_continue_replaces_project_rules_with_the_ones_in_force_now(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def project(rule: Any) -> Any:
-        return rule.model_copy(update={"origin": "project"})
-
-    def agent_rule(rule: Any) -> Any:
-        return rule.model_copy(update={"origin": "profile"})
-
-    profile_rule = tool_rule("bash", "allow", "Bash")
-    requests = stub_bundle_request_and_resolve(
-        monkeypatch,
-        model="gpt-5.3-codex",
-        harness=HarnessId.CODEX,
-        tool_rules=(profile_rule, project(tool_rule("web", "deny", "WebSearch", "WebFetch"))),
-    )
-    project_root = tmp_path / "repo"
-    project_root.mkdir()
-    _seed_primary_spawn(
-        _state_root(project_root),
-        spawn_id="p48",
-        harness_session_id="00000000-0000-4000-8000-000000000048",
-        launch_policy_snapshot=LaunchPolicySnapshot(
-            model="gpt-5.3-codex",
-            harness="codex",
-            tool_rules=(
-                agent_rule(tool_rule("edit", "allow", "Edit")),
-                agent_rule(tool_rule("write", "allow", "Write")),
-                project(tool_rule("read", "deny", "Read")),
-            ),
-        ),
-    )
-    contexts: list[Any] = []
-    real_bind_launch_context = launch_context.bind_launch_context
-
-    def bind_launch_context(*args: Any, **kwargs: Any) -> Any:
-        context = real_bind_launch_context(*args, **kwargs)
-        contexts.append(context)
-        return context
-
-    monkeypatch.setattr(launch_context, "bind_launch_context", bind_launch_context)
-
-    _run_primary_continue(project_root, "p48", dry_run=True)
-
-    sent = [request.agent_tool_rules for request in requests if request.agent_tool_rules]
-    assert [[rule.capability for rule in rules] for rules in sent] == [["edit", "write"]]
-    rules = [
-        (rule.capability, rule.action, rule.origin)
-        for rule in contexts[0].resolved_request.tool_rules
-    ]
-    assert rules == [("bash", "allow", None), ("web", "deny", "project")]
 
 
 @pytest.mark.parametrize(

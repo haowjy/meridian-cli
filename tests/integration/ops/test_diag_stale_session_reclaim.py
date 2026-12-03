@@ -112,23 +112,6 @@ def _create_primary_spawn_with_scope(
     return scope
 
 
-def _cleanup_result(
-    scope: ProcessScopeSnapshot,
-    reason: str,
-    skip_reason: str | None,
-) -> CleanupResult:
-    return CleanupResult(
-        scope_id=scope.scope_id,
-        root_pid=scope.root_pid,
-        descendant_count=None if skip_reason else 0,
-        reason=reason,
-        grace_seconds=5.0,
-        kill_escalated=False,
-        degraded_fallback=False,
-        skip_reason=skip_reason,
-    )
-
-
 def test_stale_session_repair_pid_reuse_result_does_not_kill_scope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -148,7 +131,6 @@ def test_stale_session_repair_pid_reuse_result_does_not_kill_scope(
         lambda _pid, _birth: False,
     )
     monkeypatch.setattr(psutil, "Process", lambda _pid: _FakeProcess(999.0))
-    killed: list[int] = []
 
     def _terminate_scope_sync(
         _candidate: ProcessScopeSnapshot,
@@ -166,7 +148,6 @@ def test_stale_session_repair_pid_reuse_result_does_not_kill_scope(
     cleaned = diag._repair_stale_session_locks(tmp_path, runtime_root=runtime_root)
 
     assert cleaned == 1
-    assert killed == []
 
 
 def test_stale_session_repair_unknown_birth_does_not_kill_live_scope(

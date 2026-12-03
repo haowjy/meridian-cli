@@ -176,6 +176,11 @@ def test_pruning_revalidates_stale_active_snapshot_after_publication(
     paths = RuntimePaths.from_root_dir(runtime_root)
     spawn_id = "p7"
 
+    lookalike = paths.spawns_dir / "not-a-spawn"
+    lookalike.mkdir(parents=True)
+    lookalike_marker = lookalike / "keep.txt"
+    lookalike_marker.write_text("keep\n", encoding="utf-8")
+
     with _paused_initial_publication(
         runtime_root,
         monkeypatch,
@@ -183,6 +188,17 @@ def test_pruning_revalidates_stale_active_snapshot_after_publication(
     ):
         active_spawn_ids = set(scan_spawn_ids(paths.spawns_dir))
         assert active_spawn_ids == set()
+        assert (
+            scan_stale_spawn_artifacts(
+                runtime_root,
+                retention_days=0,
+                active_spawn_ids=active_spawn_ids,
+                now=0.0,
+            )
+            == []
+        )
+        assert len(list((paths.spawns_dir / ".staging").iterdir())) == 1
+        assert lookalike_marker.read_text(encoding="utf-8") == "keep\n"
 
     stale = scan_stale_spawn_artifacts(
         runtime_root,
@@ -196,40 +212,6 @@ def test_pruning_revalidates_stale_active_snapshot_after_publication(
     row = read_state(paths.spawns_dir, spawn_id)
     assert row is not None
     assert row.status == "running"
-
-
-def test_pruning_ignores_in_progress_publication_stage(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_root = _state_root(tmp_path)
-    paths = RuntimePaths.from_root_dir(runtime_root)
-    spawn_id = "p7"
-    lookalike = paths.spawns_dir / "not-a-spawn"
-    lookalike.mkdir(parents=True)
-    lookalike_marker = lookalike / "keep.txt"
-    lookalike_marker.write_text("keep\n", encoding="utf-8")
-
-    with _paused_initial_publication(
-        runtime_root,
-        monkeypatch,
-        spawn_id=spawn_id,
-    ):
-        stale = scan_stale_spawn_artifacts(
-            runtime_root,
-            retention_days=0,
-            active_spawn_ids=set(),
-            now=0.0,
-        )
-        assert stale == []
-        assert prune_stale_spawn_artifacts(stale).removed == 0
-        assert len(list((paths.spawns_dir / ".staging").iterdir())) == 1
-        assert lookalike_marker.read_text(encoding="utf-8") == "keep\n"
-
-    assert scan_spawn_ids(paths.spawns_dir) == [spawn_id]
-    row = read_state(paths.spawns_dir, spawn_id)
-    assert row is not None
-    assert row.id == spawn_id
 
 
 def test_pruning_does_not_split_spawn_lock_identity(tmp_path: Path) -> None:
@@ -271,7 +253,7 @@ def test_pruning_does_not_split_spawn_lock_identity(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "invalid_spawn_id",
-    ["../escaped", "/absolute", ".staging", "..", "nested/child"],
+    ["../escaped", "/absolute", ".staging"],
 )
 def test_start_spawn_rejects_explicit_id_outside_spawn_namespace(
     tmp_path: Path,

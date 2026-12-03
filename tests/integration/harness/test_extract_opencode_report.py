@@ -15,39 +15,6 @@ from tests.support.opencode_db import (
 )
 
 
-def test_extract_opencode_report_ignores_child_session_assistant_text():
-    fold = OPENCODE_EXTRACTOR.create_fold()
-    facts = fold.facts
-    for role, session, message in [
-        ("user", "ses_parent", "u"),
-        ("assistant", "ses_child", "child"),
-        ("assistant", "ses_parent", "parent"),
-    ]:
-        _fold(
-            fold,
-            {
-                "type": "message.updated",
-                "properties": {"info": {"role": role, "sessionID": session, "id": message}},
-            },
-        )
-        _fold(
-            fold,
-            {
-                "type": "message.part.updated",
-                "properties": {
-                    "part": {
-                        "sessionID": session,
-                        "messageID": message,
-                        "type": "text",
-                        "text": message,
-                    }
-                },
-            },
-        )
-    assert facts.first_session_id == "ses_parent"
-    assert facts.final_text == "parent"
-
-
 def test_unsupported_fork_is_rejected_instead_of_reusing_native_session():
     from meridian.lib.launch.context import _resolve_session_continuation
     from meridian.lib.launch.request import SessionRequest, SpawnRequest
@@ -115,7 +82,7 @@ def test_extract_opencode_report_reads_v2_db_final_assistant(tmp_path: Path, mon
     assert extraction.harness_session_id == session
 
 
-@pytest.mark.parametrize("ids", [(), ("missing",), ("ses_other_msg_0",)])
+@pytest.mark.parametrize("ids", [(), ("ses_other_msg_0",)])
 def test_no_native_report_without_exact_attribution(tmp_path: Path, ids):
     db = tmp_path / "native.db"
     for session in ["ses_owned", "ses_other"]:

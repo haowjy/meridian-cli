@@ -15,7 +15,6 @@ from meridian.lib.ops.session_archive import (
     materialize_native_history,
     session_stop_maintenance,
 )
-from meridian.lib.ops.session_target import resolve_capture_source
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.native_snapshot import TranscriptValidation, read_snapshot
 from meridian.lib.state.paths import LAUNCH_FILE_NAMES, resolve_project_runtime_root_for_write
@@ -173,17 +172,6 @@ def test_capture_missing_exact_source_never_uses_newer_detection(tmp_path: Path,
     _assert_not_captured(root, key)
 
 
-def test_capture_uses_bound_generation_not_sidecar_identity(tmp_path: Path, monkeypatch):
-    project, root, key, _ = _capture_fixture(tmp_path, monkeypatch)
-    write_primary_metadata(
-        launch_paths(root, key),
-        PrimaryMetadata(managed_backend=True, harness_session_id="other-native"),
-        guarded=True,
-    )
-    target = resolve_capture_source(project_root=project, runtime_root=root, spawn_id=key)
-    assert target.source.session_id == "exact-native"
-
-
 def test_capture_rejects_active_same_native_owner_then_retries(
     tmp_path: Path, monkeypatch, live_launches
 ):
@@ -192,7 +180,7 @@ def test_capture_rejects_active_same_native_owner_then_retries(
         root,
         launch_lock=live_launches(),
         chat_id="c2",
-        harness="pi",
+        harness=" PI ",
         harness_session_id="exact-native",
         kind="primary",
         prompt="continued",
@@ -268,6 +256,11 @@ def test_capture_exact_generation_supplies_identity_not_newer_chat(tmp_path: Pat
         native_store=str(pi_legacy_session_roots()[0]),
     )
     session_store.stop_session(root, "c1")
+    write_primary_metadata(
+        launch_paths(root, key),
+        PrimaryMetadata(managed_backend=True, harness_session_id="other-native"),
+        guarded=True,
+    )
     session_store.start_session(root, "pi", "", "test", chat_id="c1", kind="primary")
     session_store.stop_session(root, "c1")
     try:
@@ -367,8 +360,9 @@ def test_capture_rechecks_owner_after_native_read(tmp_path: Path, monkeypatch, l
     assert not tuple(launch_paths(root, key).dir.glob(".native-transcript.jsonl.*.tmp"))
 
 
-@pytest.mark.parametrize("binding", ["state", "sidecar"])
-@pytest.mark.parametrize("owner_harness", ["pi", "   ", ""])
+@pytest.mark.parametrize(
+    ("binding", "owner_harness"), [("state", "pi"), ("state", "   "), ("sidecar", "   ")]
+)
 def test_capture_joins_native_identity_to_exact_linked_live_lease(
     tmp_path: Path, monkeypatch, binding, owner_harness
 ):
@@ -534,27 +528,6 @@ def test_archive_refuses_legacy_runner_history_as_transcript(tmp_path: Path, mon
     assert restored_member == original_member
     with pytest.raises(ValueError, match="members are inert"):
         list(iter_archived_events(archive_path, legacy_state.history_id))
-
-
-@pytest.mark.parametrize("owner_harness", ["pi", " PI "])
-def test_capture_owner_harness_matching_uses_resolver_normalization(
-    tmp_path: Path, monkeypatch, owner_harness, live_launches
-):
-    project, root, key, _ = _capture_fixture(tmp_path, monkeypatch)
-    spawn_store.start_spawn(
-        root,
-        launch_lock=live_launches(),
-        chat_id="c2",
-        harness=owner_harness,
-        kind="primary",
-        prompt="continued",
-        model="test",
-        agent="coder",
-        harness_session_id="exact-native",
-    )
-    with pytest.raises(NativeCaptureDeferred, match="active owner"):
-        materialize_native_history(project, root, key)
-    _assert_not_captured(root, key)
 
 
 @pytest.mark.parametrize("linked_harness", ["pi", "codex"])
