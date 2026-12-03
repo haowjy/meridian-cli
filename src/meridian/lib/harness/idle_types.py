@@ -130,6 +130,10 @@ class PromptSink(Protocol):
         compact_min_tokens: int,
     ) -> bool: ...
 
+    async def end_waiting(self, reason: str) -> None:
+        """Tell the idle conversation why Meridian stopped keeping its cache warm."""
+        ...
+
 
 @runtime_checkable
 class CompactSink(Protocol):

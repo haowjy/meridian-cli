@@ -39,6 +39,9 @@ class Sensor:
     async def busy(self) -> bool:
         return self.running
 
+    async def end_waiting(self, reason: str) -> None:
+        _ = reason
+
     async def send(
         self,
         kind: Literal["reminder", "ping"],

@@ -207,8 +207,8 @@ same transcript reader as interactive sessions.
   per turn (`asked`) to start one; it never asks for a subagent, a cancelled turn or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
   which waits for non-daemon background commands before it exits. When it
-  doesn't ask, it removes `busy` and `asked`. After a failed idle compaction it also doesn't
-  ask until a typed prompt. The quiet marker lives with the conversation in the private
+  doesn't ask, it removes `busy` and `asked`. After a notice ending idle prompts, it
+  doesn't ask again until the user types. The quiet marker lives with the conversation in the private
   process directory, never in `watch/`. After two asks in a row end with no watcher, it
   skips 2 turn ends before asking again, then 4, 8, up to 32 (`backoff/<conversation>`); a
   `Stop` that sees a watcher running deletes that back-off file.
@@ -303,8 +303,9 @@ same transcript reader as interactive sessions.
   (`idle/keepwarm.py`; in-memory record, none after a restart), one lead after
   each non-return turn end. The sensor remembers the ids it sent; a turn whose steps carry one
   is reported with `IdleEvent.prompt_replies` for the sidecar's `Keepwarm` to parse.
-  Ping turns can use tools: `PreToolUse` carries no read-only flag. The sensor owns
-  draft recovery and the failure notice; idle core only schedules and logs the attempt.
+  Ping turns can use tools: `PreToolUse` carries no read-only flag. Idle core asks the sensor
+  to end waiting after `stop-waiting` or the last prompt. The sensor handles both outcomes
+  of an idle compaction attempt itself, including draft recovery and the notice.
   See [agy's state machines](agy/.context/state-machines.md) for the terminal checks,
   compaction turn accounting and quiet notices.
   `/clear` writes nothing to the old conversation and starts another, so the sensor reads

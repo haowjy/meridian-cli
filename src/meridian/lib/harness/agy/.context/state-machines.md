@@ -24,7 +24,7 @@ stateDiagram-v2
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
   the turn ends and asks for a watcher if no command holds the lock, including after
-  a wake, unless the conversation is quiet after a failed compaction. Esc can leave the
+  a wake, unless the conversation is quiet after idle prompts ended. Esc can leave the
   busy mark behind; agy
   will not wake for a background command again until the person types.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
@@ -95,22 +95,27 @@ prompts without arming or recording a return. For a checkpoint within a normal t
 the turn still arms the idle schedule and its `compacted` flag ends the stretch's
 prompts. The sidecar logs the compaction outcome in the launch's `debug.jsonl`.
 
-The watcher exits to deliver the reminder. `Stop` still asks for another watcher
-when the model chooses `compact-now`: otherwise there would be no watcher to deliver
-a skip notice or wake for messages after a successful compaction.
+## Ending idle prompts
 
-If an idle compaction fails, the sensor queues one quiet notice with the skip
-reason, says if the draft was put back, and asks the model to relay it. Before changing
-the inbox stamp it stores the transcript offset at `quiet/<conversation>` in the private PID/birth directory. The
-stamp wakes agy through the watcher that exits for it; `Stop` sees the quiet marker
-and doesn't ask for another. If another native task wakes agy first, the hook leaves
-the notice queued until the watcher exits. The notice has no cache deadline: the wake
-costs a model call either way. The hook doesn't inject the notice into another process
-or after a typed prompt, and doesn't retry it. No notice is
-queued for a user return, a changed draft, a running turn, or a conversation or
-transcript that can no longer establish that the attempt still belongs to it.
+The watcher exits to deliver each idle prompt. `Stop` asks for another before the
+sidecar sees the reply. That watcher delivers one last notice after `stop-waiting`,
+the last ping (or the reminder on its own), or an idle compaction attempt. The reply
+can instead leave prompts owed, so the hook does not try to decide at `Stop` or ask the
+model to manage which stretches still need a watcher.
 
-While quiet, inbox messages and finished spawns wait for typed input. The hook
+The sensor checks that the conversation is still in the terminal and the user hasn't
+returned. Before changing the inbox stamp it writes the transcript offset to
+`quiet/<conversation>` in the private PID/birth directory. The notice goes through
+the watcher, which exits, so `Stop` sees the marker and doesn't rearm it. The notice
+asks the model to relay what happened and gives it the usual watcher command in
+case it needs to hear about work sooner. If compaction failed it includes the reason;
+it also says if a draft was put back after failure.
+
+If a native task wakes agy first, the hook leaves the notice queued until the watcher
+exits. The notice has no cache deadline and isn't retried. The hook doesn't inject it
+into a different process or after a typed prompt.
+
+While quiet, inbox messages and finished spawns no longer wake agy. The hook
 checks only the transcript past the recorded offset; an explicit user step clears
 the quiet marker before the typed turn's `Stop`. The sensor clears the mark when the TUI drops
 the conversation's presence lock (including on `/clear`); a fresh registration clears

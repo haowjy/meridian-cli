@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from meridian.lib.harness.agy import inbox
-from meridian.lib.harness.agy.context import is_typed_step
+from meridian.lib.harness.agy.context import is_typed_step, typed_since
 from meridian.lib.harness.agy.state import (
     busy_since,
     conversation_present,
@@ -38,7 +38,7 @@ from meridian.lib.harness.agy.state import (
 )
 from meridian.lib.harness.agy.terminal import Draft, DraftChanged, Terminal, TerminalUnavailable
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
-from meridian.lib.harness.agy.watch import watcher_running
+from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.idle_types import IdleEvent
 from meridian.lib.state.primary_meta import TurnActivity
@@ -69,7 +69,7 @@ def prompt_text(
         return _KEEPWARM_PING + (
             " To end this stretch's pings, end your reply with a last line that is exactly "
             "stop-waiting: you then accept the cache going cold before the user returns. "
-            "Anything else keeps waiting."
+            "Otherwise reply briefly; Meridian may send another ping if any are left."
             if stop_offered
             else ""
         )
@@ -90,7 +90,7 @@ def prompt_text(
     return (
         _STATE_REMINDER
         + " Then end your reply with a last line that is exactly one of:\n"
-        + "\n".join([*choices, "- anything else: keep waiting with the conversation as it is."])
+        + "\n".join([*choices, "- anything else: leave the conversation as it is."])
     )
 
 
@@ -457,18 +457,19 @@ class AgyIdleSensor:
             self._submitted_at = submitted_at
             await terminal.press_enter()
             end = await self._confirm_compact(terminal, offset, submitted_at)
-        except DraftChanged as exc:
-            return str(exc)
-        except (CompactionInterrupted, TerminalUnavailable) as exc:
+        except (CompactionInterrupted, DraftChanged, TerminalUnavailable) as exc:
             reason = str(exc)
         else:
-            return None
+            reason = None
         finally:
             if terminal is not None and (progress or (command_started and end is None)):
                 restored = await self._recover_draft(terminal, progress, command_started, end)
             else:
                 restored = False
-        await asyncio.to_thread(self._report_skip, reason, offset, submitted_at, restored)
+        if end is not None:
+            await asyncio.to_thread(self._queue_end_notice, "Idle compaction finished.", end)
+        elif reason is not None:
+            await asyncio.to_thread(self._report_skip, reason, offset, submitted_at, restored)
         return reason
 
     @staticmethod
@@ -572,14 +573,30 @@ class AgyIdleSensor:
         ):
             return
         draft_notice = " The draft was put back in the input box." if restored else ""
+        self._queue_end_notice(f"Compaction was skipped: {reason}.{draft_notice}", end)
+
+    async def end_waiting(self, reason: str) -> None:
+        if self._offset is not None:
+            await asyncio.to_thread(self._queue_end_notice, reason, self._offset)
+
+    def _queue_end_notice(self, reason: str, offset: int) -> None:
+        # agy can write the checkpoint while /compact is still finishing. The watcher
+        # waits for the busy mark to clear; the hook rechecks for a typed return on delivery.
+        if not conversation_present(self._conversation, unknown=False) or typed_since(
+            str(self._transcript), offset
+        ):
+            return
+        restart = start_instructions(self._proc_dir.name, self._conversation)
         inbox.enqueue(
             self._conversation,
-            f"[Meridian] Compaction was skipped: {reason}.{draft_notice} Meridian is letting the "
-            "prompt cache go cold now. Tell the user in your reply why compaction was skipped, "
-            "whether the draft was put back, and that they can resume this session later with "
-            "`--from`. Do not restart the watcher.",
+            f"[Meridian] {reason} Meridian is no longer keeping the prompt cache warm. "
+            "The watcher has stopped: messages from other sessions and finished spawn results "
+            "will wait until the user's next prompt. Tell the user why and what will wait in "
+            "your reply. They can also resume this session later with `--from`. "
+            "Leave the watcher stopped unless you need to receive that work sooner. "
+            f"To restart it yourself: {restart}",
             None,
-            quiet=(self._proc_dir, end),
+            quiet=(self._proc_dir, offset),
         )
 
     def _can_wake(self) -> bool:

@@ -45,7 +45,8 @@ class Stretch:
     restarts has none, which sends no more pings (never an extra one)."""
 
     stretch: int
-    # Pings this stretch may take, the reminder's slot included; 0 when keepwarm is off.
+    # Prompts this stretch may take with keepwarm on, the reminder's slot included.
+    # 0 when keepwarm is off: only an owed reminder can go out.
     limit: int
     # The gap core placed between a turn's end and the warning, from the arm that placed it.
     lead_ms: int | None = None
@@ -147,9 +148,8 @@ class Keepwarm:
             ),
             None,
         )
-        if choice is not None:
-            kw.ended = True
         if choice == COMPACT and isinstance(self._sink, CompactSink):
+            kw.ended = True
             if event.implies_return:
                 self._report_compaction("compaction skipped: the user returned")
             else:
@@ -161,6 +161,11 @@ class Keepwarm:
                 self._compact_task = asyncio.create_task(
                     self._compact(self._sink, kw, now + COMPACT_QUIET_MS, cold_at)
                 )
+        elif not (kw.ended or event.implies_return):
+            if choice == STOP:
+                await self._end_waiting(kw, "You chose stop-waiting.")
+            elif kw.sent and kw.next_kind() is None:
+                await self._end_waiting(kw, "There are no more keepwarm prompts in this stretch.")
         if kw.ended or event.implies_return:
             await self._cancel_ping()
         elif kw.due():
@@ -169,6 +174,10 @@ class Keepwarm:
             fire_at = now + kw.lead_ms
             cold_at = fire_at + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
             self._ping_task = asyncio.create_task(self._ping_safely(kw, fire_at, cold_at, policy))
+
+    async def _end_waiting(self, kw: Stretch, reason: str) -> None:
+        kw.ended = True
+        await self._sink.end_waiting(reason)
 
     async def on_compaction(self) -> None:
         """A checkpoint ends the stretch's prompts without marking a user return."""
@@ -267,18 +276,18 @@ class Keepwarm:
         kind = kw.next_kind()
         if kind is None:
             return
-        on = kw.limit > 0
         # The slot is taken before the send and given back only when the sensor says nothing
         # was queued: a send cancelled mid-way (its inbox write still lands) stays spent, so
         # a stretch can lose a ping but never exceed its limit.
-        if on:
-            kw.sent += 1
+        kw.sent += 1
         if kind == "reminder":
             kw.reminder_owed = False
         if not await self._sink.send(
-            kind, stop_offered=on, expires_at=cold_at, compact_min_tokens=policy.compact_min_tokens
+            kind,
+            stop_offered=kw.limit > 0,
+            expires_at=cold_at,
+            compact_min_tokens=policy.compact_min_tokens,
         ):
-            if on:
-                kw.sent -= 1
+            kw.sent -= 1
             if kind == "reminder":
                 kw.reminder_owed = True

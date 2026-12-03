@@ -215,7 +215,7 @@ decisions with reasons, open questions, promises, where it stopped), so a resume
 starts from current records. It is sent once per stretch, only when the session has a work
 item. Claude waits for an empty prompt box; agy relies on the same background watcher
 that wakes it for messages and child results. With keepwarm on, the reminder counts as
-the first of `keepwarm_pings`. With keepwarm off, the reminder costs one extra turn.
+the first of `keepwarm_pings`. With keepwarm off, the reminder is the only idle prompt.
 
 If the reminder offers a choice, the model answers with it on the last line after updating
 the work item:
@@ -224,13 +224,16 @@ the work item:
   is warm. Claude and agy offer it when the latest response reports at least
   `compact_min_tokens` of input, including cached tokens. agy also requires
   [a terminal Meridian can verify](harnesses.md#idle-notices-and-keepwarm). The prompts
-  end even if compaction is skipped. If agy can't compact an idle conversation, it tells
-  you why even if the cache is cold, then stops waking for messages and finished spawns
-  until you type again.
-  Ordinary pings don't offer or act on `compact-now`.
+  end even if compaction is skipped. Ordinary pings don't offer or act on `compact-now`.
 - `stop-waiting` ends the stretch's prompts without asking for compaction. The reminder
   offers it only with keepwarm on.
-- Any other reply keeps waiting.
+- Any other reply keeps waiting if there are prompts left.
+
+After agy attempts idle compaction, accepts `stop-waiting`, or uses its last prompt,
+Meridian tells the model why the watcher is stopping, including the reason if compaction
+was skipped. Messages and finished spawns no longer wake that session. Type another prompt
+to restart the watcher. See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an
+example.
 
 A small or unknown context doesn't need a compaction offer: the reminder still asks for the
 update. If you want Claude to offer compaction sooner for a project, add this to its
