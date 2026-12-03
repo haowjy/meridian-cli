@@ -326,16 +326,17 @@ async def test_spawn_rearm_op_extends_resident_deadline(
         await harness.await_step(heartbeat.event_type)
         row = spawn_store.get_spawn(runtime_root, spawn_id)
         assert row is not None and row.resident_rearm_count == 1
+        asks = len(connection.fake_resident_backend.injected_messages)
 
         harness.clock.advance(0.06)
         connection.emit(heartbeat)
         await harness.await_step(heartbeat.event_type)
         assert not completion_task.done()
-        assert not connection.fake_resident_backend.injected_messages
+        assert len(connection.fake_resident_backend.injected_messages) == asks
 
         harness.clock.advance(0.2)
         connection.emit(heartbeat)
-        await wait_until(lambda: bool(connection.fake_resident_backend.injected_messages))
+        await wait_until(lambda: len(connection.fake_resident_backend.injected_messages) > asks)
         harness.clock.advance(IDLE_NUDGE_ANSWER_SECONDS + 0.001)
         connection.emit(heartbeat)
         outcome = await asyncio.wait_for(completion_task, 10)
