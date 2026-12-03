@@ -23,7 +23,7 @@ from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from meridian.lib.core.delivery import MessageSender
 from meridian.lib.harness.agy.state import (
@@ -37,6 +37,9 @@ from meridian.lib.harness.agy.state import (
 from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.platform import fcntl
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
+
+if TYPE_CHECKING:
+    from meridian.lib.core.clock import Clock
 
 # A message the transcript never shows is sent this many times, so a transcript Meridian
 # cannot read does not fill the model's context forever.
@@ -72,12 +75,10 @@ class InboxEntry:
     # the person types again.
     quiet_process: str | None = None
 
-    def expired(self) -> bool:
+    def expired(self, now_ms: float) -> bool:
         # The stamp costs a wake even when the cache is cold. Always show a quiet notice.
         return (
-            self.quiet_process is None
-            and self.expires_at is not None
-            and time.time() * 1000 >= self.expires_at
+            self.quiet_process is None and self.expires_at is not None and now_ms >= self.expires_at
         )
 
     def render(self) -> str:
@@ -259,7 +260,13 @@ def _merge(*groups: list[InboxEntry]) -> list[InboxEntry]:
     return list(merged.values())
 
 
-def claim(conversation_id: str, transcript_path: str | None, *, proc_dir: Path) -> list[InboxEntry]:
+def claim(
+    conversation_id: str,
+    transcript_path: str | None,
+    *,
+    proc_dir: Path,
+    clock: Clock | None = None,
+) -> list[InboxEntry]:
     """Move the queued messages in flight and return them for the hook to inject.
 
     Returns nothing when the queue is empty or another process holds the lock.
@@ -279,6 +286,7 @@ def claim(conversation_id: str, transcript_path: str | None, *, proc_dir: Path) 
             watching = watcher_running(proc_dir, conversation_id, create=False)
         queued: list[InboxEntry] = []
         deferred: list[InboxEntry] = []
+        now_ms = (time.time() if clock is None else clock.time()) * 1000
         for entry in entries:
             if entry.quiet_process is not None:
                 if entry.quiet_process != process:
@@ -288,7 +296,7 @@ def claim(conversation_id: str, transcript_path: str | None, *, proc_dir: Path) 
                     # watcher itself sees it and exits.
                     deferred.append(entry)
                     continue
-            if not entry.expired():
+            if not entry.expired(now_ms):
                 queued.append(entry)
         if not queued:
             if len(deferred) != len(entries) or not deferred:
@@ -305,7 +313,9 @@ def claim(conversation_id: str, transcript_path: str | None, *, proc_dir: Path) 
         return batch
 
 
-def confirm(conversation_id: str, transcript_path: str | None) -> None:
+def confirm(
+    conversation_id: str, transcript_path: str | None, *, clock: Clock | None = None
+) -> None:
     """Return the in-flight entries the transcript does not show to the inbox.
 
     Run by the ``Stop`` hook, which is after the turn's model calls: the marker is written
@@ -337,7 +347,8 @@ def confirm(conversation_id: str, transcript_path: str | None) -> None:
         missing = [e for e in checked if f"meridian:{e.id}]".encode() not in transcript]
         # Don't retry an expired prompt or a one-shot quiet notice: both would wake
         # a session we meant to leave idle.
-        missing = [e for e in missing if e.quiet_process is None and not e.expired()]
+        now_ms = (time.time() if clock is None else clock.time()) * 1000
+        missing = [e for e in missing if e.quiet_process is None and not e.expired(now_ms)]
         retry = [e for e in missing if e.attempts < MAX_ATTEMPTS]
         if retry:
             # Inbox first: a crash between the two writes repeats entries, never loses them.

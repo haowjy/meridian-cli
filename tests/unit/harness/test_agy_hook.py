@@ -26,12 +26,27 @@ from meridian.lib.harness.agy.state import (
     write_private_json,
 )
 from meridian.lib.platform import fcntl
+from tests.support.fakes import FakeClock
 
 
 @pytest.fixture(autouse=True)
 def agy_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "home"))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def agy_argv(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    # The hook sees pytest's process, whose -p is not agy print mode.
+    cmdline = Path(f"/proc/{os.getpid()}/cmdline")
+    read_bytes = Path.read_bytes
+    argv = [b"agy"]
+
+    def agy_cmdline(path: Path) -> bytes:
+        return b"\0".join(argv) + b"\0" if path == cmdline else read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", agy_cmdline)
+    return argv
 
 
 def _sender(spawn_id: str) -> MessageSender:
@@ -55,67 +70,57 @@ def _messages(reply: str | None) -> list[str]:
     return [step["systemMessage"]["systemMessage"] for step in json.loads(reply)["injectSteps"]]
 
 
-def test_static_guidance_and_session_facts_are_each_injected_once(agy_home: Path) -> None:
-    pid = os.getpid()
-    payload = _payload("c1", agy_home, cwd=str(agy_home))
-
-    # The first call registers the conversation, whatever its event, and carries the guidance.
-    (static,) = _messages(run_hook("PreInvocation", pid, payload))
-    assert "# Meridian capabilities" in static
-    assert run_hook("PreInvocation", pid, payload) is None
-
-    proc = process_dir(pid)
-    assert proc is not None
-    row = {
-        "spawn_id": "p1",
-        "chat_id": "c1",
-        "project_root": str(agy_home),
-        "runtime_root": str(agy_home / "runtime"),
-    }
-    write_private_json(proc / "rows" / "c1.json", row)
-    (facts,) = _messages(run_hook("PreInvocation", pid, payload))
-    assert facts.startswith("# Meridian session")
-    assert "MERIDIAN_" not in facts
-    assert run_hook("PreInvocation", pid, payload) is None
-
-
-def test_guidance_follows_the_model_context_across_resume_and_compaction(
-    agy_home: Path,
-) -> None:
-    pid = os.getpid()
-    payload = _payload("c1", agy_home, cwd=str(agy_home))
-    transcript = Path(json.loads(payload)["transcriptPath"])
-    transcript.parent.mkdir(parents=True)
-    proc = process_dir(pid)
-    assert proc is not None
+def _acknowledged_row(proc: Path, home: Path) -> None:
     write_private_json(
         proc / "rows" / "c1.json",
         {
             "spawn_id": "p1",
             "chat_id": "c1",
-            "project_root": str(agy_home),
-            "runtime_root": str(agy_home / "runtime"),
+            "project_root": str(home),
+            "runtime_root": str(home / "runtime"),
         },
     )
 
-    def step(kind: str, text: str = "") -> str:
-        return json.dumps({"type": kind, "content": text}, separators=(",", ":")) + "\n"
 
-    # A resumed conversation: this process registers it, and the transcript already holds both.
+def _step(kind: str, text: str = "") -> str:
+    return json.dumps({"type": kind, "content": text}, separators=(",", ":")) + "\n"
+
+
+@pytest.mark.parametrize("stage", ["registration", "resume", "compaction"])
+def test_guidance_follows_the_model_context(agy_home: Path, stage: str) -> None:
+    pid = os.getpid()
+    proc = process_dir(pid)
+    assert proc is not None
+    payload = _payload("c1", agy_home, cwd=str(agy_home))
+    if stage == "registration":
+        (static,) = _messages(run_hook("PreInvocation", pid, payload))
+        assert "# Meridian capabilities" in static
+        assert run_hook("PreInvocation", pid, payload) is None
+
+        _acknowledged_row(proc, agy_home)
+        (facts,) = _messages(run_hook("PreInvocation", pid, payload))
+        assert facts.startswith("# Meridian session")
+        assert "MERIDIAN_" not in facts
+        assert run_hook("PreInvocation", pid, payload) is None
+        return
+
+    transcript = Path(json.loads(payload)["transcriptPath"])
+    transcript.parent.mkdir(parents=True)
+    _acknowledged_row(proc, agy_home)
     held = _messages(run_hook("PreInvocation", pid, payload))
-    transcript.write_text("".join(step("SYSTEM_MESSAGE", text) for text in held))
-    for entry in (proc / "requests", proc / "briefed", proc / "seen"):
-        for path in entry.glob("*"):
+    transcript.write_text("".join(_step("SYSTEM_MESSAGE", text) for text in held))
+    for directory in ("requests", "briefed", "seen"):
+        for path in (proc / directory).glob("*"):
             path.unlink()
-    assert run_hook("PreInvocation", pid, payload) is None
+    assert run_hook("PreInvocation", pid, payload) is None  # a new process over retained context
 
-    # A compaction drops both; a half-written last line is not read yet.
-    with transcript.open("a") as handle:
-        handle.write(step("CHECKPOINT", "summary"))
-        handle.write('{"type":"USER_INPUT","con')
-    after = _messages(run_hook("PreInvocation", pid, payload))
-    assert [text.startswith("# Meridian") for text in after] == [True, True]
-    assert run_hook("PreInvocation", pid, payload) is None
+    if stage == "compaction":
+        with transcript.open("a") as handle:
+            handle.write(_step("CHECKPOINT", "summary"))
+            handle.write('{"type":"USER_INPUT","con')
+        after = _messages(run_hook("PreInvocation", pid, payload))
+        assert [text.startswith("# Meridian") for text in after] == [True, True]
+        assert run_hook("PreInvocation", pid, payload) is None
 
 
 def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
@@ -136,9 +141,6 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
     monkeypatch.setenv("_MERIDIAN_AGY_AGENT", "rev")
     monkeypatch.setenv("_MERIDIAN_AGY_DELIVER_PROFILE", "1")
 
-    def step(kind: str, text: str = "") -> str:
-        return json.dumps({"type": kind, "content": text}, separators=(",", ":")) + "\n"
-
     fresh = _payload("c1", agy_home, cwd=str(agy_home))
     profile, *_ = _messages(run_hook("SessionStart", pid, fresh))
     assert profile.startswith("# Agent Profile: rev\n")
@@ -152,7 +154,7 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
     older = _payload("c2", agy_home, cwd=str(agy_home))
     transcript = Path(json.loads(older)["transcriptPath"])
     transcript.parent.mkdir(parents=True)
-    transcript.write_text(step("USER_INPUT", "hi") + step("PLANNER_RESPONSE", "hello"))
+    transcript.write_text(_step("USER_INPUT", "hi") + _step("PLANNER_RESPONSE", "hello"))
     assert not any(
         text.startswith("# Agent Profile")
         for text in _messages(run_hook("SessionStart", pid, older))
@@ -162,7 +164,9 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
     monkeypatch.delenv("_MERIDIAN_AGY_AGENT")
     monkeypatch.delenv("_MERIDIAN_AGY_DELIVER_PROFILE")
     transcript.write_text(
-        step("SYSTEM_MESSAGE", profile) + step("PLANNER_RESPONSE", "ok") + step("CHECKPOINT", "s")
+        _step("SYSTEM_MESSAGE", profile)
+        + _step("PLANNER_RESPONSE", "ok")
+        + _step("CHECKPOINT", "s")
     )
     proc = process_dir(pid)
     assert proc is not None
@@ -286,27 +290,37 @@ def test_failed_compaction_retires_only_its_watcher_until_typed_input(
     assert _stop_after_turn(agy_home, "c1") is not None
 
 
-def test_stop_does_not_ask_for_a_running_watcher_a_cancelled_turn_or_a_subagent(
-    agy_home: Path,
+@pytest.mark.parametrize("reason", ["watcher", "cancelled", "subagent", "print-mode"])
+def test_stop_does_not_ask_for_a_watcher_when_ineligible(
+    agy_home: Path, agy_argv: list[bytes], reason: str
 ) -> None:
     pid = os.getpid()
-    parent_subagents = agy_home / "brain" / "par" / ".system_generated" / "subagents"
-    parent_subagents.mkdir(parents=True)
-    (parent_subagents / "kid.json").write_text("{}")
-    for conversation in ("par", "kid"):
-        run_hook("SessionStart", pid, _payload(conversation, agy_home))
     proc = process_dir(pid)
     assert proc is not None
+    run_hook("SessionStart", pid, _payload("c1", agy_home))
 
-    assert _stop_after_turn(agy_home, "kid") is None
-    assert _stop_after_turn(agy_home, "par", terminationReason="USER_CANCELED") is None
-    assert not busy_path(proc, "kid").exists()
-    assert not busy_path(proc, "par").exists()
+    if reason == "subagent":
+        subagents = agy_home / "brain" / "c1" / ".system_generated" / "subagents"
+        subagents.mkdir(parents=True)
+        (subagents / "kid.json").write_text("{}")
+        run_hook("SessionStart", pid, _payload("kid", agy_home))
+        conversation = "kid"
+    else:
+        conversation = "c1"
 
-    with _held_watch_lock(proc, "par"):
-        assert _stop_after_turn(agy_home, "par") is None
-        assert not busy_path(proc, "par").exists()
-    assert _stop_after_turn(agy_home, "par") is not None
+    if reason == "watcher":
+        with _held_watch_lock(proc, conversation):
+            assert _stop_after_turn(agy_home, conversation) is None
+            assert not busy_path(proc, conversation).exists()
+    elif reason == "print-mode":
+        agy_argv.append(b"--print")
+        assert _stop_after_turn(agy_home, conversation) is None
+        agy_argv.pop()
+    else:
+        payload = {"terminationReason": "USER_CANCELED"} if reason == "cancelled" else {}
+        assert _stop_after_turn(agy_home, conversation, **payload) is None
+    assert not busy_path(proc, conversation).exists()
+    assert _stop_after_turn(agy_home, "c1") is not None
 
 
 def test_stop_backs_off_after_two_declined_asks_then_asks_again_on_schedule(
@@ -349,44 +363,35 @@ def _held_watch_lock(proc: Path, conversation: str) -> Generator[None]:
         os.close(fd)
 
 
-def test_batch_is_confirmed_at_stop_and_a_lost_one_returns_to_the_inbox(agy_home: Path) -> None:
+@pytest.mark.parametrize("shown_on_retry", [True, False], ids=["confirmed", "exhausted"])
+def test_stop_retries_unconfirmed_inbox_entries(agy_home: Path, shown_on_retry: bool) -> None:
     pid = os.getpid()
     payload = _payload("c1", agy_home)
     transcript = Path(json.loads(payload)["transcriptPath"])
-    run_hook("SessionStart", pid, payload)  # registers; this test is about the inbox
-    entry = inbox.enqueue("c1", "[Meridian] Message from spawn p7. Reply.\n\nping", _sender("p7"))
+    run_hook("SessionStart", pid, payload)
+    sender = _sender("p7")
+    entry = inbox.enqueue("c1", "[Meridian] Message from spawn p7. Reply.\n\nping", sender)
 
-    first = run_hook("PreInvocation", pid, payload)
-    assert first is not None
-    steps = json.loads(first)["injectSteps"]
-    assert [s["systemMessage"]["systemMessage"] for s in steps] == [entry.render()]
-    assert entry.sender == _sender("p7")
-    assert run_hook("PreInvocation", pid, payload) is None  # nothing more is sent mid-turn
-
-    # The turn ends and the transcript lacks the marker: back to the inbox, sent once more.
+    assert _messages(run_hook("PreInvocation", pid, payload)) == [entry.render()]
+    assert entry.sender == sender
+    assert run_hook("PreInvocation", pid, payload) is None  # no extra send mid-turn
     _stop_after_turn(agy_home, "c1")
     assert not inflight_path("c1").exists()
-    assert run_hook("PreInvocation", pid, payload) is not None
 
-    transcript.parent.mkdir(parents=True)
-    transcript.write_text(f"injected by a PreInvocation hook: [meridian:{entry.id}] ping\n")
-    _stop_after_turn(agy_home, "c1")
-    assert not inflight_path("c1").exists()
-    assert not inbox.inbox_path("c1").exists()
-
-
-def test_unconfirmed_entry_is_not_resent_after_max_attempts(agy_home: Path) -> None:
-    pid = os.getpid()
-    payload = _payload("c1", agy_home)
-    inbox.enqueue("c1", "ping", None)
-
-    sent: list[bool] = []
-    for _ in range(inbox.MAX_ATTEMPTS + 1):
-        sent.append(run_hook("PreInvocation", pid, payload) is not None)
+    if shown_on_retry:
+        assert _messages(run_hook("PreInvocation", pid, payload)) == [entry.render()]
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(f"injected by a PreInvocation hook: [meridian:{entry.id}] ping\n")
         _stop_after_turn(agy_home, "c1")
-
-    assert sent == [True] * inbox.MAX_ATTEMPTS + [False]
-    assert inflight_path("c1").exists()  # kept for the notice sweep
+        assert not inflight_path("c1").exists()
+        assert not inbox.inbox_path("c1").exists()
+    else:
+        for _ in range(inbox.MAX_ATTEMPTS - 1):
+            assert _messages(run_hook("PreInvocation", pid, payload)) == [entry.render()]
+            _stop_after_turn(agy_home, "c1")
+        assert run_hook("PreInvocation", pid, payload) is None
+        _stop_after_turn(agy_home, "c1")
+        assert inflight_path("c1").exists()  # kept for the notice sweep
 
 
 def test_confirm_reads_from_the_earliest_batch_left_by_a_turn_without_stop(
@@ -525,25 +530,29 @@ def test_agy_reminder_offers_compaction_for_the_latest_context(
 
 
 def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> None:
-    import time
-
-    now = int(time.time() * 1000)
+    clock = FakeClock(start=1000)
+    now = int(clock.time() * 1000)
+    pid = os.getpid()
+    payload = _payload("c1", agy_home, transcriptPath=None)
+    run_hook("SessionStart", pid, payload, clock=clock)
     inbox.enqueue("c1", "stale", None, expires_at=now - 1)
     live = inbox.enqueue("c1", "live", None, expires_at=now + 60_000)
+    near = inbox.enqueue("c1", "near expiry", None, expires_at=now + 1_000)
     # An older build's line has no ``expires_at``; so does a peer message.
     with inbox.inbox_path("c1").open("a") as handle:
         handle.write('{"id":"old","text":"old","sender":null,"attempts":0}\n')
     peer = inbox.enqueue("c1", "from a peer", _sender("p1"))
 
-    claimed = inbox.claim("c1", None, proc_dir=agy_home / "proc")
-    assert [e.text for e in claimed] == ["live", "old", "from a peer"]
+    claimed = _messages(run_hook("PreInvocation", pid, payload, clock=clock))
+    assert [text.split("]", 1)[0] for text in claimed] == [
+        f"[meridian:{entry_id}" for entry_id in (live.id, near.id, "old", peer.id)
+    ]
     assert "received it" not in live.render()
     assert "say in your reply that you received it" in peer.render()
 
-    # Shown nowhere, so ``confirm`` would re-queue them; the one past its time is dropped.
-    inbox.enqueue("c1", "stale", None, expires_at=now - 1)
-    inbox.claim("c1", None, proc_dir=agy_home / "proc")
-    inbox.confirm("c1", None)
+    # No markers reached the transcript; requeue only entries still worth sending.
+    clock.advance(1)
+    run_hook("Stop", pid, payload, clock=clock)
     assert sorted(e.text for e in inbox._read_entries(inbox.inbox_path("c1"))) == [
         "from a peer",
         "live",

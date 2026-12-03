@@ -20,7 +20,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from meridian.lib.harness.agy import guidance, inbox
 from meridian.lib.harness.agy.billing_fallback import billing_fallback
@@ -57,6 +57,9 @@ from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
+if TYPE_CHECKING:
+    from meridian.lib.core.clock import Clock
+
 _ERROR_LOG_LIMIT = 256 * 1024
 
 
@@ -68,19 +71,23 @@ def inject_reply(texts: list[str]) -> str:
     return json.dumps({"injectSteps": [system_message_step(text) for text in texts]})
 
 
-def run_hook(event: str, agy_pid: int, payload_text: str) -> str | None:
+def run_hook(
+    event: str, agy_pid: int, payload_text: str, *, clock: Clock | None = None
+) -> str | None:
     """Return the JSON reply for ``agy``, or None for no opinion. Never raises."""
 
     if os.environ.get(RUNNER_ENV):
         return None
     try:
-        return _handle(event, agy_pid, json.loads(payload_text))
+        return _handle(event, agy_pid, json.loads(payload_text), clock=clock)
     except Exception:
         _log_error(event)
         return None
 
 
-def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
+def _handle(
+    event: str, agy_pid: int, payload: dict[str, Any], *, clock: Clock | None
+) -> str | None:
     conversation = payload.get("conversationId")
     if event not in HOOK_EVENTS or not isinstance(conversation, str):
         return None
@@ -90,7 +97,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
     if proc_dir is None:
         return None
     if event == "Stop":
-        return _stop(agy_pid, proc_dir, conversation, payload)
+        return _stop(agy_pid, proc_dir, conversation, payload, clock=clock)
 
     transcript = payload.get("transcriptPath")
     transcript = transcript if isinstance(transcript, str) else None
@@ -125,7 +132,8 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         texts = []
     try:
         texts.extend(
-            entry.render() for entry in inbox.claim(conversation, transcript, proc_dir=proc_dir)
+            entry.render()
+            for entry in inbox.claim(conversation, transcript, proc_dir=proc_dir, clock=clock)
         )
     except Exception:
         _log_error("inbox")
@@ -148,7 +156,9 @@ _MISSES_BEFORE_BACKOFF = 2
 _MAX_SKIPPED_TURN_ENDS = 32
 
 
-def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, Any]) -> str | None:
+def _stop(
+    agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, Any], *, clock: Clock | None
+) -> str | None:
     """Confirm the turn's messages, ask once a turn for the watcher, end the turn's marks.
 
     Confirming comes first so an ask's early return cannot defer it: an Esc during the
@@ -167,7 +177,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
     transcript = payload.get("transcriptPath")
     transcript = transcript if isinstance(transcript, str) else None
     try:
-        inbox.confirm(conversation, transcript)
+        inbox.confirm(conversation, transcript, clock=clock)
     except Exception:
         _log_error("confirm")
     asked = asked_path(proc_dir, conversation)

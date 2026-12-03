@@ -93,6 +93,7 @@ class Keepwarm:
         busy: Callable[[], Awaitable[bool]],
         report: Callable[[BaseException], None],
         report_compaction: Callable[[str], None],
+        step_handled: Callable[[Literal["ping", "compaction"]], None] | None = None,
     ) -> None:
         self._sink = sink
         self._ctx = ctx
@@ -102,6 +103,7 @@ class Keepwarm:
         self._busy = busy
         self._report = report
         self._report_compaction = report_compaction
+        self._step_handled = step_handled
         self._stretch: Stretch | None = None
         self._ping_task: asyncio.Task[None] | None = None
         self._pending_compaction: tuple[Stretch, asyncio.Task[None]] | None = None
@@ -264,6 +266,8 @@ class Keepwarm:
             self._report(exc)
             outcome = CompactionOutcome(skip_reason="Meridian could not complete the attempt")
         await self._finish_compact(kw, outcome)
+        if self._step_handled is not None:
+            self._step_handled("compaction")
 
     async def _cancel_ping(self) -> None:
         task = self._ping_task
@@ -283,6 +287,8 @@ class Keepwarm:
             raise
         except BaseException as exc:
             self._report(exc)
+        if self._step_handled is not None:
+            self._step_handled("ping")
 
     async def _ping(
         self, kw: Stretch, fire_at: int, cold_at: int, policy: IdlePolicyConfig

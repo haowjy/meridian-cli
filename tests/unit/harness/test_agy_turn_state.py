@@ -1,5 +1,6 @@
 """Pins how ``agy``'s cancel is read from its conversation database, against real SQLite."""
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -37,10 +38,11 @@ def _append(path: Path, *blobs: bytes) -> None:
         )
 
 
-def _touch(proc: Path) -> None:
+def _touch(proc: Path, *, turn: int = 1) -> None:
     path = busy_path(proc, CONVERSATION)
     path.touch()
-    path.write_text(path.read_text() + "x")  # a new mtime even on a coarse clock
+    stamp = turn * 1_000_000_000
+    os.utime(path, ns=(stamp, stamp))
 
 
 def test_a_cancel_after_the_mark_was_touched_ends_the_turn(proc_dir: Path) -> None:
@@ -56,7 +58,7 @@ def test_a_cancel_after_the_mark_was_touched_ends_the_turn(proc_dir: Path) -> No
     _append(database, CANCEL)
     assert turn.state() == "cancelled"
 
-    _touch(proc_dir)  # the next turn's PreInvocation
+    _touch(proc_dir, turn=2)  # the next turn's PreInvocation
     assert turn.state() == "running"
 
 

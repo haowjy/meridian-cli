@@ -8,7 +8,6 @@ The V1 counterpart lives in ``test_opencode_session_api.py``. V2 resumes over th
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -23,47 +22,11 @@ from meridian.lib.harness.connections.opencode_v2_http import OpenCodeV2Connecti
 from meridian.lib.harness.projections.projection_errors import HarnessCapabilityMismatch
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from tests.support.launch_paths import launch_paths
+from tests.support.opencode import QueuedOpenCodeConnection
 
 
-class _TestableOpenCodeV2Connection(OpenCodeV2Connection):
-    def __init__(
-        self,
-        responses: list[tuple[int, object | None, str] | Exception] | None = None,
-        *,
-        get_responses: list[tuple[int, object | None, str] | Exception] | None = None,
-    ) -> None:
-        super().__init__()
-        self.requests: list[tuple[str, str, dict[str, object]]] = []
-        self._responses = iter(responses or [])
-        self._get_responses = iter(get_responses or [])
-
-    async def _post_json(
-        self,
-        path: str,
-        payload: Mapping[str, object],
-        *,
-        skip_body_on_statuses: frozenset[int] | None = None,
-        tolerate_incomplete_body: bool = False,
-    ) -> tuple[int, object | None, str]:
-        _ = skip_body_on_statuses, tolerate_incomplete_body
-        self.requests.append(("POST", path, dict(payload)))
-        try:
-            response = next(self._responses)
-        except StopIteration as exc:
-            raise AssertionError("Unexpected _post_json call in test") from exc
-        if isinstance(response, Exception):
-            raise response
-        return response
-
-    async def _get_json(self, path: str) -> tuple[int, object | None, str]:
-        self.requests.append(("GET", path, {}))
-        try:
-            response = next(self._get_responses)
-        except StopIteration as exc:
-            raise AssertionError("Unexpected _get_json call in test") from exc
-        if isinstance(response, Exception):
-            raise response
-        return response
+class _TestableOpenCodeV2Connection(QueuedOpenCodeConnection, OpenCodeV2Connection):
+    pass
 
 
 def _spec(

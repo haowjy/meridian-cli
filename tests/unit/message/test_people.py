@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -11,7 +13,7 @@ from meridian.lib.message.result import Delivered, Failed, MessageResult, Receiv
 
 # A people program that answers by address, and records what it was given.
 _PROGRAM = """
-import json, os, sys, time
+import json, os, signal, sys
 address, text = sys.argv[-1], sys.stdin.read()
 with open(os.environ["PEOPLE_LOG"], "w") as log:
     json.dump({"argv": sys.argv[1:], "text": text, "env": dict(os.environ)}, log)
@@ -26,7 +28,8 @@ elif address == "@no-kind":
 elif address == "@garbage":
     print("not json")
 elif address == "@hang":
-    time.sleep(60)
+    print("ready", flush=True)
+    signal.pause()
 """
 
 
@@ -91,14 +94,38 @@ async def test_program_answer_that_is_not_ok_has_a_kind(
 
 @pytest.mark.asyncio
 async def test_program_that_hangs_is_stopped_and_may_have_posted(
-    program: Path, monkeypatch: pytest.MonkeyPatch
+    program: Path,
 ) -> None:
-    monkeypatch.setattr(people, "PEOPLE_TIMEOUT_SECONDS", 0.5)
+    child: asyncio.subprocess.Process | None = None
+    ready = False
 
-    result = await _send("@hang", program)
+    async def expire_when_ready(
+        process: asyncio.subprocess.Process, prompt: bytes, timeout_seconds: float
+    ) -> bytes:
+        nonlocal child, ready
+        child = process
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(prompt)
+        await process.stdin.drain()
+        process.stdin.close()
+        async with asyncio.timeout(10):  # hang guard for the readiness pipe
+            assert await process.stdout.readline() == b"ready\n"
+        ready = True
+        raise TimeoutError
+
+    result = await people.deliver_to_person(
+        "@hang",
+        "the PR is up",
+        Receiver(address="@hang"),
+        env={**os.environ, "PEOPLE_LOG": str(program)},
+        cwd=None,
+        answer=expire_when_ready,
+    )
 
     assert isinstance(result, Failed)
     assert result.kind == "maybe_delivered"
+    assert ready, "child never acknowledged reading the message"
+    assert child is not None and child.returncode == -signal.SIGKILL
 
 
 @pytest.mark.asyncio
