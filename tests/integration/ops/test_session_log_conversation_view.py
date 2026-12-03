@@ -62,43 +62,67 @@ def _view(output: SessionLogOutput) -> list[tuple[int, str, str]]:
     return [(entry.index, entry.role, entry.content) for entry in output.entries]
 
 
+_HIDDEN_TOOLS_HINT = "Tool calls, output and injected messages"
+
+
 @pytest.mark.parametrize(
-    ("options", "ordinals"),
+    ("options", "expected"),
     [
-        pytest.param({"full": True}, [1, 2, 3, 5], id="conversation"),
-        pytest.param({"full": True, "tools": True}, [1, 2, 3, 4, 5], id="tools"),
-        pytest.param({"tail": 2}, [3, 5], id="conversation-tail"),
-        pytest.param({"tail": 2, "tools": True}, [4, 5], id="tools-tail"),
-        pytest.param({"around_ordinal": 4, "context": 1}, [3, 5], id="around-hidden-tool"),
+        pytest.param(
+            {"full": True},
+            [(0, "system"), (1, "user"), (2, "assistant"), (3, "user"), (5, "assistant")],
+            id="conversation",
+        ),
+        pytest.param(
+            {"full": True, "tools": True},
+            [
+                (0, "system"),
+                (1, "user"),
+                (2, "assistant"),
+                (3, "user"),
+                (4, "assistant"),
+                (5, "assistant"),
+            ],
+            id="tools",
+        ),
+        pytest.param({"tail": 2}, [(3, "user"), (5, "assistant")], id="conversation-tail"),
+        pytest.param(
+            {"tail": 2, "tools": True}, [(4, "assistant"), (5, "assistant")], id="tools-tail"
+        ),
+        pytest.param(
+            {"around_ordinal": 4, "context": 1},
+            [(3, "user"), (5, "assistant")],
+            id="around-hidden-tool",
+        ),
     ],
 )
-def test_conversation_view_keeps_transcript_ordinals(
-    tmp_path: Path, options: dict[str, object], ordinals: list[int]
+def test_every_view_keeps_transcript_ordinals(
+    tmp_path: Path, options: dict[str, Any], expected: list[tuple[int, str]]
 ) -> None:
+    tools = bool(options.get("tools"))
     output = _log(tmp_path, **options)
-    entries = _view(output)[1:] if options.get("full") else _view(output)
-    assert [index for index, _, _ in entries] == ordinals
-    if options.get("tail"):
-        assert output.previous_command is not None
-        assert ("--tools" in output.previous_command) == bool(options.get("tools"))
+
+    assert [(entry.index, entry.role) for entry in output.entries] == expected
+    assert (_HIDDEN_TOOLS_HINT in " ".join(output.hints)) is not tools
     if options.get("full"):
-        if options.get("tools"):
-            assert [role for _, role, _ in entries] == [
-                "user",
-                "assistant",
-                "user",
-                "assistant",
-                "assistant",
-            ]
-            assert "app.log: ERROR boom" in output.entries[2].content
-        else:
-            assert entries == [
-                (1, "user", "please check the logs"),
-                (2, "assistant", "looking"),
-                (3, "user", "also check the config"),
-                (5, "assistant", "found the error"),
-            ]
-            assert "Tool calls, output and injected messages" in " ".join(output.hints)
+        assert output.previous_command is None
+    else:
+        # Paging back stays in the view the reader chose.
+        assert output.previous_command is not None
+        assert ("--tools" in output.previous_command) is tools
+
+
+def test_tools_view_adds_tool_traffic_the_conversation_view_hides(tmp_path: Path) -> None:
+    conversation = _log(tmp_path, full=True)
+    assert _view(conversation)[1:] == [
+        (1, "user", "please check the logs"),
+        (2, "assistant", "looking"),
+        (3, "user", "also check the config"),
+        (5, "assistant", "found the error"),
+    ]
+
+    with_tools = _log(tmp_path, full=True, tools=True)
+    assert "app.log: ERROR boom" in with_tools.entries[2].content
 
 
 def test_codex_tool_calls_are_tool_traffic_and_injected_context_is_not_the_user(

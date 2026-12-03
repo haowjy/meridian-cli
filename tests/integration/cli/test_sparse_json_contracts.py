@@ -14,6 +14,7 @@ from meridian.lib.state.history_index import HistoryIndex
 from tests.conftest import posix_only
 from tests.support.cli import fake_harness_project, run_meridian_in_process, run_meridian_subprocess
 from tests.support.launch_paths import launch_paths
+from tests.support.process_observation import HANG_GUARD
 from tests.support.runtime_corpus import runtime_root_for
 
 _NOISY_KEYS = {
@@ -149,19 +150,17 @@ def test_spawn_create_json_contract(
 @pytest.mark.integration
 @posix_only
 @pytest.mark.parametrize(
-    ("args", "ids", "full", "subprocess_"),
+    ("args", "ids", "subprocess_"),
     [
-        pytest.param(("show", "p1"), ("p1",), False, True, id="summary"),
-        pytest.param(("show", "p1", "--full"), ("p1",), True, False, id="full"),
-        pytest.param(("show", "p1", "p2"), ("p1", "p2"), False, True, id="multiple"),
-        pytest.param(("status", "p1"), ("p1",), False, False, id="status-alias"),
+        pytest.param(("show", "p1"), ("p1",), True, id="show"),
+        pytest.param(("show", "p1", "p2"), ("p1", "p2"), True, id="show-multiple"),
+        pytest.param(("status", "p1"), ("p1",), False, id="status"),
     ],
 )
 def test_spawn_summary_projection(
     cli_project: tuple[Path, dict[str, str], Path],
     args: tuple[str, ...],
     ids: tuple[str, ...],
-    full: bool,
     subprocess_: bool,
 ) -> None:
     project_root, env, runtime_root = cli_project
@@ -172,19 +171,27 @@ def test_spawn_summary_projection(
     result = run(project_root, env, "--format", "json", "spawn", *args)
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
-    if len(ids) > 1:
-        assert isinstance(payload, list)
-        rows = payload
-    else:
-        assert isinstance(payload, dict)
-        rows = [payload]
+
+    # One ID prints an object; several print a list in the order asked.
+    rows = payload if len(ids) > 1 else [payload]
+    assert all(isinstance(row, dict) for row in rows)
     assert tuple(row["spawn_id"] for row in rows) == ids
     for row in rows:
         assert {"spawn_id", "status", "model", "harness", "report_summary"} <= row.keys()
-    if full:
-        assert payload["report_body"] == "Completed the sparse JSON projection."
-    else:
-        _assert_noisy_keys_absent(payload)
+    _assert_noisy_keys_absent(payload)
+
+
+@pytest.mark.integration
+@posix_only
+def test_spawn_show_full_adds_the_report_body(
+    cli_project: tuple[Path, dict[str, str], Path],
+) -> None:
+    project_root, env, runtime_root = cli_project
+    _seed_terminal_spawn(runtime_root, project_root)
+
+    payload = _run_json(project_root, env, "spawn", "show", "p1", "--full")
+
+    assert payload["report_body"] == "Completed the sparse JSON projection."
 
 
 @pytest.mark.integration
@@ -351,7 +358,7 @@ def test_work_show_json_contract(
         task_cwd=project_root.as_posix(),
     )
 
-    HistoryIndex(runtime_root).rebuild(timeout=30)
+    HistoryIndex(runtime_root).rebuild(timeout=HANG_GUARD)
     payload = _run_json(project_root, env, "work", "show", "sparse-json", subprocess_=True)
 
     assert {
