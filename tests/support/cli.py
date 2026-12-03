@@ -17,6 +17,7 @@ from meridian.cli.entrypoint import main
 from meridian.lib.core import process_start
 from meridian.lib.telemetry import router
 from tests.support.executables import prepend_fake_executables
+from tests.support.process_observation import HANG_GUARD
 
 
 def isolated_cli_env(meridian_home: Path, **overrides: str) -> dict[str, str]:
@@ -57,7 +58,7 @@ def run_meridian_subprocess(
         text=True,
         capture_output=True,
         stdin=stdin if stdin is not None else subprocess.DEVNULL,
-        timeout=30,
+        timeout=HANG_GUARD,
         check=False,
     )
 

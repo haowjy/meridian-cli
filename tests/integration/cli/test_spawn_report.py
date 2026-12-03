@@ -16,9 +16,7 @@ from meridian.lib.state.launch_lock import lock_path, shared_try
 from meridian.lib.streaming.control_socket import socket_directory
 from tests.conftest import posix_only
 from tests.support.machine_ids import plant_id_claims
-from tests.support.process_observation import named_pipe, read_ready, until
-
-_CLI_TIMEOUT_SECONDS = 20
+from tests.support.process_observation import HANG_GUARD, named_pipe, read_ready, until
 
 
 def _run_fake_claude_spawn(
@@ -96,7 +94,7 @@ def _run_fake_claude_spawn(
             env=env,
             text=True,
             capture_output=True,
-            timeout=_CLI_TIMEOUT_SECONDS,
+            timeout=HANG_GUARD,
             check=False,
         )
         assert result.returncode == 0, result.stderr

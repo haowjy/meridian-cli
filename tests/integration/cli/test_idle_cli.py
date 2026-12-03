@@ -13,6 +13,7 @@ import pytest
 from meridian.cli import idle_cmd
 from tests.support.cli import isolated_cli_env, run_meridian_in_process, run_meridian_subprocess
 from tests.support.fakes import FakeClock
+from tests.support.process_observation import HANG_GUARD
 
 _IDENTITY = ("--harness", "claude", "--session", "s1")
 
@@ -315,7 +316,6 @@ def test_idle_cli_error_envelopes_and_role_reasons(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 def test_idle_event_resolves_harness_before_reading_stdin(tmp_path: Path) -> None:
-    hang_guard_seconds = 30
     process = subprocess.Popen(
         [sys.executable, "-m", "meridian", "idle", "event"],
         cwd=tmp_path,
@@ -328,11 +328,11 @@ def test_idle_event_resolves_harness_before_reading_stdin(tmp_path: Path) -> Non
     assert process.stdin is not None
     try:
         try:
-            returncode = process.wait(timeout=hang_guard_seconds)
+            returncode = process.wait(timeout=HANG_GUARD)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            pytest.fail(f"idle event did not exit within {hang_guard_seconds} s")
+            pytest.fail(f"idle event did not exit within {HANG_GUARD} s")
     finally:
         process.stdin.close()
 

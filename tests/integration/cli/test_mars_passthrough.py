@@ -14,6 +14,7 @@ import pytest
 from meridian import __version__
 from tests.conftest import posix_only
 from tests.support.cli import isolated_cli_env, run_meridian_subprocess
+from tests.support.process_observation import HANG_GUARD
 
 
 @pytest.mark.integration
@@ -58,7 +59,7 @@ def test_mars_passthrough_streams_and_propagates_exit_with_meridian_env(
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=HANG_GUARD,
         check=False,
     )
 

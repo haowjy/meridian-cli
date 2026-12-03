@@ -12,6 +12,7 @@ import pytest
 
 from tests.conftest import posix_only
 from tests.support.cli import fake_harness_project, run_meridian_in_process
+from tests.support.process_observation import HANG_GUARD
 
 _SPAWN = ("--harness", "codex", "spawn")
 _DRY_RUN = ("-a", "", "--bg", "--dry-run", "--format", "json")
@@ -35,7 +36,7 @@ def test_spawn_with_reference_does_not_read_silent_open_stdin(
         stderr=subprocess.DEVNULL,
     ) as process:
         try:
-            assert process.wait(timeout=30) == 0
+            assert process.wait(timeout=HANG_GUARD) == 0
         finally:
             if process.poll() is None:
                 process.kill()
