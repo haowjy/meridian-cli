@@ -7,25 +7,24 @@ from uuid import UUID, uuid4
 import pytest
 
 from meridian.lib.state.spawn.repository import Applied, Decline, write_state_locked
-from meridian.lib.state.spawn_store import get_spawn, start_spawn
+from meridian.lib.state.spawn_store import get_spawn
+from tests.support.state_fixtures import spawn_row
 
 
 def test_identity_survives_mutation_and_transfer(tmp_path: Path) -> None:
     root = tmp_path / "original"
-    spawn_id = start_spawn(
-        root, chat_id="c1", model="model", agent="agent", harness="codex", prompt="hello"
-    ).spawn_id
+    spawn_id = spawn_row(root)
     original = get_spawn(root, spawn_id)
     assert original is not None
     assert isinstance(original.history_id, UUID)
     assert original.state_revision == 1
     result = write_state_locked(
-        root / "spawns", str(spawn_id), lambda row: row.model_copy(update={"work_id": "work"})
+        root / "spawns", spawn_id, lambda row: row.model_copy(update={"work_id": "work"})
     )
     assert isinstance(result, Applied)
     assert result.after.history_id == original.history_id
     assert result.after.state_revision == 2
-    write_state_locked(root / "spawns", str(spawn_id), lambda _: Decline("unchanged"))
+    write_state_locked(root / "spawns", spawn_id, lambda _: Decline("unchanged"))
     assert get_spawn(root, spawn_id) == result.after
 
     destination = tmp_path / "relocated"

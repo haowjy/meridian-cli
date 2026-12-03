@@ -8,9 +8,8 @@ import shlex
 import signal
 import subprocess
 import sys
-import time
-from collections.abc import Callable, Iterator
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 
@@ -20,36 +19,10 @@ import pytest
 from meridian.lib.streaming.control_socket import socket_directory
 from tests.conftest import posix_only
 from tests.support.machine_ids import plant_id_claims
+from tests.support.process_observation import alive, named_pipe, read_ready, wait_exit
 
 pytestmark = posix_only
 DRIVER = Path(__file__).parents[2] / "support" / "launch_lock_driver.py"
-
-
-def until(check: Callable[[], Any], timeout: float = 20) -> Any:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.02)
-    raise AssertionError("bounded observation did not become true")
-
-
-def alive(pid: int) -> bool:
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
-
-
-def exited(pid: int) -> bool:
-    try:
-        process = psutil.Process(pid)
-        # Linux can expose a zombie leader while other threads still own its
-        # file table. That is not completed process exit (pidfd is not ready).
-        return process.status() == psutil.STATUS_ZOMBIE and process.num_threads() == 1
-    except psutil.NoSuchProcess:
-        return True
 
 
 class Runtime:
@@ -80,6 +53,24 @@ class Runtime:
         self.processes: list[subprocess.Popen[bytes]] = []
         self.logs: list[Any] = []
         self.groups: set[int] = set()
+        self._channels = ExitStack()
+        pipes = root / "pipes"
+        pipes.mkdir()
+        names = [
+            "first-swept",
+            "second-swept",
+            "p1.worker-gate.pid",
+            "p1.worker-release",
+            *(
+                f"{key}.{event}"
+                for key in ("p1", "p1.2", "p2")
+                for event in ("pid", "worker", "exit", "detached")
+            ),
+        ]
+        self.pipes = {
+            name: self._channels.enter_context(named_pipe(pipes / name)) for name in names
+        }
+        self.observed: dict[str, int] = {}
 
     def cli(self, *args: str) -> subprocess.Popen[bytes]:
         log = (self.root / f"cli-{len(self.processes)}.log").open("wb")
@@ -97,12 +88,13 @@ class Runtime:
         return process
 
     def pid(self, name: str) -> int:
-        path = self.root / name
-        until(lambda: path.exists() and path.read_text())
-        pid = int(path.read_text())
-        if name.endswith(".pid"):
-            self.groups.add(pid)
-        return pid
+        if name not in self.observed:
+            data = read_ready(self.pipes[name], 128)
+            self.observed[name] = int(data)
+        return self.observed[name]
+
+    def release(self, name: str) -> None:
+        os.write(self.pipes[name], b"x")
 
     def row(self, spawn: str = "p1") -> dict[str, Any]:
         return json.loads((self.root / "runtime" / "spawns" / spawn / "state.json").read_text())
@@ -135,10 +127,10 @@ class Runtime:
             os.kill(pid, signal.SIGKILL)
         runner = self.row(spawn)["runner_pid"]
         os.kill(runner, signal.SIGKILL)
-        until(lambda: exited(runner))
+        wait_exit(runner)
         if backend:
             os.kill(harness, signal.SIGKILL)
-            until(lambda: not alive(harness))
+            wait_exit(harness)
         assert alive(worker), "fixture must retain a guardian-lost orphan"
         return harness, worker
 
@@ -165,6 +157,7 @@ class Runtime:
             process.wait(timeout=5)
         for log in self.logs:
             log.close()
+        self._channels.close()
 
 
 @pytest.fixture
@@ -210,7 +203,7 @@ def continue_orphan(runtime: Runtime, *, backend: bool, primary: bool, dry_run: 
             + log.read_text(errors="replace")[-4000:]
         ) from exc
     orphan_gone_before_start = not alive(worker)
-    (runtime.root / "p1.2.exit").touch()
+    runtime.release("p1.2.exit")
     code = process.wait(timeout=30)
     assert (orphan_gone_before_start, code) == (True, 0), (
         "old group gone before new harness start, continue exit code",
@@ -243,19 +236,31 @@ def test_continue_after_runner_sigkill_sweeps_orphan(
     continue_orphan(runtime, backend=backend, primary=primary, dry_run=dry_run)
 
 
+@pytest.fixture(scope="module")
+def live_source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Runtime]:
+    case = Runtime(tmp_path_factory.mktemp("live-source"))
+    try:
+        parent = case.cli("spawn", "-m", "haiku", "-p", "hold", "--bg")
+        assert parent.wait(timeout=30) == 0
+        case.started()
+        yield case
+    finally:
+        case.cleanup()
+
+
 @pytest.mark.parametrize("primary", [False, True], ids=["spawn", "primary"])
 @pytest.mark.parametrize("dry_run", [False, True], ids=["execute", "dry-run"])
-def test_continue_refuses_live_source(runtime: Runtime, primary: bool, dry_run: bool) -> None:
-    parent = runtime.cli("spawn", "-m", "haiku", "-p", "hold", "--bg")
-    assert parent.wait(timeout=30) == 0
-    harness, worker = runtime.started()
-    process = runtime.cli(*continue_args(primary, dry_run=dry_run))
-    code = process.wait(timeout=30)
-    assert code != 0
+def test_continue_refuses_live_source(live_source: Runtime, primary: bool, dry_run: bool) -> None:
+    harness, worker = live_source.started()
+    process = live_source.cli(*continue_args(primary, dry_run=dry_run))
+    assert process.wait(timeout=30) != 0
     assert alive(harness) and alive(worker)
-    assert not (runtime.root / "runtime/spawns/p1/launches/2").exists(), "refusal wrote a launch"
-    assert not (runtime.root / "p1.2.pid").exists()
-    assert "still running" in (runtime.root / "cli-1.log").read_text()
+    assert not (live_source.root / "runtime/spawns/p1/launches/2").exists(), (
+        "refusal wrote a launch"
+    )
+    assert not (live_source.root / "p1.2.pid").exists()
+    log = live_source.root / f"cli-{live_source.processes.index(process)}.log"
+    assert "still running" in log.read_text()
 
 
 def test_second_continue_before_first_worker_starts_is_refused(runtime: Runtime) -> None:
@@ -269,7 +274,7 @@ def test_second_continue_before_first_worker_starts_is_refused(runtime: Runtime)
     assert second.wait(timeout=30) != 0
     log = (runtime.root / f"cli-{runtime.processes.index(second)}.log").read_text()
     assert "being continued or repaired" in log
-    (runtime.root / "p1.worker-release").touch()
+    runtime.release("p1.worker-release")
     runtime.started("p1.2")
     assert runtime.row("p1")["launch"] == {"n": 2}
     assert not (runtime.root / "runtime/spawns/p1/launches/3").exists()
@@ -279,7 +284,7 @@ def test_primary_continue_after_source_archive(runtime: Runtime) -> None:
     parent = runtime.cli("spawn", "-m", "haiku", "-p", "hold", "--bg")
     assert parent.wait(timeout=30) == 0
     runtime.started()
-    (runtime.root / "p1.exit").touch()
+    runtime.release("p1.exit")
     wait = runtime.cli("spawn", "wait", "p1")
     assert wait.wait(timeout=30) == 0
 
@@ -294,17 +299,18 @@ def test_primary_continue_after_source_archive(runtime: Runtime) -> None:
     assert b" --resume " in (runtime.root / "cli-3.log").read_bytes()
 
     continued = runtime.cli("--continue", "c1")
-    harness_marker = runtime.root / "p2.pid"
-    until(lambda: continued.poll() is not None or harness_marker.exists())
-    assert harness_marker.exists(), (runtime.root / "cli-4.log").read_text(errors="replace")
     runtime.started("p2")
-    (runtime.root / "p2.exit").touch()
+    runtime.release("p2.exit")
     assert continued.wait(timeout=30) == 0
 
 
 def test_continue_releases_reused_root_without_signalling(runtime: Runtime) -> None:
     runtime.orphan()
-    sleeper = subprocess.Popen(["sleep", "120"], start_new_session=True)
+    sleeper = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    )
     runtime.processes.append(sleeper)
     runtime.groups.add(sleeper.pid)
     projection = runtime.root / "runtime/spawns/p1/launches/1/process_scopes.json"
@@ -315,7 +321,7 @@ def test_continue_releases_reused_root_without_signalling(runtime: Runtime) -> N
     projection.write_text(json.dumps(data))
     process = runtime.cli(*continue_args(False))
     runtime.started("p1.2")
-    (runtime.root / "p1.2.exit").touch()
+    runtime.release("p1.2.exit")
     assert process.wait(timeout=30) == 0
     assert alive(sleeper.pid), "reused PID was signalled"
     assert json.loads(projection.read_text())["released"]
@@ -331,7 +337,7 @@ def test_detached_session_descendant_survives_sweep(runtime: Runtime) -> None:
     runtime.started("p1.2")
     assert not alive(worker)
     assert alive(detached), "setsid tool is explicitly outside containment"
-    (runtime.root / "p1.2.exit").touch()
+    runtime.release("p1.2.exit")
     assert process.wait(timeout=30) == 0
 
 

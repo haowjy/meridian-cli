@@ -7,9 +7,20 @@ import json
 import os
 import signal
 import sys
-import time
 from pathlib import Path
 from typing import Any
+
+
+def _marked_pid(root: Path, name: str) -> None:
+    # Keep the marker for teardown even when the test never receives readiness.
+    pid = str(os.getpid())
+    (root / name).write_text(pid)
+    (root / "pipes" / name).write_text(pid + "\n")
+
+
+def _release(root: Path, name: str) -> None:
+    with (root / "pipes" / name).open("rb") as pipe:
+        assert pipe.read(1) == b"x"
 
 
 def fake_harness() -> None:
@@ -32,7 +43,7 @@ def fake_harness() -> None:
     store.mkdir(parents=True, exist_ok=True)
     (store / f"{session}.jsonl").write_text(json.dumps({"sessionId": session}) + "\n")
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    (root / f"{spawn}.pid").write_text(str(os.getpid()))
+    _marked_pid(root, f"{spawn}.pid")
     child = os.fork()
     if child == 0:
         # Codex's native writer stays in the wrapper's group after wrapper death.
@@ -43,19 +54,18 @@ def fake_harness() -> None:
                 except BlockingIOError:
                     (root / f"{spawn}.writer-busy").touch()
                     os._exit(2)
-            (root / f"{spawn}.worker").write_text(str(os.getpid()))
+            _marked_pid(root, f"{spawn}.worker")
             if os.environ.get("FAKE_DETACHED") == "1":
                 detached = os.fork()
                 if detached == 0:
                     os.setsid()
                     if os.fork():
                         os._exit(0)
-                    (root / f"{spawn}.detached").write_text(str(os.getpid()))
+                    _marked_pid(root, f"{spawn}.detached")
                     while True:
-                        time.sleep(1)
+                        signal.pause()
                 os.waitpid(detached, 0)
-            while not (root / f"{spawn}.exit").exists():
-                time.sleep(0.02)
+            _release(root, f"{spawn}.exit")
         os._exit(0)
     print(json.dumps({"type": "system", "subtype": "init", "session_id": session}), flush=True)
     _, status = os.waitpid(child, 0)
@@ -115,15 +125,14 @@ def main() -> None:
         def scheduled_begin(**kwargs: Any) -> Any:
             root = Path(os.environ["FAKE_ROOT"])
             if race == "second":
-                while not (root / "first-swept").exists():
-                    time.sleep(0.01)
+                _release(root, "first-swept")
             try:
                 return original(**kwargs)
             finally:
                 # The loser is refused and the winner holds its lock until it has seen that.
-                (root / f"{race}-swept").touch()
-                while not (root / "second-swept").exists():
-                    time.sleep(0.01)
+                (root / "pipes" / f"{race}-swept").write_bytes(b"x")
+                if race == "first":
+                    _release(root, "second-swept")
 
         patch.setattr(follow_up, "begin_continue", scheduled_begin)
     if sys.argv[1:2] == ["worker"]:
@@ -132,9 +141,8 @@ def main() -> None:
             spawn_id = next(
                 sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--spawn-id"
             )
-            (root / f"{spawn_id}.worker-gate.pid").write_text(str(os.getpid()))
-            while not (root / f"{spawn_id}.worker-release").exists():
-                time.sleep(0.01)
+            _marked_pid(root, f"{spawn_id}.worker-gate.pid")
+            _release(root, f"{spawn_id}.worker-release")
         from meridian.lib.ops.spawn.execute_bg import _background_worker_main
 
         raise SystemExit(_background_worker_main(sys.argv[2:]))

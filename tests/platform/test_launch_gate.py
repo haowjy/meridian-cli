@@ -2,26 +2,34 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import select
 import signal
 import subprocess
 import sys
-import time
 from contextlib import suppress
 from pathlib import Path
 
 import psutil
 import pytest
 
-from meridian.lib.launch.process.ports import TUI_TERMINATE_GRACE_SECONDS
 from tests.conftest import posix_only
+from tests.support.process_observation import (
+    HANG_GUARD,
+    alive,
+    named_pipe,
+    read_ready,
+    until,
+    wait_exit,
+)
 
 pytestmark = posix_only
 
 # Runs in a separate runner: fault injection pauses exactly at scope registration,
 # not at an arbitrary sleep after exec. Main and the branch use the same seams.
 RUNNER = r"""
-import asyncio, os, sys, time
+import asyncio, os, signal, sys
 from pathlib import Path
 from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.connections import managed_backend, managed_stdio
@@ -47,14 +55,16 @@ launch = start_spawn(
 command = (
     "/bin/sh",
     "-c",
-    'echo $$ > harness; trap "" TERM HUP; sleep 60 & echo $! > descendant; wait',
+    'trap "" HUP; "$1" -c "import signal; signal.pause()" & echo "$$ $!" > executed; wait',
+    "harness", sys.executable,
 )
 
 
 def boundary(pid):
-    (root / "boundary").write_text(str(pid))
-    while pause:
-        time.sleep(0.01)
+    with (root / "boundary").open("w") as pipe:
+        print(pid, file=pipe)
+    if pause:
+        signal.pause()
 
 
 async def register(**kwargs):
@@ -118,29 +128,32 @@ else:
 """
 
 
-def _until(check, *, timeout: float = 8.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.01)
-    raise AssertionError("bounded observation did not become true")
+@pytest.mark.parametrize(
+    ("mode", "pause"),
+    [
+        pytest.param("stdio", True, id="stdio-before-registration"),
+        pytest.param("stdio", False, id="stdio-executed"),
+        pytest.param("backend", False, id="backend-executed"),
+        pytest.param("primary", True, id="primary-before-registration"),
+        pytest.param("native", True, id="native-before-registration"),
+    ],
+)
+def test_runner_death_contains_harness(tmp_path: Path, mode: str, pause: bool) -> None:
+    with (
+        named_pipe(tmp_path / "boundary") as registered,
+        named_pipe(tmp_path / "executed") as executed,
+    ):
+        _runner_case(tmp_path, mode=mode, pause=pause, registered=registered, executed=executed)
 
 
-def _written(path: Path) -> str:
-    """Wait until a file another process creates has its content, not just its name."""
-    return _until(lambda: path.exists() and path.read_text().strip())
-
-
-def _alive(pid: int) -> bool:
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
-
-
-def _runner_case(tmp_path: Path, *, mode: str, pause: bool) -> None:
+def _runner_case(
+    tmp_path: Path,
+    *,
+    mode: str,
+    pause: bool,
+    registered: int,
+    executed: int,
+) -> None:
     env = {
         **os.environ,
         "MERIDIAN_HOME": str(tmp_path / "home"),
@@ -153,18 +166,19 @@ def _runner_case(tmp_path: Path, *, mode: str, pause: bool) -> None:
     )
     child = None
     try:
-        child = int(_written(tmp_path / "boundary"))
+        child = int(read_ready(registered, 128))
+        pids = {child}
         if not pause:
-            _until((tmp_path / "descendant").exists)
+            pids.update(map(int, read_ready(executed, 128).split()))
         runner.kill()
-        runner.wait(timeout=5)
+        runner.wait(timeout=HANG_GUARD)
+        for pid in pids:
+            wait_exit(pid)
         if pause:
-            _until(lambda: not _alive(child))
-            assert not (tmp_path / "harness").exists(), "harness executed before registration"
-        else:
-            descendant = int(_written(tmp_path / "descendant"))
-            native = int(_written(tmp_path / "harness"))
-            _until(lambda: not any(_alive(pid) for pid in (child, native, descendant)))
+            # Before-go EOF reaps the gate stub, so no writer can still announce exec.
+            assert not select.select([executed], [], [], 0)[0], (
+                "harness executed before registration"
+            )
     finally:
         if child is not None:
             with suppress(ProcessLookupError):
@@ -172,23 +186,6 @@ def _runner_case(tmp_path: Path, *, mode: str, pause: bool) -> None:
         with suppress(ProcessLookupError):
             os.killpg(runner.pid, signal.SIGKILL)
         runner.wait(timeout=5)
-
-
-def test_runner_killed_before_registration_runs_no_harness(tmp_path: Path) -> None:
-    _runner_case(tmp_path, mode="stdio", pause=True)
-
-
-def test_runner_sigkill_kills_stdio_harness_group(tmp_path: Path) -> None:
-    _runner_case(tmp_path, mode="stdio", pause=False)
-
-
-def test_runner_sigkill_kills_reexeced_backend_group(tmp_path: Path) -> None:
-    _runner_case(tmp_path, mode="backend", pause=False)
-
-
-@pytest.mark.parametrize("mode", ["primary", "native"])
-def test_non_tty_primary_is_gated(tmp_path: Path, mode: str) -> None:
-    _runner_case(tmp_path, mode=mode, pause=True)
 
 
 def test_guardian_not_a_child_of_harness(tmp_path: Path) -> None:
@@ -214,7 +211,7 @@ def test_guardian_not_a_child_of_harness(tmp_path: Path) -> None:
         gate.open()
         output, _ = child.communicate(timeout=5)
         assert output == b"done\n"
-        members = _until(
+        members = until(
             lambda: [
                 p
                 for p in psutil.process_iter(["pid", "ppid", "status"])
@@ -223,7 +220,8 @@ def test_guardian_not_a_child_of_harness(tmp_path: Path) -> None:
         )
         assert all(p.ppid() != child.pid for p in members)
         gate.stop()
-        _until(lambda: all(not _alive(p.pid) for p in members))
+        for member in members:
+            wait_exit(member.pid)
     finally:
         gate.close()
         with suppress(ProcessLookupError):
@@ -263,7 +261,6 @@ assert p.returncode == 0 and out == b"ok\n", (p.returncode, out)
 
 @pytest.mark.parametrize("pty_output", [False, True])
 def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) -> None:
-    import select
     from concurrent.futures import ThreadPoolExecutor
 
     from meridian.lib.launch.process.ports import TerminalFds
@@ -286,7 +283,15 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
             terminal_fds=TerminalFds(slave, slave, slave),
         )
         child_pid, gate = running.identity.pid, running.gate
-        completed = pool.submit(running.wait)
+        done, notify = os.pipe()
+
+        def wait_and_signal():
+            try:
+                return running.wait()
+            finally:
+                os.close(notify)
+
+        completed = pool.submit(wait_and_signal)
         input_fd = master
     else:
         gate = LaunchGate()
@@ -305,7 +310,7 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
     try:
         assert select.select([master], [], [], 5)[0]
         assert b"ready" in os.read(master, 4096)
-        guardians = _until(
+        guardians = until(
             lambda: [
                 p
                 for p in psutil.process_iter(["pid", "ppid", "status"])
@@ -326,13 +331,19 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
             # The relay waits for PTY EOF before reaping and sending stop, then restores
             # the caller's tty with TCSADRAIN. On macOS that waits until this master is
             # read, as a real terminal always reads it.
-            deadline = time.monotonic() + 5
-            while not completed.done():
-                assert time.monotonic() < deadline, "PTY wait did not finish"
-                # EIO once the relay closes its copy of the terminal (Linux).
-                if select.select([master], [], [], 0.1)[0]:
-                    with suppress(OSError):
-                        os.read(master, 4096)
+            readers = [master, done]
+            while True:
+                ready, _, _ = select.select(readers, [], [], HANG_GUARD)
+                assert ready, "PTY wait did not finish"
+                if done in ready:
+                    break
+                try:
+                    if os.read(master, 4096):
+                        continue
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                readers.remove(master)
             assert completed.result().exit_code == 0
         else:
             assert process is not None
@@ -342,7 +353,8 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
                 if not os.read(master, 4096):
                     break
             gate.release_after_reap(process.returncode)
-        _until(lambda: all(not _alive(p.pid) for p in guardians))
+        for guardian in guardians:
+            wait_exit(guardian.pid)
     finally:
         gate.close()
         os.close(unrelated_fd)
@@ -352,6 +364,8 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
         if process is not None:
             process.wait(timeout=5)
         pool.shutdown(wait=True)
+        if pty_output:
+            os.close(done)
 
 
 @pytest.mark.parametrize("launcher", ["SubprocessProcessLauncher", "NativeProcessLauncher"])
@@ -359,7 +373,7 @@ def test_tty_stdin_primary_root_only(tmp_path: Path, launcher: str) -> None:
     # A separate session is the shell pipeline: sibling must survive, harness
     # deliberately survives TERM so the single-signal/no-delayed-KILL rule is visible.
     script = r"""
-import os, pty, signal, subprocess, sys, time
+import os, pty, subprocess, sys
 from pathlib import Path
 from meridian.lib.launch.process.subprocess_launcher import SubprocessProcessLauncher
 from meridian.lib.launch.process.native_launcher import NativeProcessLauncher
@@ -368,41 +382,60 @@ from meridian.lib.launch.process.ports import TerminalFds
 root = Path(sys.argv[1])
 master, slave = pty.openpty()
 os.dup2(slave, 0)
-sibling = subprocess.Popen(["/bin/sleep", "60"])
+sibling = subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"])
 running = globals()[sys.argv[2]]().start(
     command=(
-        "/bin/sh",
+        sys.executable,
         "-c",
-        'trap "echo term >> terms" TERM; echo $$ > harness; while :; do sleep .05; done',
+        "import signal\n"
+        "signal.signal(signal.SIGTERM, lambda *_: open('terms', 'a').write('term\\n'))\n"
+        "open('harness', 'w').write('ready\\n')\n"
+        "while True: signal.pause()\n",
     ),
     cwd=root,
     env=os.environ.copy(),
     output_log_path=None, terminal_fds=TerminalFds(0, 1, 2),
 )
-(root / "ids").write_text(f"{running.identity.pid} {sibling.pid}")
+with (root / "ids").open("w") as ready:
+    print(running.identity.pid, sibling.pid, file=ready)
 assert running.identity.pgid is None
 assert os.getpgid(running.identity.pid) == os.getpgrp()
 running.wait()
 """
-    runner = subprocess.Popen(
-        [sys.executable, "-c", script, str(tmp_path), launcher], start_new_session=True
-    )
-    child = sibling = None
-    try:
-        _until((tmp_path / "harness").exists)
-        child, sibling = map(int, _written(tmp_path / "ids").split())
-        runner.kill()
-        runner.wait(timeout=5)
-        _until((tmp_path / "terms").exists)
-        time.sleep(
-            TUI_TERMINATE_GRACE_SECONDS + 0.2
-        )  # Beyond the group-mode grace: root mode must not escalate.
-        assert (tmp_path / "terms").read_text() == "term\n"
-        assert _alive(child) and _alive(sibling)
-    finally:
-        with suppress(ProcessLookupError):
-            os.killpg(runner.pid, signal.SIGKILL)
-        runner.wait(timeout=5)
+    with (
+        named_pipe(tmp_path / "harness") as ready,
+        named_pipe(tmp_path / "ids") as ids,
+    ):
+        runner = subprocess.Popen(
+            [sys.executable, "-c", script, str(tmp_path), launcher], start_new_session=True
+        )
+        try:
+            assert read_ready(ready, 128) == b"ready\n"
+            child, sibling = map(int, read_ready(ids, 128).split())
+            guardian = until(
+                lambda: next(
+                    (
+                        p
+                        for p in psutil.process_iter(["cmdline"])
+                        if _pgid(p.pid) == runner.pid
+                        and "meridian-launch-gate" in (p.info["cmdline"] or [])
+                        and p.pid != child
+                    ),
+                    None,
+                )
+            )
+            runner.kill()
+            runner.wait(timeout=HANG_GUARD)
+            # Root mode is finished once the guardian exits; there is no future escalation.
+            wait_exit(guardian.pid)
+            terms = tmp_path / "terms"
+            until(lambda: terms.exists() and terms.read_text())
+            assert terms.read_text() == "term\n"
+            assert alive(child) and alive(sibling)
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(runner.pid, signal.SIGKILL)
+            runner.wait(timeout=HANG_GUARD)
 
 
 def test_native_cancel_leaves_one_term_to_scope_owner(tmp_path: Path) -> None:
@@ -418,39 +451,41 @@ def test_native_cancel_leaves_one_term_to_scope_owner(tmp_path: Path) -> None:
     command = (
         sys.executable,
         "-c",
-        "import signal, time\nfrom pathlib import Path\n"
+        "import signal\nfrom pathlib import Path\n"
         f"log = Path({str(signals)!r})\n"
-        "signal.signal(signal.SIGTERM, lambda *_: log.open('a').write('TERM\\n'))\n"
-        f"Path({str(ready)!r}).touch()\n"
-        "while True: time.sleep(.01)\n",
+        "def term(*_):\n    log.open('a').write('TERM\\n')\n    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, term)\n"
+        f"Path({str(ready)!r}).write_text('ready\\n')\n"
+        "while True: signal.pause()\n",
     )
-    with open(os.devnull, "r+b") as terminal:
-        running = NativeProcessLauncher().start(
-            command=command,
-            cwd=tmp_path,
-            env=dict(os.environ),
-            output_log_path=None,
-            terminal_fds=TerminalFds(terminal.fileno(), terminal.fileno(), terminal.fileno()),
+    with named_pipe(ready) as ready_fd:
+        with open(os.devnull, "r+b") as terminal:
+            running = NativeProcessLauncher().start(
+                command=command,
+                cwd=tmp_path,
+                env=dict(os.environ),
+                output_log_path=None,
+                terminal_fds=TerminalFds(terminal.fileno(), terminal.fileno(), terminal.fileno()),
+            )
+        scope = scope_from_identity(
+            running.identity,
+            scope_id="tui",
+            role="harness_tui",
+            owner_policy="session_owned",
+            owner_id="native-cancel",
         )
-    scope = scope_from_identity(
-        running.identity,
-        scope_id="tui",
-        role="harness_tui",
-        owner_policy="session_owned",
-        owner_id="native-cancel",
-    )
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        waiting = worker.submit(running.wait)
-        try:
-            _until(ready.exists)
-            running.cancel_wait()
-            assert waiting.result(timeout=5).exit_code == 130
-            terminate_scope_sync(scope, grace_seconds=0.3, reason="signal_cancelled")
-            running.terminate()
-            assert running.process.poll() is not None
-            assert signals.read_text().splitlines() == ["TERM"]
-        finally:
-            with suppress(ProcessLookupError):
-                running.process.kill()
-            running.process.wait(timeout=5)
-            running.terminate()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            waiting = worker.submit(running.wait)
+            try:
+                assert read_ready(ready_fd, 128) == b"ready\n"
+                running.cancel_wait()
+                assert waiting.result(timeout=5).exit_code == 130
+                terminate_scope_sync(scope, grace_seconds=0.3, reason="signal_cancelled")
+                running.terminate()
+                assert running.process.poll() is not None
+                assert signals.read_text().splitlines() == ["TERM"]
+            finally:
+                with suppress(ProcessLookupError):
+                    running.process.kill()
+                running.process.wait(timeout=5)
+                running.terminate()

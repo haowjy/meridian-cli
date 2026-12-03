@@ -2,27 +2,24 @@
 
 """Cross-process locking and concurrent session-reserve tests.
 
-Covers: concurrent reserve_chat_id safety, exclusive session-lock holding,
-and rollback on append failure. Session CRUD and cleanup flows live in
+Covers concurrent ID reservation and chat lock release or expiry.
+Session CRUD and cleanup flows live in
 test_session_store.py.
 """
 
 from __future__ import annotations
 
-import threading
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from meridian.lib.platform.locking import lock_file
+from meridian.lib.platform import locking
 from meridian.lib.state import session_store
+from tests.support.fakes import FakeClock
 from tests.support.process_race import run_spawn_race_or_skip
-
-
-def _state_root(tmp_path: Path) -> Path:
-    state_dir = tmp_path / ".meridian"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir
+from tests.support.state_fixtures import state_root
 
 
 def _reserve_chat_id_worker(state_root_str: str) -> str:
@@ -31,7 +28,7 @@ def _reserve_chat_id_worker(state_root_str: str) -> str:
 
 
 def test_reserve_chat_id_is_safe_under_concurrency(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     process_count = 8
 
     allocated = run_spawn_race_or_skip(
@@ -43,44 +40,37 @@ def test_reserve_chat_id_is_safe_under_concurrency(tmp_path: Path) -> None:
     assert allocated == [f"c{idx}" for idx in range(1, process_count + 1)]
 
 
-def test_chat_is_free_once_a_brief_holder_releases(tmp_path: Path) -> None:
-    """Stale-lock repair takes a dead chat's lock for a moment; a continue must outwait it."""
-    runtime_root = _state_root(tmp_path)
-    lock_path = runtime_root / "sessions" / "c1.lock"
-    lock_path.parent.mkdir()
-    lock_path.touch()
-    held = threading.Event()
-    release = threading.Event()
-
-    def hold() -> None:
-        with lock_file(lock_path, timeout=0, reentrant=False):
-            held.set()
-            release.wait()
-
-    holder = threading.Thread(target=hold)
-    holder.start()
-    try:
-        assert held.wait(5)
-        threading.Timer(0.1, release.set).start()
-        with session_store.chat_lock(runtime_root, "c1"):
-            pass
-    finally:
-        release.set()
-        holder.join()
-
-
-def test_chat_is_not_free_while_its_lock_stays_held(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("release", [True, False], ids=["brief-holder", "busy-holder"])
+def test_chat_lock_waits_for_a_brief_holder_but_refuses_a_busy_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    release: bool,
 ) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     lock_path = runtime_root / "sessions" / "c1.lock"
-    lock_path.parent.mkdir()
-    lock_path.touch()
-    monkeypatch.setattr(session_store, "_CHAT_LOCK_WAIT_SECONDS", 0.05)
+    holder = locking.acquire_file_lock(lock_path, timeout=0)
+    clock = FakeClock()
+    tried_to_wait = False
 
-    with (
-        lock_file(lock_path, timeout=0, reentrant=False),
-        pytest.raises(session_store.ChatBusyError, match="Chat c1 is held"),
-        session_store.chat_lock(runtime_root, "c1"),
-    ):
-        pass
+    def step(seconds: float) -> None:
+        # Called only after the real lock attempt failed.
+        nonlocal tried_to_wait
+        assert seconds > 0
+        tried_to_wait = True
+        if release:
+            locking.release_file_lock(holder)
+        clock.advance(seconds)
+
+    monkeypatch.setattr(locking, "time", SimpleNamespace(monotonic=clock.monotonic, sleep=step))
+    outcome = (
+        nullcontext()
+        if release
+        else pytest.raises(session_store.ChatBusyError, match="Chat c1 is held")
+    )
+    try:
+        with outcome, session_store.chat_lock(runtime_root, "c1"):
+            pass
+        assert tried_to_wait
+    finally:
+        if not holder.closed:
+            locking.release_file_lock(holder)

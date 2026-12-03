@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.primary_meta import (
@@ -35,24 +37,29 @@ def _activity(launch: LaunchPaths) -> str | None:
     return metadata.activity
 
 
-def test_the_runners_tui_start_write_keeps_a_reported_turn(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("starting", "late_activity", "runner_activity", "expected"),
+    [
+        pytest.param(True, "turn_active", None, "turn_active", id="tui-start-keeps-reported-turn"),
+        pytest.param(True, None, None, None, id="tui-start-clears-starting-without-report"),
+        pytest.param(
+            False, "turn_active", "finalizing", "finalizing", id="late-report-cannot-reopen"
+        ),
+    ],
+)
+def test_runner_activity_preserves_turn_edges(
+    tmp_path: Path,
+    starting: bool,
+    late_activity: ActivityState | None,
+    runner_activity: ActivityState | None,
+    expected: ActivityState | None,
+) -> None:
     launch = _launch(tmp_path)
-    _runner_write(launch, "starting")
-    assert record_turn_activity(launch, "turn_active")
-    _runner_write(launch, None)
-    assert _activity(launch) == "turn_active"
-
-
-def test_the_tui_start_ends_starting_when_nothing_was_reported(tmp_path: Path) -> None:
-    launch = _launch(tmp_path)
-    _runner_write(launch, "starting")
-    _runner_write(launch, None)
-    assert _activity(launch) is None
-
-
-def test_finalizing_wins_over_a_late_report(tmp_path: Path) -> None:
-    launch = _launch(tmp_path)
-    assert record_turn_activity(launch, "turn_active")
-    _runner_write(launch, "finalizing")
-    assert not record_turn_activity(launch, "idle")
-    assert _activity(launch) == "finalizing"
+    if starting:
+        _runner_write(launch, "starting")
+    if late_activity is not None:
+        assert record_turn_activity(launch, late_activity)
+    _runner_write(launch, runner_activity)
+    if runner_activity == "finalizing":
+        assert not record_turn_activity(launch, "idle")
+    assert _activity(launch) == expected

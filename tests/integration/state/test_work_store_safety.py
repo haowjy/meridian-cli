@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import multiprocessing
-import time
 from pathlib import Path
 from typing import Any
 
@@ -11,55 +10,56 @@ from structlog.testing import capture_logs
 
 import meridian.lib.state.work_store as work_store
 from meridian.lib.core.logging import warning_cache_scope
+from meridian.lib.platform import locking
 from meridian.lib.state import work_repository
 from meridian.lib.state.work_state import WorkItem
 from tests.conftest import posix_only
+from tests.support.state_fixtures import lock_contention_observer, state_root
 
 
-def _update_work_field(
-    runtime_root: Path,
-    field: str,
-) -> None:
-    original_read = work_repository.load_work_item_from_dir
+def _update_description(runtime_root: Path, read, release) -> None:
+    original = work_repository.load_work_item_from_dir
 
-    def delayed_read(work_dir: Path, **kwargs: Any) -> WorkItem:
-        item = original_read(work_dir, **kwargs)
-        time.sleep(0.1)
+    def paused_read(work_dir: Path, **kwargs: Any) -> WorkItem:
+        item = original(work_dir, **kwargs)
+        read.set()
+        assert release.wait(10), "test did not release work writer"
         return item
 
-    work_repository.load_work_item_from_dir = delayed_read
-    if field == "description":
-        work_repository.update_work_item(runtime_root, "shared-task", description="new description")
-    else:
-        work_repository.update_work_item_task_dir(
-            runtime_root, "shared-task", task_dir="/new/task-dir"
-        )
+    work_repository.load_work_item_from_dir = paused_read
+    work_repository.update_work_item(runtime_root, "shared-task", description="new description")
 
 
-def _state_root(tmp_path: Path) -> Path:
-    # Use a non-.meridian name so _project_paths_for_work_store treats this as a
-    # synthetic test root and returns ProjectPaths.from_root_dir() directly,
-    # bypassing context resolution.
-    state_dir = tmp_path / "state"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir
+def _update_task_dir(runtime_root: Path, contended) -> None:
+    locking._acquire_blocking = lock_contention_observer(
+        runtime_root / "work-store.flock", contended.set
+    )
+    work_repository.update_work_item_task_dir(runtime_root, "shared-task", task_dir="/new/task-dir")
 
 
 @posix_only
 def test_concurrent_field_updates_do_not_lose_each_other(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     work_repository.create_work_item(runtime_root, "shared-task", project=tmp_path)
     context = multiprocessing.get_context("fork")
-    processes = [
-        context.Process(target=_update_work_field, args=(runtime_root, field))
-        for field in ("description", "task_dir")
-    ]
+    read, release, contended = (context.Event() for _ in range(3))
+    writer = context.Process(target=_update_description, args=(runtime_root, read, release))
+    contender = context.Process(target=_update_task_dir, args=(runtime_root, contended))
+    writer.start()
+    try:
+        assert read.wait(10)
+        contender.start()
+        assert contended.wait(10)
+    finally:
+        release.set()
+        for process in (writer, contender):
+            if process.pid is not None:
+                process.join(10)
+                if process.is_alive():
+                    process.kill()
+                    process.join()
 
-    for process in processes:
-        process.start()
-    for process in processes:
-        process.join(timeout=10)
-
+    processes = writer, contender
     assert [process.exitcode for process in processes] == [0, 0]
     item = work_store.get_work_item(runtime_root, "shared-task")
     assert item is not None
@@ -68,7 +68,7 @@ def test_concurrent_field_updates_do_not_lose_each_other(tmp_path: Path) -> None
 
 
 def test_work_status_preserves_unknown_fields_through_mutation(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     item = work_repository.create_work_item(
         runtime_root,
         "future-field",
@@ -113,7 +113,7 @@ def test_work_status_preserves_unknown_fields_through_mutation(tmp_path: Path) -
 
 
 def test_task_dir_counts_only_on_the_machine_that_recorded_it(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     task_dir = tmp_path / "checkout"
     task_dir.mkdir()
     item = work_repository.create_work_item(runtime_root, "synced", project=tmp_path)
@@ -136,7 +136,7 @@ def test_task_dir_counts_only_on_the_machine_that_recorded_it(tmp_path: Path) ->
 
 
 def test_newer_work_status_is_visible_and_refused_for_mutation(tmp_path: Path) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     item = work_repository.create_work_item(
         runtime_root,
         "newer-status",
@@ -163,7 +163,7 @@ def test_newer_work_status_is_visible_and_refused_for_mutation(tmp_path: Path) -
 def test_namespace_mutations_validate_every_located_copy_before_disk_changes(
     tmp_path: Path,
 ) -> None:
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     item = work_repository.create_work_item(runtime_root, "version-gate", project=tmp_path)
     active_dir = runtime_root / "work" / item.name
     archived_dir = runtime_root / "archive" / "work" / item.name
@@ -196,7 +196,7 @@ def test_interrupted_archive_leaves_the_item_done_where_it_moved(
 ) -> None:
     """A crash between the move and the status write loses nothing and reads as done."""
 
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     item = work_repository.create_work_item(runtime_root, "archive-crash", project=tmp_path)
     work_repository.update_work_item(runtime_root, item.name, status="blocked")
     (runtime_root / "work" / item.name / "notes.md").write_text("keep\n", encoding="utf-8")
@@ -221,7 +221,7 @@ def test_interrupted_reopen_leaves_the_item_archived(
 ) -> None:
     """A crash before the move leaves the item archived, files intact, reopen-able."""
 
-    runtime_root = _state_root(tmp_path)
+    runtime_root = state_root(tmp_path)
     item = work_repository.create_work_item(runtime_root, "reopen-crash", project=tmp_path)
     (runtime_root / "work" / item.name / "notes.md").write_text("keep\n", encoding="utf-8")
     work_repository.archive_work_item(runtime_root, item.name)

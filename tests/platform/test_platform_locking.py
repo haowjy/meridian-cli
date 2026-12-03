@@ -11,11 +11,11 @@ from __future__ import annotations
 import multiprocessing
 import os
 import threading
-import time
 from pathlib import Path
 
 from meridian.lib.platform.locking import lock_file, try_lock_file
 from tests.conftest import posix_only
+from tests.support.process_observation import wait_exit
 
 
 def _try_in_forked_child(lock_path: Path, result: multiprocessing.Queue[bool]) -> None:
@@ -36,11 +36,11 @@ def _fork_inside_lock_context(
             child_branch = True
         else:
             assert child_cleaned_up.wait(5)
-            release_parent.wait(5)
+            release_parent.wait()
 
     if child_branch:
         child_cleaned_up.set()
-        release_parent.wait(5)
+        release_parent.wait()
         os._exit(0)
     os.waitpid(child_pid, 0)
 
@@ -101,7 +101,7 @@ def _fork_while_other_thread_holds_lock(
     assert lock_ready.wait(5)
     if os.fork() == 0:
         child_ready.set()
-        child_exit.wait(5)
+        child_exit.wait()
         os._exit(0)
     os._exit(0)
 
@@ -119,9 +119,9 @@ def test_fork_child_closes_lock_held_by_other_parent_thread(tmp_path: Path) -> N
     parent.start()
     try:
         assert child_ready.wait(5)
-        deadline = time.monotonic() + 5
-        while parent.exitcode is None and time.monotonic() < deadline:
-            time.sleep(0.01)
+        assert parent.pid is not None
+        wait_exit(parent.pid)
+        parent.join()
         assert parent.exitcode == 0
         with try_lock_file(lock_path, reentrant=False) as handle:
             assert handle is not None
