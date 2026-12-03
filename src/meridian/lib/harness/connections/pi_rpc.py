@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from asyncio.subprocess import PIPE
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.delivery import DeliveryKind, DeliveryRefused, TransportDead
 from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.bundle import project_subprocess_spec
@@ -95,6 +95,28 @@ class PiRpcTimingPolicy:
     kill_grace_seconds: float = 5.0
     prompt_ack_timeout_seconds: float = 30.0
     eof_exit_timeout_seconds: float = 1.0
+    clock: Clock | None = None
+
+    async def wait_for[T](self, operation: Awaitable[T], deadline: float) -> T:
+        clock = self.clock
+        if clock is None:
+            return await asyncio.wait_for(operation, max(0.0, deadline - _REAL_CLOCK.monotonic()))
+
+        pending = asyncio.ensure_future(operation)
+        timeout = asyncio.create_task(clock.sleep_until(deadline))
+        try:
+            await asyncio.wait((pending, timeout), return_when=asyncio.FIRST_COMPLETED)
+            if pending.done():
+                return pending.result()
+            timeout.result()
+            raise TimeoutError
+        finally:
+            pending.cancel()
+            timeout.cancel()
+            await asyncio.gather(pending, timeout, return_exceptions=True)
+
+
+_REAL_CLOCK = RealClock()
 
 
 class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
@@ -129,10 +151,9 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         self,
         *,
         timing: PiRpcTimingPolicy | None = None,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._timing = timing or PiRpcTimingPolicy()
-        self._clock = clock
+        self._clock = self._timing.clock or _REAL_CLOCK
         self._state: ConnectionState = "created"
         self._spawn_id: SpawnId = SpawnId("")
         self._child: ManagedStdioProcess | None = None
@@ -235,7 +256,7 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
             if not self._initial_prompt_sent:
                 self._waiting_for_first_pi_event_after_prompt = True
                 self._first_event_deadline_monotonic = (
-                    self._clock() + self._timing.first_event_timeout_seconds
+                    self._clock.monotonic() + self._timing.first_event_timeout_seconds
                 )
             # Read while writing: either pipe may fill during startup. Arm the
             # first-event deadline before reception can observe an early reply.
@@ -291,9 +312,19 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
 
         await self._send_abort_message()
         child = self._child
-        exited_during_abort_grace = child is None or await child.wait_for_exit(
-            timeout=self._timing.abort_grace_seconds
-        )
+        exited_during_abort_grace = True
+        if child is not None:
+            if self._timing.clock is None:
+                exited_during_abort_grace = await child.wait_for_exit(
+                    timeout=self._timing.abort_grace_seconds
+                )
+            elif (process := child.process) is not None and process.returncode is None:
+                try:
+                    await self._timing.wait_for(
+                        process.wait(), self._clock.monotonic() + self._timing.abort_grace_seconds
+                    )
+                except TimeoutError:
+                    exited_during_abort_grace = False
         if not exited_during_abort_grace and progress is not None:
             await progress(
                 "quiescent_stop_escalating",
@@ -376,16 +407,12 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         terminal: RawHarnessEvent | None = None
         try:
             while True:
-                timeout = None
-                if self._waiting_for_first_pi_event_after_prompt:
-                    deadline = self._first_event_deadline_monotonic
-                    assert deadline is not None
-                    timeout = max(0.0, deadline - self._clock())
+                deadline = self._first_event_deadline_monotonic
                 try:
-                    if timeout is None:
+                    if deadline is None:
                         frame = await anext(frames)
                     else:
-                        frame = await asyncio.wait_for(anext(frames), timeout)
+                        frame = await self._timing.wait_for(anext(frames), deadline)
                 except TimeoutError:
                     inbox.put(
                         self._lifecycle_phase_event(
