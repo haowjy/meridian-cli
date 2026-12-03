@@ -156,8 +156,11 @@ async def test_cancel_descendants_reports_only_proven_terminal_descendants(
     clock = LaunchClock()
     loop = asyncio.get_running_loop()
     signals: list[signal.Signals] = []
+    real_signal = spawn_service.signal_with_birth
 
-    def signal_runner(_pid: int | None, _birth: float | None, signum: signal.Signals, **_kwargs):
+    def signal_runner(
+        pid: int | None, birth: float | None, signum: signal.Signals, *, tree: bool = False
+    ) -> bool:
         signals.append(signum)
         # Let the cancellation task enter the real poll before its deadline expires.
         delay = (
@@ -166,6 +169,7 @@ async def test_cancel_descendants_reports_only_proven_terminal_descendants(
             else spawn_service._CANCEL_KILL_SECS
         )
         loop.call_soon(clock.advance, delay)
+        return real_signal(pid, birth, signum, tree=tree)
 
     monkeypatch.setattr(spawn_service, "signal_with_birth", signal_runner)
     # p2's runner stays alive (its launch lock is held), including after escalation.

@@ -113,8 +113,11 @@ def test_subprocess_launcher_cancel_wait_releases_pipe_relays(
         assert wait_thread.is_alive() is False
         assert [result.exit_code for result in results] == [130]
     finally:
-        os.close(block_write)
-        running.process.wait(timeout=30.0)
+        try:
+            running.terminate()
+            running.process.wait(timeout=30.0)
+        finally:
+            os.close(block_write)
 
 
 def test_contract_attach_fallback_does_not_reuse_stale_launcher_diagnostics(

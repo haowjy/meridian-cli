@@ -163,6 +163,9 @@ async def test_the_sensor_is_busy_from_the_mark_going_until_the_turn_end_is_repo
         assert await sensor.busy()
         first = asyncio.create_task(anext(events))
         deadline = await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+        session.clock.advance_to(deadline)
+        deadline = await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+        assert not first.done()  # a poll while the busy mark is present cannot end the turn
         session.mark.unlink()
         assert await sensor.busy()
         session.clock.advance_to(deadline)
@@ -170,6 +173,9 @@ async def test_the_sensor_is_busy_from_the_mark_going_until_the_turn_end_is_repo
         assert await sensor.busy()  # the consumer has not asked the sensor to resume its yield
         async with asyncio.TaskGroup() as group:
             next_event = group.create_task(anext(events))
-            await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+            deadline = await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
             assert not await sensor.busy()
+            session.clock.advance_to(deadline)
+            await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+            assert not next_event.done()  # an idle poll with no checkpoint emits nothing
             next_event.cancel()
