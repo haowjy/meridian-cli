@@ -188,7 +188,7 @@ def _runner_case(
         runner.wait(timeout=5)
 
 
-def test_guardian_not_a_child_of_harness(tmp_path: Path) -> None:
+def test_guardian_not_a_child_of_harness() -> None:
     from meridian.lib.platform.launch_gate import LaunchGate
 
     gate = LaunchGate()
@@ -233,30 +233,6 @@ def _pgid(pid: int) -> int | None:
     with suppress(ProcessLookupError):
         return os.getpgid(pid)
     return None
-
-
-FD_PROBE = r"""
-import os, subprocess, sys
-from meridian.lib.platform.launch_gate import LaunchGate
-
-# Deliberately allocate around 9 and above dash's redirection range.
-opened = [os.open("/dev/null", os.O_RDONLY) for _ in range(15)]
-from tests.support.launch_gate import gate_at_fd
-gate = gate_at_fd(int(sys.argv[1]))
-p = subprocess.Popen(
-    gate.command(("/bin/sh", "-c",
-        'test -z "$_MERIDIAN_GATE_FD$_MERIDIAN_GATE_SCOPE$_MERIDIAN_GATE_GRACE" && echo ok')),
-    env=gate.environment(os.environ),
-    pass_fds=(gate.read_fd,),
-    stdout=subprocess.PIPE,
-    start_new_session=True,
-)
-gate.adopt(p.pid)
-gate.open()
-out, _ = p.communicate(timeout=5)
-gate.stop()
-assert p.returncode == 0 and out == b"ok\n", (p.returncode, out)
-"""
 
 
 @pytest.mark.parametrize("pty_output", [False, True])
