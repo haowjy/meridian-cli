@@ -24,7 +24,7 @@ stateDiagram-v2
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
   the turn ends and asks for a watcher if no command holds the lock, including after
-  a wake, unless the conversation is quiet after a failed compaction. Esc can leave the
+  a wake, unless the conversation is quiet after idle prompts ended. Esc can leave the
   busy mark behind; agy
   will not wake for a background command again until the person types.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
@@ -90,27 +90,36 @@ The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
 command's exit code. If agy still shows that it's compacting or the pane can't be read,
 the sensor keeps waiting, but stops after at most three minutes. A person's `/compact`
-counts as a return and closes the idle stretch without arming. A standalone checkpoint or Meridian's `/compact` ends the
-prompts without arming or recording a return. For a checkpoint within a normal turn,
-the turn still arms the idle schedule and its `compacted` flag ends the stretch's
-prompts. The sidecar logs the compaction outcome in the launch's `debug.jsonl`.
+counts as a return and closes the idle stretch without arming. The sensor consumes
+Meridian's own `/compact` without reporting a turn end: the sidecar would otherwise
+cancel the attempt before its outcome arrives. That outcome ends the prompts and is
+logged in the launch's `debug.jsonl`. An automatic checkpoint in an ordinary turn
+doesn't change its idle accounting, whether the user typed or a wake started the turn.
+A checkpoint seen outside a turn does not by itself arm or end a stretch.
 
-The watcher exits to deliver the reminder. `Stop` still asks for another watcher
-when the model chooses `compact-now`: otherwise there would be no watcher to deliver
-a skip notice or wake for messages after a successful compaction.
+## Ending idle prompts
 
-If an idle compaction fails, the sensor queues one quiet notice with the skip
-reason, says if the draft was put back, and asks the model to relay it. Before changing
-the inbox stamp it stores the transcript offset at `quiet/<conversation>` in the private PID/birth directory. The
-stamp wakes agy through the watcher that exits for it; `Stop` sees the quiet marker
-and doesn't ask for another. If another native task wakes agy first, the hook leaves
-the notice queued until the watcher exits. The notice has no cache deadline: the wake
-costs a model call either way. The hook doesn't inject the notice into another process
-or after a typed prompt, and doesn't retry it. No notice is
-queued for a user return, a changed draft, a running turn, or a conversation or
-transcript that can no longer establish that the attempt still belongs to it.
+The watcher exits to deliver each idle prompt. `Stop` asks for another before the
+sidecar sees the turn end. The transcript marker identifies a delivered prompt even
+when that turn has no text reply. The sidecar ends the prompts after the final delivery
+or another ending, such as a warning that sent neither a ping nor a reminder. `Stop`
+doesn't make that decision: the turn can still leave prompts owed.
 
-While quiet, inbox messages and finished spawns wait for typed input. The hook
+Before queuing the last notice, the sensor checks that the conversation is still in
+the terminal and matches the open stretch's last user turn. For an idle compaction it
+checks for typed input after Meridian's `/compact`, which isn't a user return.
+Before changing the inbox stamp it writes the transcript offset to
+`quiet/<conversation>` in the private PID/birth directory. The notice goes through
+the watcher, which exits, so `Stop` sees the marker and doesn't rearm it. The notice
+asks the model to relay what happened and gives it the usual watcher command in
+case it needs to hear about work sooner. If compaction failed it includes the reason;
+it also says if a draft was put back after failure.
+
+If a native task wakes agy first, the hook leaves the notice queued until the watcher
+exits. The notice has no cache deadline and isn't retried. The hook doesn't inject it
+into a different process or after a typed prompt.
+
+While quiet, inbox messages and finished spawns no longer wake agy. The hook
 checks only the transcript past the recorded offset; an explicit user step clears
 the quiet marker before the typed turn's `Stop`. The sensor clears the mark when the TUI drops
 the conversation's presence lock (including on `/clear`); a fresh registration clears

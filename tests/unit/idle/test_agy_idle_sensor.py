@@ -20,7 +20,7 @@ def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPat
     monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (wake_turn, 1))
     event = sensor._turn_end()
     assert event is not None and event.kind == "turn_end"
-    assert event.compacted and not event.implies_return
+    assert not event.implies_return
     assert event.last_assistant_text == "The task is complete."
 
     submitted = datetime.fromisoformat("2026-12-02T15:25:00Z")
@@ -33,8 +33,7 @@ def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPat
     monkeypatch.setattr(sensor, "_submitted_at", int(submitted.timestamp() * 1000))
     own_compact = [{**compact_input, "step_index": 20}, checkpoint]
     monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (own_compact, 2))
-    event = sensor._turn_end()
-    assert event is not None and event.kind == "compaction" and not event.implies_return
+    assert sensor._turn_end() is None  # compact() alone reports this outcome.
 
     person_compact = [{**compact_input, "step_index": 22}, checkpoint]
     monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (person_compact, 3))

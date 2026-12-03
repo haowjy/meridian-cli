@@ -205,10 +205,6 @@ class _Coordinator:
                     received=event.harness_session_id,
                 )
             return
-        if event.kind == "compaction":
-            if self.keepwarm is not None:
-                await self.keepwarm.on_compaction()
-            return
         result = await asyncio.to_thread(
             self.service.event,
             event,
