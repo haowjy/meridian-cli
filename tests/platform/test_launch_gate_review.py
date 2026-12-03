@@ -163,4 +163,4 @@ def test_live_runner_with_only_stale_files_survives_reconciliation(tmp_path: Pat
     finally:
         if holder.poll() is None:
             holder.kill()
-        holder.wait(timeout=5)
+        holder.wait(timeout=HANG_GUARD)

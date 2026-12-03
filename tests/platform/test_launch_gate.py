@@ -186,7 +186,7 @@ def _runner_case(
                 os.killpg(child, signal.SIGKILL)
         with suppress(ProcessLookupError):
             os.killpg(runner.pid, signal.SIGKILL)
-        runner.wait(timeout=5)
+        runner.wait(timeout=HANG_GUARD)
 
 
 def test_guardian_not_a_child_of_harness() -> None:
@@ -210,7 +210,7 @@ def test_guardian_not_a_child_of_harness() -> None:
     try:
         gate.adopt(child.pid)
         gate.open()
-        output, _ = child.communicate(timeout=5)
+        output, _ = child.communicate(timeout=HANG_GUARD)
         assert output == b"done\n"
         members = until(
             lambda: [
@@ -227,7 +227,7 @@ def test_guardian_not_a_child_of_harness() -> None:
         gate.close()
         with suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGKILL)
-        child.wait(timeout=5)
+        child.wait(timeout=HANG_GUARD)
 
 
 def _pgid(pid: int) -> int | None:
@@ -285,7 +285,7 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
         gate.open()
     os.close(slave)
     try:
-        assert select.select([master], [], [], 5)[0]
+        assert select.select([master], [], [], HANG_GUARD)[0]
         assert b"ready" in os.read(master, 4096)
         guardians = until(
             lambda: [
@@ -324,9 +324,11 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
             assert completed.result().exit_code == 0
         else:
             assert process is not None
-            process.wait(timeout=5)
+            process.wait(timeout=HANG_GUARD)
             while True:
-                assert select.select([master], [], [], 5)[0], "output held open before stop"
+                assert select.select([master], [], [], HANG_GUARD)[0], (
+                    "output held open before stop"
+                )
                 if not os.read(master, 4096):
                     break
             gate.release_after_reap(process.returncode)
@@ -339,7 +341,7 @@ def test_harness_exit_gives_eof_before_stop(pty_output: bool, tmp_path: Path) ->
         with suppress(ProcessLookupError):
             os.killpg(child_pid, signal.SIGKILL)
         if process is not None:
-            process.wait(timeout=5)
+            process.wait(timeout=HANG_GUARD)
         pool.shutdown(wait=True)
         if pty_output:
             os.close(done)
@@ -480,7 +482,7 @@ def test_native_cancel_leaves_one_term_to_scope_owner(
             try:
                 assert read_ready(ready_fd, 128) == b"ready\n"
                 running.cancel_wait()
-                assert waiting.result(timeout=5).exit_code == 130
+                assert waiting.result(timeout=HANG_GUARD).exit_code == 130
                 cleanup = terminate_scope_sync(
                     scope, grace_seconds=grace, reason="signal_cancelled"
                 )
@@ -492,5 +494,5 @@ def test_native_cancel_leaves_one_term_to_scope_owner(
             finally:
                 with suppress(ProcessLookupError):
                     running.process.kill()
-                running.process.wait(timeout=5)
+                running.process.wait(timeout=HANG_GUARD)
                 running.terminate()
