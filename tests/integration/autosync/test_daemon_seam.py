@@ -49,20 +49,27 @@ def test_a_registered_project_is_synced_and_read_back(
     contexts = autosync.git_contexts(project)
     assert [c.name for c in contexts] == ["kb"]
 
+    def status() -> autosync.CloneSync:
+        [row] = autosync.clone_syncs(
+            contexts,
+            running=autosync.daemon_running(),
+            service_is_off=False,
+            file=autosync.read_daemon_file(),
+            written_at=written_at,
+            record_file=autosync.record_path(project).name,
+        )
+        return row
+
+    waiting = status()
+    assert (waiting.state, waiting.note) == ("pending", autosync.NOT_RUNNING_NOTE)
+
     proc = subprocess.Popen([daemon, "run", "--home", str(home), "--no-wait"])
     try:
 
         def synced() -> bool:
-            [status] = autosync.clone_syncs(
-                contexts,
-                running=autosync.daemon_running(),
-                service_is_off=False,
-                file=autosync.read_daemon_file(),
-                written_at=written_at,
-                record_file=autosync.record_path(project).name,
-            )
-            answered = (status.entry or {}).get("answered")
-            return status.state == "synced" and isinstance(answered, str) and answered >= written_at
+            row = status()
+            answered = (row.entry or {}).get("answered")
+            return row.state == "synced" and isinstance(answered, str) and answered >= written_at
 
         until(synced)
         assert (contexts[0].clone_path / "kb" / "a.md").read_text() == "a\n"

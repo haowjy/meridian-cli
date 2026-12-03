@@ -323,11 +323,11 @@ def _assert_siblings_survive(project_root: Path, harness: str) -> None:
     assert profile.idle.keepwarm_pings == 2
 
 
+@pytest.mark.parametrize("harness", ["claude", "codex"])
 @pytest.mark.parametrize("shape", sorted(_HARNESS_SHAPES))
 def test_config_set_and_reset_harness_wait_keep_sibling_tables(
-    project_root: Path, shape: str
+    project_root: Path, harness: str, shape: str
 ) -> None:
-    harness = "claude"
     config_path = project_root / "meridian.toml"
     config_path.write_text(_HARNESS_SHAPES[shape].format(h=harness), encoding="utf-8")
     key = f"harness.{harness}.wait_yield_seconds"
