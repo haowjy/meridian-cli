@@ -17,11 +17,13 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
+from fnmatch import fnmatch
 from io import BytesIO
 from pathlib import Path
 from typing import TypedDict, cast
 
 from coverage import CoverageData
+from coverage.parser import PythonParser
 
 from meridian.dev.coverage_breaks import Break, Point, plan_break
 from meridian.lib.platform.atomic import atomic_replace
@@ -184,7 +186,24 @@ class Runner:
 class FileCoverage:
     lines: set[int]
     branches: set[tuple[int, int]]
-    contexts: dict[int, list[str]]
+    # Keyed by statement line, like `lines`: coverage stores contexts by the raw line
+    # that ran, which for a multi-line statement is not its first line.
+    contexts: dict[int, set[str]]
+    parser: PythonParser | None = None
+
+    @classmethod
+    def read(cls, data: CoverageData, name: str, record: "_FileReport") -> "FileCoverage":
+        parser = PythonParser(filename=name)
+        parser.parse_source()
+        contexts: dict[int, set[str]] = {}
+        for line, names in data.contexts_by_lineno(name).items():
+            contexts.setdefault(parser.first_line(line), set()).update(names)
+        return cls(
+            set(record["executed_lines"]),
+            {(a, b) for a, b in record["executed_branches"]},
+            contexts,
+            parser,
+        )
 
 
 def tests(contexts: set[str]) -> list[str]:
@@ -211,10 +230,13 @@ class SuiteCoverage:
         assert point.target is not None
         contexts: set[str] = set()
         name = str(self.root / path)
+        file = self.files[path]
+        assert file.parser is not None
         try:
-            for context in self.files[path].contexts.get(point.line, ()):
+            for context in file.contexts.get(point.line, ()):
                 self.data.set_query_context(context)
-                if (point.line, point.target) in (self.data.arcs(name) or ()):
+                arcs = file.parser.translate_arcs(self.data.arcs(name) or ())
+                if (point.line, point.target) in arcs:
                     contexts.add(context)
         finally:
             self.data.set_query_contexts(None)
@@ -230,7 +252,49 @@ class _CoverageReport(TypedDict):
     files: dict[str, _FileReport]
 
 
-def measure(runner: Runner, seed: Path, jobs: int) -> SuiteCoverage:
+def base_scope(base: Path, working: Path) -> list[str]:
+    """The base test paths whose coverage the working suite might not repeat.
+
+    A base test module that is byte-identical in the working tree runs the same tests
+    against the same source, so its coverage is in both suites and cannot be a gap.
+    Any other changed file under tests/ (a conftest, helper or fixture) can change how
+    unchanged modules run, so the whole base suite is measured, unless the working
+    tree removed its whole directory.
+    """
+
+    def contents(root: Path) -> dict[Path, bytes]:
+        tests = root / "tests"
+        return {
+            path.relative_to(root): path.read_bytes() for path in tests.rglob("*") if path.is_file()
+        }
+
+    old, new = contents(base), contents(working)
+    changed = sorted(path for path in old.keys() | new.keys() if old.get(path) != new.get(path))
+    modules = [path for path in changed if fnmatch(path.name, "test_*.py")]
+    # A helper in a directory the working tree removed can't reach an unchanged module:
+    # one that imported it would fail the working suite.
+    shared = [
+        path
+        for path in changed
+        if path not in modules
+        and path.suffix != ".md"
+        and ".context" not in path.parts
+        and (working / path.parent).is_dir()
+    ]
+    if shared:
+        print(f"  base: whole suite, because {shared[0]} changed", flush=True)
+        return ["tests/"]
+    deleted = [path for path in modules if path not in new]
+    print(
+        f"  base: {len(modules) - len(deleted)} changed and {len(deleted)} deleted test modules;"
+        " unchanged modules cover the same lines in both suites",
+        flush=True,
+    )
+    return [str(path) for path in modules if path in old]
+
+
+def measure(runner: Runner, seed: Path, jobs: int, paths: list[str]) -> SuiteCoverage:
+    started = time.monotonic()
     root = runner.scratch / f"{seed.name}-measure"
     shutil.copytree(seed, root)
     config = root / ".audit-coveragerc"
@@ -239,10 +303,10 @@ def measure(runner: Runner, seed: Path, jobs: int) -> SuiteCoverage:
             f"[run]\nbranch = true\ncore = ctrace\ninclude = {root / SOURCE}/*\n"
             "patch = subprocess\n"
         )
-    run = runner.pytest(root, "-n", str(jobs), "tests/", config=config)
+    run = runner.pytest(root, "-n", str(jobs), *paths, config=config)
     if run.code:
         raise AuditError(f"{seed.name} suite did not pass before mutation:\n{run.output[-12000:]}")
-    print(f"  {seed.name}: {run.output.strip().splitlines()[-1]}", flush=True)
+    summary = run.output.strip().splitlines()[-1]
     run = runner.run(root, ["coverage", "combine", f"--rcfile={config}"])
     if run.code:
         raise AuditError(run.output)
@@ -252,14 +316,11 @@ def measure(runner: Runner, seed: Path, jobs: int) -> SuiteCoverage:
     report = cast("_CoverageReport", json.loads((root / ".audit-coverage.json").read_text()))
     data = CoverageData(basename=str(runner.runtime(root) / ".coverage"))
     data.read()
+    print(f"  {seed.name}: {summary} ({time.monotonic() - started:.0f}s)", flush=True)
     return SuiteCoverage(
         root,
         {
-            Path(name): FileCoverage(
-                set(record["executed_lines"]),
-                {(a, b) for a, b in record["executed_branches"]},
-                data.contexts_by_lineno(str(root / name)),
-            )
+            Path(name): FileCoverage.read(data, str(root / name), record)
             for name, record in report["files"].items()
         },
         data,
@@ -273,95 +334,141 @@ class Probe:
     points: list[Point] = field(default_factory=lambda: [])
     contexts: set[str] = field(default_factory=lambda: set())
 
+    def __str__(self) -> str:
+        points = ", ".join(map(str, self.points))
+        return f"{self.path}:{points} ({self.edit.description})"
 
-def differences(root: Path, base: SuiteCoverage, working: SuiteCoverage) -> tuple[list[Probe], int]:
+
+def body_lines(tree: ast.Module) -> set[int]:
+    return {
+        node.lineno
+        for function in ast.walk(tree)
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for statement in function.body
+        for node in ast.walk(statement)
+        if isinstance(node, ast.stmt)
+    }
+
+
+def differences(
+    root: Path, base: SuiteCoverage, working: SuiteCoverage
+) -> tuple[list[Probe], Counter[str]]:
     probes: list[Probe] = []
-    unprobed = 0
+    unprobed: Counter[str] = Counter()
     for path, old in sorted(base.files.items()):
         new = working.files.get(path, FileCoverage(set(), set(), {}))
         lines, branches = sorted(old.lines - new.lines), sorted(old.branches - new.branches)
-        if not lines and not branches:
-            continue
-        print(f"{path}: lines {lines}; branches {branches}")
         source = (root / path).read_bytes()
-        statements = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.stmt)]
+        tree = ast.parse(source)
+        # A base test ran these function-body lines in-process; the working suite runs
+        # them only in a CLI subprocess, whose assertions coverage cannot tie to a test.
+        # Module and class bodies run at import, which depends on collection order.
+        moved = sorted(
+            line
+            for line in old.lines & new.lines & body_lines(tree)
+            if tests(old.contexts.get(line, set()))
+            and "" in new.contexts.get(line, set())
+            and not tests(new.contexts[line])
+        )
+        if not lines and not branches and not moved:
+            continue
+        parts = {
+            "lines": ", ".join(map(str, lines)),
+            "branches": ", ".join(f"{line}->{target}" for line, target in branches),
+            "working runs only in a subprocess": ", ".join(map(str, moved)),
+        }
+        print(f"{path}: " + "; ".join(f"{name} {text}" for name, text in parts.items() if text))
+        statements = [node for node in ast.walk(tree) if isinstance(node, ast.stmt)]
         edits: dict[Break, Probe] = {}
-        for point in [*(Point(line) for line in lines), *(Point(a, b) for a, b in branches)]:
+        for point in [*map(Point, sorted([*lines, *moved])), *(Point(*arc) for arc in branches)]:
             contexts = (
-                set(old.contexts.get(point.line, ()))
+                old.contexts.get(point.line, set())
                 if point.target is None
                 else base.arc_contexts(path, point)
             )
-            if not tests(contexts):
-                print(f"  {point}: {unattributed(contexts)}; not probed")
+            reached = tests(contexts)
+            if not reached:
+                reason = unattributed(contexts)
             elif (edit := plan_break(statements, point)) and edit.apply(source) != source:
                 probe = edits.setdefault(edit, Probe(path, edit))
                 probe.points.append(point)
                 probe.contexts.update(contexts)
                 continue
             else:
-                print(f"  {point}: no supported mechanical break")
-            unprobed += 1
+                reason = "no supported break"
+            unprobed[reason] += 1
+            detail = f"; reached by {reached[0]}" if reached else ""
+            print(f"  unprobed: {path}:{point} ({reason}){detail}")
         probes.extend(edits.values())
     return probes, unprobed
 
 
-def trial(runner: Runner, tree: Path, path: Path, content: bytes | None, tests: list[str]) -> Run:
+def trial(runner: Runner, tree: Path, tests: list[str], change: tuple[Path, bytes] | None) -> Run:
     with tempfile.TemporaryDirectory(prefix="m-", dir=runner.scratch) as tmp:
         root = Path(tmp) / "tree"
         shutil.copytree(tree, root)
-        if content is not None:
+        if change is not None:
+            path, content = change
             with atomic_replace(root / path, mode="wb", durable=False) as handle:
                 handle.write(content)
         return runner.pytest(root, "-n", "0", "-x", *tests)
 
 
-def caught(runner: Runner, tree: Path, path: Path, content: bytes, tests: list[str]) -> str | None:
-    if not tests:
-        return None
-    result = trial(runner, tree, path, content, tests)
-    if result.code == 0:
-        return None
-    if result.code == 1 and result.failures:
-        clean = trial(runner, tree, path, None, tests)
-        if clean.code == 0:
-            return result.failures[0]
-        raise AuditError(
-            f"{tree.name} selection also fails without the break: {clean.output[-700:]}"
-        )
-    raise AuditError(f"{tree.name} probe did not complete: {result.output[-700:]}")
+@dataclass
+class Prober:
+    runner: Runner
+    base: Path
+    working: Path
+    _clean: dict[tuple[Path, str], bool] = field(default_factory=lambda: {})
+    _lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def passes_clean(self, tree: Path, test: str) -> bool:
+        with self._lock:
+            known = self._clean.get((tree, test))
+        if known is None:
+            known = trial(self.runner, tree, [test], None).code == 0
+            with self._lock:
+                self._clean[(tree, test)] = known
+        return known
 
-def check_break(
-    runner: Runner,
-    base: Path,
-    working: Path,
-    probe: Probe,
-    new: FileCoverage,
-) -> tuple[str, str]:
-    path, edit = probe.path, probe.edit
-    source = (base / path).read_bytes()
-    content = edit.apply(source)
-    lines = sorted({point.line for point in probe.points} | {edit.node.lineno})
-    try:
-        compile(content, str(path), "exec")
-    except SyntaxError:
-        return "unprobed", "mechanical edit does not compile"
-    try:
-        failure = caught(runner, base, path, content, tests(probe.contexts))
-        if failure is None:
-            return "never caught", "base selection passed"
-        contexts = {context for line in lines for context in new.contexts.get(line, ())}
-        working_failure = caught(runner, working, path, content, tests(contexts))
-        if working_failure:
-            return "kept", f"base caught by {failure}; working caught by {working_failure}"
-        if "" in contexts:
-            return "inconclusive", (
-                f"base caught by {failure}; working subprocess coverage has no test ID"
-            )
-        return "lost", f"base caught by {failure}"
-    except AuditError as exc:
-        return "inconclusive", str(exc)
+    def caught(self, tree: Path, path: Path, content: bytes, tests: list[str]) -> str | None:
+        if not tests:
+            return None
+        result = trial(self.runner, tree, tests, (path, content))
+        if result.code == 0:
+            return None
+        # Exit 1 is a test failure. Anything else (a collection error from a module the
+        # break made unimportable, a timeout, an internal error) is not evidence of a check.
+        if result.code == 1 and result.failures:
+            failure = result.failures[0]
+            if self.passes_clean(tree, failure):
+                return failure
+            raise AuditError(f"{failure} also fails without the break")
+        raise AuditError(f"{tree.name} probe did not complete: {result.output[-700:]}")
+
+    def check(self, probe: Probe, new: FileCoverage) -> tuple[str, str]:
+        path, edit = probe.path, probe.edit
+        content = edit.apply((self.base / path).read_bytes())
+        lines = sorted({point.line for point in probe.points} | {edit.node.lineno})
+        try:
+            compile(content, str(path), "exec")
+        except SyntaxError:
+            return "unprobed", "mechanical edit does not compile"
+        try:
+            failure = self.caught(self.base, path, content, tests(probe.contexts))
+            if failure is None:
+                return "never caught", "base selection passed"
+            contexts = set[str]().union(*(new.contexts.get(line, set()) for line in lines))
+            working_failure = self.caught(self.working, path, content, tests(contexts))
+            if working_failure:
+                return "kept", f"base caught by {failure}; working caught by {working_failure}"
+            if "" in contexts:
+                return "inconclusive", (
+                    f"base caught by {failure}; working subprocess coverage has no test ID"
+                )
+            return "lost", failure
+        except AuditError as exc:
+            return "inconclusive", str(exc)
 
 
 def audit(root: Path, scratch: Path, base_ref: str, jobs: int, timeout: int) -> int:
@@ -369,30 +476,31 @@ def audit(root: Path, scratch: Path, base_ref: str, jobs: int, timeout: int) -> 
     plugin = "_coverage_diff_pytest.py"
     shutil.copy2(Path(__file__).with_name(plugin), scratch / plugin)
     runner = Runner(scratch, timeout)
-    print(
-        "Measuring the base and working test suites against the same working source...", flush=True
-    )
-    old, new = measure(runner, base, jobs), measure(runner, working, jobs)
+    print("Measuring both test suites against the same working source...", flush=True)
+    paths = base_scope(base, working)
+    if not paths:
+        print("No base test module changed or was deleted: nothing to compare.")
+        return 0
+    old = measure(runner, base, jobs, paths)
+    new = measure(runner, working, jobs, ["tests/"])
     probes, unprobed = differences(base, old, new)
     print(f"Trying {len(probes)} breaks with up to {jobs} workers...", flush=True)
-    counts: Counter[str] = Counter(unprobed=unprobed)
+    prober = Prober(runner, base, working)
+    counts: Counter[str] = Counter()
+    lost: dict[str, list[Probe]] = {}
 
     def check(probe: Probe) -> tuple[str, str]:
-        return check_break(
-            runner,
-            base,
-            working,
-            probe,
-            new.files.get(probe.path, FileCoverage(set(), set(), {})),
-        )
+        return prober.check(probe, new.files.get(probe.path, FileCoverage(set(), set(), {})))
 
     pool = ThreadPoolExecutor(max_workers=jobs)
     try:
         for probe, (status, detail) in zip(probes, pool.map(check, probes), strict=True):
-            points = ", ".join(map(str, probe.points))
-            print(
-                f"{status}: {probe.path}:{points} ({probe.edit.description}); {detail}", flush=True
-            )
+            if status == "lost":
+                lost.setdefault(detail, []).append(probe)
+                detail = f"base caught by {detail}"
+            elif status == "unprobed":
+                unprobed[detail] += 1
+            print(f"{status}: {probe}; {detail}", flush=True)
             counts[status] += 1
     except BaseException:
         # Stop running probes now; a queued probe must not start after an interrupt.
@@ -400,14 +508,32 @@ def audit(root: Path, scratch: Path, base_ref: str, jobs: int, timeout: int) -> 
         raise
     finally:
         pool.shutdown(cancel_futures=True)
+    report(counts, unprobed, lost)
+    return 1 if lost else 2 if counts["inconclusive"] else 0
+
+
+def report(counts: Counter[str], unprobed: Counter[str], lost: dict[str, list[Probe]]) -> None:
+    if lost:
+        print("\nLost checks, by the base test that catches them (restore or replace it):")
+        for test, probes in sorted(lost.items()):
+            print(f"  {test}")
+            for probe in probes:
+                print(f"    {probe}")
     print(
-        "Breaks: "
+        "\nBreaks: "
         + ", ".join(
             f"{counts[status]} {status}"
-            for status in ("lost", "kept", "never caught", "inconclusive", "unprobed")
+            for status in ("lost", "kept", "never caught", "inconclusive")
         )
     )
-    return 1 if counts["lost"] else 2 if counts["inconclusive"] else 0
+    if unprobed:
+        reasons = ", ".join(f"{count} {reason}" for reason, count in unprobed.most_common())
+        print(f"Unprobed coverage points (listed above, not checked): {reasons}")
+    print(
+        "Not checked: lines and branches both suites still run, so a weaker assertion there"
+        " passes; code that only a subprocess runs; processes that exit without saving"
+        " coverage. See -h."
+    )
 
 
 def positive(value: str) -> int:
@@ -425,25 +551,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Run from the checkout: uv run --no-sync python -B -m meridian.dev.coverage_diff
-Install the dev extra first. Both suites use the working source in temporary copies;
-only tests/ comes from BASE. Uncommitted test and source changes are included.
+        epilog="""Run from the checkout before opening a PR that deletes, merges or moves tests:
+  uv run --extra dev python -m meridian.dev.coverage_diff [BASE]
+Both suites run against the working source in temporary copies; only tests/
+comes from BASE. Uncommitted changes are included.
+Only base test modules that differ from the working tree are measured, unless a
+conftest, helper or fixture under tests/ changed; the working suite always runs whole.
 
-The report lists base-only executed lines and branch arcs (line->target;
-negative targets exit a scope). Each supported break is tried separately.
-'Lost' names a base test that fails on the break but passes without it.
-'Kept' means a working test also caught it; 'never caught' means the base
-selection passed; the working selection then would not change that result.
-A lost break exits 1, otherwise an inconclusive probe or failed clean suite
-exits 2, otherwise 0. An unprobed gap does not change the exit code.
+Output: each file's base-only lines and branch arcs (line->target; a negative
+target exits a scope), then one mechanical break per gap, tried separately:
+  lost          a base test fails on the break and passes without it, and no
+                working test catches it; restore or replace that base test
+  kept          a working test catches the break too
+  never caught  the base tests that reach the gap pass with the break
+  inconclusive  a probe timed out, failed to collect, or a working subprocess
+                (which has no test ID) reaches the line
+  unprobed      the gap is reached only at collection or in a subprocess, or
+                no mechanical break fits the statement; check these by hand
+The end lists lost checks by the base test that catches them.
+Exit 1 if any break is lost, else 2 if any is inconclusive or a suite fails
+before mutation, else 0. Unprobed gaps do not change the exit code.
 
-This is not proof of identical assertions. It only probes measured coverage
-gaps and cannot detect weaker assertions on lines and branches still covered.
-Collection and Python subprocess coverage may have no test ID, so those
-gaps are listed but not called lost. Process exits that bypass coverage
-saving, other runtimes, and unsupported edits cannot be assessed. Only
-run this on trusted tests: scratch paths and environment are isolated, but
-the tests still run as your user.""",
+Not checked: a weaker assertion on lines and branches both suites still run;
+code that only a subprocess runs, which coverage cannot tie to a test; and a
+process that exits without saving coverage, whose lines never show as covered.
+Only run trusted tests: scratch paths and environment are isolated, but the
+tests run as your user.""",
     )
     parser.add_argument(
         "base", nargs="?", default="origin/main", help="base ref (default: origin/main)"
