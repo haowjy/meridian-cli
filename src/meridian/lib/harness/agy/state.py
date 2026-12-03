@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from meridian.lib.harness.process_identity import process_parent_and_birth
 from meridian.lib.platform import fcntl, get_home_path
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
@@ -82,24 +83,8 @@ def process_birth(pid: int) -> str | None:
     ``ps`` start time with non-alphanumerics as ``_`` elsewhere.
     """
 
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        stat = ""
-    if stat:
-        # ``comm`` may hold spaces and parentheses, so split after the last ")".
-        return stat.rpartition(") ")[2].split()[19]
-    try:
-        out = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return re.sub(r"[^A-Za-z0-9]", "_", out) or None
+    identity = process_parent_and_birth(pid)
+    return identity[1] if identity is not None else None
 
 
 _PRINT_FLAGS = frozenset({"p", "print", "prompt"})

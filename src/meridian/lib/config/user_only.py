@@ -1,8 +1,8 @@
 """Config sections read from the user's own ``config.toml`` and from nowhere else.
 
-A section here names a program Meridian runs outside the harness sandbox. A project's
-``meridian.toml`` is repository content that a sandboxed session can write, and
-``--config`` or ``MERIDIAN_CONFIG`` can name such a file, so none of them may supply it.
+These sections can name programs that run outside the sandbox or change a global UI.
+A sandboxed session can write a project's ``meridian.toml``, and ``--config`` or
+``MERIDIAN_CONFIG`` can name such a file, so none of them may supply these sections.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Final
 
 from meridian.lib.state.user_paths import get_user_home
 
-USER_ONLY_SECTIONS: Final = frozenset({"message", "inbox"})
+USER_ONLY_SECTIONS: Final = frozenset({"message", "inbox", "statusline"})
 
 
 def user_config_path() -> Path:
