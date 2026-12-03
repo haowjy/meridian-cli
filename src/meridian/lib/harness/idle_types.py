@@ -118,10 +118,16 @@ class PromptSink(Protocol):
     whether the prompt was delivered: one the harness could not deliver (no way to wake the
     session) spends no keepwarm slot. ``expires_at`` is the epoch millisecond the cache goes
     cold: a prompt still undelivered then is worth nothing and the harness drops it.
+    A reminder can offer compaction only with at least ``compact_min_tokens`` of known context.
     """
 
     async def send(
-        self, kind: Literal["reminder", "ping"], *, stop_offered: bool, expires_at: int
+        self,
+        kind: Literal["reminder", "ping"],
+        *,
+        stop_offered: bool,
+        expires_at: int,
+        compact_min_tokens: int,
     ) -> bool: ...
 
 

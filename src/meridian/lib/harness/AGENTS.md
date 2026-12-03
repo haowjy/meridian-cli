@@ -298,8 +298,8 @@ same transcript reader as interactive sessions.
   returns False, the sidecar returns the slot, and a dropped reminder stays owed
   (`Stretch.reminder_owed`) for the next turn end. The sidecar spends a slot before `send` and
   leaves it spent if the send is cancelled. The wording mirrors the Claude mod's. The reminder only
-  offers `compact-now` after verifying the terminal recorded by the hook; the wake notice, not
-  the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar
+  offers `compact-now` when the latest response meets `compact_min_tokens` and the sensor can
+  verify the recorded terminal; the wake notice, not the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar
   (`idle/keepwarm.py`; in-memory record, none after a restart), one lead after
   each non-return turn end. The sensor remembers the ids it sent; a turn whose steps carry one
   is reported with `IdleEvent.prompt_replies` for the sidecar's `Keepwarm` to parse.

@@ -90,12 +90,14 @@ before the submit, so a reload cannot send it twice. The cold-cache deadline sti
 applies, and a stop, compaction or cold cache that ends the stretch's prompts
 also drops it.
 
-The reminder says its turn keeps the cache warm while the user is away, and asks
-the reply to end with a last line that is exactly one of:
+The reminder says its turn keeps the cache warm while the user is away. If it
+offers a choice, the reply's last line selects it:
 
-- `compact-now`: the work item holds what is needed to resume. The mod compacts
-  the conversation while the cache is warm, so the user returns to a small
-  context. The reminder says to choose it only after the update.
+- `compact-now`: offered only when the latest response reports at least
+  `compact_min_tokens` of input (100,000 by default). The mod gets the setting
+  from `idle config` and the count, including cache reads and writes, from
+  `$.session.usage()`. With unknown usage it doesn't offer or act on the choice.
+  The reminder says to choose it only after recording enough to resume.
 - `stop-waiting`: offered only with keepwarm on. Ends the stretch's prompts, as
   on a ping. The mod obeys it on any prompt; with keepwarm off there is nothing
   more to stop.

@@ -19,6 +19,7 @@ type Host = {
   compact?: () => unknown
   /** The `instructions` of each compaction that reached the host. */
   compactions: unknown[]
+  contextTokens?: number
   /** What core's `tool.check` answers. */
   verdict?: 'allow' | 'ask'
 }
@@ -73,6 +74,7 @@ function install(on: On, h: Host) {
       },
     }
   })
+  on('session.usage', () => ({ value: { startedAt: START, context: { window: 200_000, tokens: h.contextTokens }, rateLimits: [] } }))
   on('session.id', () => ({ value: 'sess-1' }))
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -894,6 +896,7 @@ for (const how of ['session.end clear', 'a /clear command'] as const) {
 /** A fake core that sends the reminder with the warning. */
 function reminderHost(): Host {
   const h = keepwarmHost()
+  h.contextTokens = 100_000
   h.reply.fire = { decision: 'act', reason: 'guards-passed', remind: true }
   return h
 }
@@ -902,17 +905,31 @@ async function statusOf($: Engine): Promise<string> {
   return (await $.command.run({ ...IDLE_COMMAND, args: '' })).text ?? ''
 }
 
-for (const keepwarm of [true, false]) {
-  test(`the reminder offers compact-now, and stop-waiting only with keepwarm on (${keepwarm ? 'on' : 'off'})`, async ($, on) => {
+for (const [tokens, minimum, keepwarm, offered] of [
+  [100_000, undefined, true, true],
+  [100_000, undefined, false, true],
+  [99_999, undefined, true, false],
+  [undefined, undefined, false, false],
+  [20_000, 15_000, false, true],
+] as const) {
+  test(`the reminder with ${tokens} tokens and minimum ${minimum} (keepwarm ${keepwarm ? 'on' : 'off'})`, async ($, on) => {
     const h = reminderHost()
+    h.contextTokens = tokens
+    if (minimum !== undefined) h.reply.config = { enabled: true, warn_minutes: 10, compact_min_tokens: minimum }
     const clock = install(on, h)
     if (keepwarm) await startKeepwarm($, clock)
     else await startConfigured($, clock)
     await clock.advance(LEAD)
 
     expect(h.submitted).toHaveLength(1)
-    expect(h.submitted[0]).toContain('compact-now')
+    expect(h.submitted[0]).toContain('Run `meridian work show`')
+    expect(h.submitted[0]?.includes('compact-now')).toBe(offered)
     expect(h.submitted[0]?.includes('stop-waiting')).toBe(keepwarm)
+    if (!offered) {
+      await pingTurn($, h, 'p1', 'compact-now')
+      await clock.advance(LEAD)
+      expect(h.compactions).toEqual([])
+    }
   })
 }
 

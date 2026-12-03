@@ -43,7 +43,7 @@ def float_or_none(value: object) -> object:
     return float(value)
 
 
-def loads_json_object(text: str) -> dict[str, object] | None:
+def loads_json_object(text: str | bytes) -> dict[str, object] | None:
     try:
         value: object = json.loads(text)
     except ValueError:

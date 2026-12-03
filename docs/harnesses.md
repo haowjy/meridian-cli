@@ -97,6 +97,11 @@ To confirm a miss, compare the cache-read and cache-creation tokens in
 `meridian spawn show ID --verbose`: a high creation count beside a low read count means the cache
 was rebuilt.
 
+The [idle state reminder](notifications.md#keepwarm-and-the-state-reminder) offers
+`compact-now` only once the latest response's input reaches `compact_min_tokens`
+(100,000 by default). Set it under `[harness.claude.idle]` to change when Claude offers
+to compact. Smaller conversations still get the reminder without losing context.
+
 ### Claude keeps its own copy of the system prompt
 
 `--system-prompt-snapshot` defaults to `on`. Claude renders the system prompt on a
@@ -151,7 +156,8 @@ with `--plugin-dir`. Spawned (`claude -p`) sessions load only the first.
 - **meridian-session-boundary**, always: records the native session and its messaging socket at
   SessionStart.
 - **meridian-idle**, interactive primaries: the idle push and the cache warning. Meridian's
-  core makes every decision; the mod only reports. See [notifications.md](notifications.md).
+  core schedules the notices; the mod sends the state reminder and keepwarm prompts. See
+  [notifications.md](notifications.md).
 - **meridian-first-turn**, interactive primaries: submits the starting prompt as the first user
   turn, so it is not on the `claude` command line, where `ps` shows it. The launch keeps the
   prompt as a positional argument when the mod will not run: it was not found, the passthrough
@@ -561,9 +567,11 @@ work item. To turn off the reminder and its `compact-now` choice, set
 `state_reminder = false` under `[harness.agy.idle]`.
 
 To try it, ask agy to run `meridian work start "Track this fix"` through its Meridian tool.
-The reminder can offer `compact-now` whether you start the session with `meridian agy`
-or plain `agy` with the Meridian plugin. Start agy in a herdr terminal or tmux pane and
-leave it in the foreground there. If the model chooses `compact-now`, Meridian types
+Whether you start with `meridian agy` or plain `agy` with the Meridian plugin, the reminder
+offers `compact-now` only if the latest response's input reaches `compact_min_tokens`
+(100,000 by default). Set `compact_min_tokens = 50000` under `[harness.agy.idle]` to
+offer it sooner. Start agy in a herdr terminal or tmux pane and leave it in the foreground
+there so Meridian can verify the terminal. If the model chooses `compact-now`, Meridian types
 `/compact` while the cache is warm. Meridian leaves tmux copy mode, moves to the
 end of the draft, and checks the live prompt box twice before changing it. It clears
 the draft, then tries to put back the captured lines without pressing Enter, whether

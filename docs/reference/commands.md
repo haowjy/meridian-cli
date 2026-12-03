@@ -411,8 +411,9 @@ user returns. Its other subcommands (`config`, `arm`, `activity`, `return`, `nee
 `fire`, `event`) are described by `meridian idle -h`. Adapters outside Meridian pass
 `--interactive` on every call; an explicit spawn role stays disabled even with it. `activity
 turn_active|waiting|idle` records the calling primary's state for `spawn list`. `config` always
-answers `enabled`, `push_seconds`, `warn_minutes`, `keepwarm` and `keepwarm_pings` (the resolved
-`[idle]` and `[harness.<harness>.idle]` values), plus `reason` when `enabled` is false and
+answers `enabled`, `push_seconds`, `warn_minutes`, `keepwarm`, `keepwarm_pings` and
+`compact_min_tokens` (the resolved `[idle]` and `[harness.<harness>.idle]` values), plus
+`reason` when `enabled` is false and
 `ttl_seconds` when the harness has one. `fire warn` adds `remind: true` to an `act` answer when
 the adapter should ask the model to record its state in the session's work item.
 

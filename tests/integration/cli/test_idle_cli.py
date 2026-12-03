@@ -64,6 +64,7 @@ def test_idle_cli_wire_contract(tmp_path: Path) -> None:
         "warn_minutes": 10,
         "keepwarm": False,
         "keepwarm_pings": 3,
+        "compact_min_tokens": 100_000,
     }
     armed = _json_success(
         tmp_path,

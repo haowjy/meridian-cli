@@ -42,6 +42,7 @@ from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.idle_types import IdleEvent
 from meridian.lib.state.primary_meta import TurnActivity
+from meridian.lib.utils.jsonl import reverse_json_objects
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,28 @@ def prompt_text(
         + " Then end your reply with a last line that is exactly one of:\n"
         + "\n".join([*choices, "- anything else: keep waiting with the conversation as it is."])
     )
+
+
+def _context_tokens(transcript: Path) -> int | None:
+    try:
+        with transcript.open("rb") as handle:
+            for step in reverse_json_objects(handle):
+                if step.get("type") == "CHECKPOINT":
+                    return None
+                if step.get("type") == "PLANNER_RESPONSE":
+                    uncached = step.get("input_tokens")
+                    cached = step.get("cache_read_tokens")
+                    if (
+                        type(uncached) is int
+                        and type(cached) is int
+                        and uncached >= 0
+                        and cached >= 0
+                    ):
+                        return uncached + cached
+                    return None
+    except OSError:
+        pass
+    return None
 
 
 def _varint(blob: bytes, pos: int) -> tuple[int, int]:
@@ -358,7 +381,12 @@ class AgyIdleSensor:
         return self._observe() == "running" or self._unreported
 
     async def send(
-        self, kind: Literal["reminder", "ping"], *, stop_offered: bool, expires_at: int
+        self,
+        kind: Literal["reminder", "ping"],
+        *,
+        stop_offered: bool,
+        expires_at: int,
+        compact_min_tokens: int,
     ) -> bool:
         """Queue the prompt as a message from Meridian when the session can be woken for it.
         Otherwise it would wait for the person's next prompt and say they are away, so it is
@@ -368,11 +396,13 @@ class AgyIdleSensor:
             return False
         compact_offered = False
         if kind == "reminder" and self._terminal is not None:
-            try:
-                await self._terminal.verify(self._proc_dir)
-                compact_offered = True
-            except TerminalUnavailable as exc:
-                logger.warning("agy %s compaction not offered: %s", self._conversation, exc)
+            tokens = await asyncio.to_thread(_context_tokens, self._transcript)
+            if tokens is not None and tokens >= compact_min_tokens:
+                try:
+                    await self._terminal.verify(self._proc_dir)
+                    compact_offered = True
+                except TerminalUnavailable as exc:
+                    logger.warning("agy %s compaction not offered: %s", self._conversation, exc)
             if not await asyncio.to_thread(self._can_wake):
                 return False
         text = prompt_text(kind, stop_offered=stop_offered, compact_offered=compact_offered)

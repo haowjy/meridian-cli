@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from meridian.lib.harness.idle_types import CompactSink, IdleEvent, PromptSink, SidecarContext
-from meridian.lib.idle.service import ArmResult, IdleService
+from meridian.lib.idle.service import ArmResult, IdlePolicyConfig, IdleService
 
 if TYPE_CHECKING:
     from meridian.lib.idle.sidecar import SidecarClock
@@ -110,8 +110,10 @@ class Keepwarm:
         else:
             kw.warned = True
         kw.reminder_owed = kw.reminder_owed or remind
-        warn_ms = await self._warn_ms()
-        await self._send_next(kw, cold_at=due_ms + warn_ms - EXPIRY_MARGIN_MS)
+        policy = (await asyncio.to_thread(self._service.config_for, self._harness)).policy
+        await self._send_next(
+            kw, cold_at=due_ms + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS, policy=policy
+        )
 
     async def on_turn_end(self, event: IdleEvent, result: ArmResult) -> None:
         """Keep the stretch's record from an arm: its start, its lead, its reply; schedule the
@@ -166,7 +168,7 @@ class Keepwarm:
             assert kw.lead_ms is not None
             fire_at = now + kw.lead_ms
             cold_at = fire_at + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
-            self._ping_task = asyncio.create_task(self._ping_safely(kw, fire_at, cold_at))
+            self._ping_task = asyncio.create_task(self._ping_safely(kw, fire_at, cold_at, policy))
 
     async def on_compaction(self) -> None:
         """A checkpoint ends the stretch's prompts without marking a user return."""
@@ -212,10 +214,6 @@ class Keepwarm:
         except Exception as exc:
             self._report(exc)
 
-    async def _warn_ms(self) -> int:
-        config = await asyncio.to_thread(self._service.config_for, self._harness)
-        return config.policy.warn_minutes * 60_000
-
     async def _cancel_ping(self) -> None:
         task = self._ping_task
         self._ping_task = None
@@ -225,15 +223,19 @@ class Keepwarm:
         with suppress(asyncio.CancelledError, Exception):
             await task
 
-    async def _ping_safely(self, kw: Stretch, fire_at: int, cold_at: int) -> None:
+    async def _ping_safely(
+        self, kw: Stretch, fire_at: int, cold_at: int, policy: IdlePolicyConfig
+    ) -> None:
         try:
-            await self._ping(kw, fire_at, cold_at)
+            await self._ping(kw, fire_at, cold_at, policy)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:
             self._report(exc)
 
-    async def _ping(self, kw: Stretch, fire_at: int, cold_at: int) -> None:
+    async def _ping(
+        self, kw: Stretch, fire_at: int, cold_at: int, policy: IdlePolicyConfig
+    ) -> None:
         """One later prompt, one lead after a turn that ended in this stretch. A turn running
         then skips it without a slot: that turn's own end schedules the next."""
 
@@ -247,7 +249,7 @@ class Keepwarm:
         if not await self._stretch_open(kw):
             kw.ended = True
             return
-        await self._send_next(kw, cold_at=cold_at)
+        await self._send_next(kw, cold_at=cold_at, policy=policy)
 
     async def _stretch_open(self, kw: Stretch) -> bool:
         states = await asyncio.to_thread(
@@ -255,7 +257,7 @@ class Keepwarm:
         )
         return bool(states and states[0].stretch == kw.stretch)
 
-    async def _send_next(self, kw: Stretch, *, cold_at: int) -> None:
+    async def _send_next(self, kw: Stretch, *, cold_at: int, policy: IdlePolicyConfig) -> None:
         """Send the stretch's next prompt, an owed reminder else a ping, unless the cache is
         cold by ``cold_at``: then the stretch ends, since a prompt would only prefill again."""
 
@@ -273,7 +275,9 @@ class Keepwarm:
             kw.sent += 1
         if kind == "reminder":
             kw.reminder_owed = False
-        if not await self._sink.send(kind, stop_offered=on, expires_at=cold_at):
+        if not await self._sink.send(
+            kind, stop_offered=on, expires_at=cold_at, compact_min_tokens=policy.compact_min_tokens
+        ):
             if on:
                 kw.sent -= 1
             if kind == "reminder":

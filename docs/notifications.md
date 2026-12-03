@@ -170,10 +170,11 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `keepwarm` | `false` | `MERIDIAN_IDLE_KEEPWARM` | Start an interactive primary with keepwarm on |
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
 | `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state in its work item |
+| `compact_min_tokens` | `100000` | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
 
-Per harness, six keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
-`agy`): `enabled`, `ttl_seconds`, `warn_minutes`, `keepwarm`, `keepwarm_pings` and
-`state_reminder`. The others (`push_seconds`, `long_turn_seconds`, `quick_turn_push_seconds`,
+Per harness, seven keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
+`agy`): `enabled`, `ttl_seconds`, `warn_minutes`, `keepwarm`, `keepwarm_pings`,
+`state_reminder` and `compact_min_tokens`. The others (`push_seconds`, `long_turn_seconds`, `quick_turn_push_seconds`,
 `warn_email`, `late_fire_tolerance_seconds`) exist only globally, and a per-harness
 `config set` of one is refused as an unknown key. Their variables end in
 `_<H>`, such as `MERIDIAN_HARNESS_IDLE_TTL_SECONDS_CODEX`. Environment beats files, a
@@ -216,11 +217,13 @@ item. Claude waits for an empty prompt box; agy relies on the same background wa
 that wakes it for messages and child results. With keepwarm on, the reminder counts as
 the first of `keepwarm_pings`. With keepwarm off, the reminder costs one extra turn.
 
-After updating the work item, the model picks a choice on the last line of its reply:
+If the reminder offers a choice, the model answers with it on the last line after updating
+the work item:
 
 - `compact-now` ends the stretch's prompts and asks the harness to compact while the cache
-  is warm. Claude offers it; agy offers it when
-  [Meridian can verify its terminal](harnesses.md#idle-notices-and-keepwarm). The prompts
+  is warm. Claude and agy offer it when the latest response reports at least
+  `compact_min_tokens` of input, including cached tokens. agy also requires
+  [a terminal Meridian can verify](harnesses.md#idle-notices-and-keepwarm). The prompts
   end even if compaction is skipped. If agy can't compact an idle conversation, it tells
   you why even if the cache is cold, then stops waking for messages and finished spawns
   until you type again.
@@ -228,6 +231,15 @@ After updating the work item, the model picks a choice on the last line of its r
 - `stop-waiting` ends the stretch's prompts without asking for compaction. The reminder
   offers it only with keepwarm on.
 - Any other reply keeps waiting.
+
+A small or unknown context doesn't need a compaction offer: the reminder still asks for the
+update. If you want Claude to offer compaction sooner for a project, add this to its
+`meridian.toml`:
+
+```toml
+[harness.claude.idle]
+compact_min_tokens = 50000
+```
 
 To turn off both the reminder and its `compact-now` choice for agy, set:
 

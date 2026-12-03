@@ -71,6 +71,8 @@ type Armed = {
   fired: Partial<Record<Stage, string>>
 }
 
+const DEFAULT_COMPACT_MIN_TOKENS = 100_000
+
 type PromptKind = 'ping' | 'reminder'
 
 /** The prompt that was submitted and has not completed. Only one exists at a time. */
@@ -78,6 +80,7 @@ type Prompt = {
   nonce: string
   /** A reminder asks for writes, so its turn's tools are not denied. */
   kind: PromptKind
+  compactOffered: boolean
   /** The keepwarm slot taken, or 0 for a reminder sent with keepwarm off. */
   index: number
   session: string
@@ -96,6 +99,7 @@ type Policy = {
   warnMs: number | undefined
   /** Pings per stretch; a stretch's record keeps the limit it started with. */
   pings: number
+  compactMinTokens: number
 }
 
 type State = {
@@ -144,7 +148,7 @@ function newState(): State {
     headless: false,
     inert: false,
     gate: undefined,
-    policy: { keepwarm: false, warnMs: undefined, pings: DEFAULT_PINGS },
+    policy: { keepwarm: false, warnMs: undefined, pings: DEFAULT_PINGS, compactMinTokens: DEFAULT_COMPACT_MIN_TOKENS },
     armed: undefined,
     timers: [],
     promptTimer: undefined,
@@ -304,6 +308,7 @@ async function checkGate($: EngineInterface, s: State): Promise<boolean> {
     keepwarm: reply.keepwarm === true,
     warnMs: warnMinutes === undefined ? undefined : warnMinutes * 60_000,
     pings: asNumber(reply.keepwarm_pings) ?? DEFAULT_PINGS,
+    compactMinTokens: asNumber(reply.compact_min_tokens) ?? DEFAULT_COMPACT_MIN_TOKENS,
   }
   note($, s, 'active: idle enabled')
   return true
@@ -547,10 +552,20 @@ function newNonce(): string {
  */
 async function reserveSlot($: EngineInterface, s: State, armed: Armed, epoch: number, deadline: number, kind: PromptKind): Promise<{ slot: number; on: boolean } | undefined> {
   const kw = await stretchRecord($, s, armed.session, armed.stretch)
-  if (s.compacting || s.epoch !== epoch || nextKind(kw) !== kind || (await $.clock.now()) >= deadline) return undefined
+  if ((await $.clock.now()) >= deadline || s.running || s.compacting || s.epoch !== epoch || nextKind(kw) !== kind) return undefined
   const slot = kw.on ? kw.sent + 1 : 0
   await $.state.set(IDLE_STRETCH, { ...kw, sent: kw.on ? slot : kw.sent, reminder: false })
   return { slot, on: kw.on }
+}
+
+async function canOfferCompaction($: EngineInterface, minimum: number): Promise<boolean> {
+  try {
+    // The latest response's input includes both cache reads and writes, not a sum over the turn.
+    const tokens = (await $.session.usage()).context.tokens
+    return tokens !== undefined && tokens >= minimum
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -570,20 +585,28 @@ async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: numb
       return
     }
     const deadline = dueAt + s.policy.warnMs - EXPIRY_MARGIN_MS
-    const held = await holdForUser($, s, armed, epoch, deadline, record => nextKind(record) === kind)
-    if (held === COLD) {
-      await enqueue(s, () => endPrompts($, s, armed.session, armed.stretch, COLD))
-      return
-    }
-    if (held !== undefined) {
-      note($, s, `${kind} skipped: ${held}`)
-      return
+    let compactOffered: boolean
+    for (;;) {
+      const held = await holdForUser($, s, armed, epoch, deadline, record => nextKind(record) === kind)
+      if (held === COLD) {
+        await enqueue(s, () => endPrompts($, s, armed.session, armed.stretch, COLD))
+        return
+      }
+      if (held !== undefined) {
+        note($, s, `${kind} skipped: ${held}`)
+        return
+      }
+      const activity = s.lastActivity
+      compactOffered = kind === 'reminder' && await canOfferCompaction($, s.policy.compactMinTokens)
+      // A draft edit or turn end while the host looked up usage invalidates the quiet check.
+      if (s.lastActivity === activity) break
     }
     const reserved = await enqueue(s, () => reserveSlot($, s, armed, epoch, deadline, kind))
     if (reserved === undefined || s.epoch !== epoch) return
     const prompt: Prompt = {
       nonce: newNonce(),
       kind,
+      compactOffered,
       index: reserved.slot,
       session: armed.session,
       stretch: armed.stretch,
@@ -594,7 +617,7 @@ async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: numb
     // A prompt still unmatched never started (its queue was cleared): this one replaces it, and its slot stays spent.
     s.prompt = prompt
     try {
-      const result = await $.prompt.submit({ text: kind === 'ping' ? pingText(prompt.nonce) : reminderText(prompt.nonce, reserved.on) })
+      const result = await $.prompt.submit({ text: kind === 'ping' ? pingText(prompt.nonce) : reminderText(prompt.nonce, reserved.on, prompt.compactOffered) })
       if (result.drop !== undefined && s.prompt === prompt && prompt.phase === 'submitted') {
         s.prompt = undefined
         note($, s, `${label(prompt)} dropped: ${result.drop}`)
@@ -647,8 +670,7 @@ async function finishPrompt($: EngineInterface, s: State, prompt: Prompt, reason
     return undefined
   }
   const parsed = parseChoice(answer)
-  // A ping cannot record state, so its compact-now does not count.
-  const choice = parsed === 'compact-now' && prompt.kind !== 'reminder' ? undefined : parsed
+  const choice = parsed === 'compact-now' && !prompt.compactOffered ? undefined : parsed
   if (choice === undefined) note($, s, `${label(prompt)} continued`)
   else await endPrompts($, s, prompt.session, prompt.stretch, `${label(prompt)} replied ${choice}`)
   return choice

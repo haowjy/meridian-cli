@@ -11,6 +11,8 @@ from meridian.lib.config.model_base import ConfigModel
 from meridian.lib.config.schema import ValueKind, config_field
 from meridian.lib.utils.json_shapes import json_list
 
+DEFAULT_COMPACT_MIN_TOKENS = 100_000
+
 
 def _is_object_tuple(value: object) -> TypeIs[tuple[object, ...]]:
     return isinstance(value, tuple)
@@ -27,6 +29,7 @@ class HarnessIdleConfig(ConfigModel):
     keepwarm: bool = False
     keepwarm_pings: int = 3
     state_reminder: bool = True
+    compact_min_tokens: Annotated[int, Field(ge=0)] = DEFAULT_COMPACT_MIN_TOKENS
 
 
 class HarnessProfileConfig(ConfigModel):
@@ -72,6 +75,7 @@ def harness_idle_model(
         "keepwarm": "bool",
         "keepwarm_pings": "int",
         "state_reminder": "bool",
+        "compact_min_tokens": "int",
     }
     for field_name, model_field in HarnessIdleConfig.model_fields.items():
         option = config_field(

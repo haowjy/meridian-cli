@@ -9,7 +9,11 @@ from pydantic import (
 
 from meridian.docs_location import doc_ref
 from meridian.lib.config.catalog import file_alias
-from meridian.lib.config.harness_models import HarnessConfig, HarnessProfileConfig
+from meridian.lib.config.harness_models import (
+    DEFAULT_COMPACT_MIN_TOKENS,
+    HarnessConfig,
+    HarnessProfileConfig,
+)
 from meridian.lib.config.history_models import HistoryConfig
 from meridian.lib.config.model_base import (
     ConfigModel,
@@ -233,6 +237,17 @@ class IdleConfig(ConfigModel):
             env_vars=("MERIDIAN_IDLE_STATE_REMINDER",),
         ),
     ] = True
+
+    compact_min_tokens: Annotated[
+        int,
+        config_field(
+            "idle.compact_min_tokens",
+            value_kind="int",
+            file_aliases=(file_alias("idle", "compact_min_tokens"),),
+            env_vars=("MERIDIAN_IDLE_COMPACT_MIN_TOKENS",),
+        ),
+        Field(ge=0),
+    ] = DEFAULT_COMPACT_MIN_TOKENS
 
 
 class NotifyConfig(ConfigModel):
