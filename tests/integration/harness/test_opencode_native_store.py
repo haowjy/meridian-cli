@@ -154,6 +154,11 @@ def test_raw_projection_keeps_compaction_and_checkpoint_setup(
     [
         {"type": "text", "text": 42},
         {"type": {}},
+        {
+            "type": "tool",
+            "tool": "bash",
+            "state": {"status": "completed", "input": 42, "output": "out"},
+        },
         {"type": "future-material", "text": "unknown"},
     ],
 )

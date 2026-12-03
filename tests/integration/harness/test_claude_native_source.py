@@ -130,6 +130,48 @@ def test_claude_reconciliation_preserves_recorded_id_for_existing_same_project_s
     assert observation.trampoline_successor_id is None
 
 
+@pytest.mark.parametrize("recorded_transcript", [True, False])
+def test_claude_reconciliation_reports_a_successor_only_without_the_recorded_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recorded_transcript: bool,
+) -> None:
+    project_root = tmp_path / "repo"
+    project_root.mkdir()
+    fake_home = tmp_path / "home"
+    monkeypatch.setenv("HOME", fake_home.as_posix())
+    native_store = _project_dir(fake_home, project_root)
+
+    recorded_session_id = str(uuid4())
+    successor_id = str(uuid4())
+    if recorded_transcript:
+        _write_transcript(native_store, session_id=recorded_session_id)
+    _write_transcript(native_store, session_id=successor_id, prompt="real prompt")
+    _write_history(
+        fake_home,
+        _history_row(
+            project_root=project_root,
+            session_id=recorded_session_id,
+            display="/tui fullscreen",
+            timestamp=1_781_827_479_996,
+        ),
+        _history_row(project_root=project_root, session_id=successor_id, display="real prompt"),
+    )
+
+    identity = NativeIdentity(
+        "claude", "create", str(native_store), recorded_session_id, None, None
+    )
+    observation = ClaudeAdapter().observe_after_exit(
+        identity,
+        identity.entry_fields(),
+        child_env={},
+        child_cwd=project_root,
+        pid=None,
+        started_at_epoch=None,
+    )
+    assert observation.trampoline_successor_id == (None if recorded_transcript else successor_id)
+
+
 def test_claude_cwd_lookup_tolerates_a_missing_transcript(tmp_path: Path) -> None:
     assert claude_transcript_first_cwd(tmp_path / "not-yet-created.jsonl") is None
 
