@@ -40,7 +40,12 @@ class Sensor:
         return self.running
 
     async def send(
-        self, kind: Literal["reminder", "ping"], *, stop_offered: bool, expires_at: int
+        self,
+        kind: Literal["reminder", "ping"],
+        *,
+        stop_offered: bool,
+        expires_at: int,
+        compact_min_tokens: int,
     ) -> bool:
         self.sent.append((kind, stop_offered))
         self.running = self.busy_after_send
@@ -213,7 +218,12 @@ def test_reply_choices_match_the_claude_mod() -> None:
 def test_a_send_cancelled_by_a_turn_end_stays_spent() -> None:
     class Slow(Sensor):
         async def send(
-            self, kind: Literal["reminder", "ping"], *, stop_offered: bool, expires_at: int
+            self,
+            kind: Literal["reminder", "ping"],
+            *,
+            stop_offered: bool,
+            expires_at: int,
+            compact_min_tokens: int,
         ) -> bool:
             self.sent.append((kind, stop_offered))
             if len(self.sent) == 2:  # a turn ends while this ping's inbox write is in flight
@@ -230,7 +240,12 @@ def test_a_send_cancelled_by_a_turn_end_stays_spent() -> None:
 def test_a_reminder_that_could_not_be_sent_is_the_next_prompt_before_any_ping() -> None:
     class RefusesFirst(Sensor):
         async def send(
-            self, kind: Literal["reminder", "ping"], *, stop_offered: bool, expires_at: int
+            self,
+            kind: Literal["reminder", "ping"],
+            *,
+            stop_offered: bool,
+            expires_at: int,
+            compact_min_tokens: int,
         ) -> bool:
             self.sent.append((kind, stop_offered))
             return len(self.sent) > 1

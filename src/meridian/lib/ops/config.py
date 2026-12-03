@@ -374,13 +374,15 @@ def _scaffold_template() -> str:
             "# Minutes before cache expiry to warn.",
             f"# warn_minutes = {defaults['idle.warn_minutes']}",
             "# Start every primary whose harness can keep the cache warm. "
-            "Off by default; Claude only today.",
+            "Off by default; works on Claude and agy.",
             f"# keepwarm = {_toml_literal(defaults['idle.keepwarm'])}",
             "# Keep-warm prompts per stretch; 0 or less turns keepwarm off.",
             f"# keepwarm_pings = {defaults['idle.keepwarm_pings']}",
             "# At the cache warning, ask a primary with a work item to record its state there. "
-            "Claude only today.",
+            "Works on Claude and agy.",
             f"# state_reminder = {_toml_literal(defaults['idle.state_reminder'])}",
+            "# Minimum context size that makes the reminder offer compaction (Claude and agy).",
+            f"# compact_min_tokens = {defaults['idle.compact_min_tokens']}",
             "# Per-harness overrides live under [harness.<harness>.idle].",
             "",
             "# -- State retention --------------------------------------------------------",

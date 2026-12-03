@@ -93,6 +93,7 @@ class IdlePolicyConfig(BaseModel):
     keepwarm: bool
     keepwarm_pings: int
     state_reminder: bool
+    compact_min_tokens: int
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ class ConfigResult:
             "warn_minutes": self.policy.warn_minutes,
             "keepwarm": self.policy.keepwarm,
             "keepwarm_pings": self.policy.keepwarm_pings,
+            "compact_min_tokens": self.policy.compact_min_tokens,
         }
         if self.reason is not None:
             payload["reason"] = self.reason

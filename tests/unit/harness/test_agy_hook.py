@@ -474,7 +474,12 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     sensor = AgyIdleSensor(proc, "c1", stored_turn_id=None, report_activity=lambda _activity: None)
 
     # No watcher: it could not wake the session, so nothing is queued and nothing delivered.
-    assert asyncio.run(sensor.send("reminder", stop_offered=False, expires_at=FAR)) is False
+    assert (
+        asyncio.run(
+            sensor.send("reminder", stop_offered=False, compact_min_tokens=100_000, expires_at=FAR)
+        )
+        is False
+    )
     assert inbox.claim("c1", None, proc_dir=agy_home / "proc") == []
 
     # A busy mark (a running turn, or an Esc that left it) means no wake is possible.
@@ -482,14 +487,73 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     busy.parent.mkdir(parents=True, exist_ok=True)
     busy.touch()
     with _held_watch_lock(proc, "c1"):
-        assert asyncio.run(sensor.send("ping", stop_offered=True, expires_at=FAR)) is False
+        assert (
+            asyncio.run(
+                sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
+            )
+            is False
+        )
     busy.unlink()
 
     with _held_watch_lock(proc, "c1"):
-        assert asyncio.run(sensor.send("ping", stop_offered=True, expires_at=FAR)) is True
+        assert (
+            asyncio.run(
+                sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
+            )
+            is True
+        )
     (entry,) = inbox.claim("c1", None, proc_dir=agy_home / "proc")
     assert entry.sender is None
     assert "stop-waiting" in entry.text
+
+
+@pytest.mark.parametrize(
+    ("latest", "offered"),
+    [
+        ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 100_000}, True),
+        ({"type": "PLANNER_RESPONSE", "input_tokens": 2, "cache_read_tokens": 99_998}, True),
+        ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 99_998}, False),
+        ({"type": "PLANNER_RESPONSE", "content": "usage missing"}, False),
+        ({"type": "CHECKPOINT"}, False),
+    ],
+)
+def test_agy_reminder_offers_compaction_for_the_latest_context(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch, latest: dict[str, object], offered: bool
+) -> None:
+    import asyncio
+
+    from meridian.lib.harness.agy.idle import AgyIdleSensor
+    from meridian.lib.harness.agy.state import native_store
+    from meridian.lib.harness.agy.terminal import Terminal
+    from meridian.lib.harness.agy.transcript import transcript_path
+
+    async def verify(_terminal: Terminal, _proc: Path) -> None:
+        pass
+
+    monkeypatch.setattr(Terminal, "verify", verify)
+    proc = agy_home / "proc"
+    write_private_json(request_path(proc, "c1"), {"terminal": {"herdr_terminal": "t1"}})
+    transcript = transcript_path(native_store(), "c1")
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(
+        "".join(
+            json.dumps(step) + "\n"
+            for step in [
+                {"type": "PLANNER_RESPONSE", "input_tokens": 200_000, "cache_read_tokens": 0},
+                latest,
+                {"type": "SYSTEM_MESSAGE", "content": "not a response"},
+            ]
+        )
+    )
+    sensor = AgyIdleSensor(proc, "c1", stored_turn_id=None, report_activity=lambda _activity: None)
+    with _held_watch_lock(proc, "c1"):
+        assert asyncio.run(
+            sensor.send("reminder", stop_offered=True, compact_min_tokens=100_000, expires_at=2**62)
+        )
+    (entry,) = inbox.claim("c1", None, proc_dir=proc)
+    assert "meridian work show" in entry.text
+    assert "stop-waiting" in entry.text
+    assert ("compact-now" in entry.text) is offered
 
 
 def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> None:

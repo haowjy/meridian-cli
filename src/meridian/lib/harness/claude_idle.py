@@ -1,71 +1,28 @@
 from __future__ import annotations
 
-import json
-import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol, cast
 
 from meridian.lib.harness.claude_sessions import resolve_claude_native_session_file
 from meridian.lib.harness.idle_types import CacheTtl
 from meridian.lib.state.native_identity import NativeIdentityError
-
-_TAIL_CHUNK_BYTES = 64 * 1024
-
-
-class _SeekableBinaryReader(Protocol):
-    def seek(self, offset: int, whence: int = 0, /) -> int: ...
-
-    def tell(self) -> int: ...
-
-    def read(self, size: int = -1, /) -> bytes: ...
-
-
-def _reverse_lines(handle: _SeekableBinaryReader) -> Iterator[bytes]:
-    """Yield a binary stream's lines newest-first without reading its whole tail."""
-
-    handle.seek(0, os.SEEK_END)
-    position = handle.tell()
-    remainder = b""
-    while position:
-        read_size = min(position, _TAIL_CHUNK_BYTES)
-        position -= read_size
-        handle.seek(position)
-        block = handle.read(read_size) + remainder
-        lines = block.split(b"\n")
-        remainder = lines[0]
-        yield from reversed(lines[1:])
-    if remainder:
-        yield remainder
+from meridian.lib.utils.json_shapes import json_object
+from meridian.lib.utils.jsonl import SeekableBinaryReader, reverse_json_objects
 
 
 def _positive_number(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
 
 
-def _ttl_from_stream(handle: _SeekableBinaryReader) -> int | None:
-    for raw_line in _reverse_lines(handle):
-        if not raw_line.strip():
-            continue
-        try:
-            raw_payload = json.loads(raw_line)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            continue
-        if not isinstance(raw_payload, dict):
-            continue
-        payload = cast("dict[str, object]", raw_payload)
+def _ttl_from_stream(handle: SeekableBinaryReader) -> int | None:
+    for payload in reverse_json_objects(handle):
         if payload.get("type") != "assistant":
             continue
-        message = payload.get("message")
-        if not isinstance(message, dict):
+        message = json_object(payload.get("message"))
+        usage = json_object(message.get("usage")) if message is not None else None
+        cache_creation = json_object(usage.get("cache_creation")) if usage is not None else None
+        if cache_creation is None:
             continue
-        usage = cast("dict[str, object]", message).get("usage")
-        if not isinstance(usage, dict):
-            continue
-        cache_creation = cast("dict[str, object]", usage).get("cache_creation")
-        if not isinstance(cache_creation, dict):
-            continue
-        cache_creation = cast("dict[str, object]", cache_creation)
         if _positive_number(cache_creation.get("ephemeral_1h_input_tokens")):
             return 3600
         if _positive_number(cache_creation.get("ephemeral_5m_input_tokens")):

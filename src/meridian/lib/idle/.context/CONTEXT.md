@@ -42,9 +42,12 @@ builds cannot read. So the mod keeps the reminder owed in its own `$.state`
 stretch record until it submits it, and a turn running at the warning only
 delays it. The notice goes out before `remind` is decided.
 
-The Claude mod parses Claude's reply itself. A last line `compact-now` makes the mod
-compact the session while the cache is warm, once the prompt box is quiet. The mod measures its own cold-cache deadline from the
-reminder's turn and stops if another compaction lands first.
+The reminder offers `compact-now` only if the harness can read the latest response's
+context and it meets `compact_min_tokens`. The setting reaches Claude through `idle config`
+and agy through `PromptSink.send`; idle core does not read either transcript.
+The Claude mod parses Claude's reply itself and acts on `compact-now` only when it
+offered it. The mod waits for a quiet prompt box, measures its cold-cache deadline
+from the reminder's turn, and stops if another compaction lands first.
 
 For sensors like agy's, the sidecar times prompts through `Keepwarm` (`keepwarm.py`).
 The sensor delivers prompts through `PromptSink` and reports replies in
