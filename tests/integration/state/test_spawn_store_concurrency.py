@@ -177,7 +177,7 @@ def _finalize_spawn_worker(
 def test_cross_process_authoritative_finalizers_persist_one_winner(
     tmp_path: Path,
 ) -> None:
-    """CR2.1: file-lock winner semantics hold across processes, not just threads."""
+    """File-lock winner semantics hold across processes, not just threads."""
     runtime_root = state_root(tmp_path)
     spawn_id = spawn_row(runtime_root)
     outcomes = run_spawn_race_or_skip(

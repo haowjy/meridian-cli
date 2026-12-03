@@ -10,6 +10,7 @@ from meridian.lib.state.spawn_store import start_spawn
 
 
 def state_root(tmp_path: Path) -> Path:
+    # Not `.meridian`: the work store would resolve that name as a project's state directory.
     root = tmp_path / "state"
     root.mkdir(parents=True, exist_ok=True)
     return root

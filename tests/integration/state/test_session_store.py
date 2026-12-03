@@ -21,6 +21,7 @@ from meridian.lib.state import session_store
 from meridian.lib.state.native_binding import Bound, Conflict, Same
 from meridian.lib.state.native_identity import NativeKeyFields
 from tests.conftest import posix_only
+from tests.support.process_observation import HANG_GUARD
 from tests.support.state_fixtures import state_root
 
 
@@ -190,7 +191,7 @@ def test_cleanup_repairs_torn_event_tail_before_retrying_stop(tmp_path: Path) ->
         args=(runtime_root,),
     )
     process.start()
-    process.join(timeout=5)
+    process.join(timeout=HANG_GUARD)
     assert process.exitcode == -signal.SIGKILL
     assert (
         (runtime_root / "sessions.jsonl")

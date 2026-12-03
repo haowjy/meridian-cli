@@ -338,6 +338,8 @@ def verified_archive(archive_source: Path) -> tuple[Path, tuple[str, ...]]:
     return _verified_archive(archive_source)
 
 
+# Cached rather than module-scoped, so it is built inside a test's isolated environment.
+# Every user only reads the archive and restores into its own destination.
 @cache
 def _verified_archive(tmp_path: Path) -> tuple[Path, tuple[str, ...]]:
     root = tmp_path / "source"
