@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -56,14 +57,40 @@ async def test_pi_tree_authority_waits_for_finalizing_child_publication_and_cons
         )
         spawn_store.finalize_spawn(tmp_path, SpawnId("p2"), "succeeded", 0, origin="runner")
         child_runner.close()
-        write_json(
-            tmp_path / "spawns" / "p1" / "observed-spawns.json",
-            {
-                "v": 1,
-                "spawn_id": "p1",
-                "observed_spawn_ids": ["p2"],
-            },
-        )
+        watcher = started.coordinator._evidence.quiescence_tracker._disk_watcher
+        assert watcher is not None
+        waiting = asyncio.Event()
+
+        async def wait_for_disk_change() -> None:
+            waiting.set()
+            await watcher.wait_for_change()
+
+        wake = asyncio.create_task(wait_for_disk_change())
+        try:
+            await waiting.wait()
+            write_json(
+                tmp_path / "spawns" / "p1" / "observed-spawns.json",
+                {
+                    "v": 1,
+                    "spawn_id": "p1",
+                    "observed_spawn_ids": ["p2"],
+                },
+            )
+            await watcher.force_rescan()
+            await asyncio.wait_for(wake, 10)
+        finally:
+            wake.cancel()
+            await asyncio.gather(wake, return_exceptions=True)
+
+        waiting.clear()
+        next_wake = asyncio.create_task(wait_for_disk_change())
+        try:
+            await waiting.wait()
+            assert not next_wake.done(), "the watcher delivered the same change twice"
+        finally:
+            next_wake.cancel()
+            await asyncio.gather(next_wake, return_exceptions=True)
+
         assert await started.settle() == _SUCCESS
     finally:
         child_runner.close()

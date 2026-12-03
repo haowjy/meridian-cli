@@ -270,7 +270,7 @@ class ResidentDrainHarness:
 
     async def start_manager(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        monkeypatch: pytest.MonkeyPatch | None = None,
         *,
         project_root: Path | None = None,
         resident_deadline_seconds: float = 30.0,
@@ -281,7 +281,8 @@ class ResidentDrainHarness:
             self._manager_coordinator = plan.coordinator
             return plan
 
-        monkeypatch.setattr(spawn_manager, "build_drain_plan", build)
+        if monkeypatch is not None:
+            monkeypatch.setattr(spawn_manager, "build_drain_plan", build)
         warm_history_index(self.runtime_root)
         connection = self.connection
 

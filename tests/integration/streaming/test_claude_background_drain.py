@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -21,6 +22,7 @@ from meridian.lib.harness.connections.base import (
 from meridian.lib.harness.connections.claude_ws import ClaudeConnection
 from meridian.lib.harness.semantics import NormalizedHarnessEvent
 from meridian.lib.state.spawn_signals import spawn_signal_path
+from meridian.lib.streaming.descendant_evidence import ReconciledDescendantEvidence
 from meridian.lib.streaming.drain_coordinator import DrainStep
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.hold_state import (
@@ -45,6 +47,7 @@ from tests.support.resident_drain import refresh_descendants, wait_until
 async def test_claude_waits_for_background_snapshot_and_followup_result(
     tmp_path: Path,
     scenario: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock(1000.0)
     frames: asyncio.Queue[RawHarnessEvent | None] = asyncio.Queue()
@@ -56,6 +59,16 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
     messages: list[str] = []
     start_row(tmp_path, str(spawn_id), HarnessId.CLAUDE, None)
     warm_history_index(tmp_path)
+    project_allowed = Event()
+    if scenario != "stop":
+        project_allowed.set()
+    project = ReconciledDescendantEvidence.project
+
+    def gated_project(evidence: ReconciledDescendantEvidence):
+        assert project_allowed.wait(10), "refresh was not released after EOF"
+        return project(evidence)
+
+    monkeypatch.setattr(ReconciledDescendantEvidence, "project", gated_project)
 
     async def deliver(
         _id: SpawnId, message: str, *, source: str = "control_socket"
@@ -116,7 +129,8 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
             resident_deadline_seconds=2.0,
         ),
     )
-    session = cast("SpawnSession", SimpleNamespace(cancel_sent=False, started_monotonic=0.0))
+    session_state = SimpleNamespace(cancel_sent=False, started_monotonic=0.0)
+    session = cast("SpawnSession", session_state)
 
     def publish(
         _id: SpawnId,
@@ -148,14 +162,17 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
             assert not messages
             assert not outcomes
             assert isinstance(plan.coordinator, ResidentDrainCoordinator)
-            await refresh_descendants(plan.coordinator)
-
             if scenario == "stop":
-                close = plan.coordinator.handle_close(intentional_stop=True)
-                assert close is not None
-                assert close.error == "stream_closed_while_awaiting_done"
+                session_state.cancel_sent = True
                 frames.put_nowait(None)
-            elif scenario == "rearm_quiet":
+                while await handled.get() != "eof":
+                    pass
+                assert not outcomes
+                project_allowed.set()
+            else:
+                await refresh_descendants(plan.coordinator)
+
+            if scenario == "rearm_quiet":
                 rearm = spawn_signal_path(launch_paths(tmp_path, spawn_id), "rearm")
                 rearm.parent.mkdir(parents=True, exist_ok=True)
                 rearm.touch()
@@ -184,7 +201,7 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
                     await nudge_sent.wait()
                     assert not outcomes
                     await advance(IDLE_NUDGE_ANSWER_SECONDS + 1)
-            else:
+            elif scenario == "natural":
                 await send("system", subtype="task_notification", task_id="bg", status="completed")
                 await send("system", subtype="background_tasks_changed", tasks=[])
                 assert not outcomes
@@ -193,6 +210,7 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
                 await advance(NATIVE_WAKE_SETTLE_SECONDS + 0.001)
             await drain_task
         finally:
+            project_allowed.set()
             if not drain_task.done():
                 drain_task.cancel()
                 await asyncio.gather(drain_task, return_exceptions=True)

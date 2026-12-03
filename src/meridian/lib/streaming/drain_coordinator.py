@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 # What a terminal event does to the retained report text.
 ReportStep = Literal["capture", "clear", "keep"]
-type DrainStep = RawHarnessEvent | Literal["aux", "timeout"]
+type DrainStep = RawHarnessEvent | Literal["aux", "timeout", "eof"]
 
 
 @dataclass(frozen=True)

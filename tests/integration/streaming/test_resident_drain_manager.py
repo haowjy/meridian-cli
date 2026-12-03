@@ -423,7 +423,6 @@ async def test_codex_resident_finalization_preserves_artifact_report(
 )
 async def test_completion_nudge_is_journaled_as_a_control_action(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     harness_id: HarnessId,
     event_type: str,
 ) -> None:
@@ -431,7 +430,7 @@ async def test_completion_nudge_is_journaled_as_a_control_action(
     start_row(tmp_path, str(spawn_id), harness_id, None)
     harness = ResidentDrainHarness(tmp_path, harness_id)
     connection = harness.connection
-    manager = await harness.start_manager(monkeypatch)
+    manager = await harness.start_manager()
 
     connection.emit(resident_event(harness_id, event_type, {}))
 

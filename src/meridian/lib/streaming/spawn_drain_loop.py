@@ -119,6 +119,8 @@ class SpawnDrainLoop:
                     break
                 wake = await drain_waiter.wait(_next_timeout(coordinator))
                 if isinstance(wake, DrainClosedWake):
+                    if drain_plan.on_step is not None:
+                        drain_plan.on_step("eof")
                     if coordinator is not None and coordinator.should_defer_close():
                         continue
                     session = self._sessions.get(spawn_id)

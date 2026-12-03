@@ -281,6 +281,7 @@ async def test_terminal_done_depends_on_readable_descendant_evidence(
         assert coordinator.state.assessment.disposition == "unknown"
 
         write_spawn_signal(launch_paths(tmp_path, "p1"), "done")
+        assert (await coordinator.handle_timeout()).recorded_outcome is None
         if recovers:
             readable = True
             await refresh_descendants(coordinator)
