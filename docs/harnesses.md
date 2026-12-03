@@ -583,13 +583,18 @@ does not submit the command or replace your new input. It checks for exactly
 Leave the terminal alone while compaction is running. Outside herdr or tmux, the reminder
 still asks for the update but does not offer to compact.
 
-After an idle compaction attempt, a `stop-waiting` reply, or the last keepwarm prompt
-(the reminder alone if keepwarm is off), Meridian sends one last notice. The watcher exits
-to deliver it and does not restart. The model tells you why it stopped, including why
-compaction was skipped if it failed. Messages and finished spawns no longer wake the
-session. Type in the same window to bring the watcher back, or start a new session
-from its work item and context with `meridian agy --from <chat>`. The notice also gives
-the model the command to start the watcher itself if it needs results sooner.
+When Meridian stops sending idle prompts, agy gets one last notice. That includes
+a `stop-waiting` reply, the reply to the last ping or reminder, compaction (even
+if Meridian had to skip the attempt), and a warning that comes too late to send
+an idle prompt. If keepwarm is off and there's no reminder to send, the warning
+ends idle waiting without either prompt. If you've already returned, Meridian
+doesn't send a separate notice for the stretch that just ended.
+
+The watcher exits to deliver the notice and does not restart. The model tells you
+why it stopped; messages and finished spawns wait. Type in the same window to bring
+the watcher back, or start a new session from its work item and context with
+`meridian agy --from <chat>`. The notice also gives the model the command to start
+the watcher itself if it needs results sooner.
 
 An `agy` session gets the idle push notice and cache warning like other harnesses
 ([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,

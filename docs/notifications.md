@@ -229,11 +229,10 @@ the work item:
   offers it only with keepwarm on.
 - Any other reply keeps waiting if there are prompts left.
 
-After agy attempts idle compaction, accepts `stop-waiting`, or uses its last prompt,
-Meridian tells the model why the watcher is stopping, including the reason if compaction
-was skipped. Messages and finished spawns no longer wake that session. Type another prompt
-to restart the watcher. See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an
-example.
+When agy's idle prompts end, Meridian tells the model why the watcher is stopping, even
+if compaction was skipped or the warning couldn't send a reminder or ping. Messages and
+finished spawns no longer wake that session. Type another prompt to restart the watcher.
+See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an example.
 
 A small or unknown context doesn't need a compaction offer: the reminder still asks for the
 update. If you want Claude to offer compaction sooner for a project, add this to its

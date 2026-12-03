@@ -130,20 +130,30 @@ class PromptSink(Protocol):
         compact_min_tokens: int,
     ) -> bool: ...
 
-    async def end_waiting(self, reason: str) -> None:
-        """Tell the idle conversation why Meridian stopped keeping its cache warm."""
+    async def end_waiting(
+        self, reason: str, *, last_turn_id: str | None, notice_offset: int | None = None
+    ) -> None:
+        """Tell the idle conversation why Meridian stopped keeping its cache warm.
+
+        The open stretch last saw ``last_turn_id``; a newer user turn must not get this notice.
+        """
         ...
+
+
+@dataclass(frozen=True)
+class CompactionOutcome:
+    skip_reason: str | None = None
+    # A submitted /compact is not a user return. Start the notice's return check after it.
+    notice_offset: int | None = None
+    draft_note: str = ""
 
 
 @runtime_checkable
 class CompactSink(Protocol):
     """A prompt sink that can compact its own main conversation while idle."""
 
-    async def compact(self, *, expires_at: int | None) -> str | None:
-        """Compact before the deadline (epoch ms); None as a deadline means it is unknown.
-
-        Return a skip reason or None on success. The harness owns any model-facing notice.
-        """
+    async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
+        """Compact before the deadline (epoch ms); None as a deadline means it is unknown."""
         ...
 
 
@@ -172,6 +182,7 @@ __all__ = [
     "BackgroundTask",
     "CacheTtl",
     "CompactSink",
+    "CompactionOutcome",
     "DetectIdleTtl",
     "IdleEvent",
     "IdleSensor",

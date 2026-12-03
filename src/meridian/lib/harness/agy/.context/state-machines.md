@@ -90,21 +90,22 @@ The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
 command's exit code. If agy still shows that it's compacting or the pane can't be read,
 the sensor keeps waiting, but stops after at most three minutes. A person's `/compact`
-counts as a return and closes the idle stretch without arming. A standalone checkpoint or Meridian's `/compact` ends the
-prompts without arming or recording a return. For a checkpoint within a normal turn,
-the turn still arms the idle schedule and its `compacted` flag ends the stretch's
-prompts. The sidecar logs the compaction outcome in the launch's `debug.jsonl`.
+counts as a return and closes the idle stretch without arming. A standalone checkpoint
+or Meridian's `/compact` ends the prompts without arming or recording a return. A checkpoint
+in a waiting turn ends the prompts but still arms the idle schedule. The sidecar logs the
+compaction outcome in the launch's `debug.jsonl`.
 
 ## Ending idle prompts
 
 The watcher exits to deliver each idle prompt. `Stop` asks for another before the
-sidecar sees the reply. That watcher delivers one last notice after `stop-waiting`,
-the last ping (or the reminder on its own), or an idle compaction attempt. The reply
-can instead leave prompts owed, so the hook does not try to decide at `Stop` or ask the
-model to manage which stretches still need a watcher.
+sidecar sees the reply. The sidecar decides when idle prompts have ended, even when
+the warning sent neither a ping nor a reminder. It doesn't make that decision in
+`Stop`: the reply can still leave prompts owed.
 
-The sensor checks that the conversation is still in the terminal and the user hasn't
-returned. Before changing the inbox stamp it writes the transcript offset to
+Before queuing the last notice, the sensor checks that the conversation is still in
+the terminal and matches the open stretch's last user turn. For an idle compaction it
+checks for typed input after Meridian's `/compact`, which isn't a user return.
+Before changing the inbox stamp it writes the transcript offset to
 `quiet/<conversation>` in the private PID/birth directory. The notice goes through
 the watcher, which exits, so `Stop` sees the marker and doesn't rearm it. The notice
 asks the model to relay what happened and gives it the usual watcher command in

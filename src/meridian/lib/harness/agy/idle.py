@@ -40,7 +40,7 @@ from meridian.lib.harness.agy.terminal import Draft, DraftChanged, Terminal, Ter
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
-from meridian.lib.harness.idle_types import IdleEvent
+from meridian.lib.harness.idle_types import CompactionOutcome, IdleEvent
 from meridian.lib.state.primary_meta import TurnActivity
 from meridian.lib.utils.jsonl import reverse_json_objects
 
@@ -328,7 +328,7 @@ class AgyIdleSensor:
         self._offset: int | None = None
         # A sensor that restarts mid-session must not take a wake for a return: only a typed
         # step the stored stretch has not seen is one.
-        self._last_typed = stored_turn_id
+        self._last_user_turn = stored_turn_id
         self._user_text: str | None = None
         # Prompt ids and whether each offered compaction, until it appears in the transcript.
         self._prompts: dict[str, bool] = {}
@@ -415,8 +415,9 @@ class AgyIdleSensor:
         with self._observe_lock:
             self._prompts[entry.id] = compact_offered
 
-    async def compact(self, *, expires_at: int | None) -> str | None:
+    async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
         offset = self._compact_offset
+        notice_offset = offset if offset is not None else self._offset
         terminal = self._terminal
         submitted_at = None
         progress: list[Draft] = []
@@ -467,10 +468,22 @@ class AgyIdleSensor:
             else:
                 restored = False
         if end is not None:
-            await asyncio.to_thread(self._queue_end_notice, "Idle compaction finished.", end)
-        elif reason is not None:
-            await asyncio.to_thread(self._report_skip, reason, offset, submitted_at, restored)
-        return reason
+            return CompactionOutcome(notice_offset=end)
+        if notice_offset is not None and submitted_at is not None:
+            # The command may have reached the transcript even without a checkpoint.
+            # Advance past it, but never past a typed return.
+            tail = await asyncio.to_thread(self._read_tail, notice_offset)
+            if tail is not None:
+                steps, after = tail
+                if sum(map(is_typed_step, steps)) == 1 and _matches_submission(
+                    _read_turn(steps), submitted_at
+                ):
+                    notice_offset = after
+        return CompactionOutcome(
+            skip_reason=reason,
+            notice_offset=notice_offset,
+            draft_note="The draft was put back in the input box." if restored else "",
+        )
 
     @staticmethod
     def _require_warm(expires_at: int, *, before_enter: bool = False) -> int:
@@ -553,33 +566,21 @@ class AgyIdleSensor:
                 raise CompactionInterrupted("the transcript changed during the compaction attempt")
             return self._turn.state() == "idle" and not self._unreported
 
-    def _report_skip(
-        self, reason: str, offset: int | None, submitted_at: int | None, restored: bool
+    async def end_waiting(
+        self, reason: str, *, last_turn_id: str | None, notice_offset: int | None = None
     ) -> None:
-        if self._observe() != "idle" or self._unreported:
-            return
-        if not conversation_present(self._conversation, unknown=False):
-            return
-        # A typed prompt may not have reached the idle sidecar yet. Only /compact submitted
-        # by this attempt is allowed in the gap; the hook checks again before showing the notice.
-        tail = self._read_tail(offset if offset is not None else self._offset or 0)
-        if tail is None:
-            # Without a readable transcript we can't distinguish a return at delivery.
-            return
-        steps, end = tail
-        turn = _read_turn(steps)
-        if _checkpoint(steps) or (
-            turn.typed_step is not None and not _matches_submission(turn, submitted_at)
-        ):
-            return
-        draft_notice = " The draft was put back in the input box." if restored else ""
-        self._queue_end_notice(f"Compaction was skipped: {reason}.{draft_notice}", end)
+        await asyncio.to_thread(self._queue_end_notice, reason, last_turn_id, notice_offset)
 
-    async def end_waiting(self, reason: str) -> None:
-        if self._offset is not None:
-            await asyncio.to_thread(self._queue_end_notice, reason, self._offset)
-
-    def _queue_end_notice(self, reason: str, offset: int) -> None:
+    def _queue_end_notice(
+        self, reason: str, last_turn_id: str | None, notice_offset: int | None
+    ) -> None:
+        with self._observe_lock:
+            # The sensor may see a return before the sidecar arms its new stretch.
+            if last_turn_id != self._last_user_turn:
+                return
+            offset = self._offset if notice_offset is None else notice_offset
+        if offset is None:
+            return
         # agy can write the checkpoint while /compact is still finishing. The watcher
         # waits for the busy mark to clear; the hook rechecks for a typed return on delivery.
         if not conversation_present(self._conversation, unknown=False) or typed_since(
@@ -650,12 +651,12 @@ class AgyIdleSensor:
             self._offset = end
             shown_at, compact_offered = self._read_delivered_prompt(steps)
             turn = _read_turn(steps, replies_after=shown_at)
-            returned = turn.typed_step is not None and turn.typed_step != self._last_typed
+            returned = turn.typed_step is not None and turn.typed_step != self._last_user_turn
             submitted = returned and _matches_submission(turn, self._submitted_at)
             if turn.typed_step is not None:
                 self._submitted_at = None
-                self._last_typed = turn.typed_step
                 if not submitted:
+                    self._last_user_turn = turn.typed_step
                     self._user_text = turn.user_text
             if returned or compacted:
                 self._prompts.clear()
