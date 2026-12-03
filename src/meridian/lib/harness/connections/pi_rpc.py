@@ -147,7 +147,7 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._abort_sent = False
         self._initial_prompt: str = ""
         self._initial_prompt_sent = False
-        self._waiting_for_first_pi_event_after_prompt = False
+        # Set while the initial prompt waits for Pi's first protocol event.
         self._first_event_deadline_monotonic: float | None = None
         self._first_pi_event_received = False
         self._session_event_seen = False
@@ -212,7 +212,6 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
         )
         self._initial_prompt = config.prompt
         self._initial_prompt_sent = not bool(config.prompt.strip())
-        self._waiting_for_first_pi_event_after_prompt = False
         self._first_event_deadline_monotonic = None
         self._first_pi_event_received = False
         self._session_event_seen = False
@@ -237,7 +236,6 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
             self._emit_startup_phase(StartupPhase.WAITING_FOR_CONNECTION)
             self._set_state("connected")
             if not self._initial_prompt_sent:
-                self._waiting_for_first_pi_event_after_prompt = True
                 self._first_event_deadline_monotonic = (
                     self._clock.monotonic() + self._timing.first_event_timeout_seconds
                 )
@@ -431,9 +429,8 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
 
     def _receive_protocol_event(self, event: RawHarnessEvent, inbox: PiRpcInbox) -> None:
         self._emit_harness_ready_once()
-        if self._waiting_for_first_pi_event_after_prompt:
+        if self._first_event_deadline_monotonic is not None:
             self._first_pi_event_received = True
-            self._waiting_for_first_pi_event_after_prompt = False
             self._first_event_deadline_monotonic = None
             inbox.put(
                 self._lifecycle_phase_event(
@@ -468,8 +465,7 @@ class PiRpcConnection(HarnessConnection[ResolvedLaunchSpec]):
             raise RuntimeError("pi_rpc_stdout_closed_while_process_alive") from None
         if self._state in {"stopping", "stopped"}:
             return None
-        if self._waiting_for_first_pi_event_after_prompt:
-            self._waiting_for_first_pi_event_after_prompt = False
+        if self._first_event_deadline_monotonic is not None:
             self._first_event_deadline_monotonic = None
             inbox.put(
                 self._lifecycle_phase_event(
