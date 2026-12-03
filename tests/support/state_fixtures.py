@@ -5,7 +5,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO
 
-from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.platform import locking
 from meridian.lib.state.spawn_store import start_spawn
 
@@ -20,10 +19,7 @@ def spawn_row(
     root: Path,
     *,
     spawn_id: str | None = None,
-    status: SpawnStatus = "running",
-    harness: str = "codex",
     harness_session_id: str | None = None,
-    kind: str = "child",
 ) -> str:
     return str(
         start_spawn(
@@ -32,11 +28,9 @@ def spawn_row(
             chat_id="c1",
             model="gpt-5.4",
             agent="coder",
-            harness=harness,
+            harness="codex",
             harness_session_id=harness_session_id,
-            kind=kind,
             prompt="hello",
-            status=status,
         ).spawn_id
     )
 

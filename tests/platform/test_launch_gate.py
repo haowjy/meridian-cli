@@ -438,24 +438,31 @@ running.wait()
             runner.wait(timeout=HANG_GUARD)
 
 
-def test_native_cancel_leaves_one_term_to_scope_owner(tmp_path: Path) -> None:
+def test_native_cancel_leaves_one_term_to_scope_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     from meridian.lib.launch.process.native_launcher import NativeProcessLauncher
     from meridian.lib.launch.process.ports import TerminalFds
-    from meridian.lib.platform.process_scope.base import scope_from_identity
+    from meridian.lib.platform.process_scope.base import POST_KILL_WAIT_SECS, scope_from_identity
     from meridian.lib.platform.process_scope.dispatch import terminate_scope_sync
+    from tests.support.fakes import FakeClock
 
     signals = tmp_path / "signals"
     ready = tmp_path / "ready"
+    grace = 0.3
+    clock = FakeClock()
+    exit_observed = False
     command = (
         sys.executable,
         "-c",
         "import signal\nfrom pathlib import Path\n"
         f"log = Path({str(signals)!r})\n"
-        "def term(*_):\n    log.open('a').write('TERM\\n')\n    raise SystemExit(0)\n"
+        f"notice = Path({str(ready)!r})\n"
+        "def term(*_):\n    log.open('a').write('TERM\\n')\n    notice.write_text('TERM\\n')\n"
         "signal.signal(signal.SIGTERM, term)\n"
-        f"Path({str(ready)!r}).write_text('ready\\n')\n"
+        "notice.write_text('ready\\n')\n"
         "while True: signal.pause()\n",
     )
     with named_pipe(ready) as ready_fd:
@@ -474,15 +481,36 @@ def test_native_cancel_leaves_one_term_to_scope_owner(tmp_path: Path) -> None:
             owner_policy="session_owned",
             owner_id="native-cancel",
         )
+
+        def wait_processes(
+            processes: list[psutil.Process], *, timeout: float
+        ) -> tuple[list[psutil.Process], list[psutil.Process]]:
+            nonlocal exit_observed
+            if clock.monotonic() == 0:
+                assert timeout == grace
+                assert read_ready(ready_fd, 128) == b"TERM\n"
+                assert alive(running.identity.pid)
+                clock.advance(timeout)
+                return [], processes
+            assert timeout == POST_KILL_WAIT_SECS
+            wait_exit(running.identity.pid)
+            exit_observed = True
+            return processes, []
+
+        monkeypatch.setattr(psutil, "wait_procs", wait_processes)
         with ThreadPoolExecutor(max_workers=1) as worker:
             waiting = worker.submit(running.wait)
             try:
                 assert read_ready(ready_fd, 128) == b"ready\n"
                 running.cancel_wait()
                 assert waiting.result(timeout=5).exit_code == 130
-                terminate_scope_sync(scope, grace_seconds=0.3, reason="signal_cancelled")
+                cleanup = terminate_scope_sync(
+                    scope, grace_seconds=grace, reason="signal_cancelled"
+                )
+                assert cleanup.skip_reason is None and cleanup.kill_escalated
+                assert exit_observed, "scope cleanup returned without observing exit"
                 running.terminate()
-                assert running.process.poll() is not None
+                assert running.process.poll() == -signal.SIGKILL
                 assert signals.read_text().splitlines() == ["TERM"]
             finally:
                 with suppress(ProcessLookupError):

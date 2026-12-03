@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from functools import cache
 from pathlib import Path
 from uuid import UUID
 
@@ -328,8 +329,17 @@ def test_restore_conflicts_with_changed_native_session_metadata(tmp_path: Path) 
 
 
 @pytest.fixture(scope="module")
-def verified_archive(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, tuple[str, ...]]:
-    tmp_path = tmp_path_factory.mktemp("verified-archive")
+def archive_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("verified-archive")
+
+
+@pytest.fixture
+def verified_archive(archive_source: Path) -> tuple[Path, tuple[str, ...]]:
+    return _verified_archive(archive_source)
+
+
+@cache
+def _verified_archive(tmp_path: Path) -> tuple[Path, tuple[str, ...]]:
     root = tmp_path / "source"
     key = _terminal(root)
     output = archive_history(root, destination=tmp_path / "zips", refs=(key,), apply=True)
