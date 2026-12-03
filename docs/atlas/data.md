@@ -85,7 +85,7 @@ outside the harness sandbox, so a repository's file must not be able to name a p
 
 The statusline renderer reads `[statusline]` from the user file, never the
 project layers. Saved Claude and agy entries live in
-`~/.meridian/statusline/backups/<harness>.json` until uninstall.
+`~/.meridian/statusline/backups/<sha256-of-resolved-settings-path>.json` until uninstall.
 
 - Kind: files
 - Paths: `src/meridian/lib/config`

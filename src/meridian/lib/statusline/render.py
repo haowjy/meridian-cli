@@ -10,8 +10,8 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from meridian.lib.harness.statusline_identity import resolve_meridian_id
 from meridian.lib.statusline.fast_config import DEFAULT_SEGMENTS, load_fast_statusline_config
-from meridian.lib.statusline.meridian_id import resolve_meridian_id
 from meridian.lib.statusline.payload import StatuslineData, parse_payload
 
 _GREEN = "\033[32m"

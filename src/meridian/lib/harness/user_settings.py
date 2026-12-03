@@ -319,14 +319,20 @@ def _planned(settings: UserSettings) -> tuple[Path, str | None, str]:
 
     target = settings.path.resolve()
     original = _read_text(target)
+    return target, original, _updated_document(original, settings.entries)
+
+
+def _updated_document(
+    original: str | None, entries: tuple[ListEntries | ObjectEntry, ...], *, replace: bool = False
+) -> str:
     bom, body, style = _split_document(original or "")
     fresh = not body.strip()
     text = "{}" if fresh else body
-    for wanted in settings.entries:
-        text = _apply(text, wanted, style)
+    for wanted in entries:
+        text = _apply(text, wanted, style, replace=replace)
     if fresh:
         text = json.dumps(json.loads(text), ensure_ascii=False, indent=2) + "\n"
-    return target, original, bom + text
+    return bom + text
 
 
 def _warning(settings: UserSettings, error: Exception) -> str:
@@ -379,8 +385,13 @@ def ensure_user_settings(files: tuple[UserSettings, ...]) -> tuple[str, ...]:
     return tuple(warnings)
 
 
-def _entry_parent(body: str, keys: KeyPath) -> _Node | None:
-    node = _parse_object(body)
+def _entry_parent(path: Path, body: str, keys: KeyPath) -> _Node | None:
+    if not body.strip():
+        return None
+    try:
+        node = _parse_object(body)
+    except _ParseError as error:
+        raise _ParseError(f"{path}: {error}") from error
     for key in keys:
         child = _child(node, key)
         if child is None or child.kind != "object":
@@ -401,7 +412,7 @@ def read_object_entry(path: Path, key_path: KeyPath) -> tuple[bool, JsonValue]:
     original = _read_text(path)
     if original is None:
         return False, None
-    parent = _entry_parent(original.removeprefix(_BOM), key_path[:-1])
+    parent = _entry_parent(path, original.removeprefix(_BOM), key_path[:-1])
     child = _child(parent, key_path[-1]) if parent is not None else None
     return (True, child.value) if child is not None else (False, None)
 
@@ -412,11 +423,10 @@ def set_object_entry(path: Path, key_path: KeyPath, value: JsonValue) -> None:
     _require_key_path(key_path)
     target = path.resolve()
     original = _read_text(target)
-    bom, body, style = _split_document(original if original is not None else "{}")
-    text = _apply(body, ObjectEntry(key_path, value), style, replace=True)
-    if original is None:
-        text = json.dumps(json.loads(text), ensure_ascii=False, indent=2) + "\n"
-    updated = bom + text
+    try:
+        updated = _updated_document(original, (ObjectEntry(key_path, value),), replace=True)
+    except _ParseError as error:
+        raise _ParseError(f"{target}: {error}") from error
     if updated != original:
         _write_text(target, updated)
 
@@ -441,7 +451,7 @@ def remove_object_entry(path: Path, key_path: KeyPath) -> bool:
     if original is None:
         return False
     bom, body, _ = _split_document(original)
-    parent = _entry_parent(body, key_path[:-1])
+    parent = _entry_parent(target, body, key_path[:-1])
     if parent is None:
         return False
     spans: list[tuple[int, int]] = []

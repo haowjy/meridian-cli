@@ -28,7 +28,6 @@ from meridian.lib.core.overrides import (
     AutocompactValue,
     EffortValue,
 )
-from meridian.lib.statusline.fast_config import DEFAULT_SEGMENTS, validate_segments
 
 _OUTPUT_VERBOSITY_PRESETS = frozenset({"quiet", "normal", "verbose", "debug"})
 ADHOC_STALE_RETENTION_DAYS = 7
@@ -540,17 +539,6 @@ class ExperimentalConfig(ConfigModel):
     ] = "inline"
 
 
-class StatuslineConfig(ConfigModel):
-    model_config = ConfigDict(frozen=True, extra="ignore", strict=True)
-
-    segments: Annotated[tuple[str, ...], Field(strict=False)] = DEFAULT_SEGMENTS
-
-    @field_validator("segments")
-    @classmethod
-    def _validate_segments(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return validate_segments(value)
-
-
 class MeridianConfig(ConfigModel):
     """Resolved operational configuration for meridian."""
 
@@ -559,8 +547,6 @@ class MeridianConfig(ConfigModel):
         extra="ignore",
         strict=True,
     )
-
-    statusline: StatuslineConfig = Field(default_factory=StatuslineConfig)
 
     max_depth: Annotated[
         int,

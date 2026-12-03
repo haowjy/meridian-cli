@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from meridian.lib.platform import expand_home_path
 from meridian.lib.state.user_paths import get_user_home
 
 DEFAULT_SEGMENTS: tuple[str, ...] = ("model", "context", "quota", "cache", "meridian_id", "branch")
@@ -31,14 +29,6 @@ class FastStatuslineConfig:
     segments: tuple[str, ...] = DEFAULT_SEGMENTS
 
 
-def statusline_user_home(*, env: Mapping[str, str] | None = None) -> Path:
-    source = os.environ if env is None else env
-    override = source.get("MERIDIAN_USER_HOME", "").strip()
-    if override and not source.get("MERIDIAN_HOME", "").strip():
-        return expand_home_path(override, env=env)
-    return get_user_home(env=env)
-
-
 def validate_segments(segments: Sequence[str]) -> tuple[str, ...]:
     for segment in segments:
         if segment not in VALID_SEGMENTS:
@@ -48,7 +38,7 @@ def validate_segments(segments: Sequence[str]) -> tuple[str, ...]:
 
 def load_fast_statusline_config(user_home: Path | None = None) -> FastStatuslineConfig:
     try:
-        path = (user_home or statusline_user_home()) / "config.toml"
+        path = (user_home or get_user_home()) / "config.toml"
         with path.open("rb") as handle:
             section: object = tomllib.load(handle).get("statusline")
     except (OSError, ValueError, RuntimeError):

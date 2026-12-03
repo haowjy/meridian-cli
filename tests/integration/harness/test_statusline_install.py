@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -5,13 +6,13 @@ from pathlib import Path
 import pytest
 
 from meridian.lib.harness.agy.state import process_dir
+from meridian.lib.harness.statusline_identity import resolve_meridian_id
 from meridian.lib.harness.user_settings import read_object_entry
 from meridian.lib.statusline.install import (
     get_statusline_statuses,
     install_statuslines,
     uninstall_statuslines,
 )
-from meridian.lib.statusline.meridian_id import resolve_meridian_id
 
 
 @pytest.fixture
@@ -49,8 +50,14 @@ def test_statusline_install_restores_only_managed_entry(
         True,
         {"type": "command", "command": f"meridian statusline render --harness {harness}"},
     )
-    backup = home / ".meridian" / "statusline" / "backups" / f"{harness}.json"
-    expected = {"v": 1, "had_entry": custom, "previous": previous if custom else None}
+    digest = hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+    backup = home / ".meridian" / "statusline" / "backups" / f"{digest}.json"
+    expected = {
+        "v": 1,
+        "settings_path": path.resolve().as_posix(),
+        "had_entry": custom,
+        "previous": previous if custom else None,
+    }
     assert json.loads(backup.read_text()) == expected
     assert install_statuslines([harness])[0].outcome == "already_installed"
     assert json.loads(backup.read_text()) == expected
@@ -96,8 +103,10 @@ def test_statusline_uninstall_without_backup_and_bad_backup(
     home, claude, _ = dirs
     assert install_statuslines(["claude"])[0].outcome == "installed"
     path = claude / "settings.json"
-    backup = home / ".meridian" / "statusline" / "backups" / "claude.json"
-    backup.write_text('{"v":1, "had_entry": true}')
+    (backup,) = (home / ".meridian" / "statusline" / "backups").glob("*.json")
+    data = json.loads(backup.read_text())
+    data["settings_path"] = str(claude / "other.json")
+    backup.write_text(json.dumps(data))
     (result,) = uninstall_statuslines(["claude"])
     assert result.outcome == "error"
     assert "Invalid statusline backup" in result.detail
@@ -143,3 +152,53 @@ def test_statusline_uses_live_agy_process_row(dirs: tuple[Path, Path, Path]) -> 
     assert not resolve_meridian_id(
         "agy", conversation_id="a", ppid=pid, user_home=user_home, env={}
     )
+
+
+@pytest.mark.parametrize(
+    ("previous", "replacement", "outcome"),
+    [("orig", "newer", "skipped"), (None, "mine", "skipped"), ("orig", None, "not_installed")],
+)
+def test_statusline_uninstall_leaves_user_edits(
+    dirs: tuple[Path, Path, Path], previous: str | None, replacement: str | None, outcome: str
+) -> None:
+    home, claude, _ = dirs
+    claude.mkdir()
+    path = claude / "settings.json"
+    path.write_text(json.dumps({"statusLine": {"command": previous}} if previous else {}))
+    assert install_statuslines(["claude"])[0].outcome == "installed"
+
+    edited: dict[str, object] = {"other": True}
+    if replacement is not None:
+        edited["statusLine"] = {"command": replacement}
+    original = json.dumps(edited, indent=4) + "\n"
+    path.write_text(original)
+
+    assert uninstall_statuslines(["claude"])[0].outcome == outcome
+    assert path.read_text() == original
+    assert not list((home / ".meridian" / "statusline" / "backups").glob("*.json"))
+
+
+def test_statusline_backups_follow_claude_settings_path(
+    dirs: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, claude, _ = dirs
+    roots = (claude / "A", claude / "B")
+    for root in roots:
+        root.mkdir(parents=True)
+        (root / "settings.json").write_text(
+            json.dumps({"statusLine": {"command": f"{root.name}-orig"}})
+        )
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root))
+        assert install_statuslines(["claude"])[0].outcome == "installed"
+
+    alias = claude / "alias-for-A"
+    alias.mkdir()
+    (alias / "settings.json").symlink_to(roots[0] / "settings.json")
+    for root, config_dir in zip(roots, (alias, roots[1]), strict=True):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        assert get_statusline_statuses()[0].has_backup
+        assert uninstall_statuslines(["claude"])[0].outcome == "restored"
+        assert read_object_entry(root / "settings.json", ("statusLine",)) == (
+            True,
+            {"command": f"{root.name}-orig"},
+        )

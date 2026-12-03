@@ -32,8 +32,9 @@ entry. Real launches (including plugin-held primaries, which have no runner) use
 other bytes. The writer follows symlinks, leaves conflicts alone, and tries each file
 independently. Explicit statusline setup uses the same settings-file lock but may replace
 `statusLine`: it saves the prior JSON value before touching the file and restores the value
-on uninstall. The backup is per harness; use the same config directory on install and
-uninstall. Meridian writers cannot coordinate with harnesses that do not share the lock.
+on uninstall only if Meridian's command is still installed. The backup is keyed by the
+resolved settings path, so separate config directories don't share a backup. Meridian
+writers cannot coordinate with harnesses that do not share the lock.
 Meridian never cleans up older grants or writes `~/.claude.json` or
 `$CODEX_HOME/config.toml`: `meridian doctor` prints one-time setup instructions for
 hand-started sessions.

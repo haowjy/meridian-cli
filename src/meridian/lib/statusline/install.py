@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,7 +20,7 @@ from meridian.lib.harness.user_settings import (
     user_settings_transaction,
 )
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
-from meridian.lib.statusline.fast_config import statusline_user_home
+from meridian.lib.state.user_paths import get_user_home
 
 _STATUS_LINE = ("statusLine",)
 
@@ -79,7 +81,7 @@ def _pi_state(path: Path) -> _State:
 def _json_status(
     harness: str,
     path: Path,
-    backup: Path,
+    has_backup: bool,
     current: tuple[bool, JsonValue],
 ) -> HarnessStatuslineStatus:
     present, value = current
@@ -90,7 +92,7 @@ def _json_status(
         state, detail = "custom", "The harness has a custom statusLine entry."
     else:
         state, detail = "not_installed", "No statusLine entry."
-    return HarnessStatuslineStatus(harness, True, state, path, backup.is_file(), detail)
+    return HarnessStatuslineStatus(harness, True, state, path, has_backup, detail)
 
 
 def _pi_status(path: Path, state: _State) -> HarnessStatuslineStatus:
@@ -102,11 +104,12 @@ def _pi_status(path: Path, state: _State) -> HarnessStatuslineStatus:
     return HarnessStatuslineStatus("pi", True, state, path, False, details[state])
 
 
-def _backup_path(home: Path, harness: str) -> Path:
-    return home / "statusline" / "backups" / f"{harness}.json"
+def _backup_path(home: Path, target: Path) -> Path:
+    digest = hashlib.sha256(os.fsencode(target)).hexdigest()
+    return home / "statusline" / "backups" / f"{digest}.json"
 
 
-def _read_backup(path: Path) -> tuple[bool, JsonValue] | None:
+def _read_backup(path: Path, target: Path) -> tuple[bool, JsonValue] | None:
     try:
         data: object = json.loads(path.read_bytes())
     except FileNotFoundError:
@@ -119,6 +122,7 @@ def _read_backup(path: Path) -> tuple[bool, JsonValue] | None:
         if (
             type(version) is int
             and version == 1
+            and backup.get("settings_path") == target.as_posix()
             and isinstance(had_entry, bool)
             and "previous" in backup
         ):
@@ -129,24 +133,27 @@ def _read_backup(path: Path) -> tuple[bool, JsonValue] | None:
 def get_statusline_statuses(
     *, user_home: Path | None = None
 ) -> tuple[HarnessStatuslineStatus, ...]:
-    home = user_home or statusline_user_home()
+    home = user_home or get_user_home()
     targets = statusline_targets()
     statuses: list[HarnessStatuslineStatus] = []
     for harness, (path, _) in targets.items():
-        backup = _backup_path(home, harness)
+        has_backup = False
         try:
-            status = (
-                _pi_status(path, _pi_state(path))
-                if harness == "pi"
-                else _json_status(harness, path, backup, read_object_entry(path, _STATUS_LINE))
-            )
+            if harness == "pi":
+                status = _pi_status(path, _pi_state(path))
+            else:
+                target = path.resolve()
+                has_backup = _backup_path(home, target).is_file()
+                status = _json_status(
+                    harness, path, has_backup, read_object_entry(target, _STATUS_LINE)
+                )
         except (OSError, ValueError) as error:
             status = HarnessStatuslineStatus(
                 harness,
                 True,
                 "custom",
                 path,
-                backup.is_file(),
+                has_backup,
                 f"Cannot read {path}: {error}",
             )
         statuses.append(status)
@@ -154,29 +161,43 @@ def get_statusline_statuses(
 
 
 def _change_json(harness: str, path: Path, backup: Path, *, install: bool) -> tuple[_Outcome, str]:
-    current = read_object_entry(path, _STATUS_LINE)
-    managed = _current_command(current[1]) == _command(harness)
+    had_entry, previous = read_object_entry(path, _STATUS_LINE)
+    managed = _current_command(previous) == _command(harness)
     if install:
         if managed:
             return "already_installed", "Meridian's statusline command is already installed."
-        had_entry, previous = current
         # The backup must commit before the user's setting can be overwritten.
         atomic_write_text(
             backup,
-            json.dumps({"v": 1, "had_entry": had_entry, "previous": previous}) + "\n",
+            json.dumps(
+                {
+                    "v": 1,
+                    "settings_path": path.as_posix(),
+                    "had_entry": had_entry,
+                    "previous": previous,
+                }
+            )
+            + "\n",
             permissions=PRIVATE_FILE_MODE,
         )
         set_object_entry(path, _STATUS_LINE, {"type": "command", "command": _command(harness)})
         return "installed", "Saved the previous setting and installed Meridian's statusline."
 
-    saved = _read_backup(backup)
-    if saved is None and not managed:
-        return "not_installed", "No Meridian statusline to uninstall."
+    if not managed:
+        try:
+            backup.unlink()
+        except FileNotFoundError:
+            cleared = ""
+        else:
+            cleared = " Cleared the stale backup."
+        if had_entry:
+            return "skipped", "Custom statusLine; left unchanged." + cleared
+        return "not_installed", "No Meridian statusline to uninstall." + cleared
 
+    saved = _read_backup(backup, path)
     restore, previous = saved if saved is not None else (False, None)
     if restore:
-        if managed or current != saved:
-            set_object_entry(path, _STATUS_LINE, previous)
+        set_object_entry(path, _STATUS_LINE, previous)
     else:
         remove_object_entry(path, _STATUS_LINE)
     backup.unlink(missing_ok=True)
@@ -203,7 +224,7 @@ def _change_pi(path: Path, *, install: bool) -> tuple[_Outcome, str]:
 def _change_statuslines(
     harnesses: Sequence[str] | None, user_home: Path | None, *, install: bool
 ) -> tuple[StatuslineChange, ...]:
-    home = user_home or statusline_user_home()
+    home = user_home or get_user_home()
     targets = statusline_targets()
     changes: list[StatuslineChange] = []
     for harness in targets if harnesses is None else dict.fromkeys(harnesses):
@@ -211,19 +232,24 @@ def _change_statuslines(
             changes.append(StatuslineChange(harness, "skipped", None, "Unsupported harness."))
             continue
         path, root = targets[harness]
-        backup = _backup_path(home, harness)
         try:
+            target = path.resolve() if harness != "pi" else path
+            backup = _backup_path(home, target) if harness != "pi" else None
             detected = (
                 harnesses is not None
                 or root.is_dir()
-                or (shutil.which(harness) is not None if install else backup.is_file())
+                or (
+                    shutil.which(harness) is not None
+                    if install
+                    else backup is not None and backup.is_file()
+                )
             )
             if detected:
-                with user_settings_transaction(path):
+                with user_settings_transaction(target):
                     outcome, detail = (
-                        _change_pi(path, install=install)
-                        if harness == "pi"
-                        else _change_json(harness, path, backup, install=install)
+                        _change_json(harness, target, backup, install=install)
+                        if backup is not None
+                        else _change_pi(target, install=install)
                     )
             elif install:
                 outcome, detail = "skipped", "Harness not detected."

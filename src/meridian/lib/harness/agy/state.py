@@ -10,7 +10,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from meridian.lib.harness.process_identity import process_parent_and_birth
+from meridian.lib.harness.agy.process_identity import (
+    agy_process_dir,
+    agy_state_root,
+    process_parent_and_birth,
+)
+from meridian.lib.harness.agy.process_identity import agy_row_path as row_path
 from meridian.lib.platform import fcntl, get_home_path
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
@@ -73,7 +78,7 @@ def user_settings_path() -> Path:
 
 
 def agy_root() -> Path:
-    return get_user_home() / "agy"
+    return agy_state_root(get_user_home())
 
 
 def process_birth(pid: int) -> str | None:
@@ -124,7 +129,7 @@ def runs_print_mode(pid: int) -> bool:
 
 def process_dir(pid: int) -> Path | None:
     birth = process_birth(pid)
-    return None if birth is None else agy_root() / f"{pid}-{birth}"
+    return None if birth is None else agy_process_dir(agy_root(), pid, birth)
 
 
 # ``<pid>-<birth>``, the name ``process_dir`` gives; ``process_birth`` maps to this alphabet.
@@ -173,12 +178,6 @@ def open_conversations() -> set[str]:
 
 def request_path(proc_dir: Path, conversation_id: str) -> Path:
     return proc_dir / "requests" / f"{conversation_id}.json"
-
-
-def row_path(proc_dir: Path, conversation_id: str) -> Path:
-    """The Meridian row the server holds for a conversation: ``spawn_id``, ``chat_id``, roots."""
-
-    return proc_dir / "rows" / f"{conversation_id}.json"
 
 
 def briefed_path(proc_dir: Path, conversation_id: str) -> Path:

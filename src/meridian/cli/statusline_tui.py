@@ -131,11 +131,15 @@ def _harness_rows(
         style = "class:installed" if status.state == "installed" else ""
         rows.append((style, status.state.replace("_", " ")))
         change = changes.get(status.harness)
-        if change is not None and change.outcome != status.state:
-            label = change.outcome.replace("_", " ")
-            style = "class:error" if change.outcome == "error" else "class:muted"
-            detail = f": {change.detail}" if change.outcome in {"error", "skipped"} else ""
-            rows.append((style, f"   {label}{detail}"))
+        if change is not None:
+            label = change.outcome.replace("_", " ") if change.outcome != status.state else ""
+            detail = (
+                change.detail if change.outcome in {"error", "skipped", "not_installed"} else ""
+            )
+            action = ": ".join(filter(None, (label, detail)))
+            if action:
+                style = "class:error" if change.outcome == "error" else "class:muted"
+                rows.append((style, f"   {action}"))
         rows.append(("", "\n"))
     return rows[:-1]
 
@@ -248,7 +252,11 @@ def run_customizer() -> None:
                     always_hide_cursor=True,
                 ),
                 _heading(" Harnesses & actions"),
-                Window(FormattedTextControl(lambda: _harness_rows(statuses, changes)), height=3),
+                Window(
+                    FormattedTextControl(lambda: _harness_rows(statuses, changes)),
+                    wrap_lines=True,
+                    dont_extend_height=True,
+                ),
                 Window(
                     FormattedTextControl(" Codex and OpenCode: unsupported"),
                     height=1,

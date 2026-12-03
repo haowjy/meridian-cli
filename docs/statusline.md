@@ -38,11 +38,9 @@ doesn't pick up the change.
 
 Claude Code and agy install by replacing the `statusLine` entry in their
 user settings, not by replacing the whole file. Uninstall restores the saved
-entry or removes Meridian's entry if there wasn't one before. Use the same
-`CLAUDE_CONFIG_DIR` for install and uninstall: Meridian uses it to find
-Claude's settings, but keeps one Claude backup per Meridian home, not one
-per Claude config directory. Don't install into a second Claude config
-directory using the same Meridian home before uninstalling from the first.
+entry or removes Meridian's entry if there wasn't one before. Each settings
+file has its own backup. If you changed or removed the entry yourself,
+uninstall leaves the settings file alone and clears the stale backup.
 
 Pi's extension only adds the Meridian ID. If you already have a file at
 the extension's path, Meridian leaves it alone. Codex and OpenCode are
@@ -66,6 +64,15 @@ segments = ["model", "cost", "branch"]
 
 This is user-only configuration. Claude Code and agy read it the next time
 they render; you don't need to reinstall. They skip segments for which the
-harness supplied no data. A last-position `branch` aligns to the right when
-the renderer knows the terminal width. Pi's extension doesn't use the
-segment list.
+harness supplied no data. Pi's extension doesn't use the segment list.
+
+| Segment | Shows |
+| --- | --- |
+| `model` | The model answering the session. |
+| `context` | The percentage of context used and the total window size. |
+| `quota` | Usage in the five-hour and weekly quotas. |
+| `cache` | Whether the prompt cache is cold or how long it will stay warm. Claude Code only. |
+| `meridian_id` | The Meridian chat or spawn ID, for tracked sessions. |
+| `cost` | The total cost of the session in USD, when reported. |
+| `cwd` | The name of the current working directory. |
+| `branch` | The current Git branch. It aligns to the right when it is last and the terminal width is known. |

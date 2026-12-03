@@ -8,12 +8,13 @@ import tomlkit
 
 from meridian.lib.platform.atomic import atomic_write_text
 from meridian.lib.platform.locking import lock_file
-from meridian.lib.statusline.fast_config import statusline_user_home, validate_segments
+from meridian.lib.state.user_paths import get_user_home
+from meridian.lib.statusline.fast_config import validate_segments
 
 
 def save_statusline_segments(segments: Sequence[str], *, user_home: Path | None = None) -> Path:
     selected = list(validate_segments(segments))
-    home = user_home or statusline_user_home()
+    home = user_home or get_user_home()
     with lock_file(home / "locks" / "user-config.lock"):
         target = (home / "config.toml").resolve()
         try:

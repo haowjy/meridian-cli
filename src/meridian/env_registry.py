@@ -224,7 +224,6 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_OPENCODE", "OpenCode wait yield interval."),
     _public_config("MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_PI", "Pi wait yield interval."),
     _public_config("MERIDIAN_HOME", "Meridian user-state root override."),
-    _public_config("MERIDIAN_USER_HOME", "Statusline state root if MERIDIAN_HOME is not set."),
     _public_config("MERIDIAN_HOOKS_ENABLED", "Hook dispatch toggle."),
     _public_config("MERIDIAN_KILL_GRACE_MINUTES", "Child termination grace period."),
     _public_config("MERIDIAN_MAX_DEPTH", "Maximum delegated spawn depth."),

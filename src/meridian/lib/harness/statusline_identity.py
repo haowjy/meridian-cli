@@ -8,8 +8,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
-from meridian.lib.harness.process_identity import process_parent_and_birth
-from meridian.lib.statusline.fast_config import statusline_user_home
+from meridian.lib.harness.agy.process_identity import (
+    agy_process_dir,
+    agy_row_path,
+    agy_rows_dir,
+    agy_state_root,
+    process_parent_and_birth,
+)
+from meridian.lib.state.user_paths import get_user_home
 
 
 def resolve_meridian_id(
@@ -26,7 +32,7 @@ def resolve_meridian_id(
         return direct
 
     try:
-        root = (user_home or statusline_user_home(env=env)) / "agy"
+        root = agy_state_root(user_home or get_user_home(env=env))
         if not root.is_dir():
             return ""
     except (OSError, RuntimeError, ValueError):
@@ -36,29 +42,33 @@ def resolve_meridian_id(
     for _ in range(6):
         if pid <= 1:
             break
-        identity = process_parent_and_birth(pid)
+        identity = process_parent_and_birth(pid, timeout=0.5)
         if identity is None:
             break
         parent, birth = identity
-        rows = root / f"{pid}-{birth}" / "rows"
+        proc_dir = agy_process_dir(root, pid, birth)
         try:
-            if rows.is_dir():
-                return _row_id(rows, conversation)
+            if agy_rows_dir(proc_dir).is_dir():
+                return _row_id(proc_dir, conversation)
         except OSError:
             return ""
         pid = parent
     return ""
 
 
-def _row_id(rows: Path, conversation: str) -> str:
+def _row_id(proc_dir: Path, conversation: str) -> str:
     try:
         if conversation:
             # A supplied ID must never name a file outside this process's rows.
             if "/" in conversation or "\x00" in conversation:
                 return ""
-            row = rows / f"{conversation}.json"
+            row = agy_row_path(proc_dir, conversation)
         else:
-            row = max(rows.glob("*.json"), key=lambda path: path.stat().st_mtime_ns, default=None)
+            row = max(
+                agy_rows_dir(proc_dir).glob("*.json"),
+                key=lambda path: path.stat().st_mtime_ns,
+                default=None,
+            )
         if row is None:
             return ""
         value: object = json.loads(row.read_bytes())

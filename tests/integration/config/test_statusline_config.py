@@ -1,9 +1,7 @@
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
-from meridian.lib.config.models import MeridianConfig, StatuslineConfig
 from meridian.lib.statusline.config_store import save_statusline_segments
 from meridian.lib.statusline.fast_config import DEFAULT_SEGMENTS, load_fast_statusline_config
 
@@ -34,13 +32,3 @@ def test_statusline_config_fast_reader_tolerates_user_edits(tmp_path: Path) -> N
     assert load_fast_statusline_config(tmp_path).segments == ("model", "branch")
     path.write_text("[statusline]\nsegments = []")
     assert load_fast_statusline_config(tmp_path).segments == ()
-
-
-def test_statusline_config_model_validates_segment_names() -> None:
-    assert MeridianConfig().statusline.segments == DEFAULT_SEGMENTS
-    assert StatuslineConfig.model_validate({"segments": ["cwd", "branch"]}).segments == (
-        "cwd",
-        "branch",
-    )
-    with pytest.raises(ValidationError, match="Unknown statusline segment"):
-        StatuslineConfig(segments=("typo",))
