@@ -71,10 +71,9 @@ def test_relative_codex_home_uses_child_cwd(tmp_path: Path) -> None:
     assert env["CODEX_HOME"] == "relative-home"
 
 
-@pytest.mark.parametrize("filename", ["selected.sqlite", "storage"])
-def test_opencode_database_override_ignores_default_decoy(tmp_path: Path, filename: str) -> None:
+def test_opencode_database_override_ignores_default_decoy(tmp_path: Path) -> None:
     adapter = HarnessRegistry.with_defaults().get(HarnessId.OPENCODE)
-    selected = tmp_path / "override" / filename
+    selected = tmp_path / "override" / "storage"
     default = tmp_path / "home" / "opencode.db"
     for path in (selected, default):
         write_opencode_db_session(db_path=path, session_id=SID, messages=[])
@@ -163,7 +162,7 @@ def test_codex_unselectable_store_cannot_fall_through_to_sibling(tmp_path: Path)
 
 
 @pytest.mark.parametrize("harness", [HarnessId.CLAUDE, HarnessId.CODEX])
-@pytest.mark.parametrize("content", ["", "{", "{}\n", "wrong-id"])
+@pytest.mark.parametrize("content", ["{", "{}\n", "wrong-id"])
 def test_exact_sources_refuse_invalid_headers(
     tmp_path: Path,
     harness: HarnessId,

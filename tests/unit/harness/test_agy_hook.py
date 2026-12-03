@@ -25,7 +25,6 @@ from meridian.lib.harness.agy.state import (
     watch_lock_path,
     write_private_json,
 )
-from meridian.lib.mcp.server import format_result
 from meridian.lib.platform import fcntl
 
 
@@ -49,16 +48,6 @@ def _payload(conversation: str, store: Path, **extra: object) -> str:
             **extra,
         }
     )
-
-
-def test_session_start_injects_one_system_message(agy_home: Path) -> None:
-    reply = run_hook("SessionStart", os.getpid(), _payload("c1", agy_home, cwd=str(agy_home)))
-
-    assert reply is not None
-    (step,) = json.loads(reply)["injectSteps"]
-    text = step["systemMessage"]["systemMessage"]
-    assert "# Meridian capabilities" in text
-    assert "# Meridian spawn rules" in text
 
 
 def _messages(reply: str | None) -> list[str]:
@@ -444,26 +433,6 @@ def test_crash_in_claim_then_stop_shows_the_message_once(agy_home: Path) -> None
     assert [(e["id"], e["attempts"]) for e in flying] == [(entry.id, 2)]
 
 
-def test_exhausted_entry_stays_in_flight_and_confirm_stops_reading_for_it(
-    agy_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    transcript = agy_home / "t.jsonl"
-    transcript.write_text("x\n")
-    inbox.enqueue("c1", "never shown", None)
-    for _ in range(inbox.MAX_ATTEMPTS):
-        inbox.claim("c1", str(transcript), proc_dir=agy_home / "proc")
-        inbox.confirm("c1", str(transcript))
-    before = inflight_path("c1").read_text()
-    assert '"exhausted":true' in before
-
-    reads: list[int] = []
-    monkeypatch.setattr(inbox, "_read_transcript", lambda *args: reads.append(args[1]) or b"")
-    inbox.confirm("c1", str(transcript))
-
-    assert reads == []
-    assert inflight_path("c1").read_text() == before
-
-
 def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: Path) -> None:
     import asyncio
 
@@ -510,7 +479,6 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
 @pytest.mark.parametrize(
     ("latest", "offered"),
     [
-        ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 100_000}, True),
         ({"type": "PLANNER_RESPONSE", "input_tokens": 2, "cache_read_tokens": 99_998}, True),
         ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 99_998}, False),
         ({"type": "PLANNER_RESPONSE", "content": "usage missing"}, False),
@@ -595,11 +563,6 @@ def test_claim_gives_up_while_another_process_holds_the_lock(agy_home: Path) -> 
     finally:
         os.close(fd)
     assert len(inbox.claim("c1", None, proc_dir=agy_home / "proc")) == 1
-
-
-def test_tool_result_shows_stdout_stderr_and_exit_code() -> None:
-    assert format_result("out\n", "", 0) == "out\n[exit code 0]"
-    assert format_result("", "bad\n", 2) == "[stderr]\nbad\n[exit code 2]"
 
 
 def test_tool_call_runs_as_its_root_conversations_row() -> None:

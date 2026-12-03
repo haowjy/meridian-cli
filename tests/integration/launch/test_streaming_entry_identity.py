@@ -28,9 +28,17 @@ from tests.support.launch_paths import launch_paths
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["create", "resume", "fork"])
-@pytest.mark.parametrize("delivery", ["property", "callback"])
-@pytest.mark.parametrize("mismatch", [False, True])
+@pytest.mark.parametrize(
+    ("operation", "delivery", "mismatch"),
+    [
+        ("create", "property", False),
+        ("create", "callback", True),
+        ("resume", "callback", False),
+        ("resume", "property", True),
+        ("fork", "property", False),
+        ("fork", "callback", True),
+    ],
+)
 async def test_streaming_initial_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

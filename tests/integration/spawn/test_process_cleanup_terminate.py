@@ -89,43 +89,6 @@ def _cleanup_result(
     )
 
 
-def test_terminate_spawn_scopes_skips_persisted_release_and_active_session_lease(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from meridian.lib.spawn import cleanup as process_cleanup
-
-    record = _persist_spawn(tmp_path)
-    released = _scope("released", pid=101)
-    leased = _scope(
-        "leased",
-        owner_policy="session_owned",
-        owner_id="session-9",
-        pid=202,
-    )
-    for scope in (released, leased):
-        record_scope(launch_paths(tmp_path, SpawnId(record.id)), scope)
-    mark_scope_released(launch_paths(tmp_path, SpawnId(record.id)), released.release_id)
-    monkeypatch.setattr(
-        _psutil,
-        "Process",
-        lambda pid: type("LiveProc", (), {"create_time": lambda self: 10.0})(),
-    )
-
-    def _unexpected(*args: object, **kwargs: object) -> CleanupResult:
-        raise AssertionError("terminate_scope_sync should not be called for skipped scopes")
-
-    monkeypatch.setattr(process_cleanup, "terminate_scope_sync", _unexpected)
-
-    results = terminate_spawn_scopes(tmp_path, record, reason="reaper", grace_seconds=4.0)
-
-    assert [(result.scope_id, result.skip_reason) for result in results] == [
-        ("released", "already_released"),
-        ("leased", "active_session_lease"),
-    ]
-    assert not is_scope_released(launch_paths(tmp_path, SpawnId(record.id)), leased.release_id)
-
-
 @pytest.mark.parametrize(
     ("process_factory", "root_created_at_epoch", "expected_skip"),
     [
@@ -183,3 +146,22 @@ def test_session_lease_cleanup_uses_birth_checked_os_liveness(
     assert is_scope_released(launch_paths(tmp_path, SpawnId(record.id)), scope.release_id) is (
         not expected_skip
     )
+
+
+def test_spawn_cleanup_does_not_signal_an_already_released_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from meridian.lib.spawn import cleanup as process_cleanup
+
+    record = _persist_spawn(tmp_path)
+    released = _scope("released")
+    launch = launch_paths(tmp_path, SpawnId(record.id))
+    record_scope(launch, released)
+    mark_scope_released(launch, released.release_id)
+
+    def unexpected_signal(*args: object, **kwargs: object) -> CleanupResult:
+        pytest.fail("cleanup attempted to signal a released scope")
+
+    monkeypatch.setattr(process_cleanup, "terminate_scope_sync", unexpected_signal)
+    [result] = terminate_spawn_scopes(tmp_path, record, reason="reaper")
+    assert result.skip_reason == "already_released"

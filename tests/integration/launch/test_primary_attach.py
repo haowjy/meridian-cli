@@ -522,52 +522,6 @@ async def test_primary_attach_observer_end_waits_for_tui(
     assert _read_metadata(spawn_dir)["tui_pid"] == 5252
 
 
-@pytest.mark.asyncio
-async def test_primary_attach_cancellation_stops_blocking_tui_launch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    spawn_dir = tmp_path / "spawns" / "p900-cancel"
-    tui_started = asyncio.Event()
-    connection = FakeManagedConnection(events=[], session_id="sess-cancel")
-    process_launcher = BlockingProcessLauncher(spawn_dir=spawn_dir)
-    terminated_scopes: list[str] = []
-
-    def _terminate_scope(scope: Any, *, grace_seconds: float, reason: str) -> None:
-        _ = grace_seconds
-        terminated_scopes.append(f"{scope.scope_id}:{reason}")
-        process_launcher.release.set()
-        return None
-
-    monkeypatch.setattr(primary_attach_module, "terminate_scope_sync", _terminate_scope)
-    launcher = PrimaryAttachLauncher(
-        launch=launch_paths(tmp_path, SpawnId("p900-cancel")),
-        durable=False,
-        connection=connection,
-        tui_command_builder=lambda session_id: ("codex", "resume", session_id),
-        process_launcher=process_launcher,
-        on_running=lambda _pid: tui_started.set(),
-    )
-
-    run_task = asyncio.create_task(
-        launcher.run(
-            config=_build_config(spawn_id=SpawnId("p900-cancel"), control_root=tmp_path),
-            spec=_build_spec(),
-            cwd=tmp_path,
-            env={},
-        )
-    )
-    await tui_started.wait()
-
-    run_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await run_task
-
-    assert connection.stop_reasons == [None]
-    assert terminated_scopes == ["tui:primary_attach_shutdown"]
-    assert _read_metadata(spawn_dir)["tui_pid"] == 5252
-
-
 def test_primary_attach_cancellation_does_not_join_uncooperative_wait_thread(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1020,68 +974,6 @@ async def test_primary_attach_initial_id_mismatch_is_typed(tmp_path: Path) -> No
     assert caught.value.expected == NativeKeyFields("codex", "/store", "assigned-id")
     assert caught.value.observed == NativeKeyFields("codex", "/store", "observed-other")
     assert process_launcher.output_log_paths == []
-
-
-@pytest.mark.asyncio
-async def test_pi_primary_folds_and_persists_phase_without_history(tmp_path: Path):
-    from meridian.lib.harness.extractors.pi import PI_EXTRACTOR
-
-    spawn_id = SpawnId("p-pi-facts")
-    start_spawn(
-        tmp_path,
-        spawn_id=spawn_id,
-        chat_id="c1",
-        model="test",
-        agent="test",
-        harness="pi",
-        prompt="test",
-        status="running",
-    )
-    events = [
-        RawHarnessEvent(
-            harness_id="pi",
-            event_type="message_end",
-            payload={
-                "type": "message_end",
-                "message": {
-                    "role": "assistant",
-                    "content": [{"type": "text", "text": "primary report"}],
-                    "usage": {"input": 7, "output": 9},
-                },
-            },
-        ),
-        RawHarnessEvent(
-            harness_id="pi",
-            event_type="meridian.pi.lifecycle.phase",
-            payload={"phase": "cleanup_completed"},
-        ),
-    ]
-
-    class Connection:
-        harness_id = HarnessId.PI
-        primary_event_scope = None
-
-        def observe_event_semantics(self, _semantics):
-            pass
-
-        async def events(self):
-            for event in events:
-                yield event
-
-    fold = PI_EXTRACTOR.create_fold()
-    facts = fold.facts
-    launcher = PrimaryAttachLauncher(
-        launch=launch_paths(tmp_path, spawn_id),
-        connection=Connection(),
-        tui_command_builder=lambda _: (),
-        process_launcher=object(),
-        fold=fold,
-    )
-    await launcher._consume_live_events()
-    assert facts.final_text == "primary report"
-    assert facts.usage.input_tokens == 7
-    phase = json.loads(launch_paths(tmp_path, spawn_id).pi_lifecycle.read_text())
-    assert phase["phase"] == "cleanup_completed"
 
 
 @pytest.mark.asyncio

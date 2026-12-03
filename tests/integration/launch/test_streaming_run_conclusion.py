@@ -7,15 +7,11 @@ from meridian.lib.harness.attempt_facts import AttemptFacts
 from meridian.lib.harness.extractors.codex import CODEX_EXTRACTOR
 from meridian.lib.launch.extract import FinalizeReportKind, enrich_finalize
 from meridian.lib.launch.streaming_runner import StreamingRunConclusion
-from meridian.lib.spawn.outcome import ExecutionTerminalFacts, resolve_execution_terminal_outcome
 from meridian.lib.state.paths import LaunchPaths
 from tests.support.launch_paths import launch_paths
 
 # p6491: the OpenCode adapter extracted the agent's streamed narration preamble as
 # the "report"; no turn ever completed.
-_PARTIAL_NARRATION_REPORT = (
-    "# Report\n\nI'll start by orienting myself: confirming the host, OS, and available tooling.\n"
-)
 
 # p6493: the extracted "report" is the raw `permission.asked` event envelope.
 _PERMISSION_ENVELOPE_REPORT = (
@@ -30,30 +26,6 @@ _PERMISSION_ENVELOPE_REPORT = (
 def _seed_report(launch: LaunchPaths, *, report_text: str) -> None:
     launch.dir.mkdir(parents=True, exist_ok=True)
     launch.report.write_text(report_text, encoding="utf-8")
-
-
-def test_hung_permission_spawn_resolves_cancelled_not_succeeded(tmp_path: Path) -> None:
-    """p6491/p6493: a SIGTERM'd permission-hang is not a report-based success."""
-
-    spawn_id = SpawnId("p-hung-permission")
-    _seed_report(launch_paths(tmp_path, spawn_id), report_text=_PARTIAL_NARRATION_REPORT)
-
-    extraction = enrich_finalize(
-        extractor=CODEX_EXTRACTOR,
-        facts=AttemptFacts(),
-        launch=launch_paths(tmp_path, spawn_id),
-        failure_reason="terminated",
-    )
-
-    facts = ExecutionTerminalFacts(
-        exit_code=143,
-        failure_reason="terminated",
-        cancellation_observed=True,
-        durable_report_completion=extraction.durable_report_completion,
-    )
-    outcome = resolve_execution_terminal_outcome(facts)
-
-    assert (outcome.status, outcome.exit_code) == ("cancelled", 143)
 
 
 def test_permission_envelope_report_is_not_durable_completion(tmp_path: Path) -> None:

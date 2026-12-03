@@ -1,5 +1,3 @@
-"""Session browse handoff contract: the argv a resumed/forked session is exec'd with."""
-
 from __future__ import annotations
 
 import os

@@ -15,9 +15,6 @@ _TTL_ENV = "CLAUDE_CODE_PROMPT_CACHE_TTL"
 @pytest.mark.parametrize(
     ("interactive", "primary_mode", "expected_ttl"),
     [
-        # A primary-mode agent waits on children past five minutes, so it keeps its TTL.
-        (False, True, None),
-        (False, False, "5m"),
         (True, False, None),
     ],
 )

@@ -33,7 +33,6 @@ from meridian.lib.launch.request import (
 from meridian.lib.platform.process_scope import fallback as process_scope_fallback
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
-from tests.support.fakes import FakeClock
 from tests.support.launch import build_launch_context
 from tests.support.launch_paths import launch_paths
 from tests.support.pi_extensions import configure_pi_extension_projection
@@ -170,10 +169,6 @@ class _ReportThenHangConnection:
 
 
 class _OpenCodeTerminalWithScopeConnection:
-    harness = HarnessId.OPENCODE
-    terminal_event_type = "session.idle"
-    terminal_payload_session_key = "sessionID"
-
     def __init__(self, request_handler: object | None = None) -> None:
         _ = request_handler
         self.state = "created"
@@ -202,7 +197,7 @@ class _OpenCodeTerminalWithScopeConnection:
 
     @property
     def harness_id(self) -> HarnessId:
-        return self.harness
+        return HarnessId.OPENCODE
 
     @property
     def spawn_id(self) -> SpawnId:
@@ -218,11 +213,7 @@ class _OpenCodeTerminalWithScopeConnection:
 
     @property
     def primary_event_scope(self) -> PrimaryEventScope | None:
-        if self.harness is HarnessId.CODEX:
-            return PrimaryEventScope(HarnessId.CODEX, self._session_id, True)
-        if self.harness is HarnessId.OPENCODE:
-            return PrimaryEventScope(HarnessId.OPENCODE, self._session_id)
-        return None
+        return PrimaryEventScope(HarnessId.OPENCODE, self._session_id)
 
     def observe_event_semantics(self, semantics: object) -> None:
         _ = semantics
@@ -305,31 +296,13 @@ class _OpenCodeTerminalWithScopeConnection:
         spawn_dir.mkdir(parents=True, exist_ok=True)
         (spawn_dir / "report.md").write_text("# Done\n\nOpenCode completed.\n", encoding="utf-8")
         yield RawHarnessEvent(
-            event_type=self.terminal_event_type,
-            harness_id=self.harness.value,
+            event_type="session.idle",
+            harness_id=HarnessId.OPENCODE.value,
             payload={
-                "type": self.terminal_event_type,
-                self.terminal_payload_session_key: self._session_id,
+                "type": "session.idle",
+                "sessionID": self._session_id,
             },
         )
-
-
-class _CodexTerminalWithScopeConnection(_OpenCodeTerminalWithScopeConnection):
-    harness = HarnessId.CODEX
-    terminal_event_type = "turn/completed"
-    terminal_payload_session_key = "threadId"
-
-
-class _EndMonotonicFailsClock(FakeClock):
-    def __init__(self, start: float = 0.0) -> None:
-        super().__init__(start=start)
-        self._monotonic_reads = 0
-
-    def monotonic(self) -> float:
-        self._monotonic_reads += 1
-        if self._monotonic_reads >= 2:
-            raise RuntimeError("end monotonic unavailable")
-        return super().monotonic()
 
 
 def _build_request() -> SpawnRequest:

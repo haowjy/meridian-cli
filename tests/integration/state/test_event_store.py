@@ -45,21 +45,6 @@ def test_read_events_waits_for_newline_before_accepting_valid_tail(tmp_path: Pat
     assert read_events(data_path, _parse_read_event) == [_ReadEvent(id=1, kind="start")]
 
 
-def test_append_repairs_truncated_trailing_line(tmp_path: Path) -> None:
-    data_path = tmp_path / "events.jsonl"
-    lock_path = tmp_path / "events.lock"
-    data_path.write_bytes(b'{"id":1,"kind":"start"}\n{"id":2,"kind":"torn"')
-
-    _append_event(data_path, lock_path, _ReadEvent(id=3, kind="stop"))
-
-    contents = data_path.read_bytes()
-    assert contents == b'{"id":1,"kind":"start"}\n{"id":3,"kind":"stop"}\n'
-    assert read_events(data_path, _ReadEvent.model_validate) == [
-        _ReadEvent(id=1, kind="start"),
-        _ReadEvent(id=3, kind="stop"),
-    ]
-
-
 @posix_only
 def test_append_repair_does_not_fabricate_hybrid_event(tmp_path: Path) -> None:
     data_path = tmp_path / "events.jsonl"

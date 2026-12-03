@@ -1,7 +1,9 @@
 # qa-validated: test-suite-redesign
 from __future__ import annotations
 
-from collections.abc import Generator
+import asyncio
+import signal
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
@@ -10,12 +12,19 @@ from meridian.cli import streaming_serve as streaming_serve_module
 from meridian.cli.invocation import GlobalOptions, invocation_scope
 from meridian.cli.output import OutputConfig
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
-from meridian.lib.core.types import HarnessId
+from meridian.lib.core.types import HarnessId, SpawnId
+from meridian.lib.harness.connections.base import ConnectionConfig
+from meridian.lib.launch import streaming_runner
+from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.ops.runtime import resolve_runtime_root
 from meridian.lib.state.spawn_store import get_spawn
+from meridian.lib.streaming import spawn_manager
 from meridian.lib.streaming.spawn_manager import DrainOutcome
 from tests.support.fixtures import write_agent, write_minimal_mars_config
 from tests.support.launch import stub_bundle_request_and_resolve
+from tests.support.launch_paths import launch_paths
+from tests.support.pi import NoopControlServer
+from tests.support.resident_drain import FakeResidentConnection
 
 
 @pytest.fixture(autouse=True)
@@ -72,28 +81,6 @@ async def test_streaming_serve_shutdown_finalizes_once_as_cancelled(
 
 
 @pytest.mark.asyncio
-async def test_streaming_serve_start_failure_finalizes_failed_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_root = resolve_runtime_root(tmp_path)
-
-    async def _run_streaming_spawn(**kwargs: object) -> DrainOutcome:
-        _ = kwargs
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(streaming_serve_module, "run_streaming_spawn", _run_streaming_spawn)
-
-    with pytest.raises(RuntimeError, match="boom"):
-        await streaming_serve_module.streaming_serve("codex", "hello")
-
-    row = get_spawn(runtime_root, "p1")
-    assert row is not None
-    assert row.status == "failed"
-    assert row.terminal.error == "boom"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("run_fails", [False, True])
 async def test_enrichment_failure_never_blocks_terminal_write(tmp_path, monkeypatch, run_fails):
     async def run(**kwargs):
@@ -115,3 +102,51 @@ async def test_enrichment_failure_never_blocks_terminal_write(tmp_path, monkeypa
     assert row.status == ("failed" if run_fails else "succeeded")
     assert row.terminal.input_tokens is None
     assert row.terminal.error == ("original run error" if run_fails else None)
+
+
+@pytest.mark.asyncio
+async def test_streaming_runner_cancels_with_the_received_signal_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cancels: list[None] = []
+
+    class Connection(FakeResidentConnection):
+        async def send_cancel(self) -> None:
+            cancels.append(None)
+
+    connection = Connection(HarnessId.CODEX)
+
+    def receive_sigterm(
+        loop: asyncio.AbstractEventLoop,
+        shutdown: asyncio.Event,
+        received: list[signal.Signals | None],
+    ) -> Callable[[], None]:
+        received[0] = signal.SIGTERM
+        shutdown.set()
+        return lambda: None
+
+    monkeypatch.setattr(spawn_manager, "ControlSocketServer", lambda *_: NoopControlServer())
+    monkeypatch.setattr(
+        "meridian.lib.harness.connections.get_connection_class",
+        lambda *_args, **_kwargs: lambda **_options: connection,
+    )
+    monkeypatch.setattr(streaming_runner, "_receive_cancel_signals", receive_sigterm)
+
+    spawn_id = SpawnId("p-test-signal")
+    outcome = await streaming_runner.run_streaming_spawn(
+        config=ConnectionConfig(
+            launch=launch_paths(tmp_path, spawn_id),
+            harness_id=HarnessId.CODEX,
+            prompt="hello",
+            control_root=tmp_path,
+            child_env={},
+        ),
+        spec=ResolvedLaunchSpec(prompt="hello"),
+        runtime_root=resolve_runtime_root(tmp_path),
+        project_root=tmp_path,
+        spawn_id=spawn_id,
+        startup_timeout_seconds=5.0,
+    )
+
+    assert (outcome.status, outcome.exit_code) == ("cancelled", 143)
+    assert len(cancels) == 1

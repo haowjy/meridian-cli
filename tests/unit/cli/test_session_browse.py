@@ -3,12 +3,7 @@ from __future__ import annotations
 import pytest
 
 from meridian.cli.browse.model import build_lineage_nodes
-from meridian.cli.session_cmd import (
-    Interactive,
-    Plain,
-    Refused,
-    resolve_browse_presentation,
-)
+from meridian.cli.session_cmd import Interactive, Plain, Refused, resolve_browse_presentation
 from meridian.lib.ops.session_lineage import SessionLineageEdge
 
 

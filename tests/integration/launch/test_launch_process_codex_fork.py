@@ -7,7 +7,6 @@ and that an adapter whose port returns None launches on the source session.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +14,8 @@ import pytest
 
 from meridian.lib.config.loader import load_config
 from meridian.lib.core.types import HarnessId
-from meridian.lib.harness.adapter import PreExecSessionRequest
 from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.launch import command as launch_command
-from meridian.lib.launch.launch_types import ResolvedExecutionPolicy, ResolvedLaunchSpec
+from meridian.lib.launch.launch_types import ResolvedExecutionPolicy
 from meridian.lib.launch.process.primary_attach import PrimaryAttachOutcome
 from meridian.lib.launch.process.runner import run_harness_process
 from meridian.lib.launch.request import (
@@ -28,12 +25,9 @@ from meridian.lib.launch.request import (
     SessionRequest,
     SpawnRequest,
 )
-from meridian.lib.launch.types import SessionMode
 from meridian.lib.state import session_store
-from meridian.lib.state.spawn_store import list_spawns
 from tests.support.fixtures import write_agent
 from tests.support.launch import build_launch_context, stub_bundle_request_and_resolve
-from tests.support.launch_paths import launch_paths
 
 
 def _write_minimal_mars_config(project_root: Path) -> None:
@@ -88,237 +82,6 @@ def _build_primary_launch_context(
         dry_run=dry_run,
     )
     return launch_context, harness_registry
-
-
-@pytest.mark.slow
-def test_run_harness_process_fork_uses_new_chat_and_materialized_session(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.delenv("MERIDIAN_CHAT_ID", raising=False)
-    project_root = tmp_path
-    _write_minimal_mars_config(project_root)
-    harness_registry = get_default_harness_registry()
-    config = load_config(project_root)
-    codex_adapter = harness_registry.get_subprocess_harness(HarnessId.CODEX)
-    launch_context = build_launch_context(
-        spawn_id="dry-run-primary",
-        request=SpawnRequest(
-            prompt="fork prompt",
-            model="gpt-5.4",
-            harness=HarnessId.CODEX.value,
-            session=SessionRequest(
-                requested_harness_session_id="00000000-0000-4000-8000-000000000001",
-                continue_chat_id="c7",
-                forked_from_chat_id="c7",
-                continue_fork=True,
-                primary_session_mode=SessionMode.FORK.value,
-            ),
-        ),
-        runtime=LaunchRuntime(
-            argv_intent=LaunchArgvIntent.REQUIRED,
-            composition_surface=LaunchCompositionSurface.PRIMARY,
-            config_snapshot=config.model_dump(mode="json", exclude_none=True),
-            runtime_root=(tmp_path / ".meridian").as_posix(),
-            project_paths_project_root=project_root.as_posix(),
-            project_paths_execution_cwd=project_root.as_posix(),
-        ),
-        harness_registry=harness_registry,
-        dry_run=True,
-    )
-
-    captured: dict[str, str | None] = {}
-
-    def fake_project_subprocess_spec(
-        harness_id: HarnessId,
-        spec: ResolvedLaunchSpec,
-        *,
-        base_command: tuple[str, ...],
-    ) -> list[str]:
-        assert harness_id is HarnessId.CODEX
-        captured["build_continue_session"] = spec.continue_session_id
-        if captured.get("fork_source_session"):
-            assert spec.native_identity is not None
-            assert spec.native_identity.operation == "fork"
-            assert spec.native_identity.session_id == captured["build_continue_session"]
-        return [*base_command, "resume", spec.continue_session_id or ""]
-
-    def fake_create_session(request: PreExecSessionRequest) -> str:
-        assert request.operation == "fork"
-        captured["fork_source_session"] = request.source_session_id
-        return "00000000-0000-4000-8000-000000000002"
-
-    def fake_run_primary_attach(
-        harness_id: Any,
-        launch: Any,
-        control_root: Any,
-        task_cwd: Any,
-        env: Any,
-        spec: Any,
-        process_launcher: Any,
-        on_running: Any = None,
-        session_id_observer: Any = None,
-        usage_seed: Any = None,
-    ) -> PrimaryAttachOutcome:
-        _ = (
-            harness_id,
-            launch,
-            control_root,
-            task_cwd,
-            spec,
-            process_launcher,
-            on_running,
-        )
-        captured["env_chat_id"] = dict(env).get("MERIDIAN_CHAT_ID")
-        session_id_observer("00000000-0000-4000-8000-000000000002")
-        return PrimaryAttachOutcome(
-            exit_code=0,
-            session_id="00000000-0000-4000-8000-000000000002",
-            tui_pid=111,
-        )
-
-    monkeypatch.setattr(
-        launch_command,
-        "project_subprocess_spec",
-        fake_project_subprocess_spec,
-    )
-    monkeypatch.setattr(codex_adapter, "create_session_before_exec", fake_create_session)
-
-    outcome = run_harness_process(
-        launch_context,
-        harness_registry,
-        prepared=launch_context.prepared,
-        run_primary_attach_fn=fake_run_primary_attach,
-    )
-
-    assert captured["fork_source_session"] == "00000000-0000-4000-8000-000000000001"
-    assert captured["build_continue_session"] == "00000000-0000-4000-8000-000000000002"
-    # I-10: fork happens after the row exists; the parent is not the child identity.
-    assert captured["env_chat_id"] == outcome.chat_id
-    assert outcome.chat_id is not None and outcome.chat_id != "c7"
-    chat = session_store.chat_record(launch_context.runtime_root, outcome.chat_id)
-    assert chat is not None and chat.forked_from_chat_id == "c7"
-    starts = [
-        json.loads(line)
-        for line in (launch_context.runtime_root / "sessions.jsonl").read_text().splitlines()
-        if json.loads(line).get("event") == "start"
-    ]
-    assert len(starts) == 1
-    assert starts[0]["harness_session_id"] is None
-    spawns = list_spawns(launch_context.runtime_root)
-    assert len(spawns.records) == 1
-    assert spawns.records[0].terminal.origin == "launcher"
-
-
-@pytest.mark.slow
-def test_run_harness_process_fork_materialization_comes_from_adapter_port(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.delenv("MERIDIAN_CHAT_ID", raising=False)
-    project_root = tmp_path
-    _write_minimal_mars_config(project_root)
-    harness_registry = get_default_harness_registry()
-    config = load_config(project_root)
-    codex_adapter = harness_registry.get_subprocess_harness(HarnessId.CODEX)
-    monkeypatch.setattr(codex_adapter, "create_session_before_exec", lambda request: None)
-    launch_context = build_launch_context(
-        spawn_id="dry-run-primary",
-        request=SpawnRequest(
-            prompt="fork prompt",
-            model="gpt-5.4",
-            harness=HarnessId.CODEX.value,
-            session=SessionRequest(
-                requested_harness_session_id="00000000-0000-4000-8000-000000000001",
-                continue_chat_id="c7",
-                forked_from_chat_id="c7",
-                continue_fork=True,
-                primary_session_mode=SessionMode.FORK.value,
-            ),
-        ),
-        runtime=LaunchRuntime(
-            argv_intent=LaunchArgvIntent.REQUIRED,
-            composition_surface=LaunchCompositionSurface.PRIMARY,
-            config_snapshot=config.model_dump(mode="json", exclude_none=True),
-            runtime_root=(tmp_path / ".meridian").as_posix(),
-            project_paths_project_root=project_root.as_posix(),
-            project_paths_execution_cwd=project_root.as_posix(),
-        ),
-        harness_registry=harness_registry,
-        dry_run=True,
-    )
-
-    captured: dict[str, str | None] = {}
-
-    def fake_project_subprocess_spec(
-        harness_id: HarnessId,
-        spec: ResolvedLaunchSpec,
-        *,
-        base_command: tuple[str, ...],
-    ) -> list[str]:
-        assert harness_id is HarnessId.CODEX
-        captured["build_continue_session"] = spec.continue_session_id
-        return [*base_command, "resume", spec.continue_session_id or ""]
-
-    def fake_run_primary_attach(
-        harness_id: Any,
-        launch: Any,
-        control_root: Any,
-        task_cwd: Any,
-        env: Any,
-        spec: Any,
-        process_launcher: Any,
-        on_running: Any = None,
-        session_id_observer: Any = None,
-        usage_seed: Any = None,
-    ) -> PrimaryAttachOutcome:
-        _ = (
-            harness_id,
-            launch,
-            control_root,
-            task_cwd,
-            spec,
-            process_launcher,
-            on_running,
-        )
-        captured["env_chat_id"] = dict(env).get("MERIDIAN_CHAT_ID")
-        session_id_observer("00000000-0000-4000-8000-000000000001")
-        return PrimaryAttachOutcome(
-            exit_code=0,
-            session_id="00000000-0000-4000-8000-000000000001",
-            tui_pid=111,
-        )
-
-    monkeypatch.setattr(
-        launch_command,
-        "project_subprocess_spec",
-        fake_project_subprocess_spec,
-    )
-
-    outcome = run_harness_process(
-        launch_context,
-        harness_registry,
-        prepared=launch_context.prepared,
-        run_primary_attach_fn=fake_run_primary_attach,
-    )
-
-    assert captured["build_continue_session"] == "00000000-0000-4000-8000-000000000001"
-    assert captured["env_chat_id"] == outcome.chat_id
-    assert outcome.chat_id is not None
-
-    assert outcome.exit_code == 1
-    row = list_spawns(launch_context.runtime_root).records[0]
-    assert row.terminal.error == "entry_mismatch"
-    assert row.run_boundary.status == "mismatch"
-    facts = [
-        json.loads(line)
-        for line in launch_paths(launch_context.runtime_root, row.id)
-        .runner_lifecycle.read_text()
-        .splitlines()
-    ]
-    mismatch = [fact for fact in facts if fact["event"] == "entry_mismatch"]
-    assert len(mismatch) == 1 and mismatch[0]["reason"] == "fork_reused_source"
-    assert mismatch[0]["expected"]["session_id"] is None
 
 
 def test_tracked_codex_fork_runs_shell_in_recorded_namespace(

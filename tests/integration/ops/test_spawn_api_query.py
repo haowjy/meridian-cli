@@ -1,10 +1,4 @@
-# qa-validated: pi-rpc-quiescence
-"""spawn stats, list, show, cancel_all, and wait checkpoint behaviors.
-
-spawn_create_sync tests live in test_spawn_api_create.py.
-
-# qa-validated: test-suite-redesign
-"""
+"""Spawn wait observation state and tool-budget checkpoints."""
 
 import json
 from pathlib import Path
@@ -21,7 +15,6 @@ from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import acquire, lock_path
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.support.fakes import FakeClock
-from tests.support.launch_paths import launch_paths
 
 
 def _state_root(project_root: Path) -> Path:
@@ -68,30 +61,6 @@ def test_wait_can_fetch_results_without_consuming_parent_notifications(
         assert observed["wait_pins"] == {}
     else:
         assert not observed_path.exists()
-
-
-def _write_primary_meta(
-    runtime_root: Path,
-    spawn_id: str,
-    *,
-    activity: str,
-    backend_pid: int | None = None,
-    tui_pid: int | None = None,
-) -> None:
-    meta_path = launch_paths(runtime_root, spawn_id).primary_meta
-    meta_path.parent.mkdir(parents=True, exist_ok=True)
-    meta_path.write_text(
-        json.dumps(
-            {
-                "managed_backend": True,
-                "activity": activity,
-                "backend_pid": backend_pid,
-                "tui_pid": tui_pid,
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
 
 
 def test_tool_wait_budget_checkpoints_an_explicit_timeout(

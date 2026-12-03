@@ -60,7 +60,7 @@ def _view(output: SessionLogOutput) -> list[tuple[int, str, str]]:
     return [(entry.index, entry.role, entry.content) for entry in output.entries]
 
 
-def test_default_view_is_the_conversation_with_stable_ordinals(tmp_path: Path) -> None:
+def test_tools_view_shows_tool_traffic_under_the_same_ordinals(tmp_path: Path) -> None:
     output = _log(tmp_path, full=True)
 
     assert _view(output)[1:] == [
@@ -69,10 +69,9 @@ def test_default_view_is_the_conversation_with_stable_ordinals(tmp_path: Path) -
         (3, "user", "also check the config"),
         (5, "assistant", "found the error"),
     ]
+
     assert "Tool calls, output and injected messages" in " ".join(output.hints)
 
-
-def test_tools_view_shows_tool_traffic_under_the_same_ordinals(tmp_path: Path) -> None:
     output = _log(tmp_path, full=True, tools=True)
 
     assert [(index, role) for index, role, _ in _view(output)][1:] == [

@@ -1,14 +1,7 @@
 from __future__ import annotations
 
-import fcntl
-import os
-import signal
 import subprocess
-import time
-from collections.abc import Callable
-from contextlib import suppress
 from pathlib import Path
-from typing import Any
 
 import psutil
 
@@ -26,50 +19,11 @@ from tests.conftest import posix_only
 
 pytestmark = posix_only
 
-_DRIVER = Path(__file__).parents[2] / "support" / "launch_lock_driver.py"
-
 
 def _state_root(project_root: Path) -> Path:
     runtime_root = resolve_project_runtime_root_for_write(project_root)
     runtime_root.mkdir(parents=True, exist_ok=True)
     return runtime_root
-
-
-def _seed_running_spawn(runtime_root: Path, spawn_id: str) -> None:
-    spawn_store.start_spawn(
-        runtime_root,
-        spawn_id=spawn_id,
-        chat_id="c1",
-        model="gpt-5.3-codex",
-        agent="coder",
-        harness="codex",
-        prompt="hello",
-        runner_pid=os.getpid(),
-    )
-
-
-def _until(check: Callable[[], Any], *, timeout: float = 20.0) -> Any:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.02)
-    raise AssertionError("bounded observation did not become true")
-
-
-def _launch_lock_is_free(lock_path: Path) -> bool:
-    with lock_path.open("rb") as lock_file:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False
-    return True
-
-
-def _kill_process_group(pgid: int) -> None:
-    with suppress(ProcessLookupError):
-        os.killpg(pgid, signal.SIGKILL)
 
 
 def test_dead_runner_with_reused_pid_is_not_running(tmp_path: Path) -> None:

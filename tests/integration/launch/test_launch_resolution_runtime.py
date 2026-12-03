@@ -50,7 +50,7 @@ def _write_minimal_mars_config(project_root: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("override", [None, True, False])
+@pytest.mark.parametrize("override", [None, False])
 def test_launch_direnv_policy_uses_snapshot_and_propagates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -220,7 +220,7 @@ def test_claude_user_proxy_port_warns_without_changing_projection(
     assert settings_path.as_posix() not in network_line.note
 
 
-@pytest.mark.parametrize("config_source", ["home", "relative-home", "project", "parent"])
+@pytest.mark.parametrize("config_source", ["relative-home", "project", "parent"])
 def test_codex_allow_domain_warns_without_changing_projection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

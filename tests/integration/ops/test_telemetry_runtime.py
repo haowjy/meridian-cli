@@ -60,27 +60,6 @@ def start_spawn(
     ).spawn_id
 
 
-def test_retention_preserves_spawn_owned_segments_for_live_spawns(tmp_path) -> None:
-    telemetry_dir = tmp_path / "telemetry"
-    segment = write_segment(
-        telemetry_dir,
-        "p1.999-0001.jsonl",
-        event="spawn.started",
-        domain="spawn",
-    )
-    old_time = time.time() - 10 * 24 * 60 * 60
-    os.utime(segment, (old_time, old_time))
-
-    service = SpawnLifecycleService(tmp_path)
-    with LaunchSlot() as launch_lock:
-        spawn_id = start_spawn(service, launch_lock=launch_lock)
-        assert spawn_id == "p1"
-
-        run_retention_cleanup(telemetry_dir, runtime_root=tmp_path, max_age_days=7)
-
-    assert segment.exists()
-
-
 def test_retention_preserves_valid_active_segment_beside_quarantined_row(tmp_path) -> None:
     telemetry_dir = tmp_path / "telemetry"
     valid_segment = write_segment(

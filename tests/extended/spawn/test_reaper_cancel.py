@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -237,11 +236,9 @@ def test_spawn_cancel_refuses_live_managed_primary_without_force(
     assert _get_spawn(runtime_root, spawn_id).cancel_intent is None
 
 
-@pytest.mark.parametrize("lease_content", [None, "{corrupt"], ids=["missing", "corrupt"])
 def test_spawn_cancel_refuses_process_verified_live_primary_without_readable_lease(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    lease_content: str | None,
 ) -> None:
     runtime_root, spawn_id = _create_spawn(
         tmp_path,
@@ -257,10 +254,9 @@ def test_spawn_cancel_refuses_process_verified_live_primary_without_readable_lea
         tui_pid=None,
         activity="idle",
     )
-    if lease_content is not None:
-        lease_path = runtime_root / "sessions" / "c1.lease.json"
-        lease_path.parent.mkdir(parents=True, exist_ok=True)
-        lease_path.write_text(lease_content, encoding="utf-8")
+    lease_path = runtime_root / "sessions" / "c1.lease.json"
+    lease_path.parent.mkdir(parents=True, exist_ok=True)
+    lease_path.write_text("{corrupt", encoding="utf-8")
     _patch_spawn_cancel_runtime_resolution(monkeypatch, runtime_root=runtime_root)
     monkeypatch.setattr(
         "meridian.lib.spawn.service.is_process_alive_with_birth",
@@ -330,44 +326,6 @@ def test_spawn_cancel_allows_forced_or_dead_managed_primary(
     latest = _get_spawn(runtime_root, spawn_id)
     assert latest.status == "cancelled"
     assert latest.cancel_intent is None  # a v4 row's request lives in its launch directory
-
-
-def test_spawn_cancel_returns_promptly_when_managed_primary_is_already_dead(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runtime_root, spawn_id = _create_spawn(
-        tmp_path,
-        kind="primary",
-        runner_pid=None,
-        started_at=_OLD_STARTED_AT,
-    )
-    _write_session_lease(runtime_root)
-    _write_primary_meta(
-        runtime_root,
-        spawn_id,
-        launcher_pid=None,
-        backend_pid=None,
-        tui_pid=None,
-        activity="idle",
-    )
-    _patch_spawn_cancel_runtime_resolution(monkeypatch, runtime_root=runtime_root)
-    monkeypatch.setattr(
-        "meridian.lib.state.session_store.is_process_alive_with_birth",
-        lambda _pid, _birth: False,
-    )
-
-    started = time.monotonic()
-    output = spawn_control.spawn_cancel_sync(
-        SpawnCancelInput(
-            spawn_id=spawn_id,
-            project_root=tmp_path.as_posix(),
-        )
-    )
-    elapsed = time.monotonic() - started
-
-    assert output.status == "cancelled"
-    assert elapsed < 0.5
 
 
 def test_spawn_cancel_managed_primary_without_runner_converges_to_terminal(

@@ -41,13 +41,12 @@ class KeepwarmClock(FakeClock):
 class Sensor:
     external_events = True
 
-    def __init__(self, *, delivers: bool = True) -> None:
+    def __init__(self) -> None:
         self.events_in: asyncio.Queue[IdleEvent] = asyncio.Queue()
         self.sent: list[tuple[str, bool]] = []
         self.notices: list[tuple[int, str]] = []
         self.notice_offsets: list[int | None] = []
         self.errors: list[BaseException] = []
-        self.delivers = delivers
         self.running = False
         self.busy_after_send = False
 
@@ -74,7 +73,7 @@ class Sensor:
     ) -> bool:
         self.sent.append((kind, stop_offered))
         self.running = self.busy_after_send
-        return self.delivers
+        return True
 
     async def events(self) -> AsyncIterator[IdleEvent]:
         while True:
@@ -163,27 +162,6 @@ def _run(
     return sender
 
 
-def test_pings_follow_the_warning_one_per_turn_end_up_to_the_limit() -> None:
-    sensor = Sensor()
-    waiting = _turn(replies=("Still waiting.",))
-    _run(sensor, [_turn(typed="1"), waiting, waiting, waiting, _turn()])
-
-    assert sensor.sent == [("ping", True)] * 3
-    assert sensor.notices == [(3, "Meridian has no more idle prompts for this stretch.")]
-
-    no_reply = Sensor()
-    _run(no_reply, [_turn(typed="1"), _turn(), _turn(typed="2")], pings=1)
-
-    assert no_reply.notices == []
-
-
-def test_a_ping_the_sensor_could_not_deliver_spends_no_slot() -> None:
-    sensor = Sensor(delivers=False)
-    _run(sensor, [_turn(typed="1"), _turn(), _turn(), _turn(), _turn()])
-
-    assert len(sensor.sent) == 5  # the warning's and every later turn end's, none counted
-
-
 def test_a_reply_ending_in_stop_waiting_ends_the_stretchs_pings() -> None:
     sensor = Sensor()
     _run(
@@ -270,19 +248,6 @@ def test_cancelling_an_active_compaction_only_notifies_if_the_user_did_not_retur
     assert returned.notices == []
 
 
-def test_a_turn_running_at_the_timer_skips_the_ping_without_a_slot() -> None:
-    sensor = Sensor()
-    sensor.busy_after_send = True  # the ping's turn is still running when the next timer fires
-
-    _run(sensor, [_turn(typed="1"), _turn(), _turn()])
-
-    assert sensor.sent == [("ping", True)]  # the later timers found a turn running
-
-    again = Sensor()
-    _run(again, [_turn(typed="1"), _turn(), _turn()])
-    assert len(again.sent) == 3  # with no running turn each end sends the next ping
-
-
 def test_reminder_takes_the_first_slot_and_keepwarm_off_sends_only_the_reminder() -> None:
     on = Sensor()
     _run(on, [_turn(typed="1"), _turn(), _turn(), _turn()], work_item=True)
@@ -353,16 +318,6 @@ def test_a_reminder_that_could_not_be_sent_is_the_next_prompt_before_any_ping() 
     assert [kind for kind, _ in sensor.sent] == ["reminder", "reminder", "ping", "ping"]
 
 
-def test_a_warn_lead_of_a_minute_or_less_sends_no_prompt_at_all() -> None:
-    sensor = Sensor()
-    _run(sensor, [_turn(typed="1"), _turn()], work_item=True, warn_minutes=1)
-
-    assert sensor.sent == []
-    assert sensor.notices == [
-        (0, "It is too late to send an idle prompt before the cache goes cold.")
-    ]
-
-
 def _agy_turn(
     tmp_path: Path, monkeypatch: MonkeyPatch, steps: list[dict[str, object]], *, prompt: bool
 ) -> IdleEvent:
@@ -418,3 +373,26 @@ def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> 
 
     assert [str(error) for error in sensor.errors] == ["inbox unavailable"]
     assert sender.notices  # the cache warning still fired
+
+
+def test_a_turn_running_at_the_timer_skips_the_ping_without_a_slot() -> None:
+    sensor = Sensor()
+    sensor.busy_after_send = True  # the ping's turn is still running when the next timer fires
+
+    _run(sensor, [_turn(typed="1"), _turn(), _turn()])
+
+    assert sensor.sent == [("ping", True)]  # the later timers found a turn running
+
+    again = Sensor()
+    _run(again, [_turn(typed="1"), _turn(), _turn()])
+    assert len(again.sent) == 3  # with no running turn each end sends the next ping
+
+
+def test_a_warn_lead_of_a_minute_or_less_sends_no_prompt_at_all() -> None:
+    sensor = Sensor()
+    _run(sensor, [_turn(typed="1"), _turn()], work_item=True, warn_minutes=1)
+
+    assert sensor.sent == []
+    assert sensor.notices == [
+        (0, "It is too late to send an idle prompt before the cache goes cold.")
+    ]

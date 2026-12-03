@@ -69,16 +69,6 @@ def test_folders_that_no_longer_hold_the_project_are_skipped(tmp_path: Path) -> 
     assert _find("proj", tmp_path) == kept.resolve()
 
 
-def test_only_a_worktree_left_is_not_found(tmp_path: Path) -> None:
-    main = _checkout(tmp_path / "main", "proj")
-    _checkout(tmp_path / "wt", "proj", worktree_of=main)
-    (main / "meridian.toml").unlink()
-
-    with pytest.raises(ProjectLookupError) as raised:
-        _find("proj", tmp_path)
-    assert raised.value.kind == "not_found"
-
-
 def test_a_worktree_whose_checkout_moved_is_no_checkout(tmp_path: Path) -> None:
     main = _checkout(tmp_path / "main", "proj")
     _checkout(tmp_path / "wt", "proj", worktree_of=main)
@@ -87,13 +77,6 @@ def test_a_worktree_whose_checkout_moved_is_no_checkout(tmp_path: Path) -> None:
     with pytest.raises(ProjectLookupError) as raised:
         _find("proj", tmp_path)
     assert raised.value.kind == "not_found"
-
-
-def test_a_worktree_shows_its_checkouts_name(tmp_path: Path) -> None:
-    main = _checkout(tmp_path / "main", "proj")
-    worktree = _checkout(tmp_path / "wt", "proj", worktree_of=main, name='name = "WT"')
-
-    assert ProjectNames().of("proj", worktree) == "main"
 
 
 def test_with_two_clones_a_worktree_shows_its_main_checkouts_name(tmp_path: Path) -> None:

@@ -30,19 +30,7 @@ def _start_test_spawn(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failure",
-    [
-        TimeoutError("request timed out"),
-        ConnectionResetError("reset by peer"),
-        BrokenPipeError(32, "Broken pipe"),
-        RuntimeError("Codex websocket closed"),
-        RuntimeError("pi_rpc_prompt_ack_timeout"),
-    ],
-)
-async def test_regression_failure_after_send_is_not_resent_and_warns_sender(
-    tmp_path: Path, failure: Exception
-) -> None:
+async def test_regression_failure_after_send_is_not_resent_and_warns_sender(tmp_path: Path) -> None:
     """A failure that may follow the write is sent once, and the sender is told."""
     runtime_root = tmp_path / "runtime"
     _start_test_spawn(runtime_root, "p1", status="running")
@@ -52,7 +40,7 @@ async def test_regression_failure_after_send_is_not_resent_and_warns_sender(
     async def _send() -> None:
         nonlocal sends
         sends += 1
-        raise failure
+        raise ConnectionResetError("reset by peer")
 
     with pytest.raises(DeliveryError, match=r"may have arrived and was not resent"):
         await coordinator.run_action(

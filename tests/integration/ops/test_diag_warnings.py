@@ -108,33 +108,6 @@ def test_doctor_kill_orphans_skips_repair_when_depth_is_not_clearly_root(
     assert "orphan_runs" not in result.repaired
 
 
-@pytest.mark.parametrize("depth_value", [None, "0"])
-def test_doctor_kill_orphans_repairs_orphan_runs_when_depth_is_clearly_root(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    depth_value: str | None,
-) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
-    spawn_id = _seed_active_spawn(project_root, started_at="2020-01-01T00:00:00Z")
-    if depth_value is None:
-        monkeypatch.delenv("_MERIDIAN_DEPTH", raising=False)
-    else:
-        monkeypatch.setenv("_MERIDIAN_DEPTH", depth_value)
-    monkeypatch.setattr(
-        diag,
-        "check_upgrade_availability",
-        lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(),
-    )
-
-    result = doctor_sync(DoctorInput(project_root=project_root.as_posix(), kill_orphans=True))
-
-    assert "orphan_runs" in result.repaired
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    assert spawn_store.get_spawn(runtime_root, spawn_id).status == "failed"
-    assert result.killed_orphan_spawns == (spawn_id,)
-
-
 def test_doctor_does_not_report_dead_launch_live_without_kill_flag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -240,32 +213,6 @@ def test_doctor_reports_locks_removed_by_post_prune_gc(
     assert "orphaned_locks" in result.repaired
 
 
-def test_doctor_reports_outdated_dependency_warning(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
-    monkeypatch.setattr(
-        diag,
-        "check_upgrade_availability",
-        lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(
-            within_constraint=("meridian-dev-workflow",),
-            beyond_constraint=("meridian-base",),
-        ),
-    )
-
-    result = doctor_sync(DoctorInput(project_root=project_root.as_posix()))
-
-    outdated = _warning_by_code(result, "outdated_dependencies")
-    assert outdated.payload == {
-        "within_constraint": ["meridian-dev-workflow"],
-        "beyond_constraint": ["meridian-base"],
-    }
-    assert "meridian mars upgrade" in outdated.message
-    assert all(warning.code != "updates_check_failed" for warning in result.warnings)
-
-
 def test_doctor_surfaces_workspace_unknown_and_missing_root_warnings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -294,6 +241,32 @@ def test_doctor_surfaces_workspace_unknown_and_missing_root_warnings(
     assert missing.payload == {
         "roots": [(project_root / "missing-root").resolve().as_posix()],
     }
+
+
+def test_doctor_reports_outdated_dependency_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_root = _create_project_root(tmp_path)
+    _create_agent_skill_dirs(project_root)
+    monkeypatch.setattr(
+        diag,
+        "check_upgrade_availability",
+        lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(
+            within_constraint=("meridian-dev-workflow",),
+            beyond_constraint=("meridian-base",),
+        ),
+    )
+
+    result = doctor_sync(DoctorInput(project_root=project_root.as_posix()))
+
+    outdated = _warning_by_code(result, "outdated_dependencies")
+    assert outdated.payload == {
+        "within_constraint": ["meridian-dev-workflow"],
+        "beyond_constraint": ["meridian-base"],
+    }
+    assert "meridian mars upgrade" in outdated.message
+    assert all(warning.code != "updates_check_failed" for warning in result.warnings)
 
 
 def test_doctor_warns_when_legacy_worktree_temp_dir_exists(

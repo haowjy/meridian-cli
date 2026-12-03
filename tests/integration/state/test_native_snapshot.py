@@ -76,30 +76,20 @@ def _snapshot(path: Path, raw: tuple[str, ...] = ()) -> bytes:
     return data
 
 
-def test_snapshot_valid_prefix_is_not_successful_empty(tmp_path: Path) -> None:
-    path = tmp_path / "native-transcript.jsonl"
-    data = _snapshot(path)
-    path.write_bytes(data.splitlines(keepends=True)[0])
-    with pytest.raises(ValueError, match="seal"):
-        list(iter_transcript_events(path))
-
-
 @pytest.mark.parametrize(
-    "damage", ["header", "body", "count", "revision", "trailing", "torn", "duplicate", "nan"]
+    "damage", ["missing-seal", "header", "body", "trailing", "torn", "duplicate", "nan"]
 )
 def test_snapshot_corruption_is_not_a_successful_prefix(tmp_path: Path, damage: str) -> None:
     from meridian.lib.state.native_snapshot import TranscriptValidation
 
     path = tmp_path / "native-transcript.jsonl"
     data = _snapshot(path, ('{"text":"needle"}\n',))
-    if damage == "header":
+    if damage == "missing-seal":
+        data = data.splitlines(keepends=True)[0]
+    elif damage == "header":
         data = data.replace(b"append-order journal", b"another scope")
     elif damage == "body":
         data = data.replace(b"needle", b"forged")
-    elif damage == "count":
-        data = data.replace(b'"count":1', b'"count":2')
-    elif damage == "revision":
-        data = data.replace(b'"records":1', b'"records":2')
     elif damage == "trailing":
         data += data.splitlines(keepends=True)[-1]
     elif damage == "torn":

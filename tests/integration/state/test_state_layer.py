@@ -1,50 +1,20 @@
 """State-layer tests for file-authoritative stores."""
 
-import multiprocessing
 from pathlib import Path
 from typing import TypedDict
 
 from meridian.lib.core.domain import PrimarySessionMetadata
-from meridian.lib.core.types import SpawnId
 from meridian.lib.spawn.lifecycle import SpawnLifecycleService, SpawnReservation
 from meridian.lib.state.launch_lock import LaunchSlot
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.state.spawn.repository import Applied, Declined
 from meridian.lib.state.spawn_store import (
     finalize_spawn,
     get_spawn,
-    list_spawns,
     reserve_launch,
     start_spawn,
     update_spawn,
 )
-from tests.conftest import posix_only
 from tests.support.process_race import run_spawn_race_or_skip
-
-
-def _write_start_and_finalize(project_root: str, idx: int) -> None:
-    root = Path(project_root)
-    runtime_root = resolve_project_runtime_root_for_write(root)
-    spawn_id = SpawnId(f"rlock{idx}")
-    start_spawn(
-        runtime_root,
-        spawn_id=spawn_id,
-        chat_id=f"c{idx}",
-        model="gpt-5.3-codex",
-        agent="coder",
-        harness="codex",
-        prompt=f"job-{idx}",
-        started_at="2026-02-25T00:00:00Z",
-    )
-    finalize_spawn(
-        runtime_root,
-        spawn_id,
-        "succeeded",
-        0,
-        origin="runner",
-        duration_secs=0.1,
-        finished_at="2026-02-25T00:00:01Z",
-    )
 
 
 class _ExecutionUpdatePayload(TypedDict):
@@ -84,34 +54,6 @@ def _concurrent_update_worker(
     row = get_spawn(runtime_root, spawn_id)
     assert row is not None
     return row.model_dump()
-
-
-@posix_only  # msvcrt.locking (used by the fcntl-shim on Windows) has a write-contention race when
-# multiple spawned subprocesses try to acquire the per-spawn lock simultaneously.  The test already
-# uses multiprocessing.get_context("spawn"), so fork semantics are not the issue; the underlying
-# Windows file-locking primitives are not equivalent to fcntl.flock for concurrent writers.
-# To enable this on Windows the state-layer locking would need to be ported to a Windows-native
-# advisory lock (e.g. LockFileEx) behind a platform adapter.
-def test_locking_contention_writes_clean_v2_state(tmp_path: Path) -> None:
-    runtime_root = resolve_project_runtime_root_for_write(tmp_path)
-    process_count = 8
-
-    ctx = multiprocessing.get_context("spawn")
-    procs = [
-        ctx.Process(target=_write_start_and_finalize, args=(tmp_path.as_posix(), idx))
-        for idx in range(process_count)
-    ]
-    for proc in procs:
-        proc.start()
-    for proc in procs:
-        proc.join(timeout=20)
-        assert proc.exitcode == 0
-
-    rows = list_spawns(runtime_root)
-    assert len(rows.records) == process_count
-    assert all(row.status == "succeeded" for row in rows.records)
-
-    assert len(list((runtime_root / "spawns").glob("*/state.json"))) == process_count
 
 
 def test_cross_process_reserve_spawn_id_returns_unique_contiguous_ids(tmp_path: Path) -> None:

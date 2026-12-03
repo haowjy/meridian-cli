@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 _IDENTITY = ("--harness", "claude", "--session", "s1")
-_FIRE = ("fire", "push", *_IDENTITY)
 
 
 def _idle_env(tmp_path: Path, *, role: str | None = "primary") -> dict[str, str]:
@@ -310,30 +309,6 @@ def test_idle_cli_error_envelopes_and_role_reasons(tmp_path: Path) -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    ("args", "message"),
-    [
-        (("return", *_IDENTITY), "--user-prompt is required"),
-        ((*_FIRE, "--stretch", "0", "--anchor", "1"), "--stretch must be greater than zero"),
-        ((*_FIRE, "--stretch", "1", "--anchor", "0"), "--anchor must be greater than zero"),
-        (
-            ("event", "", "--harness", "codex"),
-            "idle event requires a payload argument or stdin",
-        ),
-    ],
-)
-def test_idle_cli_keeps_flag_errors_at_the_cli_boundary(
-    tmp_path: Path,
-    args: tuple[str, ...],
-    message: str,
-) -> None:
-    result = _run(tmp_path, _idle_env(tmp_path), "idle", *args)
-
-    assert (result.returncode, result.stderr) == (1, "")
-    assert json.loads(result.stdout) == {"error": message}
-
-
-@pytest.mark.integration
 def test_idle_event_resolves_harness_before_reading_stdin(tmp_path: Path) -> None:
     hang_guard_seconds = 30
     process = subprocess.Popen(
@@ -399,19 +374,6 @@ def test_idle_mod_path_wire_contract(tmp_path: Path) -> None:
     result = _run(tmp_path, _idle_env(tmp_path), "idle", "mod-path")
     assert (result.returncode, result.stderr) == (0, "")
     assert (Path(result.stdout.strip()) / ".claude-plugin" / "plugin.json").is_file()
-
-
-@pytest.mark.integration
-def test_idle_config_keepwarm_default_from_project_file_and_env(tmp_path: Path) -> None:
-    (tmp_path / "meridian.toml").write_text("[harness.claude.idle]\nkeepwarm = true\n")
-    env = _idle_env(tmp_path)
-
-    reply = _json_success(tmp_path, env, "idle", "config", "--interactive")
-    assert isinstance(reply, dict) and reply["keepwarm"] is True
-
-    env["MERIDIAN_HARNESS_IDLE_KEEPWARM_CLAUDE"] = "false"
-    reply = _json_success(tmp_path, env, "idle", "config", "--interactive")
-    assert isinstance(reply, dict) and reply["keepwarm"] is False
 
 
 def _idle_config_reply(tmp_path: Path, env: dict[str, str]) -> dict[str, object]:

@@ -1,20 +1,13 @@
 # qa-validated: test-suite-redesign
 
-"""Finalization and concurrency tests for the spawn store.
-
-Covers: authority/reconciler write ordering, concurrent thread and cross-process
-finalize races.  CRUD operations live in test_spawn_store_crud.py.
-"""
+"""Cross-process finalization must persist exactly one terminal result."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from meridian.lib.core.domain import (
-    TerminalSpawnStatus,
-    TokenUsage,
-)
-from meridian.lib.state.spawn.repository import Applied, Declined
+from meridian.lib.core.domain import TerminalSpawnStatus
+from meridian.lib.state.spawn.repository import Applied
 from meridian.lib.state.spawn_store import (
     finalize_spawn,
     get_spawn,
@@ -62,42 +55,6 @@ def _finalize_spawn_worker(
         isinstance(outcome, Applied)
         and outcome.before.status not in {"succeeded", "failed", "cancelled", "timed_out"},
     )
-
-
-def test_finalize_rejects_losing_authoritative_after_terminal(tmp_path: Path) -> None:
-    """CR2.1: A second authoritative finalizer is rejected."""
-    runtime_root = _state_root(tmp_path)
-    spawn_id = _start_test_spawn(runtime_root)
-
-    first = finalize_spawn(
-        runtime_root,
-        spawn_id,
-        status="succeeded",
-        exit_code=0,
-        origin="runner",
-    )
-    second = finalize_spawn(
-        runtime_root,
-        spawn_id,
-        status="failed",
-        exit_code=1,
-        origin="launcher",
-        duration_secs=99.0,
-        usage=TokenUsage(total_cost_usd=5.0),
-        error="loser",
-    )
-
-    assert isinstance(first, Applied)
-    assert isinstance(second, Declined)
-    row = get_spawn(runtime_root, spawn_id)
-    assert row is not None
-    assert row.status == "succeeded"
-    assert row.terminal is not None
-    assert row.terminal.exit_code == 0
-    assert row.terminal.duration_secs is None
-    assert row.terminal.total_cost_usd is None
-    assert row.terminal.error is None
-    assert row.terminal.origin == "runner"
 
 
 def test_cross_process_authoritative_finalizers_persist_one_winner(

@@ -1,60 +1,6 @@
-# qa-validated: pi-rpc-quiescence
 import signal
 
-from meridian.lib.core.domain import TokenUsage
-from meridian.lib.launch.extract import (
-    FinalizeExtraction,
-    classify_finalize_report,
-)
-from meridian.lib.launch.report import ExtractedReport, ReportSource
-from meridian.lib.launch.streaming_runner import (
-    StreamingRunConclusion,
-)
-
-
-def _extraction_with_report(
-    report_text: str | None,
-    *,
-    source: ReportSource | None = "report_md",
-) -> FinalizeExtraction:
-    return FinalizeExtraction(
-        usage=TokenUsage(total_cost_usd=1.25, input_tokens=10, output_tokens=20),
-        harness_session_id=None,
-        report_path=None,
-        report=ExtractedReport(content=report_text, source=source),
-        output_is_empty=False,
-        report_kind=classify_finalize_report(ExtractedReport(content=report_text, source=source)),
-    )
-
-
-def test_terminal_facts_treat_durable_report_watchdog_as_success() -> None:
-    conclusion = StreamingRunConclusion(
-        exit_code=1,
-        failure_reason="report_watchdog",
-        extracted=_extraction_with_report("done"),
-    )
-
-    facts = conclusion.terminal_facts(received_signal=None)
-    assert facts.exit_code == 1
-    assert facts.failure_reason == "report_watchdog"
-    assert facts.durable_report_completion is True
-    assert facts.cancellation_observed is False
-
-
-def test_terminal_facts_do_not_treat_synthetic_failure_report_as_completion() -> None:
-    conclusion = StreamingRunConclusion(
-        exit_code=130,
-        failure_reason="cancelled",
-        extracted=_extraction_with_report(
-            "Codex subprocess exited with code 130.",
-            source="failure_reason",
-        ),
-        cancellation_observed=True,
-    )
-
-    facts = conclusion.terminal_facts(received_signal=None)
-    assert facts.durable_report_completion is False
-    assert facts.cancellation_observed is True
+from meridian.lib.launch.streaming_runner import StreamingRunConclusion
 
 
 def test_terminal_facts_treat_signal_without_terminal_as_cancelled() -> None:

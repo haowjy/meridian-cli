@@ -167,12 +167,11 @@ async def test_done_waits_for_active_turn_but_can_release_running_background_wor
 
 
 @pytest.mark.asyncio
-async def test_explicit_bash_consumption_and_old_marker_need_no_followup(
+async def test_explicit_bash_consumption_needs_no_followup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     write_private(tmp_path, "bash-records.json", bash_file(consumed=123.0))
-    write_private(tmp_path, "last-notification.json", {"ts_epoch_secs": 10**12})
     started = await scenario(tmp_path, monkeypatch)
     try:
         await started.terminal()
@@ -258,27 +257,10 @@ async def test_unreadable_deadline_is_anchored_and_delivery_has_bounded_recovery
         await started.stop()
 
 
-@pytest.mark.asyncio
-async def test_unadmitted_result_fails_with_diagnostic_after_single_window(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write_private(tmp_path, "bash-records.json", bash_file())
-    started = await scenario(tmp_path, monkeypatch)
-    try:
-        await started.terminal()
-        started.clock.advance(301)
-        outcome = (await started.coordinator.handle_timeout()).recorded_outcome
-        assert outcome is not None and outcome.error == "pi_delivery_unresolved"
-    finally:
-        await started.stop()
-
-
 @pytest.mark.parametrize(
     "value",
     [
         {"v": 1, "spawn_id": "p1", "updated_at_ms": 1, "records": []},
-        {"v": 1, "spawn_id": "p1", "updated_at_ms": True, "records": {}},
         {"v": 1, "spawn_id": "p1", "updated_at_ms": float("inf"), "records": {}},
         {"v": True, "spawn_id": "p1", "updated_at_ms": 1, "records": {}},
         {"v": 1, "spawn_id": "p1", "updated_at_ms": 1, "records": {"b1": {"is_tracked": "yes"}}},

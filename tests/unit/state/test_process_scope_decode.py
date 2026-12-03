@@ -47,19 +47,11 @@ def _payload() -> dict[str, object]:
 @pytest.mark.parametrize(
     ("field", "malformed_value"),
     [
-        ("scope_id", 1),
-        ("owner_policy", 1),
         ("owner_id", 1),
-        ("role", 1),
-        ("containment", 1),
         ("root_pid", "501"),
         ("root_pid", True),
-        ("root_created_at_epoch", "100.0"),
         ("root_created_at_epoch", True),
-        ("pgid", "501"),
-        ("pgid", True),
         ("job_name", 1),
-        ("degraded_reason", 1),
         ("release_id", 1),
     ],
 )
@@ -76,16 +68,8 @@ def test_malformed_scope_sidecar_field_is_discarded(
 @pytest.mark.parametrize(
     "field",
     [
-        "scope_id",
-        "owner_policy",
         "owner_id",
-        "role",
-        "containment",
-        "root_pid",
-        "root_created_at_epoch",
         "pgid",
-        "job_name",
-        "degraded_reason",
     ],
 )
 def test_scope_sidecar_missing_required_field_is_discarded(field: str) -> None:

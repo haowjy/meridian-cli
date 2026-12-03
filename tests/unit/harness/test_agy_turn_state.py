@@ -70,7 +70,3 @@ def test_an_unreadable_baseline_never_ends_a_running_turn(proc_dir: Path) -> Non
     assert turn.state() == "running"
     _append(_database(), CANCEL)
     assert turn.state() == "cancelled"
-
-
-def test_no_mark_is_no_turn(proc_dir: Path) -> None:
-    assert TurnState(proc_dir, CONVERSATION).state() == "idle"

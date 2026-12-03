@@ -12,15 +12,12 @@ import pytest
 from meridian.lib.core.domain import Spawn
 from meridian.lib.core.types import HarnessId, ModelId, SpawnId, TransportId
 from meridian.lib.harness.registry import HarnessRegistry
-from meridian.lib.launch.request import SpawnRequest
 from meridian.lib.platform.process_scope import fallback as process_scope_fallback
 from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.streaming import spawn_manager as spawn_manager_module
 from tests.integration.launch.streaming_runner_support import (
     _build_opencode_request,
-    _build_request,
-    _CodexTerminalWithScopeConnection,
     _execute_with_context,
     _FakeControlSocketServer,
     _OpenCodeTerminalWithScopeConnection,
@@ -32,19 +29,9 @@ _pi_extension_projection_fixture = _pi_extension_projection_fixture
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("harness_id", "connection_cls", "spawn_request"),
-    (
-        (HarnessId.OPENCODE, _OpenCodeTerminalWithScopeConnection, _build_opencode_request()),
-        (HarnessId.CODEX, _CodexTerminalWithScopeConnection, _build_request()),
-    ),
-)
 async def test_execute_with_streaming_routes_backend_cleanup_through_stop_spawn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    harness_id: HarnessId,
-    connection_cls: type[_OpenCodeTerminalWithScopeConnection],
-    spawn_request: SpawnRequest,
 ) -> None:
     runtime_root = resolve_project_runtime_root_for_write(tmp_path)
     registry = HarnessRegistry.with_defaults()
@@ -77,7 +64,7 @@ async def test_execute_with_streaming_routes_backend_cleanup_through_stop_spawn(
         _harness_id: HarnessId,
         _transport_id: TransportId = TransportId.STREAMING,
     ) -> type[_OpenCodeTerminalWithScopeConnection]:
-        return connection_cls
+        return _OpenCodeTerminalWithScopeConnection
 
     monkeypatch.setattr(
         "meridian.lib.harness.connections.get_connection_class",
@@ -85,17 +72,17 @@ async def test_execute_with_streaming_routes_backend_cleanup_through_stop_spawn(
     )
 
     run = Spawn(
-        spawn_id=SpawnId(f"r-{harness_id.value}-cleanup"),
+        spawn_id=SpawnId("r-opencode-cleanup"),
         prompt="hello",
-        model=ModelId("gpt-5.3-codex" if harness_id is HarnessId.CODEX else "openai/gpt-5.4"),
+        model=ModelId("openai/gpt-5.4"),
         status="queued",
     )
     spawn_store.start_spawn(
         runtime_root,
-        chat_id=f"test-chat-{harness_id.value}-cleanup",
+        chat_id="test-chat-opencode-cleanup",
         model=str(run.model),
         agent="",
-        harness=harness_id.value,
+        harness=HarnessId.OPENCODE.value,
         kind="streaming",
         prompt=run.prompt,
         spawn_id=run.spawn_id,
@@ -106,7 +93,7 @@ async def test_execute_with_streaming_routes_backend_cleanup_through_stop_spawn(
     exit_code = await asyncio.wait_for(
         _execute_with_context(
             run,
-            request=spawn_request,
+            request=_build_opencode_request(),
             project_root=tmp_path,
             runtime_root=runtime_root,
             registry=registry,

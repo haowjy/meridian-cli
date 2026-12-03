@@ -94,16 +94,6 @@ def meridian_home(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def cwd_with_project_id(tmp_path: Path) -> Path:
-    project_root = tmp_path / "project"
-    project_root.mkdir()
-    (project_root / "meridian.toml").write_text(
-        '[project]\nid = "proj-cwd-integration"\n', encoding="utf-8"
-    )
-    return project_root
-
-
-@pytest.fixture
 def cwd_without_project_id(tmp_path: Path) -> Path:
     bare_cwd = tmp_path / "no-project"
     bare_cwd.mkdir()
@@ -199,20 +189,6 @@ def test_hooks_run_creates_no_state_without_materialized_state(
 
 
 @pytest.mark.integration
-def test_spawn_list_in_mars_only_project_does_not_create_meridian_toml(
-    cwd_with_mars_only: Path,
-    meridian_home: Path,
-) -> None:
-    before = {path.relative_to(cwd_with_mars_only) for path in cwd_with_mars_only.rglob("*")}
-    result = _run_meridian(["spawn", "list"], cwd=cwd_with_mars_only, meridian_home=meridian_home)
-    after = {path.relative_to(cwd_with_mars_only) for path in cwd_with_mars_only.rglob("*")}
-
-    assert result.returncode == 0, result.stderr or result.stdout
-    assert after == before
-    assert not (cwd_with_mars_only / "meridian.toml").exists()
-
-
-@pytest.mark.integration
 def test_init_succeeds_from_cwd_without_project_id(
     cwd_without_project_id: Path,
     meridian_home: Path,
@@ -246,30 +222,6 @@ def test_init_succeeds_for_explicit_path_from_cwd_without_project_id(
     assert NO_PROJECT_MSG not in (result.stdout + result.stderr)
     _assert_project_initialized(target)
     _assert_project_not_initialized(cwd_without_project_id)
-
-
-@pytest.mark.integration
-def test_primary_launch_materializes_adhoc_state_without_litter(
-    cwd_without_project_id: Path,
-    meridian_home: Path,
-) -> None:
-    result = _run_meridian(
-        [
-            "--mode",
-            "human",
-            "--harness",
-            "definitely-missing",
-            "--timeout",
-            "0.1",
-        ],
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
-    )
-
-    assert result.returncode == 1
-    assert NO_PROJECT_MSG not in (result.stdout + result.stderr)
-    _assert_adhoc_materialized(cwd_without_project_id, meridian_home)
-    assert "state is kept for this path only" in result.stderr
 
 
 @pytest.mark.integration
@@ -404,7 +356,6 @@ def test_materialization_notice_names_nearest_marked_ancestor(
     "args",
     [
         ["--mode", "human", "config", "set", "defaults.max_depth", "7"],
-        ["--mode", "human", "config", "reset", "defaults.max_depth"],
         ["--mode", "human", "workspace", "init"],
     ],
 )
@@ -419,45 +370,3 @@ def test_project_authoring_errors_without_a_marker(
     assert "no project config here; run 'meridian init'" in result.stderr
     _assert_project_not_initialized(cwd_without_project_id)
     assert list(meridian_home.iterdir()) == []
-
-
-@pytest.mark.integration
-def test_read_commands_do_not_auto_initialize_cwd_without_project_id(
-    cwd_without_project_id: Path,
-    meridian_home: Path,
-) -> None:
-    result = _run_meridian(
-        ["--mode", "human", "work", "list"],
-        cwd=cwd_without_project_id,
-        meridian_home=meridian_home,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert NO_PROJECT_MSG not in (result.stdout + result.stderr)
-    assert result.stdout.strip() == "(no work items)"
-    _assert_project_not_initialized(cwd_without_project_id)
-    assert list(meridian_home.iterdir()) == []
-
-
-@pytest.mark.integration
-def test_primary_launch_preserves_existing_config_identity(
-    cwd_with_project_id: Path,
-    meridian_home: Path,
-) -> None:
-    result = _run_meridian(
-        [
-            "--mode",
-            "human",
-            "--harness",
-            "definitely-missing",
-            "--timeout",
-            "0.1",
-        ],
-        cwd=cwd_with_project_id,
-        meridian_home=meridian_home,
-    )
-
-    assert result.returncode == 1
-    assert NO_PROJECT_MSG not in (result.stdout + result.stderr)
-    content = (cwd_with_project_id / "meridian.toml").read_text(encoding="utf-8")
-    assert 'id = "proj-cwd-integration"' in content

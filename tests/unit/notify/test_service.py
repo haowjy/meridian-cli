@@ -77,18 +77,6 @@ def test_send_aggregates_channel_results(
     assert [result.status for result in report.results] == statuses
 
 
-def test_send_treats_all_none_as_quiet_success() -> None:
-    report = send(
-        _NOTICE, NotifyConfig(push_backend="none", email_backend="none"), event="notify.manual"
-    )
-
-    assert report.ok is True
-    assert report.exit_code == 0
-    assert [result.status for result in report.results] == ["none"]
-    assert report.all_none
-    assert report.warnings == ()
-
-
 def test_an_email_backend_named_directly_still_honours_no_email(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

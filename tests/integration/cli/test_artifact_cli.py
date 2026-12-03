@@ -208,6 +208,42 @@ def test_failed_post_registration_rollback_persists_recovery_entry(
     assert [item.slug for item in store.load_serves()] == ["recovery"]
 
 
+def test_routed_cli_list_format_json_emits_json(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    state_path = home / "serves.json"
+    state_path.write_text(
+        json.dumps(
+            [
+                {
+                    "slug": "report",
+                    "local_port": 50000,
+                    "dir": "/tmp",
+                    "work_id": None,
+                    "created": "2026-01-01T00:00:00Z",
+                    "ttl_seconds": 60,
+                    "funnel": False,
+                    "pid": 123,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["MERIDIAN_HOME"] = str(home)
+
+    result = subprocess.run(
+        [sys.executable, "-m", "meridian", "artifact", "list", "--format", "json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)[0]["slug"] == "report"
+
+
 def test_concurrent_serves_are_serialized_without_lost_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -245,39 +281,3 @@ def test_concurrent_serves_are_serialized_without_lost_entries(
     serves = store.load_serves()
     assert {item.slug for item in serves} == {"one", "two"}
     assert {item.local_port for item in serves} == {50000, 50001}
-
-
-def test_routed_cli_list_format_json_emits_json(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    state_path = home / "serves.json"
-    state_path.write_text(
-        json.dumps(
-            [
-                {
-                    "slug": "report",
-                    "local_port": 50000,
-                    "dir": "/tmp",
-                    "work_id": None,
-                    "created": "2026-01-01T00:00:00Z",
-                    "ttl_seconds": 60,
-                    "funnel": False,
-                    "pid": 123,
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
-    env = os.environ.copy()
-    env["MERIDIAN_HOME"] = str(home)
-
-    result = subprocess.run(
-        [sys.executable, "-m", "meridian", "artifact", "list", "--format", "json"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)[0]["slug"] == "report"

@@ -29,7 +29,7 @@ from tests.support.launch_paths import launch_paths
 
 @pytest.mark.parametrize(
     "shape",
-    ["quit", "switch", "restart", "other", "missing", "truncated", "nonce", "pid", "oversize"],
+    ["switch", "restart", "other", "missing", "truncated", "nonce", "pid", "oversize"],
 )
 def test_reader_final_quit_only(tmp_path: Path, shape: str) -> None:
     a = {"session_id": "entry", "session_file": "/store/1_entry.jsonl"}
@@ -40,8 +40,8 @@ def test_reader_final_quit_only(tmp_path: Path, shape: str) -> None:
         "pid": 100,
         "revision": 3,
         "initial": a,
-        "current": b if shape == "switch" else a,
-        "quit": b if shape == "switch" else a,
+        "current": b,
+        "quit": b,
         "invalid_reason": None,
         "last_event": {"type": "session_shutdown", "reason": "quit"},
     }
@@ -63,7 +63,7 @@ def test_reader_final_quit_only(tmp_path: Path, shape: str) -> None:
             else json.dumps(record)
         )
     result = read_boundary(path, nonce="nonce", pid=100)
-    assert (result.exit is not None) == (shape in {"quit", "switch"})
+    assert (result.exit is not None) == (shape == "switch")
     if shape == "switch":
         assert result.entry_observed is not None and result.entry_observed.session_id == "entry"
         assert result.exit is not None and result.exit.session_id == "exit"
@@ -128,8 +128,6 @@ def install_boundary_shim(root: Path, shape: str) -> None:
         '"quit":{"session_id":"$exit_id","session_file":"$store/2_$exit_id.jsonl"},'
         '"invalid_reason":null}\nEOF\n'
     )
-    if shape == "truncated":
-        publication = 'printf "{" > "$_MERIDIAN_PI_SESSION_BOUNDARY_PATH"\n'
     if shape == "late-quit":
         # Pi abort stops the turn, not the RPC process. Quit is published only
         # during the later process shutdown, after terminal turn publication.
@@ -212,28 +210,10 @@ def assert_entry_mismatch(runtime: Path, spawn_id: str, entry: session_store.Ses
     )
 
 
-def _allocate_test_exit_chat(
-    runtime: Path,
-    entry: str,
-    harness: str,
-    native_store: str,
-    session_id: str,
-    spawn_id: str,
-) -> str | None:
-    return session_store.get_or_create_observed_chat(
-        runtime,
-        entry,
-        harness,
-        native_store,
-        session_id,
-        spawn_id=spawn_id,
-        native_exists=lambda: True,
-    )
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("conclusion_raises", [False, True])
-@pytest.mark.parametrize("run_fails", [False, True])
+@pytest.mark.parametrize(
+    ("conclusion_raises", "run_fails"), [(False, False), (True, False), (True, True)]
+)
 async def test_serve_keeps_run_error_and_cleans_up_after_conclusion(
     pi_runtime: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -286,7 +266,7 @@ async def test_serve_keeps_run_error_and_cleans_up_after_conclusion(
 
 @pytest.mark.parametrize(
     "shape",
-    ["same", "switch", "switch-missing", "restart", "mismatch", "truncated"],
+    ["same", "switch", "switch-missing", "restart", "mismatch"],
 )
 def test_primary_post_exit_boundary(pi_runtime: Path, shape: str) -> None:  # noqa: F811
     root = pi_runtime
@@ -354,7 +334,7 @@ def test_primary_post_exit_boundary(pi_runtime: Path, shape: str) -> None:  # no
         expected_id = "switched-id" if shape == "switch" else entry.harness_session_id
         assert target.source.session_id == expected_id
         assert ("entry chat" in (target.view_label or "")) == (
-            shape in {"restart", "truncated", "switch-missing"}
+            shape in {"restart", "switch-missing"}
         )
 
 

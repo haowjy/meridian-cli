@@ -8,6 +8,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
+from meridian.lib.mcp.server import format_result
 from meridian.lib.platform.python_module import module_argv
 
 
@@ -125,3 +126,8 @@ def test_first_background_launch_registers_mcp_before_exec(
     meridian("spawn", "wait", spawn_id)
     config = json.loads((project / "mcp-at-start.json").read_text())
     assert config["mcpServers"]["meridian"]["args"] == ["harness-mcp", "agy"]
+
+
+def test_tool_result_shows_stdout_stderr_and_exit_code() -> None:
+    assert format_result("out\n", "", 0) == "out\n[exit code 0]"
+    assert format_result("", "bad\n", 2) == "[stderr]\nbad\n[exit code 2]"

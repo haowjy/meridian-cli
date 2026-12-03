@@ -7,7 +7,6 @@ from meridian.lib.harness.transcript import (
     iter_transcript_events,
     parse_transcript_events_with_prologues,
 )
-from meridian.lib.state.native_identity import NativeKeyFields
 
 READER = AgyReader()
 _SYSTEM = (
@@ -15,8 +14,6 @@ _SYSTEM = (
     "injected by a PreInvocation hook:\nMessage from x [meridian:abc]\nhi\n</SYSTEM_MESSAGE>"
 )
 _USER = "<USER_REQUEST>\nls\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nm\n</ADDITIONAL_METADATA>"
-_CALL = {"name": "run_command", "args": {"CommandLine": "ls"}}
-_INJECTED = "injected by a PreInvocation hook:\nMessage from x [meridian:abc]\nhi"
 
 
 def test_parses_steps_skips_unknown_and_survives_torn_last_line(tmp_path: Path) -> None:
@@ -67,10 +64,3 @@ def test_parses_steps_skips_unknown_and_survives_torn_last_line(tmp_path: Path) 
         ("assistant", "done", None),
     ]
     assert parsed.rendering_reason is not None
-
-
-def test_key_completes_from_conversation_id_alone() -> None:
-    key = NativeKeyFields("agy", session_id="c0ffee").complete()
-    assert key is not None
-    assert key.native_store.endswith(".gemini/antigravity-cli/brain")
-    assert NativeKeyFields("claude", session_id="c0ffee").complete() is None

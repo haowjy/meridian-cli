@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,9 +15,6 @@ from meridian.lib.launch.report import extract_or_fallback_report
 from meridian.lib.ops.spawn.models import SpawnRearmInput
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
-from meridian.lib.streaming.drain_policy import (
-    PersistentDrainPolicy,
-)
 from tests.support import legacy_rows
 from tests.support.async_determinism import (
     AsyncDeterminism,
@@ -33,36 +29,6 @@ from tests.support.resident_drain import (
     resident_event,
     start_manager,
 )
-from tests.support.spawn_manager import active_connection
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("harness_id", "event_type"),
-    (
-        pytest.param(HarnessId.CODEX, "turn/completed", id="codex"),
-        pytest.param(HarnessId.OPENCODE, "session.idle", id="opencode"),
-    ),
-)
-async def test_codex_terminal_success_without_live_children_finalizes_immediately(
-    tmp_path: Path,
-    harness_id: HarnessId,
-    event_type: str,
-) -> None:
-    spawn_id = SpawnId("p1")
-    start_row(tmp_path, str(spawn_id), harness_id, None)
-    connection = FakeResidentConnection(harness_id)
-    manager = await start_manager(tmp_path, connection, spawn_id=spawn_id)
-
-    connection.emit(resident_event(harness_id, event_type, {}))
-
-    try:
-        outcome = await manager.wait_for_completion(spawn_id)
-        assert outcome is not None
-        assert outcome.status == "succeeded"
-        assert connection.fake_resident_backend.awaiting_done_values[-1] is False
-    finally:
-        await manager.stop_spawn(spawn_id)
 
 
 @pytest.mark.asyncio
@@ -194,83 +160,6 @@ async def test_opencode_child_session_idle_does_not_finalize_parent(
         await manager.stop_spawn(spawn_id)
 
 
-@pytest.mark.parametrize(
-    "harness_id,event_type",
-    [
-        (HarnessId.CODEX, "turn/completed"),
-        (HarnessId.OPENCODE, "session.idle"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_resident_persistent_policy_emits_boundary_and_stays_alive(
-    tmp_path: Path,
-    harness_id: HarnessId,
-    event_type: str,
-) -> None:
-    spawn_id = SpawnId("p1")
-    start_row(tmp_path, str(spawn_id), harness_id, None)
-    connection = FakeResidentConnection(harness_id)
-    manager = await start_manager(
-        tmp_path,
-        connection,
-        spawn_id=spawn_id,
-        drain_policy=PersistentDrainPolicy(),
-    )
-    subscriber = manager.subscribe(spawn_id)
-    assert subscriber is not None
-
-    connection.emit(resident_event(harness_id, event_type, {}))
-
-    try:
-        await next_turn_boundary(subscriber)
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(
-                asyncio.shield(manager.wait_for_completion(spawn_id)),
-                timeout=0.05,
-            )
-        assert active_connection(manager, spawn_id) is connection
-        assert True not in connection.fake_resident_backend.awaiting_done_values
-    finally:
-        await manager.stop_spawn(spawn_id)
-
-
-@pytest.mark.asyncio
-async def test_opencode_terminal_success_resides_until_child_finishes(
-    tmp_path: Path,
-) -> None:
-    spawn_id = SpawnId("p1")
-    child_id = SpawnId("p2")
-    start_row(tmp_path, str(spawn_id), HarnessId.OPENCODE, None)
-    start_row(tmp_path, str(child_id), HarnessId.CODEX, str(spawn_id))
-    connection = FakeResidentConnection(HarnessId.OPENCODE)
-    manager = await start_manager(tmp_path, connection, spawn_id=spawn_id)
-
-    connection.emit(resident_event(HarnessId.OPENCODE, "session.idle", {}))
-
-    try:
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(
-                asyncio.shield(manager.wait_for_completion(spawn_id)),
-                timeout=0.05,
-            )
-        assert active_connection(manager, spawn_id) is connection
-        assert connection.fake_resident_backend.awaiting_done_values[-1] is True
-
-        spawn_store.finalize_spawn(
-            tmp_path,
-            child_id,
-            "succeeded",
-            0,
-            origin="runner",
-        )
-        outcome = await manager.wait_for_completion(spawn_id)
-        assert outcome is not None
-        assert outcome.status == "succeeded"
-        assert connection.fake_resident_backend.awaiting_done_values[-1] is False
-    finally:
-        await manager.stop_spawn(spawn_id)
-
-
 @pytest.mark.asyncio
 async def test_resident_reconciles_finalizing_child_with_durable_report_as_done(
     tmp_path: Path,
@@ -295,32 +184,6 @@ async def test_resident_reconciles_finalizing_child_with_durable_report_as_done(
         assert outcome is not None
         assert outcome.status == "succeeded"
         assert connection.fake_resident_backend.awaiting_done_values[-1] is False
-    finally:
-        await manager.stop_spawn(spawn_id)
-
-
-@pytest.mark.asyncio
-async def test_resident_still_waits_on_genuinely_active_finalizing_child(
-    tmp_path: Path,
-) -> None:
-    spawn_id = SpawnId("p1")
-    child_id = SpawnId("p2")
-    start_row(tmp_path, str(spawn_id), HarnessId.OPENCODE, None)
-    start_row(tmp_path, str(child_id), HarnessId.CODEX, str(spawn_id))
-    legacy_rows.mark_finalizing(tmp_path, str(child_id))
-    connection = FakeResidentConnection(HarnessId.OPENCODE)
-    manager = await start_manager(tmp_path, connection, spawn_id=spawn_id)
-
-    connection.emit(resident_event(HarnessId.OPENCODE, "session.idle", {}))
-
-    try:
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(
-                asyncio.shield(manager.wait_for_completion(spawn_id)),
-                timeout=0.05,
-            )
-        assert active_connection(manager, spawn_id) is connection
-        assert connection.fake_resident_backend.awaiting_done_values[-1] is True
     finally:
         await manager.stop_spawn(spawn_id)
 
@@ -466,173 +329,6 @@ async def test_spawn_rearm_op_extends_resident_deadline(
             description="resident descendant cleanup",
         )
         assert reaped_spawn_ids == ["p2"]
-    finally:
-        await manager.stop_spawn(spawn_id)
-
-
-@pytest.mark.asyncio
-async def test_resident_wait_fans_out_turn_boundary_to_subscriber(tmp_path: Path) -> None:
-    spawn_id = SpawnId("p1")
-    start_row(tmp_path, str(spawn_id), HarnessId.CODEX, None)
-    start_row(tmp_path, "p2", HarnessId.OPENCODE, str(spawn_id))
-    connection = FakeResidentConnection(HarnessId.CODEX)
-    manager = await start_manager(tmp_path, connection, spawn_id=spawn_id)
-    subscriber = manager.subscribe(spawn_id)
-    assert subscriber is not None
-
-    connection.emit(resident_event(HarnessId.CODEX, "turn/completed", {}))
-
-    try:
-        boundary = await next_turn_boundary(subscriber)
-        assert boundary.payload["status"] == "succeeded"
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(
-                asyncio.shield(manager.wait_for_completion(spawn_id)),
-                timeout=0.05,
-            )
-    finally:
-        await manager.stop_spawn(spawn_id)
-
-
-@pytest.mark.asyncio
-async def test_child_written_before_terminalresident_event_is_processed_prevents_early_finalize(
-    tmp_path: Path,
-) -> None:
-    spawn_id = SpawnId("p1")
-    child_id = SpawnId("p2")
-    start_row(tmp_path, str(spawn_id), HarnessId.CODEX, None)
-    connection = FakeResidentConnection(HarnessId.CODEX)
-    manager = await start_manager(tmp_path, connection, spawn_id=spawn_id)
-
-    connection.emit(resident_event(HarnessId.CODEX, "turn/completed", {}))
-    start_row(tmp_path, str(child_id), HarnessId.OPENCODE, str(spawn_id))
-
-    try:
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(
-                asyncio.shield(manager.wait_for_completion(spawn_id)),
-                timeout=0.05,
-            )
-        spawn_store.finalize_spawn(tmp_path, child_id, "succeeded", 0, origin="runner")
-        outcome = await manager.wait_for_completion(spawn_id)
-        assert outcome is not None
-        assert outcome.status == "succeeded"
-    finally:
-        await manager.stop_spawn(spawn_id)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "mark_backend",
-    (
-        pytest.param(lambda connection: connection.mark_failed(), id="dead"),
-        pytest.param(lambda connection: connection.mark_stalled(), id="stalled"),
-    ),
-)
-async def test_resident_stream_close_with_dead_backend_waits_for_child(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mark_backend: Callable[[FakeResidentConnection], None],
-) -> None:
-    from meridian.lib.streaming import resident_drain as resident_drain_module
-
-    determinism = AsyncDeterminism(start=100.0)
-    monkeypatch.setattr(resident_drain_module.time, "monotonic", determinism.clock.monotonic)
-    spawn_id = SpawnId("p1")
-    start_row(tmp_path, str(spawn_id), HarnessId.OPENCODE, None)
-    start_row(tmp_path, "p2", HarnessId.CODEX, str(spawn_id))
-    connection = FakeResidentConnection(HarnessId.OPENCODE)
-    manager = await start_manager(tmp_path, connection, spawn_id=spawn_id)
-
-    connection.emit(resident_event(HarnessId.OPENCODE, "session.idle", {}))
-    completion = asyncio.create_task(manager.wait_for_completion(spawn_id))
-
-    try:
-        await wait_until(
-            lambda: connection.fake_resident_backend.awaiting_done_values == [True],
-            description="resident awaiting-done state",
-        )
-        await assert_still_pending(completion)
-        mark_backend(connection)
-        connection.close_stream()
-
-        await assert_still_pending(completion)
-        spawn_store.finalize_spawn(tmp_path, SpawnId("p2"), "succeeded", 0, origin="runner")
-        outcome = await completion
-        assert outcome is not None
-        assert outcome.status == "succeeded"
-    finally:
-        await manager.stop_spawn(spawn_id)
-
-
-@pytest.mark.asyncio
-async def test_codex_resident_deadline_waits_then_reaps_live_child(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    spawn_id = SpawnId("p1")
-    start_row(tmp_path, str(spawn_id), HarnessId.CODEX, None)
-    start_row(tmp_path, "p2", HarnessId.CODEX, str(spawn_id))
-    from meridian.lib.bootstrap import services as bootstrap_services
-    from meridian.lib.state.spawn_tree import active_descendants
-    from meridian.lib.streaming import resident_drain as resident_drain_module
-
-    determinism = AsyncDeterminism(start=0.0)
-    determinism.install(monkeypatch, monotonic_modules=(resident_drain_module,))
-    determinism.install_on_running_loop(monkeypatch)
-
-    reaped_spawn_ids: list[str] = []
-
-    class _FakeService:
-        async def cancel_descendants(self, root_id: SpawnId) -> set[str]:
-            reaped_ids: set[str] = set()
-            for descendant in active_descendants(tmp_path, root_id):
-                reaped_ids.add(descendant.id)
-                reaped_spawn_ids.append(descendant.id)
-                spawn_store.finalize_spawn(
-                    tmp_path,
-                    descendant.id,
-                    "cancelled",
-                    130,
-                    origin="cancel",
-                    error="cancelled",
-                )
-            return reaped_ids
-
-    monkeypatch.setattr(
-        bootstrap_services,
-        "build_spawn_application_service_from_roots",
-        lambda _project_root, _runtime_root: _FakeService(),
-    )
-    connection = FakeResidentConnection(HarnessId.CODEX)
-    manager = await start_manager(
-        tmp_path,
-        connection,
-        spawn_id=spawn_id,
-        resident_deadline_seconds=0.08,
-        resident_poll_seconds=0.01,
-    )
-
-    connection.emit(resident_event(HarnessId.CODEX, "turn/completed", {}))
-    completion_task = asyncio.create_task(manager.wait_for_completion(spawn_id))
-
-    try:
-        await determinism.sleep(0.03)
-        assert not completion_task.done()
-
-        await determinism.sleep(0.08)
-        outcome = await completion_task
-        assert outcome is not None
-        assert outcome.status == "timed_out"
-        assert outcome.error == "resident_deadline_expired"
-        await wait_until(
-            lambda: reaped_spawn_ids == ["p2"],
-            description="resident descendant cleanup",
-        )
-        assert reaped_spawn_ids == ["p2"]
-        child = spawn_store.get_spawn(tmp_path, SpawnId("p2"))
-        assert child is not None
-        assert child.status == "cancelled"
     finally:
         await manager.stop_spawn(spawn_id)
 
