@@ -504,7 +504,7 @@ class AgyIdleSensor:
             async with asyncio.timeout(_COMPACT_CONFIRM_LIMIT_SECONDS):
                 deadline = time.monotonic() + _COMPACT_CONFIRM_SECONDS
                 while True:
-                    await self._clock.sleep(self._poll_seconds)
+                    await asyncio.sleep(self._poll_seconds)
                     tail = await asyncio.to_thread(self._read_tail, offset)
                     if tail is None:
                         raise CompactionInterrupted(

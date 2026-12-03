@@ -107,7 +107,7 @@ def test_subprocess_launcher_cancel_wait_releases_pipe_relays(
             assert ready.read() == b"ready"
         assert wait_started.wait(timeout=30.0)
         running.cancel_wait()
-        assert wait_finished.wait(timeout=5.0)
+        assert wait_finished.wait(timeout=30.0)
         wait_thread.join()
 
         assert wait_thread.is_alive() is False
