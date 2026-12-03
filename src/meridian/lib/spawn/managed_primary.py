@@ -6,6 +6,7 @@ from pathlib import Path
 
 import psutil
 
+from meridian.lib.core.clock import Clock
 from meridian.lib.core.types import SpawnId
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.spawn.cleanup import (
@@ -76,6 +77,7 @@ def tear_down_dead_launch(
     *,
     managed_if_unrecorded: bool,
     until: float,
+    clock: Clock | None = None,
 ) -> None:
     """Stop what a launch with no runner left behind; the one teardown cancel uses.
 
@@ -84,17 +86,16 @@ def tear_down_dead_launch(
 
     A managed primary's backend and TUI go first (by exact birth, then their recorded
     scopes), then every other recorded scope. Nothing is signalled whose birth is
-    unknown. Each step's grace is the time left before ``until`` (monotonic).
+    unknown. Each step's grace is the time left before ``until`` in the caller's monotonic clock.
     """
 
+    now = time.monotonic if clock is None else clock.monotonic
     managed = metadata.managed_backend if metadata is not None else managed_if_unrecorded
     if managed:
         terminate_managed_primary_processes(metadata, include_launcher=False)
-        cancel_managed_primary(
-            runtime_root, record, grace_seconds=max(0.0, until - time.monotonic())
-        )
+        cancel_managed_primary(runtime_root, record, grace_seconds=max(0.0, until - now()))
     terminate_recorded_spawn_scopes(
-        runtime_root, record, reason="cancel", grace_seconds=max(0.0, until - time.monotonic())
+        runtime_root, record, reason="cancel", grace_seconds=max(0.0, until - now())
     )
 
 

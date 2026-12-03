@@ -383,6 +383,7 @@ class SpawnApplicationService:
                 primary_metadata,
                 managed_if_unrecorded=_runs_managed_primary(stored),
                 until=deadline,
+                clock=self._clock,
             )
 
         ended = await self.finalize_dead_launch(
