@@ -30,7 +30,10 @@ reports; its `-h` explains the verdicts and what it can't see.
 
 Source-tree structural checks belong in `src/meridian/dev/lints.py`, not tests.
 
-Tests that spawn the real CLI need a fake harness executable on `PATH`: Mars
+Run a finite CLI command (no exec, detach or background repair) through
+`tests/support/cli.py::run_meridian_in_process`. Start a real interpreter only where
+the process is the contract: one row per JSON envelope, stdin, environment or
+startup. Tests that run the real CLI need a fake harness executable on `PATH`: Mars
 checks harness installation even for dry runs. Upgrade fixtures must come from a
 real older build (`uvx --isolated`), not the current build. Control-socket
 isolation must cross interpreter boundaries; a parent fixture's patch does not.

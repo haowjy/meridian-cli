@@ -13,6 +13,7 @@ from meridian.lib.state.paths import LAUNCH_FILE_NAMES, resolve_project_runtime_
 from tests.support.opencode_db import (
     write_opencode_db_session_with_parts,
 )
+from tests.support.runtime_corpus import runtime_root_for
 
 
 def _write_claude_session(
@@ -49,8 +50,7 @@ def test_session_log_resolves_opencode_db_without_legacy_session_file(
 ) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
 
     xdg_data_home = tmp_path / "xdg-data"
     session_id = "ses_fixture_db_only_12345"
@@ -116,8 +116,7 @@ def test_session_log_renders_opencode_db_completed_tool_parts(
 ) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
 
     xdg_data_home = tmp_path / "xdg-data"
     session_id = "ses_fixture_db_tool_12345"
@@ -198,8 +197,7 @@ def test_session_log_default_render_shows_completed_opencode_task_result(
 ) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
 
     xdg_data_home = tmp_path / "xdg-data"
     session_id = "ses_fixture_db_task_12345"
@@ -277,8 +275,7 @@ def test_session_log_renders_opencode_db_compaction_as_segment_handoff(
 ) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
 
     xdg_data_home = tmp_path / "xdg-data"
     session_id = "ses_fixture_db_compaction_12345"
@@ -365,8 +362,7 @@ def test_session_log_resolves_tracked_claude_session_refuses_ambient_fallback(
 ) -> None:
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
 
     home = tmp_path / "home"
     recorded_config_root = tmp_path / "recorded-overlay"
