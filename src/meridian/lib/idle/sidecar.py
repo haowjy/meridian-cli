@@ -23,6 +23,10 @@ from meridian.lib.state.idle_store import IdleState, Stage
 type StepHandled = Callable[[Literal["event", "stage", "ping", "compaction"]], None]
 
 
+def _ignore_step(step: str) -> None:
+    pass
+
+
 class SensorErrorReporter:
     """Task-scoped, repeat-limited sensor diagnostics."""
 
@@ -102,7 +106,7 @@ class _Coordinator:
     clock: Clock
     harness: str
     error_reporter: SensorErrorReporter
-    step_handled: StepHandled | None = None
+    step_handled: StepHandled
     schedule_task: asyncio.Task[None] | None = None
     schedule_key: tuple[int, int] | None = None
     session_mismatch_recorded: bool = False
@@ -174,8 +178,7 @@ class _Coordinator:
                 )
                 if stage == "warn" and fired.decision == "act" and self.keepwarm is not None:
                     await self.keepwarm.on_warn(arm, remind=fired.remind, due_ms=deadline)
-            if self.step_handled is not None:
-                self.step_handled("stage")
+            self.step_handled("stage")
 
     async def _drive_safely(self, arm: ArmResult) -> None:
         try:
@@ -222,8 +225,7 @@ async def _consume_events(sensor: IdleSensor, coordinator: _Coordinator) -> None
                 raise
             except BaseException as exc:
                 coordinator.error_reporter.record(phase="event", error=exc)
-            if coordinator.step_handled is not None:
-                coordinator.step_handled("event")
+            coordinator.step_handled("event")
     except asyncio.CancelledError:
         raise
     except BaseException as exc:
@@ -255,7 +257,7 @@ async def run(
     poll_seconds: float = 5.0,
     error_reporter: SensorErrorReporter | None = None,
     detect_ttl: DetectIdleTtl | None = None,
-    step_handled: StepHandled | None = None,
+    step_handled: StepHandled = _ignore_step,
 ) -> None:
     """Drive idle policy until launcher teardown; contain every sensor failure.
 
