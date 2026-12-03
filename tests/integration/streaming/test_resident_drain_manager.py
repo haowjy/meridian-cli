@@ -423,6 +423,7 @@ async def test_codex_resident_finalization_preserves_artifact_report(
 )
 async def test_completion_nudge_is_journaled_as_a_control_action(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     harness_id: HarnessId,
     event_type: str,
 ) -> None:
@@ -430,15 +431,43 @@ async def test_completion_nudge_is_journaled_as_a_control_action(
     start_row(tmp_path, str(spawn_id), harness_id, None)
     harness = ResidentDrainHarness(tmp_path, harness_id)
     connection = harness.connection
-    manager = await harness.start_manager()
+    can_exit = asyncio.Event()
+    stop_published = asyncio.Event()
+    stop = connection.stop
 
+    async def wait_for_exit(*, reason=None, **kwargs):
+        if reason == "stop_spawn":
+            connection.close_stream()
+        else:
+            await can_exit.wait()
+        return await stop(reason=reason, **kwargs)
+
+    monkeypatch.setattr(connection, "stop", wait_for_exit)
+    manager = await harness.start_manager(monkeypatch, observe_steps=False)
+    publish = manager._publish_terminal
+    stop_task = None
+
+    def observe_publication(*args, **kwargs):
+        outcome = publish(*args, **kwargs)
+        if asyncio.current_task() is stop_task:
+            stop_published.set()
+        return outcome
+
+    monkeypatch.setattr(manager, "_publish_terminal", observe_publication)
     connection.emit(resident_event(harness_id, event_type, {}))
-
     try:
         journal = launch_paths(tmp_path, spawn_id).control_actions
         await wait_until(lambda: journal.is_file() and bool(journal.read_text().strip()))
         rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
         assert {row["source"] for row in rows} == {"completion_nudge"}
         assert {row["action"] for row in rows} == {"inject"}
+
+        stop_task = asyncio.create_task(manager.stop_spawn(spawn_id))
+        await asyncio.wait_for(stop_published.wait(), 10)
+        assert not stop_task.done(), "stop returned while the connection was still alive"
     finally:
-        await manager.stop_spawn(spawn_id)
+        can_exit.set()
+        if stop_task is None:
+            await manager.stop_spawn(spawn_id)
+        else:
+            await asyncio.wait_for(stop_task, 10)

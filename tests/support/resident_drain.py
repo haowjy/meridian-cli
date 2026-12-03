@@ -270,19 +270,23 @@ class ResidentDrainHarness:
 
     async def start_manager(
         self,
-        monkeypatch: pytest.MonkeyPatch | None = None,
+        monkeypatch: pytest.MonkeyPatch,
         *,
+        observe_steps: bool = True,
         project_root: Path | None = None,
         resident_deadline_seconds: float = 30.0,
     ) -> SpawnManager:
         def build(**kwargs):
-            plan = build_drain_plan(**kwargs, clock=self.clock, on_step=self.steps.put_nowait)
+            plan = build_drain_plan(
+                **kwargs,
+                clock=self.clock,
+                on_step=self.steps.put_nowait if observe_steps else None,
+            )
             assert isinstance(plan.coordinator, ResidentDrainCoordinator)
             self._manager_coordinator = plan.coordinator
             return plan
 
-        if monkeypatch is not None:
-            monkeypatch.setattr(spawn_manager, "build_drain_plan", build)
+        monkeypatch.setattr(spawn_manager, "build_drain_plan", build)
         warm_history_index(self.runtime_root)
         connection = self.connection
 

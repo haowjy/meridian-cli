@@ -186,7 +186,7 @@ async def test_pi_inject_ack_outcomes(
         "if prompt_count > 1:\n" + "\n".join("    " + line for line in _FINISH_TURN.splitlines())
     )
     rpc = PiRpcHarness(tmp_path, monkeypatch, on_prompt=on_prompt, log_commands=True)
-    async with rpc.manager(monkeypatch) as manager:
+    async with rpc.manager(monkeypatch, track_settled_turns=True) as manager:
         async with asyncio.timeout(10):
             if rejection is None:
                 assert (

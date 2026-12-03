@@ -99,13 +99,19 @@ class PiRpcHarness:
             await connection.stop()
 
     @asynccontextmanager
-    async def manager(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SpawnManager]:
+    async def manager(
+        self, monkeypatch: pytest.MonkeyPatch, *, track_settled_turns: bool = False
+    ) -> AsyncIterator[SpawnManager]:
         def on_step(step: DrainStep) -> None:
             if isinstance(step, RawHarnessEvent) and step.event_type == "agent_settled":
                 self.settled_turns += 1
 
         def build(**kwargs):
-            plan = build_drain_plan(**kwargs, clock=self.clock, on_step=on_step)
+            plan = build_drain_plan(
+                **kwargs,
+                clock=self.clock,
+                on_step=on_step if track_settled_turns else None,
+            )
             assert isinstance(plan.coordinator, PiDrainCoordinator)
             self.coordinator = plan.coordinator
             return plan
@@ -132,10 +138,10 @@ class PiRpcHarness:
         finally:
             await manager.shutdown()
 
-    async def stabilize(self, settled_turns: int = 1) -> None:
+    async def stabilize(self, settled_turns: int | None = None) -> None:
         await wait_until(
             lambda: (
-                self.settled_turns == settled_turns
+                (settled_turns is None or self.settled_turns == settled_turns)
                 and self.coordinator._coordinator.state.phase == "stabilizing"
             ),
             description="Pi stabilization after assessed evidence",

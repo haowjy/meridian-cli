@@ -129,8 +129,7 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
             resident_deadline_seconds=2.0,
         ),
     )
-    session_state = SimpleNamespace(cancel_sent=False, started_monotonic=0.0)
-    session = cast("SpawnSession", session_state)
+    session = cast("SpawnSession", SimpleNamespace(cancel_sent=False, started_monotonic=0.0))
 
     def publish(
         _id: SpawnId,
@@ -163,7 +162,8 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
             assert not outcomes
             assert isinstance(plan.coordinator, ResidentDrainCoordinator)
             if scenario == "stop":
-                session_state.cancel_sent = True
+                close = plan.coordinator.handle_close(intentional_stop=True)
+                assert close is not None and close.error == "stream_closed_while_awaiting_done"
                 frames.put_nowait(None)
                 while await handled.get() != "eof":
                     pass
