@@ -158,10 +158,7 @@ def test_codex_fork_session_copies_rollout_and_inserts_thread(
     assert json.loads(forked_lines[1]) == json.loads(source_lines[1])
 
 
-def test_codex_fork_session_drops_partial_live_tail(
-    monkeypatch: pytest.MonkeyPatch,
-    codex_state: tuple[Path, Path],
-) -> None:
+def test_codex_fork_session_drops_partial_live_tail(codex_state: tuple[Path, Path]) -> None:
     db_path, source_rollout_path = codex_state
     partial_written = threading.Event()
     finish_write = threading.Event()

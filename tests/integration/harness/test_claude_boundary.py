@@ -5,7 +5,6 @@ import json
 import os
 import runpy
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -236,7 +235,7 @@ def _publish_inbox(runtime_root: Path, inbox: Path) -> None:
                 "v": 2,
                 "launch_nonce": "test",
                 "pid": os.getpid(),
-                "recorded_at": time.time(),
+                "recorded_at": 1_781_827_539.538,
                 "source": "startup",
                 "session_id": "session",
                 "transcript_path": str(runtime_root / "session.jsonl"),
