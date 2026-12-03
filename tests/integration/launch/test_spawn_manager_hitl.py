@@ -26,6 +26,7 @@ from meridian.lib.streaming import spawn_manager as spawn_manager_module
 from meridian.lib.streaming.spawn_manager import SpawnManager
 from tests.support.launch_paths import launch_paths
 from tests.support.spawn_manager import active_connection
+from tests.support.streaming_runner import FakeControlSocketServer
 
 
 def _build_config(spawn_id: SpawnId, project_root: Path) -> ConnectionConfig:
@@ -66,17 +67,6 @@ async def test_spawn_manager_codex_hitl_requests_auto_rejected_for_spawned_agent
 ) -> None:
     project_root = tmp_path
     runtime_root = resolve_project_runtime_root_for_write(project_root)
-
-    class FakeControlSocketServer:
-        def __init__(self, socket_path: Path, route: object) -> None:
-            _ = route
-            self.socket_path = socket_path
-
-        async def start(self) -> None:
-            self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-
-        async def stop(self) -> None:
-            return None
 
     class FakeConnection:
         def __init__(self, request_handler: object | None = None) -> None:

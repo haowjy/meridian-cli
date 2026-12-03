@@ -36,6 +36,7 @@ from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.process_scope_projection import read_scopes_from_disk, record_scope
 from meridian.lib.state.spawn_store import start_spawn
+from tests.support.launch import LaunchClock
 from tests.support.launch_paths import launch_paths
 
 _BACKEND_SCOPE_EPOCH = 12_345.0
@@ -260,7 +261,6 @@ class FakeManagedConnection:
     async def events(self):  # type: ignore[no-untyped-def]
         for event in self._events:
             yield event
-            await asyncio.sleep(0)
         self.events_drained.set()
         await self._stop_event.wait()
 
@@ -323,7 +323,6 @@ class BlockingProcessLauncher(ProcessLauncher):
     release: threading.Event = field(default_factory=threading.Event)
     wait_started: threading.Event = field(default_factory=threading.Event)
     wait_finished: threading.Event = field(default_factory=threading.Event)
-    wait_timeout_seconds: float | None = 5.0
     wait_exit_code: int = 143
     terminate_releases: bool = True
     cancel_wait_releases: bool = True
@@ -350,7 +349,7 @@ class BlockingProcessLauncher(ProcessLauncher):
     def wait(self) -> LaunchedProcess:
         self.wait_started.set()
         try:
-            self.release.wait(timeout=self.wait_timeout_seconds)
+            self.release.wait()
             return LaunchedProcess(exit_code=self.wait_exit_code, pid=self.pid)
         finally:
             self.wait_finished.set()
@@ -473,9 +472,7 @@ async def test_primary_attach_observer_end_waits_for_tui(
         session_id="sess-dead",
         harness_id=HarnessId.OPENCODE,
     )
-    process_launcher = BlockingProcessLauncher(
-        spawn_dir=spawn_dir, wait_timeout_seconds=None, wait_exit_code=0
-    )
+    process_launcher = BlockingProcessLauncher(spawn_dir=spawn_dir, wait_exit_code=0)
     terminated_scopes: list[str] = []
 
     def _terminate_scope(scope: Any, *, grace_seconds: float, reason: str) -> None:
@@ -508,7 +505,6 @@ async def test_primary_attach_observer_end_waits_for_tui(
     )
     try:
         await stream_closed.wait()
-        await asyncio.sleep(0)
         assert not run_task.done()
         assert connection.stop_reasons == []
         assert terminated_scopes == []
@@ -522,187 +518,85 @@ async def test_primary_attach_observer_end_waits_for_tui(
     assert _read_metadata(spawn_dir)["tui_pid"] == 5252
 
 
-def test_primary_attach_cancellation_does_not_join_uncooperative_wait_thread(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    spawn_dir = tmp_path / "spawns" / "p901-cancel-timeout"
-    connection = FakeManagedConnection(events=[], session_id="sess-cancel-timeout")
-    process_launcher = BlockingProcessLauncher(
-        spawn_dir=spawn_dir,
-        wait_timeout_seconds=None,
-        terminate_releases=False,
-        cancel_wait_releases=False,
-    )
-
-    def _terminate_scope(_scope: Any, *, grace_seconds: float, reason: str) -> None:
-        _ = (grace_seconds, reason)
-
-    monkeypatch.setattr(primary_attach_module, "terminate_scope_sync", _terminate_scope)
-    monkeypatch.setattr(primary_attach_module, "_TUI_LAUNCH_DRAIN_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(primary_attach_module, "_TUI_WAIT_CANCEL_TIMEOUT_SECONDS", 0.05)
-    launcher = PrimaryAttachLauncher(
-        launch=launch_paths(tmp_path, SpawnId("p901-cancel-timeout")),
-        durable=False,
-        connection=connection,
-        tui_command_builder=lambda session_id: ("codex", "resume", session_id),
-        process_launcher=process_launcher,
-    )
-
-    async def _cancel_after_tui_start() -> None:
-        run_task = asyncio.create_task(
-            launcher.run(
-                config=_build_config(
-                    spawn_id=SpawnId("p901-cancel-timeout"),
-                    control_root=tmp_path,
-                ),
-                spec=_build_spec(),
-                cwd=tmp_path,
-                env={},
-            )
-        )
-        while not process_launcher.wait_started.is_set():
-            await asyncio.sleep(0)
-        run_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await run_task
-
-    try:
-        asyncio.run(_cancel_after_tui_start())
-
-        assert process_launcher.wait_finished.is_set() is False
-        assert process_launcher.cancel_wait_calls == 1
-        assert process_launcher.release.is_set() is False
-        assert connection.stop_reasons == [None]
-    finally:
-        process_launcher.release.set()
-
-
-@pytest.mark.parametrize("observer_error", [None, RuntimeError("observer failed")])
-def test_primary_attach_cancellation_after_codex_observer_displacement_cleans_tui(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    observer_error: Exception | None,
-) -> None:
-    spawn_dir = tmp_path / "spawns" / "p902-codex-cancel"
-    tui_started = asyncio.Event()
-    stream_closed = asyncio.Event()
-    connection = FailingEventConnection(
-        fail_after_started=tui_started,
-        stream_closed=stream_closed,
-        error=observer_error,
-        events=[],
-        session_id="sess-codex-cancel",
-    )
-    process_launcher = BlockingProcessLauncher(spawn_dir=spawn_dir)
-    terminated_scopes: list[str] = []
-
-    def _terminate_scope(scope: Any, *, grace_seconds: float, reason: str) -> None:
-        _ = grace_seconds
-        terminated_scopes.append(f"{scope.scope_id}:{reason}")
-
-    monkeypatch.setattr(primary_attach_module, "terminate_scope_sync", _terminate_scope)
-    monkeypatch.setattr(primary_attach_module, "_TUI_LAUNCH_DRAIN_TIMEOUT_SECONDS", 0.05)
-    launcher = PrimaryAttachLauncher(
-        launch=launch_paths(tmp_path, SpawnId("p902-codex-cancel")),
-        durable=False,
-        connection=connection,
-        tui_command_builder=lambda session_id: ("codex", "resume", session_id),
-        process_launcher=process_launcher,
-        on_running=lambda _pid: tui_started.set(),
-    )
-
-    async def _cancel_after_observer_displacement() -> None:
-        run_task = asyncio.create_task(
-            launcher.run(
-                config=_build_config(
-                    spawn_id=SpawnId("p902-codex-cancel"),
-                    control_root=tmp_path,
-                ),
-                spec=_build_spec(),
-                cwd=tmp_path,
-                env={},
-            )
-        )
-        await stream_closed.wait()
-        await asyncio.sleep(0)
-        run_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await run_task
-
-    asyncio.run(_cancel_after_observer_displacement())
-
-    assert terminated_scopes == ["tui:primary_attach_shutdown"]
-    assert process_launcher.release.is_set()
-    assert connection.stop_reasons == [None]
-
-
 @pytest.mark.asyncio
-async def test_primary_attach_cancellation_during_opencode_drain_retries_cleanup(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "scenario", ["uncooperative", "observer-end", "observer-error", "drain-timeout"]
+)
+async def test_primary_attach_cancellation_cleans_up_tui_and_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
-    spawn_dir = tmp_path / "spawns" / "p903-opencode-cancel"
+    spawn_id = SpawnId("p-cancel")
     tui_started = asyncio.Event()
     stream_closed = asyncio.Event()
-    drain_started = asyncio.Event()
-    connection = FailingEventConnection(
-        fail_after_started=tui_started,
-        stream_closed=stream_closed,
-        events=[],
-        session_id="sess-opencode-cancel",
-        harness_id=HarnessId.OPENCODE,
-    )
+    harness = HarnessId.OPENCODE if scenario == "drain-timeout" else HarnessId.CODEX
+    session_id = "sess-cancel"
+    if scenario == "uncooperative":
+        connection = FakeManagedConnection(events=[], session_id=session_id)
+    else:
+        connection = FailingEventConnection(
+            fail_after_started=tui_started,
+            stream_closed=stream_closed,
+            error=RuntimeError("observer failed") if scenario == "observer-error" else None,
+            events=[],
+            session_id=session_id,
+            harness_id=harness,
+        )
     process_launcher = BlockingProcessLauncher(
-        spawn_dir=spawn_dir,
-        terminate_releases=False,
+        spawn_dir=tmp_path / "spawns" / spawn_id,
+        terminate_releases=scenario.startswith("observer-"),
+        cancel_wait_releases=scenario != "uncooperative",
     )
     terminated_scopes: list[str] = []
 
-    def _terminate_scope(scope: Any, *, grace_seconds: float, reason: str) -> None:
+    def terminate_scope(scope: Any, *, grace_seconds: float, reason: str) -> None:
         _ = grace_seconds
         terminated_scopes.append(f"{scope.scope_id}:{reason}")
 
-    real_shield = asyncio.shield
-
-    def _shield(awaitable: Any) -> asyncio.Future[Any]:
-        drain_started.set()
-        return real_shield(awaitable)
-
-    monkeypatch.setattr(primary_attach_module, "terminate_scope_sync", _terminate_scope)
-    monkeypatch.setattr(primary_attach_module.asyncio, "shield", _shield)
-    monkeypatch.setattr(primary_attach_module, "_TUI_LAUNCH_DRAIN_TIMEOUT_SECONDS", 0.05)
+    clock = LaunchClock()
+    monkeypatch.setattr(primary_attach_module, "terminate_scope_sync", terminate_scope)
     launcher = PrimaryAttachLauncher(
-        launch=launch_paths(tmp_path, SpawnId("p903-opencode-cancel")),
+        launch=launch_paths(tmp_path, spawn_id),
         durable=False,
         connection=connection,
-        tui_command_builder=lambda session_id: ("opencode", "attach", session_id),
+        tui_command_builder=lambda sid: (str(harness), "attach", sid),
         process_launcher=process_launcher,
         on_running=lambda _pid: tui_started.set(),
+        clock=clock,
     )
     run_task = asyncio.create_task(
         launcher.run(
-            config=_build_config(
-                spawn_id=SpawnId("p903-opencode-cancel"),
-                control_root=tmp_path,
-                harness_id=HarnessId.OPENCODE,
-            ),
+            config=_build_config(spawn_id=spawn_id, control_root=tmp_path, harness_id=harness),
             spec=_build_spec(),
             cwd=tmp_path,
             env={},
         )
     )
+    try:
+        assert await asyncio.to_thread(process_launcher.wait_started.wait, 30)
+        if scenario != "uncooperative":
+            await stream_closed.wait()
+        run_task.cancel()
+        if scenario in {"uncooperative", "drain-timeout"}:
+            clock.advance_to(
+                await clock.wait_for_timer(primary_attach_module._TUI_LAUNCH_DRAIN_TIMEOUT_SECONDS)
+            )
+        if scenario == "uncooperative":
+            clock.advance_to(
+                await clock.wait_for_timer(primary_attach_module._TUI_WAIT_CANCEL_TIMEOUT_SECONDS)
+            )
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
 
-    await stream_closed.wait()
-    await drain_started.wait()
-    run_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await run_task
-
-    assert terminated_scopes == ["tui:primary_attach_shutdown"]
-    assert process_launcher.release.is_set()
-    assert process_launcher.cancel_wait_calls == 1
-    assert connection.stop_reasons == [None]
+        assert terminated_scopes == ["tui:primary_attach_shutdown"]
+        assert connection.stop_reasons == [None]
+        assert process_launcher.cancel_wait_calls == (not scenario.startswith("observer-"))
+        if scenario == "uncooperative":
+            assert not process_launcher.wait_finished.is_set()
+            assert not process_launcher.release.is_set()
+        else:
+            assert process_launcher.release.is_set()
+    finally:
+        process_launcher.release.set()
 
 
 @pytest.mark.asyncio

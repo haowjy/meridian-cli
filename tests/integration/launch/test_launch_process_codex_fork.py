@@ -8,80 +8,20 @@ and that an adapter whose port returns None launches on the source session.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-import pytest
-
-from meridian.lib.config.loader import load_config
 from meridian.lib.core.types import HarnessId
-from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch.launch_types import ResolvedExecutionPolicy
 from meridian.lib.launch.process.primary_attach import PrimaryAttachOutcome
 from meridian.lib.launch.process.runner import run_harness_process
-from meridian.lib.launch.request import (
-    LaunchArgvIntent,
-    LaunchCompositionSurface,
-    LaunchRuntime,
-    SessionRequest,
-    SpawnRequest,
-)
 from meridian.lib.state import session_store
 from tests.support.fixtures import write_agent
-from tests.support.launch import build_launch_context, stub_bundle_request_and_resolve
+from tests.support.launch import (
+    primary_launch_context,
+)
 
-
-def _write_minimal_mars_config(project_root: Path) -> None:
-    (project_root / "mars.toml").write_text(
-        '[settings]\ntargets = [".claude"]\n',
-        encoding="utf-8",
-    )
-
-
-@pytest.fixture(autouse=True)
-def _stub_launch_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
-    stub_bundle_request_and_resolve(
-        monkeypatch,
-        model="gpt-5.4",
-        harness=HarnessId.CODEX,
-    )
-
-
-def _build_primary_launch_context(
-    *,
-    project_root: Path,
-    harness_id: HarnessId,
-    model: str,
-    prompt: str = "primary prompt",
-    agent: str | None = None,
-    extra_args: tuple[str, ...] = (),
-    session: SessionRequest | None = None,
-    dry_run: bool = True,
-) -> tuple[Any, Any]:
-    _write_minimal_mars_config(project_root)
-    harness_registry = get_default_harness_registry()
-    config = load_config(project_root)
-    launch_context = build_launch_context(
-        spawn_id=f"dry-run-primary-{harness_id.value}",
-        request=SpawnRequest(
-            prompt=prompt,
-            model=model,
-            harness=harness_id.value,
-            agent=agent,
-            extra_args=extra_args,
-            session=session or SessionRequest(),
-        ),
-        runtime=LaunchRuntime(
-            argv_intent=LaunchArgvIntent.REQUIRED,
-            composition_surface=LaunchCompositionSurface.PRIMARY,
-            config_snapshot=config.model_dump(mode="json", exclude_none=True),
-            runtime_root=(project_root / ".meridian").as_posix(),
-            project_paths_project_root=project_root.as_posix(),
-            project_paths_execution_cwd=project_root.as_posix(),
-        ),
-        harness_registry=harness_registry,
-        dry_run=dry_run,
-    )
-    return launch_context, harness_registry
+if TYPE_CHECKING:
+    import pytest
 
 
 def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
@@ -106,12 +46,6 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         harness="codex",
         sandbox="workspace-write",
         subagents=("reviewer",),
-    )
-    stub_bundle_request_and_resolve(
-        monkeypatch,
-        model="gpt-5.4",
-        harness=HarnessId.CODEX,
-        execution_policy=ResolvedExecutionPolicy(sandbox="workspace-write"),
     )
     sid = "12345678-1234-4234-8234-123456789abc"
     store = tmp_path / "recorded" / "sessions"
@@ -144,11 +78,13 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         requested_goal=None,
         harness="codex",
     )
-    context, registry = _build_primary_launch_context(
+    context, registry = primary_launch_context(
+        monkeypatch,
         project_root=tmp_path,
         harness_id=HarnessId.CODEX,
         model="gpt-5.4",
         agent="lead",
+        execution_policy=ResolvedExecutionPolicy(sandbox="workspace-write"),
         session=fork.session.model_copy(update={"primary_session_mode": "fork"}),
         dry_run=False,
     )

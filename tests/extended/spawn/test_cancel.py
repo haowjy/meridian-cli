@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import signal
 import subprocess
+import sys
 from contextlib import suppress
 from pathlib import Path
 
@@ -15,9 +18,11 @@ import pytest
 
 import meridian.lib.ops.spawn.control as spawn_control
 from meridian.lib.context.runtime import RuntimeContext
+from meridian.lib.core.clock import Clock
 from meridian.lib.core.types import SpawnId
 from meridian.lib.ops.spawn.models import SpawnCancelAllInput, SpawnCancelInput
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot
+from meridian.lib.spawn import service as spawn_service
 from meridian.lib.spawn.lifecycle import SpawnLifecycleService
 from meridian.lib.spawn.outcome import ExecutionTerminalFacts
 from meridian.lib.spawn.service import SpawnApplicationService
@@ -34,6 +39,7 @@ from tests.integration.state.conftest import (
     recording_managed_primary_terminations,
 )
 from tests.support import legacy_rows
+from tests.support.launch import LaunchClock
 from tests.support.launch_paths import launch_paths
 
 
@@ -75,10 +81,11 @@ def _start_descendant(
         )
 
 
-def _spawn_service(runtime_root: Path) -> SpawnApplicationService:
+def _spawn_service(runtime_root: Path, *, clock: Clock | None = None) -> SpawnApplicationService:
     return SpawnApplicationService(
         runtime_root,
         SpawnLifecycleService(runtime_root),
+        clock=clock,
     )
 
 
@@ -145,12 +152,28 @@ async def test_cancel_descendants_reports_only_proven_terminal_descendants(
     _start_descendant(runtime_root, "p1")
     _start_descendant(runtime_root, "p2", parent_id="p1")
     _start_descendant(runtime_root, "p3", parent_id="p1")
-    monkeypatch.setattr("meridian.lib.spawn.service._CANCEL_GRACE_SECS", 0.01)
-    monkeypatch.setattr("meridian.lib.spawn.service._CANCEL_KILL_SECS", 0.01)
 
-    # p2's runner stays alive (its launch lock is held) and nothing can signal it.
+    clock = LaunchClock()
+    loop = asyncio.get_running_loop()
+    signals: list[signal.Signals] = []
+
+    def signal_runner(_pid: int | None, _birth: float | None, signum: signal.Signals, **_kwargs):
+        signals.append(signum)
+        # Let the cancellation task enter the real poll before its deadline expires.
+        delay = (
+            spawn_service._CANCEL_GRACE_SECS
+            if signum == signal.SIGTERM
+            else spawn_service._CANCEL_KILL_SECS
+        )
+        loop.call_soon(clock.advance, delay)
+
+    monkeypatch.setattr(spawn_service, "signal_with_birth", signal_runner)
+    # p2's runner stays alive (its launch lock is held), including after escalation.
     with acquire(runtime_root, "p2"):
-        reaped_ids = await _spawn_service(runtime_root).cancel_descendants(SpawnId("p1"))
+        reaped_ids = await _spawn_service(runtime_root, clock=clock).cancel_descendants(
+            SpawnId("p1")
+        )
+    assert signals[:2] == [signal.SIGTERM, signal.SIGKILL]
 
     nonterminal = spawn_store.get_spawn(runtime_root, "p2")
     terminal = spawn_store.get_spawn(runtime_root, "p3")
@@ -169,8 +192,22 @@ async def test_cancel_descendants_sweeps_dead_child_scope(tmp_path: Path) -> Non
     runtime_root = tmp_path / ".meridian"
     _start_descendant(runtime_root, "p1")
     _start_descendant(runtime_root, "p2", parent_id="p1")
-    sleeper = subprocess.Popen(["sleep", "30"])
+    sleeper = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import os, signal; "
+            "signal.signal(signal.SIGTERM, "
+            "lambda *_: (os.write(1, b'term\\n'), os._exit(0))); "
+            "os.write(1, b'ready\\n'); os.read(0, 1)",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert sleeper.stdout is not None
+    assert sleeper.stdin is not None
     try:
+        assert sleeper.stdout.readline() == b"ready\n"
         record_scope(
             launch_paths(runtime_root, SpawnId("p2")),
             ProcessScopeSnapshot(
@@ -190,8 +227,8 @@ async def test_cancel_descendants_sweeps_dead_child_scope(tmp_path: Path) -> Non
         reaped_ids = await _spawn_service(runtime_root).cancel_descendants(SpawnId("p1"))
 
         assert reaped_ids == {"p2"}
-        sleeper.wait(timeout=5)
-        assert sleeper.poll() is not None
+        assert sleeper.stdout.read() == b"term\n"
+        sleeper.wait(timeout=30)
         stored = spawn_store.get_spawn(runtime_root, "p2")
         assert stored is not None
         assert stored.status == "cancelled"
@@ -199,7 +236,9 @@ async def test_cancel_descendants_sweeps_dead_child_scope(tmp_path: Path) -> Non
         if sleeper.poll() is None:
             with suppress(ProcessLookupError):
                 sleeper.kill()
-        sleeper.wait(timeout=5)
+        sleeper.wait(timeout=30)
+        sleeper.stdin.close()
+        sleeper.stdout.close()
 
 
 def test_spawn_cancel_refuses_live_managed_primary_without_force(
@@ -310,8 +349,6 @@ def test_spawn_cancel_allows_forced_or_dead_managed_primary(
         "meridian.lib.state.session_store.is_process_alive_with_birth",
         lambda pid, birth: pid == 8101 and birth == 8101.0 and lease_owner_alive,
     )
-    monkeypatch.setattr("meridian.lib.spawn.service._CANCEL_GRACE_SECS", 0.01)
-    monkeypatch.setattr("meridian.lib.spawn.service._CANCEL_KILL_SECS", 0.01)
 
     output = spawn_control.spawn_cancel_sync(
         SpawnCancelInput(
@@ -348,8 +385,6 @@ def test_spawn_cancel_managed_primary_without_runner_converges_to_terminal(
     )
     _patch_spawn_cancel_runtime_resolution(monkeypatch, runtime_root=runtime_root)
     fake_managed_primary_birth_liveness(monkeypatch, set())
-    monkeypatch.setattr("meridian.lib.spawn.service._CANCEL_GRACE_SECS", 0.01)
-    monkeypatch.setattr("meridian.lib.spawn.service._CANCEL_KILL_SECS", 0.01)
     terminated_pids = recording_managed_primary_terminations(monkeypatch)
 
     output = spawn_control.spawn_cancel_sync(

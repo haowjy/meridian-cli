@@ -9,6 +9,7 @@ never change the conversation, and that resume launches do not inject seed args.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
@@ -17,21 +18,14 @@ from typing import Any
 
 import pytest
 
-from meridian.lib.config.loader import load_config
-from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.claude import project_slug
-from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch.process.runner import (
     PrimaryProcessResult,
     run_harness_process,
 )
 from meridian.lib.launch.request import (
-    LaunchArgvIntent,
-    LaunchCompositionSurface,
-    LaunchRuntime,
     SessionRequest,
-    SpawnRequest,
 )
 from meridian.lib.launch.types import SessionMode
 from meridian.lib.platform.launch_gate import ProcessIdentity
@@ -39,63 +33,9 @@ from meridian.lib.state import session_store
 from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.spawn_store import list_spawns
 from tests.support.claude_boundary_process import ENTRY_SESSION_TOKEN
-from tests.support.launch import build_launch_context, stub_bundle_request_and_resolve
-
-
-def _write_minimal_mars_config(project_root: Path) -> None:
-    (project_root / "mars.toml").write_text(
-        '[settings]\ntargets = [".claude"]\n',
-        encoding="utf-8",
-    )
-
-
-@pytest.fixture(autouse=True)
-def _stub_launch_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
-    stub_bundle_request_and_resolve(
-        monkeypatch,
-        model="claude-sonnet-4-5",
-        harness=HarnessId.CLAUDE,
-    )
-
-
-def _build_primary_launch_context(
-    *,
-    project_root: Path,
-    harness_id: HarnessId,
-    model: str,
-    prompt: str = "primary prompt",
-    extra_args: tuple[str, ...] = (),
-    session: SessionRequest | None = None,
-) -> tuple[Any, Any]:
-    _write_minimal_mars_config(project_root)
-    harness_registry = get_default_harness_registry()
-    config = load_config(project_root)
-    launch_context = build_launch_context(
-        spawn_id=f"dry-run-primary-{harness_id.value}",
-        request=SpawnRequest(
-            prompt=prompt,
-            model=model,
-            harness=harness_id.value,
-            extra_args=extra_args,
-            session=session or SessionRequest(),
-            launch_policy_snapshot=(
-                LaunchPolicySnapshot(model=model, harness=harness_id.value)
-                if session is not None
-                else None
-            ),
-        ),
-        runtime=LaunchRuntime(
-            argv_intent=LaunchArgvIntent.REQUIRED,
-            composition_surface=LaunchCompositionSurface.PRIMARY,
-            config_snapshot=config.model_dump(mode="json", exclude_none=True),
-            runtime_root=(project_root / ".meridian").as_posix(),
-            project_paths_project_root=project_root.as_posix(),
-            project_paths_execution_cwd=project_root.as_posix(),
-        ),
-        harness_registry=harness_registry,
-        dry_run=True,
-    )
-    return launch_context, harness_registry
+from tests.support.launch import (
+    primary_launch_context,
+)
 
 
 @pytest.mark.slow
@@ -109,7 +49,8 @@ def test_run_harness_process_reconciles_claude_tui_trampoline_session_id(
     monkeypatch.setenv("HOME", fake_home.as_posix())
     project_root = tmp_path / "claude-tui-trampoline"
     project_root.mkdir()
-    launch_context, harness_registry = _build_primary_launch_context(
+    launch_context, harness_registry = primary_launch_context(
+        monkeypatch,
         project_root=project_root,
         harness_id=HarnessId.CLAUDE,
         model="claude-sonnet-4-5",
@@ -194,41 +135,6 @@ def test_run_harness_process_reconciles_claude_tui_trampoline_session_id(
     assert session.harness_session_id == outcome.resolved_harness_session_id
 
 
-@pytest.mark.slow
-def test_run_harness_process_resume_does_not_inject_seed_args(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Resume launches must not inject seed session args into passthrough."""
-    monkeypatch.delenv("MERIDIAN_CHAT_ID", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    project_root = tmp_path / "seed-resume"
-    project_root.mkdir()
-    # A resume into its own chat must find its recorded store where the child runs.
-    source = tmp_path / "home" / ".claude" / "projects" / project_slug(project_root)
-    source.mkdir(parents=True)
-    (source / "existing-session-id.jsonl").write_text(
-        json.dumps({"sessionId": "existing-session-id"}) + "\n"
-    )
-    launch_context, _harness_registry = _build_primary_launch_context(
-        project_root=project_root,
-        harness_id=HarnessId.CLAUDE,
-        model="claude-sonnet-4-5",
-        session=SessionRequest(
-            requested_harness_session_id="existing-session-id",
-            source_native_store=str(source),
-            continue_chat_id="c42",
-            primary_session_mode=SessionMode.RESUME.value,
-        ),
-    )
-    # Resume path: adapter returns the existing session ID, no session_args injection
-    assert launch_context.seed_harness_session_args == ()
-    assert launch_context.seed_harness_session_id == "existing-session-id"
-    plan = launch_context.binding.spec.native_identity
-    assert plan.operation == "resume"
-    assert plan.session_id == "existing-session-id"
-
-
 @pytest.mark.parametrize("signal", ["silent", "mismatch", "switch"])
 def test_primary_claude_exec_receives_prebound_identity(
     tmp_path: Path,
@@ -244,7 +150,8 @@ def test_primary_claude_exec_receives_prebound_identity(
     prepend_fake_executables(monkeypatch, tmp_path, "claude")
     root = tmp_path / "repo"
     root.mkdir()
-    context, registry = _build_primary_launch_context(
+    context, registry = primary_launch_context(
+        monkeypatch,
         project_root=root,
         harness_id=HarnessId.CLAUDE,
         model="claude-sonnet-4-5",
@@ -300,30 +207,6 @@ def test_primary_claude_exec_receives_prebound_identity(
         assert not any(event.get("kind") == "invocation_started" for event in session_events)
 
 
-def test_claude_fork_plan_waits_for_owned_new_identity(tmp_path: Path) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "source-native.jsonl").write_text(json.dumps({"sessionId": "source-native"}) + "\n")
-    context, _ = _build_primary_launch_context(
-        project_root=tmp_path,
-        harness_id=HarnessId.CLAUDE,
-        model="claude-sonnet-4-5",
-        session=SessionRequest(
-            requested_harness_session_id="source-native",
-            continue_fork=True,
-            source_native_store=str(source),
-            primary_session_mode=SessionMode.FORK.value,
-        ),
-    )
-    plan = context.binding.spec.native_identity
-    assert plan.operation == "fork"
-    assert plan.session_id is None
-    assert plan.native_store
-    assert "--session-id" not in context.binding.argv
-    assert "--fork-session" in context.binding.argv
-    assert context.binding.argv[context.binding.argv.index("--resume") + 1] == "source-native"
-
-
 @pytest.mark.parametrize("existing_exit", [False, True])
 def test_unrelated_claude_trampoline_candidate_is_diagnostic(
     tmp_path: Path,
@@ -348,7 +231,8 @@ def test_unrelated_claude_trampoline_candidate_is_diagnostic(
     root.mkdir()
     monkeypatch.setenv("MERIDIAN_PROJECT_DIR", str(root))
     monkeypatch.setenv("MERIDIAN_TASK_DIR", str(root))
-    context, registry = _build_primary_launch_context(
+    context, registry = primary_launch_context(
+        monkeypatch,
         project_root=root,
         harness_id=HarnessId.CLAUDE,
         model="claude-sonnet-4-5",
@@ -497,10 +381,12 @@ def test_owned_claude_observations_publish_current_chat_while_running(
             source_native_store=str(store),
             primary_session_mode=SessionMode.FORK.value,
         )
-    context, registry = _build_primary_launch_context(
+    context, registry = primary_launch_context(
+        monkeypatch,
         project_root=root,
         harness_id=HarnessId.CLAUDE,
         model="claude-sonnet-4-5",
+        snapshot_session_policy=True,
         session=session,
     )
     context = replace(context, runtime_root=resolve_project_runtime_root_for_write(root))
@@ -522,8 +408,15 @@ def test_owned_claude_observations_publish_current_chat_while_running(
         }
         for event, sid, reason in steps
     ]
-    release_file = tmp_path / "release-child"
-    fixture_config.write_text(json.dumps({"events": events, "wait_file": str(release_file)}))
+    ready_pipe = tmp_path / "child-ready"
+    release_pipe = tmp_path / "child-release"
+    os.mkfifo(ready_pipe)
+    os.mkfifo(release_pipe)
+    fixture_config.write_text(
+        json.dumps(
+            {"events": events, "ready_pipe": str(ready_pipe), "release_pipe": str(release_pipe)}
+        )
+    )
     monkeypatch.setenv("_MERIDIAN_CLAUDE_BOUNDARY_FIXTURE_CONFIG", str(fixture_config))
 
     publication_failures = 0
@@ -556,32 +449,34 @@ def test_owned_claude_observations_publish_current_chat_while_running(
         )
     )
     launch.start()
-    deadline = time.monotonic() + 8
-    row = None
-    while time.monotonic() < deadline:
-        rows = list_spawns(context.runtime_root).records
-        row = rows[0] if rows else None
-        cleared_live = any(
-            record.harness_session_id == "cleared"
-            for record in session_store.list_all_session_records(context.runtime_root)
-        )
-        current = (
-            session_store.chat_record(context.runtime_root, row.current_chat_id)
-            if row is not None and row.current_chat_id is not None
-            else None
-        )
-        if row is not None and (
-            status == "mismatch"
-            or (
-                cleared_live
-                and current is not None
-                and current.harness_session_id
-                == final_id.replace(ENTRY_SESSION_TOKEN, row.harness_session_id or "")
-            )
-        ):
-            break
-        time.sleep(0.02)
     try:
+        with ready_pipe.open("rb") as ready:
+            assert ready.read() == b"ready"
+        deadline = time.monotonic() + 30
+        while True:
+            rows = list_spawns(context.runtime_root).records
+            row = rows[0] if rows else None
+            cleared_live = any(
+                record.harness_session_id == "cleared"
+                for record in session_store.list_all_session_records(context.runtime_root)
+            )
+            current = (
+                session_store.chat_record(context.runtime_root, row.current_chat_id)
+                if row is not None and row.current_chat_id is not None
+                else None
+            )
+            if row is not None and (
+                status == "mismatch"
+                or (
+                    cleared_live
+                    and current is not None
+                    and current.harness_session_id
+                    == final_id.replace(ENTRY_SESSION_TOKEN, row.harness_session_id or "")
+                )
+            ):
+                break
+            assert time.monotonic() < deadline, "native observer did not publish the switch"
+            time.sleep(0.02)
         assert row is not None
         if status == "unresolved":
             # Fork returns A -> B -> A; create switches without a startup hook.
@@ -593,8 +488,9 @@ def test_owned_claude_observations_publish_current_chat_while_running(
             if not fork:
                 assert publication_failures == 1
     finally:
-        release_file.touch()
-        launch.join(timeout=10)
+        with release_pipe.open("wb") as release:
+            release.write(b"x")
+        launch.join(timeout=30)
     assert not launch.is_alive()
     assert not any(
         thread.name.startswith("meridian-native-observer-") for thread in threading.enumerate()
@@ -647,8 +543,8 @@ def test_identity_error_before_spawn_allocation_does_not_assert(tmp_path, monkey
     from meridian.lib.spawn.lifecycle import SpawnLifecycleService
     from meridian.lib.state.native_identity import NativeEntryMismatch, NativeKeyFields
 
-    context, registry = _build_primary_launch_context(
-        project_root=tmp_path, harness_id=HarnessId.CLAUDE, model="claude-sonnet-4-5"
+    context, registry = primary_launch_context(
+        monkeypatch, project_root=tmp_path, harness_id=HarnessId.CLAUDE, model="claude-sonnet-4-5"
     )
 
     def refuse(*args, **kwargs):

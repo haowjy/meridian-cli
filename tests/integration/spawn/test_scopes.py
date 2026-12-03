@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import threading
-from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,72 +11,27 @@ from meridian.lib.platform.process_scope.base import CleanupResult, ProcessScope
 from meridian.lib.spawn.cleanup import reclaim_session_owned_scopes_for_chat
 from meridian.lib.spawn.reaper import reconcile_active_spawn
 from meridian.lib.state import process_scope_projection, spawn_store
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.state.process_scope_projection import (
     is_scope_released,
     mark_scope_released,
     record_scope,
 )
-from meridian.lib.state.spawn.model import SpawnRecord
 from tests.support.launch_paths import launch_paths
+from tests.support.spawn_scopes import (
+    active_spawn_id,
+    cleaned_scope,
+    scope_snapshot,
+    spawn_scope_runtime,
+    stored_spawn,
+)
 
 if TYPE_CHECKING:
     import pytest
 
-_OLD_STARTED_AT = "2000-01-01T00:00:00Z"
 
-
-def _runtime_root(tmp_path: Path) -> Path:
-    runtime_root = resolve_project_runtime_root_for_write(tmp_path)
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    return runtime_root
-
-
-def _create_primary_spawn(tmp_path: Path, spawn_id: str = "p1") -> tuple[Path, str]:
-    runtime_root = _runtime_root(tmp_path)
-    created = spawn_store.start_spawn(
-        runtime_root,
-        spawn_id=spawn_id,
-        chat_id="c1",
-        model="gpt-5.4",
-        agent="tester",
-        harness="codex",
-        kind="primary",
-        prompt="hello",
-        worker_pid=222,
-        runner_pid=111,
-        started_at=_OLD_STARTED_AT,
-        status="running",
-    ).spawn_id
-    return runtime_root, str(created)
-
-
-def _get_spawn(runtime_root: Path, spawn_id: str) -> SpawnRecord:
-    record = spawn_store.get_spawn(runtime_root, spawn_id)
-    assert record is not None
-    return record
-
-
-def _scope(
-    spawn_id: str,
-    *,
-    scope_id: str,
-    owner_policy: str,
-    owner_id: str,
-    root_pid: int,
-) -> ProcessScopeSnapshot:
-    return ProcessScopeSnapshot(
-        scope_id=scope_id,
-        owner_policy=owner_policy,
-        owner_id=owner_id,
-        role="harness_backend",
-        containment="pid_tree_fallback",
-        root_pid=root_pid,
-        root_created_at_epoch=100.0,
-        pgid=None,
-        job_name=None,
-        degraded_reason=None,
-    )
+def _create_primary_spawn(tmp_path: Path) -> tuple[Path, str]:
+    runtime_root = spawn_scope_runtime(tmp_path)
+    return runtime_root, active_spawn_id(runtime_root, kind="primary")
 
 
 def test_concurrent_scope_releases_preserve_every_marker(
@@ -86,16 +40,14 @@ def test_concurrent_scope_releases_preserve_every_marker(
 ) -> None:
     """Concurrent sidecar RMWs must serialize through one stable mutation seam."""
     runtime_root, spawn_id = _create_primary_spawn(tmp_path)
-    scope_a = _scope(
-        spawn_id,
-        scope_id="a",
+    scope_a = scope_snapshot(
+        "a",
         owner_policy="spawn_owned",
         owner_id=spawn_id,
         root_pid=301,
     )
-    scope_b = _scope(
-        spawn_id,
-        scope_id="b",
+    scope_b = scope_snapshot(
+        "b",
         owner_policy="spawn_owned",
         owner_id=spawn_id,
         root_pid=302,
@@ -103,27 +55,29 @@ def test_concurrent_scope_releases_preserve_every_marker(
     record_scope(launch_paths(runtime_root, SpawnId(spawn_id)), scope_a)
     record_scope(launch_paths(runtime_root, SpawnId(spawn_id)), scope_b)
 
-    original_read_raw = process_scope_projection._read_raw
-    reads_aligned = threading.Barrier(2)
+    original_lock_file = process_scope_projection.lock_file
+    writers_ready = threading.Barrier(2)
+    launch = launch_paths(runtime_root, spawn_id)
 
-    def _aligned_read(path: Path) -> process_scope_projection.ScopeProjection:
-        payload = original_read_raw(path)
-        with suppress(threading.BrokenBarrierError):
-            reads_aligned.wait(timeout=0.2)
-        return payload
+    def align_writers(path: Path, **kwargs):
+        # Align before the spawn lock, not at the locked read. With the lock
+        # working, a second writer cannot enter the read while the first holds it.
+        if path == process_scope_projection.spawn_lock_path(runtime_root / "spawns", spawn_id):
+            writers_ready.wait(timeout=30)
+        return original_lock_file(path, **kwargs)
 
-    monkeypatch.setattr(process_scope_projection, "_read_raw", _aligned_read)
+    monkeypatch.setattr(process_scope_projection, "lock_file", align_writers)
     threads = [
         threading.Thread(
             target=mark_scope_released,
-            args=(launch_paths(runtime_root, spawn_id), scope.release_id),
+            args=(launch, scope.release_id),
         )
         for scope in (scope_a, scope_b)
     ]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=2)
+        thread.join(timeout=30)
         assert not thread.is_alive()
 
     payload = json.loads(
@@ -137,28 +91,14 @@ def test_reclaim_session_owned_scopes_for_chat_reclaims_all_matching_spawns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Session-exit reclaim should fan out across every spawn in the chat."""
-    runtime_root, spawn_one = _create_primary_spawn(tmp_path, spawn_id="p1")
-    spawn_store.start_spawn(
-        runtime_root,
-        spawn_id="p2",
-        chat_id="c1",
-        model="gpt-5.4",
-        agent="tester",
-        harness="codex",
-        kind="primary",
-        prompt="hello again",
-        worker_pid=333,
-        runner_pid=222,
-        started_at=_OLD_STARTED_AT,
-        status="running",
-    )
+    runtime_root, spawn_one = _create_primary_spawn(tmp_path)
+    active_spawn_id(runtime_root, spawn_id="p2", kind="primary", worker_pid=333, runner_pid=222)
 
     scope_records = (
         (
             spawn_one,
-            _scope(
-                spawn_one,
-                scope_id="backend",
+            scope_snapshot(
+                "backend",
                 owner_policy="session_owned",
                 owner_id="session-a",
                 root_pid=301,
@@ -166,9 +106,8 @@ def test_reclaim_session_owned_scopes_for_chat_reclaims_all_matching_spawns(
         ),
         (
             spawn_one,
-            _scope(
-                spawn_one,
-                scope_id="spawn-owned",
+            scope_snapshot(
+                "spawn-owned",
                 owner_policy="spawn_owned",
                 owner_id=spawn_one,
                 root_pid=302,
@@ -176,9 +115,8 @@ def test_reclaim_session_owned_scopes_for_chat_reclaims_all_matching_spawns(
         ),
         (
             "p2",
-            _scope(
-                "p2",
-                scope_id="tui",
+            scope_snapshot(
+                "tui",
                 owner_policy="session_owned",
                 owner_id="session-b",
                 root_pid=401,
@@ -186,9 +124,8 @@ def test_reclaim_session_owned_scopes_for_chat_reclaims_all_matching_spawns(
         ),
         (
             "p2",
-            _scope(
-                "p2",
-                scope_id="already-released",
+            scope_snapshot(
+                "already-released",
                 owner_policy="session_owned",
                 owner_id="session-c",
                 root_pid=402,
@@ -212,16 +149,7 @@ def test_reclaim_session_owned_scopes_for_chat_reclaims_all_matching_spawns(
         reason: str,
     ) -> CleanupResult:
         terminated_scope_ids.append(scope.scope_id)
-        return CleanupResult(
-            scope_id=scope.scope_id,
-            root_pid=scope.root_pid,
-            descendant_count=0,
-            reason=reason,
-            grace_seconds=grace_seconds,
-            kill_escalated=False,
-            degraded_fallback=False,
-            skip_reason=None,
-        )
+        return cleaned_scope(scope, reason=reason, grace_seconds=grace_seconds)
 
     monkeypatch.setattr(
         "meridian.lib.spawn.cleanup.terminate_scope_sync",
@@ -252,16 +180,14 @@ def test_reclaim_session_owned_scopes_for_chat_reclaims_all_matching_spawns(
 
 def test_duplicate_scope_labels_are_released_by_concrete_identity(tmp_path: Path) -> None:
     runtime_root, spawn_id = _create_primary_spawn(tmp_path)
-    first = _scope(
-        spawn_id,
-        scope_id="backend",
+    first = scope_snapshot(
+        "backend",
         owner_policy="spawn_owned",
         owner_id=spawn_id,
         root_pid=501,
     )
-    second = _scope(
-        spawn_id,
-        scope_id="backend",
+    second = scope_snapshot(
+        "backend",
         owner_policy="spawn_owned",
         owner_id=spawn_id,
         root_pid=502,
@@ -291,23 +217,20 @@ def test_reaper_preserve_then_reclaim_reuses_same_scope_records(
     spawn_store.update_spawn(runtime_root, spawn_id, runner_created_at_epoch=1.0)
     session_id = "session-1"
     scope_records = (
-        _scope(
-            spawn_id,
-            scope_id="launcher",
+        scope_snapshot(
+            "launcher",
             owner_policy="spawn_owned",
             owner_id=spawn_id,
             root_pid=300,
         ),
-        _scope(
-            spawn_id,
-            scope_id="backend",
+        scope_snapshot(
+            "backend",
             owner_policy="session_owned",
             owner_id=session_id,
             root_pid=301,
         ),
-        _scope(
-            spawn_id,
-            scope_id="tui",
+        scope_snapshot(
+            "tui",
             owner_policy="session_owned",
             owner_id=session_id,
             root_pid=302,
@@ -335,16 +258,7 @@ def test_reaper_preserve_then_reclaim_reuses_same_scope_records(
         reason: str,
     ) -> CleanupResult:
         terminated_scope_ids.append(scope.scope_id)
-        return CleanupResult(
-            scope_id=scope.scope_id,
-            root_pid=scope.root_pid,
-            descendant_count=0,
-            reason=reason,
-            grace_seconds=grace_seconds,
-            kill_escalated=False,
-            degraded_fallback=False,
-            skip_reason=None,
-        )
+        return cleaned_scope(scope, reason=reason, grace_seconds=grace_seconds)
 
     # The reaper terminates the claimed launcher; reclaim terminates the session scopes.
     monkeypatch.setattr(
@@ -356,7 +270,9 @@ def test_reaper_preserve_then_reclaim_reuses_same_scope_records(
         _fake_terminate_scope_sync,
     )
 
-    reconciled = reconcile_active_spawn(tmp_path, runtime_root, _get_spawn(runtime_root, spawn_id))
+    reconciled = reconcile_active_spawn(
+        tmp_path, runtime_root, stored_spawn(runtime_root, spawn_id)
+    )
 
     assert terminated_scope_ids == ["launcher"]
     assert reconciled.status == "failed"

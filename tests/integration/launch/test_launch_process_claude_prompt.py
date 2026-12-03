@@ -8,84 +8,15 @@ from typing import Any
 
 import pytest
 
-from meridian.lib.config.loader import load_config
 from meridian.lib.core.types import HarnessId
-from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch.process.runner import PrimaryProcessResult, run_harness_process
-from meridian.lib.launch.request import (
-    LaunchArgvIntent,
-    LaunchCompositionSurface,
-    LaunchRuntime,
-    SessionRequest,
-    SpawnRequest,
-)
 from meridian.lib.launch.session_links import session_task_link_path
 from meridian.lib.platform.launch_gate import ProcessIdentity
 from meridian.lib.state.spawn_store import list_spawns
 from tests.support.launch import (
     assert_task_cwd_instruction,
-    build_launch_context,
-    stub_bundle_request_and_resolve,
+    primary_launch_context,
 )
-
-
-def _write_minimal_mars_config(project_root: Path, *, claude_agent_copy: bool = False) -> None:
-    agent_copy = (
-        '\n[settings.meridian.agent_copy]\nharnesses = ["claude"]\n' if claude_agent_copy else ""
-    )
-    (project_root / "mars.toml").write_text(
-        f'[settings]\ntargets = [".claude"]\n{agent_copy}',
-        encoding="utf-8",
-    )
-
-
-@pytest.fixture(autouse=True)
-def _stub_launch_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
-    stub_bundle_request_and_resolve(
-        monkeypatch,
-        model="claude-sonnet-4-5",
-        harness=HarnessId.CLAUDE,
-    )
-
-
-def _build_primary_launch_context(
-    *,
-    project_root: Path,
-    harness_id: HarnessId,
-    model: str,
-    prompt: str = "primary prompt",
-    extra_args: tuple[str, ...] = (),
-    session: SessionRequest | None = None,
-    execution_cwd: Path | None = None,
-    claude_agent_copy: bool = False,
-    agent_opt_out: bool = False,
-) -> tuple[Any, Any]:
-    _write_minimal_mars_config(project_root, claude_agent_copy=claude_agent_copy)
-    harness_registry = get_default_harness_registry()
-    config = load_config(project_root)
-    resolved_execution_cwd = execution_cwd or project_root
-    launch_context = build_launch_context(
-        spawn_id=f"dry-run-primary-{harness_id.value}",
-        request=SpawnRequest(
-            prompt=prompt,
-            model=model,
-            harness=harness_id.value,
-            extra_args=extra_args,
-            session=session or SessionRequest(),
-            agent_opt_out=agent_opt_out,
-        ),
-        runtime=LaunchRuntime(
-            argv_intent=LaunchArgvIntent.REQUIRED,
-            composition_surface=LaunchCompositionSurface.PRIMARY,
-            config_snapshot=config.model_dump(mode="json", exclude_none=True),
-            runtime_root=(project_root / ".meridian").as_posix(),
-            project_paths_project_root=project_root.as_posix(),
-            project_paths_execution_cwd=resolved_execution_cwd.as_posix(),
-        ),
-        harness_registry=harness_registry,
-        dry_run=True,
-    )
-    return launch_context, harness_registry
 
 
 @pytest.mark.slow
@@ -98,7 +29,8 @@ def test_run_harness_process_black_box_primary_uses_control_root_with_distinct_t
     project_root.mkdir(parents=True)
     task_cwd = project_root / ".meridian" / "spawns" / "p-parent"
     task_cwd.mkdir(parents=True)
-    launch_context, harness_registry = _build_primary_launch_context(
+    launch_context, harness_registry = primary_launch_context(
+        monkeypatch,
         project_root=project_root,
         harness_id=HarnessId.CLAUDE,
         model="claude-sonnet-4-5",
@@ -151,9 +83,11 @@ def test_run_harness_process_black_box_primary_uses_control_root_with_distinct_t
     assert outcome.exit_code == 0
 
 
-def test_keyboard_interrupt_in_black_box_wait_finalizes_cancelled_130(tmp_path: Path) -> None:
-    context, registry = _build_primary_launch_context(
-        project_root=tmp_path, harness_id=HarnessId.CLAUDE, model="claude-sonnet-4-5"
+def test_keyboard_interrupt_in_black_box_wait_finalizes_cancelled_130(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context, registry = primary_launch_context(
+        monkeypatch, project_root=tmp_path, harness_id=HarnessId.CLAUDE, model="claude-sonnet-4-5"
     )
 
     def interrupted_child(

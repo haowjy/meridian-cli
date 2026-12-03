@@ -8,8 +8,6 @@ from typing import Any
 
 import pytest
 
-from meridian.lib.config.loader import load_config
-from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
@@ -20,75 +18,17 @@ from meridian.lib.launch.process.primary_attach import (
 )
 from meridian.lib.launch.process.runner import PrimaryProcessResult, run_harness_process
 from meridian.lib.launch.request import (
-    LaunchArgvIntent,
-    LaunchCompositionSurface,
-    LaunchRuntime,
     SessionRequest,
-    SpawnRequest,
 )
 from meridian.lib.launch.types import SessionMode
 from meridian.lib.platform.launch_gate import ProcessIdentity
 from meridian.lib.state.paths import LaunchPaths
-from tests.support.launch import build_launch_context, stub_bundle_request_and_resolve
+from tests.support.launch import (
+    primary_launch_context,
+    stub_bundle_request_and_resolve,
+    write_minimal_mars_config,
+)
 from tests.support.launch_paths import launch_paths
-
-
-def _write_minimal_mars_config(project_root: Path) -> None:
-    (project_root / "mars.toml").write_text(
-        '[settings]\ntargets = [".claude"]\n',
-        encoding="utf-8",
-    )
-
-
-@pytest.fixture(autouse=True)
-def _stub_launch_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
-    stub_bundle_request_and_resolve(
-        monkeypatch,
-        model="google/gemini-2.5-pro",
-        harness=HarnessId.OPENCODE,
-    )
-
-
-def _build_primary_launch_context(
-    *,
-    project_root: Path,
-    harness_id: HarnessId,
-    model: str,
-    prompt: str = "primary prompt",
-    extra_args: tuple[str, ...] = (),
-    session: SessionRequest | None = None,
-    execution_cwd: Path | None = None,
-) -> tuple[Any, Any]:
-    _write_minimal_mars_config(project_root)
-    harness_registry = get_default_harness_registry()
-    config = load_config(project_root)
-    resolved_execution_cwd = execution_cwd or project_root
-    launch_context = build_launch_context(
-        spawn_id=f"dry-run-primary-{harness_id.value}",
-        request=SpawnRequest(
-            prompt=prompt,
-            model=model,
-            harness=harness_id.value,
-            extra_args=extra_args,
-            session=session or SessionRequest(),
-            launch_policy_snapshot=(
-                LaunchPolicySnapshot(model=model, harness=harness_id.value)
-                if session is not None
-                else None
-            ),
-        ),
-        runtime=LaunchRuntime(
-            argv_intent=LaunchArgvIntent.REQUIRED,
-            composition_surface=LaunchCompositionSurface.PRIMARY,
-            config_snapshot=config.model_dump(mode="json", exclude_none=True),
-            runtime_root=(project_root / ".meridian").as_posix(),
-            project_paths_project_root=project_root.as_posix(),
-            project_paths_execution_cwd=resolved_execution_cwd.as_posix(),
-        ),
-        harness_registry=harness_registry,
-        dry_run=True,
-    )
-    return launch_context, harness_registry
 
 
 @pytest.mark.slow
@@ -97,16 +37,17 @@ def test_run_harness_process_managed_failure_falls_back_to_black_box(
     tmp_path: Path,
 ) -> None:
     """Harness-default OpenCode resume can fall back when the managed backend fails."""
-    stub_bundle_request_and_resolve(monkeypatch, model="", harness=HarnessId.OPENCODE)
     monkeypatch.delenv("MERIDIAN_CHAT_ID", raising=False)
     project_root = tmp_path / "opencode-fallback-default"
     project_root.mkdir()
     task_cwd = project_root / ".meridian" / "spawns" / "p-parent"
     task_cwd.mkdir(parents=True)
-    launch_context, harness_registry = _build_primary_launch_context(
+    launch_context, harness_registry = primary_launch_context(
+        monkeypatch,
         project_root=project_root,
         harness_id=HarnessId.OPENCODE,
         model="",
+        snapshot_session_policy=True,
         execution_cwd=task_cwd,
         session=SessionRequest(
             requested_harness_session_id="existing-opencode-session",
@@ -196,7 +137,7 @@ def test_managed_primary_dryrun_has_one_truthful_structured_plan(
     requests = stub_bundle_request_and_resolve(
         monkeypatch, model="google/gemini-2.5-pro", harness=HarnessId.OPENCODE
     )
-    _write_minimal_mars_config(tmp_path)
+    write_minimal_mars_config(tmp_path)
     result = launch_primary(
         project_root=tmp_path,
         request=LaunchRequest(model="google/gemini-2.5-pro", harness="opencode", dry_run=True),
@@ -235,7 +176,8 @@ def test_project_config_opencode_version_selects_v2_without_env(
         '[project]\nid = "opencode-version-config"\n\n[harness.opencode]\nversion = "v2"\n',
         encoding="utf-8",
     )
-    launch_context, _ = _build_primary_launch_context(
+    launch_context, _ = primary_launch_context(
+        monkeypatch,
         project_root=tmp_path,
         harness_id=HarnessId.OPENCODE,
         model="google/gemini-2.5-pro",

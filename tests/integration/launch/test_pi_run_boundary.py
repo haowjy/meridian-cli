@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -19,11 +20,7 @@ from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.conftest import requires_pi_dist
-from tests.integration.launch.test_pi_identity_launch import (
-    context,
-    install_shim,
-    pi_runtime,  # noqa: F401
-)
+from tests.support.launch import LaunchClock, install_pi_shim, pi_launch_context
 from tests.support.launch_paths import launch_paths
 
 
@@ -106,7 +103,7 @@ def test_reader_consumes_built_bundle_record(tmp_path: Path, shape: str) -> None
 
 
 def install_boundary_shim(root: Path, shape: str) -> None:
-    install_shim(root)
+    install_pi_shim(root)
     shim = root.parent / "fake-bin" / "pi"
     initial = "wrong-entry" if shape == "mismatch" else "$id"
     exit_id = "$id" if shape == "same" else "switched-id"
@@ -135,7 +132,7 @@ def install_boundary_shim(root: Path, shape: str) -> None:
             shim.read_text()
             .replace(
                 "*) exit 0 ;;",
-                "*) : ;;",
+                f"*) touch {shlex.quote(str(root / 'abort-received'))} ;;",
             )
             .replace(
                 'if [ "$rpc" != "rpc" ]; then exit 0; fi',
@@ -215,7 +212,7 @@ def assert_entry_mismatch(runtime: Path, spawn_id: str, entry: session_store.Ses
     ("conclusion_raises", "run_fails"), [(False, False), (True, False), (True, True)]
 )
 async def test_serve_keeps_run_error_and_cleans_up_after_conclusion(
-    pi_runtime: Path,  # noqa: F811
+    pi_runtime: Path,
     monkeypatch: pytest.MonkeyPatch,
     conclusion_raises: bool,
     run_fails: bool,
@@ -268,10 +265,10 @@ async def test_serve_keeps_run_error_and_cleans_up_after_conclusion(
     "shape",
     ["same", "switch", "switch-missing", "restart", "mismatch"],
 )
-def test_primary_post_exit_boundary(pi_runtime: Path, shape: str) -> None:  # noqa: F811
+def test_primary_post_exit_boundary(pi_runtime: Path, shape: str) -> None:
     root = pi_runtime
     install_boundary_shim(root, shape)
-    launch_context = context(root)
+    launch_context = pi_launch_context(root)
     outcome = run_harness_process(
         launch_context,
         HarnessRegistry.with_defaults(),
@@ -346,7 +343,7 @@ def test_primary_post_exit_boundary(pi_runtime: Path, shape: str) -> None:  # no
     ],
 )
 def test_primary_cli_spawn_refs_project_exit_or_entry_native_key(
-    pi_runtime: Path,  # noqa: F811
+    pi_runtime: Path,
     shape: str,
     expected_id: str,
 ) -> None:
@@ -394,7 +391,7 @@ def test_primary_cli_spawn_refs_project_exit_or_entry_native_key(
     ],
 )
 async def test_rpc_post_attempt_boundary(
-    pi_runtime: Path,  # noqa: F811
+    pi_runtime: Path,
     shape: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -409,6 +406,21 @@ async def test_rpc_post_attempt_boundary(
 
     root = pi_runtime
     install_boundary_shim(root, shape)
+    abort_clock = LaunchClock()
+    abort_grace_seconds = 123.0
+    if shape == "late-quit":
+        from meridian.lib.harness.connections.pi_rpc import PiRpcConnection, PiRpcTimingPolicy
+
+        monkeypatch.setattr(
+            "meridian.lib.harness.connections.get_connection_class",
+            lambda *_: (
+                lambda: PiRpcConnection(
+                    timing=PiRpcTimingPolicy(
+                        clock=abort_clock, abort_grace_seconds=abort_grace_seconds
+                    )
+                )
+            ),
+        )
     if shape == "connection-switch":
         from meridian.lib.harness.connections.pi_rpc import PiRpcConnection
 
@@ -431,7 +443,7 @@ async def test_rpc_post_attempt_boundary(
         else:
             text = text.replace('"invalid_reason":null', '"invalid_reason":"poison"')
         shim.write_text(text)
-    ctx = context(root, primary=False)
+    ctx = pi_launch_context(root, primary=False)
     run = Spawn(spawn_id=SpawnId("p42"), prompt="hello", model=ModelId("pi-test"), status="queued")
     spawn_store.start_spawn(
         ctx.runtime_root,
@@ -478,7 +490,7 @@ async def test_rpc_post_attempt_boundary(
         spawn_id="p42",
         startup_attempt_id="boundary-test",
     ) as managed:
-        code = await asyncio.wait_for(
+        task = asyncio.create_task(
             execute_with_streaming(
                 run,
                 request=ctx.request,
@@ -487,8 +499,22 @@ async def test_rpc_post_attempt_boundary(
                 launch=launch_paths(ctx.runtime_root, run.spawn_id),
                 session_attempt=managed,
             ),
-            20,
         )
+        if shape == "late-quit":
+            timer = asyncio.create_task(abort_clock.wait_for_timer(abort_grace_seconds))
+            done, _ = await asyncio.wait({timer, task}, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                timer.cancel()
+                pytest.fail(f"Pi run ended before its abort deadline: {await task}")
+            deadline = timer.result()
+            async with asyncio.timeout(30):
+                while not (root / "abort-received").exists():
+                    if task.done():
+                        await task
+                        pytest.fail("Pi quit before seeing the abort request")
+                    await asyncio.sleep(0.005)
+            abort_clock.advance_to(deadline)
+        code = await task
         assert code == (0 if shape in {"switch", "late-quit", "connection-switch"} else 1)
         entry = session_store.chat_record(ctx.runtime_root, managed.chat_id)
         assert entry is not None and entry.harness_session_id not in {"wrong-entry", "switched-id"}

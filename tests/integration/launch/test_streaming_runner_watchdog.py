@@ -22,9 +22,9 @@ from meridian.lib.streaming import spawn_manager as spawn_manager_module
 from tests.support.launch import LaunchClock
 from tests.support.launch_paths import launch_paths
 from tests.support.streaming_runner import (
+    FakeControlSocketServer,
     _build_request,
     _execute_with_context,
-    _FakeControlSocketServer,
     _pi_extension_projection_fixture,
     _ReportThenHangConnection,
     streaming_runner_module,
@@ -173,7 +173,8 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
     registry = HarnessRegistry.with_defaults()
     fake_clock = (_EndMonotonicFailsClock if clock_fails else LaunchClock)(start=1_000.0)
 
-    monkeypatch.setattr(streaming_runner_module, "REPORT_WATCHDOG_POLL_SECONDS", 100.0)
+    poll_seconds = 100.0
+    monkeypatch.setattr(streaming_runner_module, "REPORT_WATCHDOG_POLL_SECONDS", poll_seconds)
     report_written = asyncio.Event()
 
     class ReportConnection(_ReportThenHangConnection):
@@ -188,7 +189,7 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
                 fake_clock.finalizing = True
             return result
 
-    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", _FakeControlSocketServer)
+    monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", FakeControlSocketServer)
     monkeypatch.setattr(
         "meridian.lib.harness.connections.get_connection_class",
         lambda _harness_id, _transport_id=TransportId.STREAMING: ReportConnection,
@@ -225,13 +226,18 @@ async def test_execute_with_streaming_succeeds_after_report_watchdog_cleanup(
     )
 
     await report_written.wait()
-    # The drain wrote its report before the watchdog can see it, or the first
-    # polling timer is already armed. Drive that optional poll and then grace.
-    async with asyncio.timeout(30):
-        while not task.done():
-            if (deadline := fake_clock.next_deadline()) is not None:
-                fake_clock.advance_to(deadline)
-            await asyncio.sleep(0)
+    # Before the report went down, the watchdog may already have armed its first poll.
+    grace = asyncio.create_task(
+        fake_clock.wait_for_timer(streaming_runner_module.REPORT_WATCHDOG_GRACE_SECONDS)
+    )
+    poll = asyncio.create_task(fake_clock.wait_for_timer(poll_seconds))
+    first, _ = await asyncio.wait((poll, grace), return_when=asyncio.FIRST_COMPLETED)
+    if poll in first:
+        fake_clock.advance_to(poll.result())
+    else:
+        poll.cancel()
+    await asyncio.gather(poll, return_exceptions=True)
+    fake_clock.advance_to(await grace)
     assert await task == 0
     row = spawn_store.get_spawn(runtime_root, run.spawn_id)
     assert row is not None

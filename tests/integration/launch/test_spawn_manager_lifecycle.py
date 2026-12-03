@@ -28,9 +28,9 @@ from meridian.lib.streaming import spawn_manager as spawn_manager_module
 from meridian.lib.streaming.drain_coordinator import DrainPlan
 from meridian.lib.streaming.drain_teardown import DEFAULT_DRAIN_SESSION_TEARDOWN
 from meridian.lib.streaming.spawn_manager import DrainOutcome, SpawnManager, SpawnSession
-from tests.support.async_determinism import assert_still_pending
 from tests.support.launch_paths import launch_paths
 from tests.support.spawn_manager import active_connection
+from tests.support.streaming_runner import FakeControlSocketServer
 
 
 def _build_config(
@@ -127,7 +127,6 @@ async def test_start_spawn_cancellation_during_registration_stops_connection(
     start_task.cancel()
     await cleanup_started.wait()
     start_task.cancel()
-    await asyncio.sleep(0)
     assert not start_task.done()
     assert not connection_stopped.is_set()
 
@@ -148,17 +147,6 @@ async def test_wait_for_completion_survives_cleanup_without_private_hooks(
     runtime_root = resolve_project_runtime_root_for_write(project_root)
     cleanup_started = asyncio.Event()
     release_cleanup = asyncio.Event()
-
-    class FakeControlSocketServer:
-        def __init__(self, socket_path: Path, route: object) -> None:
-            _ = route
-            self.socket_path = socket_path
-
-        async def start(self) -> None:
-            self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-
-        async def stop(self) -> None:
-            return None
 
     class FakeConnection:
         def __init__(self, request_handler: object | None = None) -> None:
@@ -278,12 +266,12 @@ async def test_wait_for_completion_survives_cleanup_without_private_hooks(
         assert "item.completed" in [event.event_type for event in observed]
 
         release_cleanup.set()
-        await asyncio.sleep(0)
+        await manager.join_teardown(spawn_id)
         completion_after_cleanup_release = await manager.wait_for_completion(spawn_id)
         assert completion_after_cleanup_release == completion_before_cleanup_release
     finally:
         release_cleanup.set()
-        await asyncio.sleep(0)
+        await manager.join_teardown(spawn_id)
         await manager.stop_spawn(spawn_id)
 
 
@@ -420,17 +408,6 @@ async def test_spawn_manager_serializes_control_actions_and_persists_transitions
     project_root = tmp_path
     runtime_root = resolve_project_runtime_root_for_write(project_root)
 
-    class FakeControlSocketServer:
-        def __init__(self, socket_path: Path, route: object) -> None:
-            _ = route
-            self.socket_path = socket_path
-
-        async def start(self) -> None:
-            self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-
-        async def stop(self) -> None:
-            return None
-
     class FakeConnection:
         def __init__(self, request_handler: object | None = None) -> None:
             _ = request_handler
@@ -438,6 +415,7 @@ async def test_spawn_manager_serializes_control_actions_and_persists_transitions
             self.state = "created"
             self.inject_started = asyncio.Event()
             self.allow_inject_send = asyncio.Event()
+            self.stopped = asyncio.Event()
             self.capabilities = ConnectionCapabilities(
                 mid_turn_injection="interrupt_restart",
                 supports_steer=True,
@@ -492,6 +470,7 @@ async def test_spawn_manager_serializes_control_actions_and_persists_transitions
         ) -> StopResult:
             _ = reason, progress
             self.state = "stopped"
+            self.stopped.set()
             return StopResult()
 
         def health(self) -> bool:
@@ -507,10 +486,9 @@ async def test_spawn_manager_serializes_control_actions_and_persists_transitions
             return None
 
         async def events(self):  # type: ignore[no-untyped-def]
-            while self.state != "stopped":
-                await asyncio.sleep(0.01)
-                if False:
-                    yield RawHarnessEvent(event_type="noop", payload={}, harness_id="codex")
+            await self.stopped.wait()
+            if False:
+                yield RawHarnessEvent(event_type="noop", payload={}, harness_id="codex")
 
     monkeypatch.setattr(spawn_manager_module, "ControlSocketServer", FakeControlSocketServer)
     monkeypatch.setattr(
@@ -539,9 +517,15 @@ async def test_spawn_manager_serializes_control_actions_and_persists_transitions
         inject_task = asyncio.create_task(manager.deliver(spawn_id, "hello", source="test"))
         await connection.inject_started.wait()
 
-        interrupt_task = asyncio.create_task(manager.interrupt(spawn_id, source="test"))
+        interrupt_entered = asyncio.Event()
 
-        await assert_still_pending(interrupt_task)
+        async def interrupt():
+            interrupt_entered.set()
+            return await manager.interrupt(spawn_id, source="test")
+
+        interrupt_task = asyncio.create_task(interrupt())
+        await interrupt_entered.wait()
+        assert not interrupt_task.done()
 
         connection.allow_inject_send.set()
         assert await inject_task is DeliveryKind.ACKNOWLEDGED

@@ -14,7 +14,6 @@ from meridian.lib.platform.process_scope.base import CleanupResult, ProcessScope
 from meridian.lib.spawn.cleanup import (
     terminate_spawn_scopes,
 )
-from meridian.lib.state import spawn_store
 from meridian.lib.state.process_scope_projection import (
     is_scope_released,
     mark_scope_released,
@@ -22,6 +21,7 @@ from meridian.lib.state.process_scope_projection import (
 )
 from meridian.lib.state.spawn.model import SpawnRecord
 from tests.support.launch_paths import launch_paths
+from tests.support.spawn_scopes import active_spawn_id, cleaned_scope, scope_snapshot, stored_spawn
 
 
 def _persist_spawn(
@@ -30,63 +30,15 @@ def _persist_spawn(
     spawn_id: str = "spawn-1",
     worker_pid: int | None = 321,
 ) -> SpawnRecord:
-    spawn_store.start_spawn(
+    active_spawn_id(
         runtime_root,
         spawn_id=spawn_id,
         chat_id="chat-1",
-        model="gpt-5.4",
         agent="coder",
-        harness="codex",
-        kind="child",
-        prompt="hello",
         worker_pid=worker_pid,
-        runner_pid=111,
         started_at="2026-05-01T00:00:00Z",
-        status="running",
     )
-    record = spawn_store.get_spawn(runtime_root, spawn_id)
-    assert record is not None
-    return record
-
-
-def _scope(
-    scope_id: str,
-    *,
-    owner_policy: str = "spawn_owned",
-    owner_id: str = "spawn-1",
-    pid: int = 100,
-    root_created_at_epoch: float = 10.0,
-) -> ProcessScopeSnapshot:
-    return ProcessScopeSnapshot(
-        scope_id=scope_id,
-        owner_policy=owner_policy,
-        owner_id=owner_id,
-        role="harness_backend",
-        containment="pid_tree_fallback",
-        root_pid=pid,
-        root_created_at_epoch=root_created_at_epoch,
-        pgid=None,
-        job_name=None,
-        degraded_reason=None,
-    )
-
-
-def _cleanup_result(
-    scope_id: str,
-    root_pid: int,
-    reason: str,
-    grace_seconds: float,
-) -> CleanupResult:
-    return CleanupResult(
-        scope_id=scope_id,
-        root_pid=root_pid,
-        descendant_count=2,
-        reason=reason,
-        grace_seconds=grace_seconds,
-        kill_escalated=False,
-        degraded_fallback=False,
-        skip_reason=None,
-    )
+    return stored_spawn(runtime_root, spawn_id)
 
 
 @pytest.mark.parametrize(
@@ -117,11 +69,11 @@ def test_session_lease_cleanup_uses_birth_checked_os_liveness(
     from meridian.lib.spawn import cleanup as process_cleanup
 
     record = _persist_spawn(tmp_path)
-    scope = _scope(
+    scope = scope_snapshot(
         "backend",
         owner_policy="session_owned",
         owner_id="session-abc",
-        pid=12345,
+        root_pid=12345,
         root_created_at_epoch=root_created_at_epoch,
     )
     record_scope(launch_paths(tmp_path, SpawnId(record.id)), scope)
@@ -135,7 +87,9 @@ def test_session_lease_cleanup_uses_birth_checked_os_liveness(
         reason: str,
     ) -> CleanupResult:
         terminated.append(candidate.release_id)
-        return _cleanup_result(candidate.scope_id, candidate.root_pid, reason, grace_seconds)
+        return cleaned_scope(
+            candidate, reason=reason, grace_seconds=grace_seconds, descendant_count=2
+        )
 
     monkeypatch.setattr(process_cleanup, "terminate_scope_sync", _terminate_scope_sync)
 
@@ -154,7 +108,9 @@ def test_spawn_cleanup_does_not_signal_an_already_released_scope(
     from meridian.lib.spawn import cleanup as process_cleanup
 
     record = _persist_spawn(tmp_path)
-    released = _scope("released")
+    released = scope_snapshot(
+        "released", owner_id=record.id, root_pid=100, root_created_at_epoch=10.0
+    )
     launch = launch_paths(tmp_path, SpawnId(record.id))
     record_scope(launch, released)
     mark_scope_released(launch, released.release_id)

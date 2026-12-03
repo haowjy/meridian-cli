@@ -75,13 +75,22 @@ def test_subprocess_launcher_cancel_wait_releases_pipe_relays(
     output_log_path = tmp_path / "output.log" if capture_output else None
     if not capture_output:
         env[PRIMARY_STDERR_LOG_PATH_ENV] = str(tmp_path / "stderr.log")
+    block_read, block_write = os.pipe()
+    ready_path = tmp_path / "ready"
+    os.mkfifo(ready_path)
     running = SubprocessProcessLauncher().start(
-        command=(sys.executable, "-c", "import time;time.sleep(60)"),
+        command=(
+            sys.executable,
+            "-c",
+            "import os, sys; open(sys.argv[1], 'wb').write(b'ready'); os.read(0, 1)",
+            str(ready_path),
+        ),
         cwd=tmp_path,
         env=env,
         output_log_path=output_log_path,
-        terminal_fds=TerminalFds(stdin=0, stdout=1, stderr=2),
+        terminal_fds=TerminalFds(stdin=block_read, stdout=1, stderr=2),
     )
+    os.close(block_read)
     results: list[LaunchedProcess] = []
     wait_started = threading.Event()
     wait_finished = threading.Event()
@@ -93,9 +102,10 @@ def test_subprocess_launcher_cancel_wait_releases_pipe_relays(
 
     wait_thread = threading.Thread(target=_wait)
     wait_thread.start()
-    assert wait_started.wait(timeout=5.0)
-
     try:
+        with ready_path.open("rb") as ready:
+            assert ready.read() == b"ready"
+        assert wait_started.wait(timeout=30.0)
         running.cancel_wait()
         assert wait_finished.wait(timeout=5.0)
         wait_thread.join()
@@ -103,8 +113,8 @@ def test_subprocess_launcher_cancel_wait_releases_pipe_relays(
         assert wait_thread.is_alive() is False
         assert [result.exit_code for result in results] == [130]
     finally:
-        running.terminate()
-        running.process.wait(timeout=5.0)
+        os.close(block_write)
+        running.process.wait(timeout=30.0)
 
 
 def test_contract_attach_fallback_does_not_reuse_stale_launcher_diagnostics(
