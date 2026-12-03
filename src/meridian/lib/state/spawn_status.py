@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import asyncio
-import time
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.domain import SpawnStatus, TerminalSpawnStatus, is_active_spawn_status
 from meridian.lib.state.json_doc import read_model
 from meridian.lib.state.launch_lock import (
@@ -215,13 +214,16 @@ def poll_launch(runtime_root: Path, spawn_id: str, n: int) -> LaunchPoll:
     return Running(row) if is_active_spawn_status(row.status) else Finished(row)
 
 
-async def wait_until(runtime_root: Path, spawn_id: str, n: int, *, until: float) -> LaunchPoll:
+async def wait_until(
+    runtime_root: Path, spawn_id: str, n: int, *, until: float, clock: Clock | None = None
+) -> LaunchPoll:
+    clock = clock if clock is not None else RealClock()
     while True:
         poll = poll_launch(runtime_root, spawn_id, n)
-        remaining = until - time.monotonic()
+        remaining = until - clock.monotonic()
         if not isinstance(poll, Running) or remaining <= 0:
             return poll
-        await asyncio.sleep(min(POLL_INTERVAL_SECS, remaining))
+        await clock.sleep(min(POLL_INTERVAL_SECS, remaining))
 
 
 def overlay_derived(runtime_root: Path, rows: Iterable[SpawnRecord]) -> list[SpawnRecord]:
