@@ -256,7 +256,7 @@ def test_stop_asks_for_the_watcher_once_a_turn_then_ends_the_turn(agy_home: Path
     assert not asked_path(proc, "c1").exists()
 
 
-@pytest.mark.parametrize("outcome", ["delivered", "expired", "user_returned"])
+@pytest.mark.parametrize("outcome", ["delivered", "cold", "user_returned"])
 def test_failed_compaction_retires_only_its_watcher_until_typed_input(
     agy_home: Path, outcome: str
 ) -> None:
@@ -275,8 +275,8 @@ def test_failed_compaction_retires_only_its_watcher_until_typed_input(
             "c1",
             "compaction skipped",
             None,
-            expires_at=0 if outcome == "expired" else None,
-            pause_watcher=(proc, 0),
+            expires_at=0 if outcome == "cold" else None,
+            quiet=(proc, 0),
         )
         # A separate background task can call the model before the watcher polls.
         assert run_hook("PreInvocation", pid, payload) is None
@@ -285,7 +285,7 @@ def test_failed_compaction_retires_only_its_watcher_until_typed_input(
     if outcome == "user_returned":
         transcript.write_text('{"type":"USER_INPUT","source":"USER_EXPLICIT"}\n')
     reply = run_hook("PreInvocation", pid, payload)
-    if outcome == "delivered":
+    if outcome != "user_returned":
         assert _messages(reply) == [f"[meridian:{entry.id}] compaction skipped"]
     else:
         assert reply is None
@@ -410,12 +410,12 @@ def test_confirm_reads_from_the_earliest_batch_left_by_a_turn_without_stop(
     flight.write_text('{"id":"old1","text":"x","sender":null,"attempts":1}\n')  # no offset
 
     cancelled = inbox.enqueue("c1", "cancelled turn", None)
-    assert inbox.claim("c1", str(transcript)) != []
+    assert inbox.claim("c1", str(transcript), proc_dir=agy_home / "proc") != []
     with transcript.open("a") as handle:  # an Esc: the marker landed, no Stop ran
         handle.write(f"[meridian:{cancelled.id}] cancelled turn\n")
     shown = inbox.enqueue("c1", "next turn", None)
     lost = inbox.enqueue("c1", "lost", None)
-    inbox.claim("c1", str(transcript))
+    inbox.claim("c1", str(transcript), proc_dir=agy_home / "proc")
     with transcript.open("a") as handle:
         handle.write(f"[meridian:{shown.id}] next turn\n")
 
@@ -430,13 +430,15 @@ def test_crash_in_claim_then_stop_shows_the_message_once(agy_home: Path) -> None
     transcript = agy_home / "t.jsonl"
     transcript.write_text("x\n")
     entry = inbox.enqueue("c1", "ping", None)
-    batch = inbox.claim("c1", str(transcript))
+    batch = inbox.claim("c1", str(transcript), proc_dir=agy_home / "proc")
     # claim was killed before it unlinked the inbox: nothing was injected, the id is in both.
     inbox.inbox_path("c1").write_text(entry.to_line() + "\n")
 
     inbox.confirm("c1", str(transcript))  # the turn's Stop: no marker
 
-    assert [e.id for e in inbox.claim("c1", str(transcript))] == [entry.id]
+    assert [e.id for e in inbox.claim("c1", str(transcript), proc_dir=agy_home / "proc")] == [
+        entry.id
+    ]
     assert len(batch) == 1
     flying = [json.loads(line) for line in inflight_path("c1").read_text().splitlines()]
     assert [(e["id"], e["attempts"]) for e in flying] == [(entry.id, 2)]
@@ -449,7 +451,7 @@ def test_exhausted_entry_stays_in_flight_and_confirm_stops_reading_for_it(
     transcript.write_text("x\n")
     inbox.enqueue("c1", "never shown", None)
     for _ in range(inbox.MAX_ATTEMPTS):
-        inbox.claim("c1", str(transcript))
+        inbox.claim("c1", str(transcript), proc_dir=agy_home / "proc")
         inbox.confirm("c1", str(transcript))
     before = inflight_path("c1").read_text()
     assert '"exhausted":true' in before
@@ -473,7 +475,7 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
 
     # No watcher: it could not wake the session, so nothing is queued and nothing delivered.
     assert asyncio.run(sensor.send("reminder", stop_offered=False, expires_at=FAR)) is False
-    assert inbox.claim("c1", None) == []
+    assert inbox.claim("c1", None, proc_dir=agy_home / "proc") == []
 
     # A busy mark (a running turn, or an Esc that left it) means no wake is possible.
     busy = busy_path(proc, "c1")
@@ -485,7 +487,7 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
 
     with _held_watch_lock(proc, "c1"):
         assert asyncio.run(sensor.send("ping", stop_offered=True, expires_at=FAR)) is True
-    (entry,) = inbox.claim("c1", None)
+    (entry,) = inbox.claim("c1", None, proc_dir=agy_home / "proc")
     assert entry.sender is None
     assert "stop-waiting" in entry.text
 
@@ -501,14 +503,14 @@ def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> Non
         handle.write('{"id":"old","text":"old","sender":null,"attempts":0}\n')
     peer = inbox.enqueue("c1", "from a peer", _sender("p1"))
 
-    claimed = inbox.claim("c1", None)
+    claimed = inbox.claim("c1", None, proc_dir=agy_home / "proc")
     assert [e.text for e in claimed] == ["live", "old", "from a peer"]
     assert "received it" not in live.render()
     assert "say in your reply that you received it" in peer.render()
 
     # Shown nowhere, so ``confirm`` would re-queue them; the one past its time is dropped.
     inbox.enqueue("c1", "stale", None, expires_at=now - 1)
-    inbox.claim("c1", None)
+    inbox.claim("c1", None, proc_dir=agy_home / "proc")
     inbox.confirm("c1", None)
     assert sorted(e.text for e in inbox._read_entries(inbox.inbox_path("c1"))) == [
         "from a peer",
@@ -525,10 +527,10 @@ def test_claim_gives_up_while_another_process_holds_the_lock(agy_home: Path) -> 
     fd = os.open(lock_path, os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        assert inbox.claim("c1", None) == []
+        assert inbox.claim("c1", None, proc_dir=agy_home / "proc") == []
     finally:
         os.close(fd)
-    assert len(inbox.claim("c1", None)) == 1
+    assert len(inbox.claim("c1", None, proc_dir=agy_home / "proc")) == 1
 
 
 def test_tool_result_shows_stdout_stderr_and_exit_code() -> None:
@@ -568,7 +570,9 @@ def test_closed_conversation_notifies_only_for_undelivered_messages(
     seen = inbox.enqueue("c1", "first", _sender("p8"))
     inbox.enqueue("c1", "second", _sender("p9"))
     inbox.enqueue("c1", "third", None)
-    inbox.claim("c1", None)  # all go out; the transcript will show only the first
+    inbox.claim(
+        "c1", None, proc_dir=agy_home / "proc"
+    )  # all go out; the transcript will show only the first
     transcript.write_text(f"[meridian:{seen.id}] first\n")
 
     send_owed_notices()

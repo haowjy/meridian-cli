@@ -237,7 +237,7 @@ def test_the_reply_to_a_prompt_meridian_sent_is_reported_with_the_turn_end(
             assert await sensor.send("ping", stop_offered=True, expires_at=2**62)
         finally:
             os.close(fd)
-        (entry,) = inbox.claim(CONVERSATION, None)
+        (entry,) = inbox.claim(CONVERSATION, None, proc_dir=session.proc)
         busy_path(session.proc, CONVERSATION).touch()  # the wake's turn starts
         await asyncio.sleep(0.1)
         write_turn(f"[meridian:{entry.id}] ping", "ok\nstop-waiting")

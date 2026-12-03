@@ -275,12 +275,12 @@ def asked_path(proc_dir: Path, conversation_id: str) -> Path:
 
 
 def quiet_path(proc_dir: Path, conversation_id: str) -> Path:
-    """Transcript offset at which a failed compaction stopped the watcher."""
+    """Transcript offset at which the conversation went quiet."""
 
     return proc_dir / "quiet" / conversation_id
 
 
-def watcher_paused(proc_dir: Path, conversation_id: str, transcript: str | None) -> bool:
+def is_quiet(proc_dir: Path, conversation_id: str, transcript: str | None) -> bool:
     from meridian.lib.harness.agy.context import typed_since
 
     marker = quiet_path(proc_dir, conversation_id)

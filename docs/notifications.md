@@ -222,7 +222,8 @@ After updating the work item, the model picks a choice on the last line of its r
   is warm. Claude offers it; agy offers it when
   [Meridian can verify its terminal](harnesses.md#idle-notices-and-keepwarm). The prompts
   end even if compaction is skipped. If agy can't compact an idle conversation, it tells
-  you why and stops waking for messages and finished spawns until you type again.
+  you why even if the cache is cold, then stops waking for messages and finished spawns
+  until you type again.
   Ordinary pings don't offer or act on `compact-now`.
 - `stop-waiting` ends the stretch's prompts without asking for compaction. The reminder
   offers it only with keepwarm on.

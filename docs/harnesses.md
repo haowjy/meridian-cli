@@ -568,12 +568,14 @@ leave it in the foreground there. If the model chooses `compact-now`, Meridian t
 prompt box twice before changing it. If you left a draft, Meridian clears it and tries to
 put it back after compaction, without pressing Enter. A draft can be changed or lost:
 the terminal shows only part of a long draft, wrapping may change, and herdr can only
-retype some characters. If you're typing or a new turn starts, Meridian stops. It presses
-Enter only after checking that the box shows just `/compact`.
+retype some characters. In particular, Meridian can clear a draft with line breaks, but
+it puts the visible lines back as one line. If the box shows new text or a new turn
+starts, Meridian stops. It checks for exactly `/compact` before sending Enter, then waits
+for agy to finish. Leave the terminal alone while compaction is running.
 
 If Meridian can't compact an idle conversation, it lets the cache go cold and asks the
-model to tell you why. The notice can expire before the model sees it. Messages and
-finished spawns then wait for your next prompt. Type in the same window to resume, or
+model to tell you why, even if the cache is already cold. The conversation goes quiet:
+messages and finished spawns wait for your next prompt. Type in the same window to resume, or
 start a new session from its work item and context with `meridian agy --from <chat>`.
 Outside herdr or tmux, the reminder still asks for the update but does not offer to compact.
 

@@ -39,6 +39,7 @@ from meridian.lib.harness.agy.state import (
     briefed_path,
     busy_path,
     child_stamp_path,
+    is_quiet,
     is_safe_id,
     legacy_busy_path,
     process_dir,
@@ -48,7 +49,6 @@ from meridian.lib.harness.agy.state import (
     request_path,
     row_path,
     runs_print_mode,
-    watcher_paused,
     write_private_json,
     write_seen,
 )
@@ -176,7 +176,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
         if (
             request is not None
             and request.get("role") != "subagent"
-            and not watcher_paused(proc_dir, conversation, transcript)
+            and not is_quiet(proc_dir, conversation, transcript)
         ):
             backoff = ask_backoff_path(proc_dir, conversation)
             misses, skips = _read_backoff(backoff)

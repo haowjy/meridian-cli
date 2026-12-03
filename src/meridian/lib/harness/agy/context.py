@@ -126,7 +126,7 @@ def is_typed_step(step: dict[str, object]) -> bool:
 
 
 def typed_since(path: str | None, offset: int) -> bool:
-    """Check only the steps after the pause. An unreadable or rewound file cannot keep it."""
+    """Check for a typed return. An unreadable or rewound file cannot keep a session quiet."""
 
     try:
         if not path:

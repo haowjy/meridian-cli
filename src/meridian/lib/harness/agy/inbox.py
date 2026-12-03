@@ -31,8 +31,8 @@ from meridian.lib.harness.agy.state import (
     inbox_path,
     inbox_stamp_path,
     inflight_path,
+    is_quiet,
     quiet_path,
-    watcher_paused,
 )
 from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.platform import fcntl
@@ -68,12 +68,16 @@ class InboxEntry:
     # build reading this key's file ignores it.
     expires_at: int | None = None
 
-    # A failed compaction notice is only useful in the agy process that tried to compact,
-    # and only until the person types again.
+    # A quiet notice is only useful in the agy process that queued it, and only until
+    # the person types again.
     quiet_process: str | None = None
 
     def expired(self) -> bool:
-        return self.expires_at is not None and time.time() * 1000 >= self.expires_at
+        return (
+            self.quiet_process is None
+            and self.expires_at is not None
+            and time.time() * 1000 >= self.expires_at
+        )
 
     def render(self) -> str:
         # A hook's system message is easy for a model to read past (a GPT-OSS run ignored
@@ -151,14 +155,15 @@ def enqueue(
     sender: MessageSender | None,
     *,
     expires_at: int | None = None,
-    pause_watcher: tuple[Path, int] | None = None,
+    quiet: tuple[Path, int] | None = None,
 ) -> InboxEntry:
     entry = InboxEntry(
         id=uuid.uuid4().hex[:12],
         text=text,
         sender=sender,
-        expires_at=expires_at,
-        quiet_process=pause_watcher[0].name if pause_watcher is not None else None,
+        # The stamp costs a wake even if the cache is cold. Always show a quiet notice.
+        expires_at=expires_at if quiet is None else None,
+        quiet_process=quiet[0].name if quiet is not None else None,
     )
     path = inbox_path(conversation_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,11 +174,11 @@ def enqueue(
             os.fsync(fd)
         finally:
             os.close(fd)
-        if pause_watcher is not None:
-            proc_dir, offset = pause_watcher
+        if quiet is not None:
+            proc_dir, offset = quiet
             marker = quiet_path(proc_dir, conversation_id)
             marker.parent.mkdir(parents=True, exist_ok=True)
-            # Stop must see the pause before the inbox stamp lets the watcher wake agy.
+            # Stop must see the quiet marker before the inbox stamp lets the watcher wake agy.
             atomic_write_text(marker, str(offset), durable=False, permissions=PRIVATE_FILE_MODE)
         _stamp(conversation_id)
     return entry
@@ -254,9 +259,7 @@ def _merge(*groups: list[InboxEntry]) -> list[InboxEntry]:
     return list(merged.values())
 
 
-def claim(
-    conversation_id: str, transcript_path: str | None, *, proc_dir: Path | None = None
-) -> list[InboxEntry]:
+def claim(conversation_id: str, transcript_path: str | None, *, proc_dir: Path) -> list[InboxEntry]:
     """Move the queued messages in flight and return them for the hook to inject.
 
     Returns nothing when the queue is empty or another process holds the lock.
@@ -269,10 +272,8 @@ def claim(
         entries = _read_entries(inbox)
         process = None
         watching = False
-        if (
-            proc_dir is not None
-            and any(e.quiet_process == proc_dir.name for e in entries)
-            and watcher_paused(proc_dir, conversation_id, transcript_path)
+        if any(e.quiet_process == proc_dir.name for e in entries) and is_quiet(
+            proc_dir, conversation_id, transcript_path
         ):
             process = proc_dir.name
             watching = watcher_running(proc_dir, conversation_id, create=False)
@@ -283,8 +284,8 @@ def claim(
                 if entry.quiet_process != process:
                     continue
                 if watching:
-                    # Another native task woke agy first. Keep the stamp, even if the
-                    # notice expired, until the watcher itself sees it and exits.
+                    # Another native task woke agy first. Keep the stamp until the
+                    # watcher itself sees it and exits.
                     deferred.append(entry)
                     continue
             if not entry.expired():
@@ -334,7 +335,7 @@ def confirm(conversation_id: str, transcript_path: str | None) -> None:
         start = 0 if None in offsets else min(cast("list[int]", offsets))
         transcript = _read_transcript(transcript_path, start)
         missing = [e for e in checked if f"meridian:{e.id}]".encode() not in transcript]
-        # Don't retry an expired prompt or a one-shot compaction notice: both would wake
+        # Don't retry an expired prompt or a one-shot quiet notice: both would wake
         # a session we meant to leave idle.
         missing = [e for e in missing if e.quiet_process is None and not e.expired()]
         retry = [e for e in missing if e.attempts < MAX_ATTEMPTS]
