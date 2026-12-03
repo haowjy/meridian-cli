@@ -482,7 +482,6 @@ async def test_followup_recovers_last_committed_user_choice_when_session_has_non
     ("decision", "expected_response", "status", "session_id"),
     (
         ("accept", "once", 204, "ses_1"),
-        ("unrecognized", "once", 204, "ses_1"),
         # No connection-level session: the pending request's own session is used, and 200
         # is an accepted reply status.
         ("reject", "reject", 200, None),
@@ -513,3 +512,15 @@ async def test_respond_request_v1_raises_without_a_session() -> None:
 
     with pytest.raises(ValueError, match="No pending OpenCode permission request"):
         await connection.respond_request("per_missing", "reject")
+
+
+@pytest.mark.asyncio
+async def test_respond_request_v1_refuses_unknown_decision_without_posting() -> None:
+    connection = _TestableOpenCodeConnection([(204, None, "")])
+    connection._pending_requests["per_1"] = "ses_1"
+
+    with pytest.raises(ValueError, match="Unknown OpenCode approval decision"):
+        await connection.respond_request("per_1", "unrecognized")
+
+    assert connection.requests == []
+    assert connection._pending_requests == {"per_1": "ses_1"}

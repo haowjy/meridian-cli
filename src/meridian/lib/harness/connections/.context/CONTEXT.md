@@ -18,6 +18,10 @@ fork and inbox events providing additional evidence.
 The SSE drain dispatches permission requests in background tasks: a reply POST can
 stall, and waiting inline would stop event consumption. Pending requests are registered
 before dispatch; unknown IDs fail rather than falling back to a session ID.
+Meridian's reply path validates the decision and any selected native override
+(`response` or `reply`) before posting. Invalid input raises and leaves the request
+pending so the caller can correct it. Managed primaries answer in the native TUI;
+the Meridian control socket has no permission-reply command.
 
 V2 also surfaces each question form as a runtime request (`request/opened` with
 `request_type: "user_input"`, closed on `form.replied` or `form.cancelled`), injected
