@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 from meridian.lib.harness.legacy_native_stores import pi_legacy_session_roots
 from meridian.lib.ops import diag
 from meridian.lib.state import session_store, spawn_store
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.support.launch_paths import launch_paths
+from tests.support.runtime_corpus import runtime_root_for
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -30,7 +30,7 @@ def test_repair_captures_every_orphan_primary_of_one_native_session(
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "home"))
     project = tmp_path / "repo"
     project.mkdir()
-    runtime_root = resolve_project_runtime_root_for_write(project)
+    runtime_root = runtime_root_for(project)
     native_root = pi_legacy_session_roots()[0]
     native_root.mkdir(parents=True)
     (native_root / "timestamp_resumed-native.jsonl").write_text(

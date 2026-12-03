@@ -20,8 +20,9 @@ from meridian.lib.launch.request import SessionRequest
 from meridian.lib.launch.types import SessionMode
 from meridian.lib.state import session_store, spawn_store, work_repository, work_store
 from meridian.lib.state.launch_lock import LaunchSlot
-from meridian.lib.state.paths import resolve_project_paths, resolve_project_runtime_root_for_write
-from tests.support.launch import stub_bundle_request_and_resolve
+from meridian.lib.state.paths import resolve_project_paths
+from tests.support.launch import stub_bundle_request_and_resolve, tool_rule
+from tests.support.runtime_corpus import runtime_root_for
 
 
 def _state_root(project_root: Path) -> Path:
@@ -29,8 +30,7 @@ def _state_root(project_root: Path) -> Path:
         '[settings]\ntargets = [".claude", ".codex", ".opencode"]\n',
         encoding="utf-8",
     )
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
     return runtime_root
 
 
@@ -419,6 +419,70 @@ def test_primary_continue_yolo_reaches_command_and_snapshot(
     assert request.launch_policy_snapshot.field_provenance["approval_source"] == "cli"
 
 
+def test_primary_continue_replaces_project_rules_with_the_ones_in_force_now(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def project(rule: Any) -> Any:
+        return rule.model_copy(update={"origin": "project"})
+
+    def agent_rule(rule: Any) -> Any:
+        return rule.model_copy(update={"origin": "profile"})
+
+    requests = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="gpt-5.3-codex",
+        harness=HarnessId.CODEX,
+        tool_rules=(
+            tool_rule("bash", "allow", "Bash"),
+            project(tool_rule("web", "deny", "WebSearch", "WebFetch")),
+        ),
+    )
+    project_root = tmp_path / "repo"
+    project_root.mkdir()
+    _seed_primary_spawn(
+        _state_root(project_root),
+        spawn_id="p48",
+        harness_session_id="00000000-0000-4000-8000-000000000048",
+        launch_policy_snapshot=LaunchPolicySnapshot(
+            model="gpt-5.3-codex",
+            harness="codex",
+            tool_rules=(
+                agent_rule(tool_rule("edit", "allow", "Edit")),
+                agent_rule(tool_rule("write", "allow", "Write")),
+                project(tool_rule("read", "deny", "Read")),
+            ),
+        ),
+    )
+    contexts: list[Any] = []
+    real_bind_launch_context = launch_context.bind_launch_context
+
+    def bind_launch_context(*args: Any, **kwargs: Any) -> Any:
+        context = real_bind_launch_context(*args, **kwargs)
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(launch_context, "bind_launch_context", bind_launch_context)
+
+    output = _run_primary_continue(project_root, "p48", dry_run=True)
+
+    sent = [request.agent_tool_rules for request in requests if request.agent_tool_rules]
+    assert [[rule.capability for rule in rules] for rules in sent] == [["edit", "write"]]
+    rules = [
+        (rule.capability, rule.action, rule.origin)
+        for rule in contexts[0].resolved_request.tool_rules
+    ]
+    assert rules == [("bash", "allow", None), ("web", "deny", "project")]
+    # The project's web deny in force now reaches Codex; the saved read deny does not.
+    assert [
+        (entry.element, entry.status, entry.note)
+        for entry in output.permission_report
+        if entry.element.startswith("project:")
+    ] == [("project: tools web = deny", "native", '-c web_search="disabled"')]
+    assert output.launch_plan is not None
+    assert 'web_search="disabled"' in output.launch_plan.backend_command
+
+
 @pytest.mark.parametrize(
     ("overrides", "message_fragments"),
     [
@@ -651,31 +715,23 @@ def _opencode_continue_spec_model(
     return spec_models[0]
 
 
-def test_opencode_exact_continue_replay_drops_model_from_spec(
+@pytest.mark.parametrize(
+    ("selection_source", "expected"),
+    [("recorded_selection", None), ("explicit_override", "deepseek/deepseek-flash")],
+)
+def test_opencode_exact_continue_model_projection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    selection_source: str,
+    expected: str | None,
 ) -> None:
     assert (
         _opencode_continue_spec_model(
             tmp_path=tmp_path,
             monkeypatch=monkeypatch,
-            selection_source="recorded_selection",
+            selection_source=selection_source,
         )
-        is None
-    )
-
-
-def test_opencode_exact_continue_explicit_override_keeps_model_in_spec(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert (
-        _opencode_continue_spec_model(
-            tmp_path=tmp_path,
-            monkeypatch=monkeypatch,
-            selection_source="explicit_override",
-        )
-        == "deepseek/deepseek-flash"
+        == expected
     )
 
 

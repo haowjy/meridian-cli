@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -14,10 +10,12 @@ import pytest
 
 from meridian.lib.ops.work_lifecycle import WorkStartInput, work_start_sync
 from meridian.lib.state import spawn_store
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
+from meridian.lib.state.history_index import HistoryIndex
 from tests.conftest import posix_only
-from tests.support.executables import prepend_fake_executables
+from tests.support.cli import fake_harness_project, run_meridian_in_process, run_meridian_subprocess
 from tests.support.launch_paths import launch_paths
+from tests.support.process_observation import HANG_GUARD
+from tests.support.runtime_corpus import runtime_root_for
 
 _NOISY_KEYS = {
     "stdout",
@@ -33,97 +31,31 @@ _NOISY_KEYS = {
 def cli_project(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[Path, dict[str, str], Path]]:
-    project_root = tmp_path / "project"
-    project_root.mkdir(parents=True)
-    (project_root / "meridian.toml").write_text(
-        "[spawn]\ndeny_headless_harnesses = []\n",
-        encoding="utf-8",
-    )
-    prepend_fake_executables(monkeypatch, tmp_path, "codex")
-    monkeypatch.setenv("MERIDIAN_HOME", (tmp_path / "home").as_posix())
-    env = os.environ.copy()
-
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    yield project_root, env, runtime_root
-
-
-def _invoke_json(
-    project_root: Path,
-    env: dict[str, str],
-    *args: str,
-) -> object:
-    result = subprocess.run(
-        [sys.executable, "-m", "meridian", "--format", "json", *args],
-        cwd=project_root,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+) -> tuple[Path, dict[str, str], Path]:
+    project, env = fake_harness_project(tmp_path, monkeypatch, "codex")
+    return project, env, runtime_root_for(project)
 
 
 def _run_json(
     project_root: Path,
     env: dict[str, str],
     *args: str,
+    subprocess_: bool = False,
 ) -> dict[str, Any]:
-    payload = _invoke_json(project_root, env, *args)
-    assert isinstance(payload, dict)
-    return payload
-
-
-def _run_json_list(
-    project_root: Path,
-    env: dict[str, str],
-    *args: str,
-) -> list[dict[str, Any]]:
-    payload = _invoke_json(project_root, env, *args)
-    assert isinstance(payload, list)
-    assert all(isinstance(item, dict) for item in payload)
-    return payload
-
-
-def _run_default_json(
-    project_root: Path,
-    env: dict[str, str],
-    *args: str,
-) -> dict[str, Any]:
-    result = subprocess.run(
-        [sys.executable, "-m", "meridian", *args],
-        cwd=project_root,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
+    run = run_meridian_subprocess if subprocess_ else run_meridian_in_process
+    result = run(project_root, env, "--format", "json", *args)
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert isinstance(payload, dict)
     return payload
 
 
-def _run_text(
-    project_root: Path,
-    env: dict[str, str],
-    *args: str,
-) -> str:
-    result = subprocess.run(
-        [sys.executable, "-m", "meridian", "--format", "text", *args],
-        cwd=project_root,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
+def _run_default_json(project_root: Path, env: dict[str, str], *args: str) -> dict[str, Any]:
+    result = run_meridian_subprocess(project_root, env, *args)
     assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, dict)
+    return payload
 
 
 def _assert_noisy_keys_absent(payload: object) -> None:
@@ -208,6 +140,7 @@ def test_spawn_create_json_contract(
         "--background",
         "--dry-run",
         "Inspect the projection.",
+        subprocess_=True,
     )
 
     assert {"status", "model", "harness_id", "composed_prompt"} <= payload.keys()
@@ -216,56 +149,49 @@ def test_spawn_create_json_contract(
 
 @pytest.mark.integration
 @posix_only
-def test_spawn_show_json_contract(
+@pytest.mark.parametrize(
+    ("args", "ids", "subprocess_"),
+    [
+        pytest.param(("show", "p1"), ("p1",), True, id="show"),
+        pytest.param(("show", "p1", "p2"), ("p1", "p2"), True, id="show-multiple"),
+        pytest.param(("status", "p1"), ("p1",), False, id="status"),
+    ],
+)
+def test_spawn_summary_projection(
     cli_project: tuple[Path, dict[str, str], Path],
+    args: tuple[str, ...],
+    ids: tuple[str, ...],
+    subprocess_: bool,
 ) -> None:
     project_root, env, runtime_root = cli_project
-    _seed_terminal_spawn(runtime_root, project_root)
+    for spawn_id in ids:
+        _seed_terminal_spawn(runtime_root, project_root, spawn_id=spawn_id)
 
-    payload = _run_json(project_root, env, "spawn", "show", "p1")
+    run = run_meridian_subprocess if subprocess_ else run_meridian_in_process
+    result = run(project_root, env, "--format", "json", "spawn", *args)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
 
-    assert {"spawn_id", "status", "model", "harness", "report_summary"} <= (payload.keys())
-    _assert_noisy_keys_absent(payload)
-
-    with_report = _run_json(project_root, env, "spawn", "show", "p1", "--full")
-    assert with_report["report_body"] == "Completed the sparse JSON projection."
-
-
-@pytest.mark.integration
-@posix_only
-def test_spawn_show_multi_id_json_contract(
-    cli_project: tuple[Path, dict[str, str], Path],
-) -> None:
-    project_root, env, runtime_root = cli_project
-    _seed_terminal_spawn(runtime_root, project_root, spawn_id="p1")
-    _seed_terminal_spawn(runtime_root, project_root, spawn_id="p2")
-
-    payload = _run_json_list(project_root, env, "spawn", "show", "p1", "p2")
-
-    assert [item["spawn_id"] for item in payload] == ["p1", "p2"]
-    for item in payload:
-        assert {
-            "spawn_id",
-            "status",
-            "model",
-            "harness",
-            "report_summary",
-        } <= item.keys()
+    # One ID prints an object; several print a list in the order asked.
+    rows = payload if len(ids) > 1 else [payload]
+    assert all(isinstance(row, dict) for row in rows)
+    assert tuple(row["spawn_id"] for row in rows) == ids
+    for row in rows:
+        assert {"spawn_id", "status", "model", "harness", "report_summary"} <= row.keys()
     _assert_noisy_keys_absent(payload)
 
 
 @pytest.mark.integration
 @posix_only
-def test_spawn_status_json_contract(
+def test_spawn_show_full_adds_the_report_body(
     cli_project: tuple[Path, dict[str, str], Path],
 ) -> None:
     project_root, env, runtime_root = cli_project
     _seed_terminal_spawn(runtime_root, project_root)
 
-    payload = _run_json(project_root, env, "spawn", "status", "p1")
+    payload = _run_json(project_root, env, "spawn", "show", "p1", "--full")
 
-    assert {"spawn_id", "status", "model", "harness", "report_summary"} <= (payload.keys())
-    _assert_noisy_keys_absent(payload)
+    assert payload["report_body"] == "Completed the sparse JSON projection."
 
 
 @pytest.mark.integration
@@ -276,7 +202,7 @@ def test_spawn_wait_json_contract(
     project_root, env, runtime_root = cli_project
     _seed_terminal_spawn(runtime_root, project_root)
 
-    payload = _run_json(project_root, env, "spawn", "wait", "p1")
+    payload = _run_json(project_root, env, "spawn", "wait", "p1", subprocess_=True)
 
     assert {
         "total_runs",
@@ -360,8 +286,11 @@ def test_spawn_collect_and_ack_json_contract(
     acked = _run_default_json(project_root, env, "spawn", "ack", "p2")
     assert acked == {"acked": ["p2"]}
 
-    fetched_text = _run_text(project_root, env, "spawn", "wait", "--no-observe")
-    assert fetched_text == (
+    fetched_text = run_meridian_in_process(
+        project_root, env, "--format", "text", "spawn", "wait", "--no-observe"
+    )
+    assert fetched_text.returncode == 0, fetched_text.stderr
+    assert fetched_text.stdout.strip() == (
         "p3 failed (exit 1)\nWorker: claude-haiku-5-5 (claude)\n"
         "If the model or its harness is the problem (quota, outage, sign-in, won't start): "
         "meridian spawn subagents coder\nmeridian spawn show p3"
@@ -429,7 +358,8 @@ def test_work_show_json_contract(
         task_cwd=project_root.as_posix(),
     )
 
-    payload = _run_json(project_root, env, "work", "show", "sparse-json")
+    HistoryIndex(runtime_root).rebuild(timeout=HANG_GUARD)
+    payload = _run_json(project_root, env, "work", "show", "sparse-json", subprocess_=True)
 
     assert {
         "name",
@@ -465,7 +395,7 @@ def test_hooks_run_json_contract(
             'command = "printf hook-output; printf hook-error >&2"\n'
         )
 
-    payload = _run_json(project_root, env, "hooks", "run", "projection-test")
+    payload = _run_json(project_root, env, "hooks", "run", "projection-test", subprocess_=True)
 
     assert {
         "hook",

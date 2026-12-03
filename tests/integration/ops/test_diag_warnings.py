@@ -4,7 +4,6 @@
 import fcntl
 import os
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -13,29 +12,18 @@ from meridian.lib.ops import diag
 from meridian.lib.ops import mars as mars_ops
 from meridian.lib.ops.diag import DoctorInput, doctor_sync
 from meridian.lib.state import spawn_store
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.conftest import posix_only
-
-
-def _create_project_root(tmp_path: Path) -> Path:
-    project_root = tmp_path / "repo"
-    project_root.mkdir()
-    return project_root
+from tests.support.fakes import FakeClock
+from tests.support.runtime_corpus import (
+    create_project,
+    runtime_root_for,
+    seed_mars_project,
+    set_tree_mtime,
+)
 
 
 def _warning_by_code(result: diag.DoctorOutput, code: str) -> diag.DoctorWarning:
     return next(warning for warning in result.warnings if warning.code == code)
-
-
-def _create_agent_skill_dirs(project_root: Path) -> None:
-    (project_root / "mars.toml").write_text("[settings]\n", encoding="utf-8")
-    (project_root / ".mars" / "agents").mkdir(parents=True, exist_ok=True)
-    (project_root / ".mars" / "skills").mkdir(parents=True, exist_ok=True)
-
-
-def _set_tree_mtime(path: Path, mtime: float) -> None:
-    for current in (path, *path.rglob("*")):
-        os.utime(current, (mtime, mtime))
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -50,8 +38,7 @@ def _seed_active_spawn(
     status: str = "running",
     with_launch_lock: bool = True,
 ) -> str:
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
     spawn_id = spawn_store.start_spawn(
         runtime_root,
         chat_id="c1",
@@ -93,8 +80,8 @@ def test_doctor_kill_orphans_skips_repair_when_depth_is_not_clearly_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
     _seed_active_spawn(project_root)
     monkeypatch.setenv("_MERIDIAN_DEPTH", "1")
     monkeypatch.setattr(
@@ -103,7 +90,10 @@ def test_doctor_kill_orphans_skips_repair_when_depth_is_not_clearly_root(
         lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(),
     )
 
-    result = doctor_sync(DoctorInput(project_root=project_root.as_posix(), kill_orphans=True))
+    result = doctor_sync(
+        DoctorInput(project_root=project_root.as_posix(), kill_orphans=True),
+        clock=FakeClock(2_000_000_000),
+    )
 
     assert "orphan_runs" not in result.repaired
 
@@ -112,8 +102,8 @@ def test_doctor_does_not_report_dead_launch_live_without_kill_flag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
     spawn_id = _seed_active_spawn(project_root, started_at="2020-01-01T00:00:00Z")
     monkeypatch.delenv("_MERIDIAN_DEPTH", raising=False)
     monkeypatch.setattr(
@@ -128,7 +118,7 @@ def test_doctor_does_not_report_dead_launch_live_without_kill_flag(
     assert result.killed_orphan_spawns == ()
     assert all(warning.code != "live_active_spawns_remain" for warning in result.warnings)
     assert _warning_by_code(result, "dead_spawns_unfinalized").payload == {"spawn_ids": [spawn_id]}
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
+    runtime_root = runtime_root_for(project_root)
     assert spawn_store.get_spawn(runtime_root, spawn_id).status == "running"
 
 
@@ -136,10 +126,12 @@ def test_doctor_live_active_warning_uses_post_repair_spawns(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
     stale_spawn_id = _seed_active_spawn(project_root, started_at="2020-01-01T00:00:00Z")
-    live_spawn_id = _seed_active_spawn(project_root, started_at=datetime.now(UTC).isoformat())
+    live_spawn_id = _seed_active_spawn(
+        project_root, started_at=FakeClock(2_000_000_000).utc_now_iso()
+    )
     monkeypatch.delenv("_MERIDIAN_DEPTH", raising=False)
     monkeypatch.setattr(
         diag,
@@ -147,9 +139,12 @@ def test_doctor_live_active_warning_uses_post_repair_spawns(
         lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(),
     )
 
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
+    runtime_root = runtime_root_for(project_root)
     with _hold_launch_lock(runtime_root, live_spawn_id):
-        result = doctor_sync(DoctorInput(project_root=project_root.as_posix(), kill_orphans=True))
+        result = doctor_sync(
+            DoctorInput(project_root=project_root.as_posix(), kill_orphans=True),
+            clock=FakeClock(2_000_000_000),
+        )
 
     assert "orphan_runs" in result.repaired
     warning = _warning_by_code(result, "live_active_spawns_remain")
@@ -161,14 +156,17 @@ def test_doctor_prune_preserves_v2_state_dir_after_same_run_reconcile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
     stale_spawn_id = _seed_active_spawn(project_root, started_at="2020-01-01T00:00:00Z")
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
+    runtime_root = runtime_root_for(project_root)
     stale_artifact_dir = runtime_root / "spawns" / stale_spawn_id
     _write_text(stale_artifact_dir / "history.jsonl", '{"event":"start"}\n')
     _write_text(stale_artifact_dir / "report.md", "done\n")
-    _set_tree_mtime(stale_artifact_dir, 1_600_000_000.0)
+    # Reconciliation rewrites the directory on the real filesystem. Anchor
+    # the cutoff to this filesystem's clock, then age only the fixture.
+    clock = FakeClock((stale_artifact_dir / "report.md").stat().st_mtime)
+    set_tree_mtime(stale_artifact_dir, clock.time() - 365 * 86_400)
     monkeypatch.delenv("_MERIDIAN_DEPTH", raising=False)
     monkeypatch.setattr(
         diag,
@@ -177,7 +175,8 @@ def test_doctor_prune_preserves_v2_state_dir_after_same_run_reconcile(
     )
 
     result = doctor_sync(
-        DoctorInput(project_root=project_root.as_posix(), prune=True, kill_orphans=True)
+        DoctorInput(project_root=project_root.as_posix(), prune=True, kill_orphans=True),
+        clock=clock,
     )
 
     assert "orphan_runs" in result.repaired
@@ -191,12 +190,12 @@ def test_doctor_reports_locks_removed_by_post_prune_gc(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
+    runtime_root = runtime_root_for(project_root)
     artifact_dir = runtime_root / "spawns" / "p7"
     _write_text(artifact_dir / "report.md", "done\n")
-    _set_tree_mtime(artifact_dir, 1_600_000_000.0)
+    set_tree_mtime(artifact_dir, 1_600_000_000.0)
     lock_path = runtime_root / "locks" / "spawns" / "p7.lock"
     _write_text(lock_path, "")
     monkeypatch.setattr(
@@ -205,7 +204,10 @@ def test_doctor_reports_locks_removed_by_post_prune_gc(
         lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(),
     )
 
-    result = doctor_sync(DoctorInput(project_root=project_root.as_posix(), prune=True))
+    result = doctor_sync(
+        DoctorInput(project_root=project_root.as_posix(), prune=True),
+        clock=FakeClock(2_000_000_000),
+    )
 
     assert result.pruned_spawn_artifacts == 1
     assert not lock_path.exists()
@@ -217,8 +219,8 @@ def test_doctor_surfaces_workspace_unknown_and_missing_root_warnings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
     (project_root / "meridian.toml").write_text(
         '[workspace.docs]\npath = "./missing-root"\nnote = "kept"\n',
         encoding="utf-8",
@@ -247,8 +249,8 @@ def test_doctor_reports_outdated_dependency_warning(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
     monkeypatch.setattr(
         diag,
         "check_upgrade_availability",
@@ -273,9 +275,9 @@ def test_doctor_warns_when_legacy_worktree_temp_dir_exists(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_root = _create_project_root(tmp_path)
-    _create_agent_skill_dirs(project_root)
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
+    project_root = create_project(tmp_path / "repo")
+    seed_mars_project(project_root)
+    runtime_root = runtime_root_for(project_root)
     (runtime_root / "worktree-temp").mkdir(parents=True, exist_ok=True)
 
     result = _run_doctor_without_upgrade_noise(project_root, monkeypatch)

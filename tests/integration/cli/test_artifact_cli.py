@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import socket
+import struct
 import subprocess
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
@@ -20,6 +19,7 @@ from meridian.cli.artifact_cmd import (
 )
 from meridian.lib.artifact import service, store
 from meridian.lib.artifact.store import Serve
+from tests.support.process_observation import HANG_GUARD, read_ready
 
 
 def test_teardown_is_surgically_scoped_to_slug(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,26 +60,29 @@ def test_prefix_static_server_serves_tailscale_forwarded_paths(tmp_path: Path) -
     subdirectory = tmp_path / "sub"
     subdirectory.mkdir()
     (subdirectory / "file.txt").write_text("nested artifact", encoding="utf-8")
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    # Keep the real parser and request handler; let the OS choose the port
+    # at bind, rather than trying to claim a port released by a probe socket.
+    server = """
+import os, struct
+from meridian.lib.artifact import _serve_dir
 
+class ObservableServer(_serve_dir.ThreadingHTTPServer):
+    def __init__(self, address, handler):
+        super().__init__((address[0], 0), handler)
+        os.write(1, struct.pack("!H", self.server_port))
+
+_serve_dir.ThreadingHTTPServer = ObservableServer
+_serve_dir.main()
+"""
     proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "meridian.lib.artifact._serve_dir",
-            str(tmp_path),
-            str(port),
-            "demo",
-        ],
+        [sys.executable, "-c", server, str(tmp_path), "12345", "demo"],
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
 
     def request(path: str) -> tuple[int, str | None, bytes]:
-        connection = HTTPConnection("127.0.0.1", port, timeout=1)
+        connection = HTTPConnection("127.0.0.1", port, timeout=HANG_GUARD)
         try:
             connection.request("GET", path)
             response = connection.getresponse()
@@ -88,16 +91,9 @@ def test_prefix_static_server_serves_tailscale_forwarded_paths(tmp_path: Path) -
             connection.close()
 
     try:
-        deadline = time.monotonic() + 2
-        while True:
-            try:
-                status, _location, body = request("/demo/")
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    pytest.fail("prefix static server did not become ready")
-                time.sleep(0.02)
-
+        assert proc.stdout is not None
+        (port,) = struct.unpack("!H", read_ready(proc.stdout.fileno(), 2))
+        status, _location, body = request("/demo/")
         assert status == 200
         assert body == b"artifact home"
         assert request("/demo/sub/file.txt") == (200, None, b"nested artifact")
@@ -106,8 +102,15 @@ def test_prefix_static_server_serves_tailscale_forwarded_paths(tmp_path: Path) -
         assert location == "/demo/"
         assert request("/other/")[0] == 404
     finally:
-        proc.terminate()
-        proc.wait(timeout=2)
+        try:
+            proc.terminate()
+            proc.wait(timeout=HANG_GUARD)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            if proc.stdout is not None:
+                proc.stdout.close()
 
 
 @pytest.mark.parametrize("slug", ["", "..", "x\nroot"])

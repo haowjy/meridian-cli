@@ -14,9 +14,11 @@ from cyclopts import Parameter
 
 from meridian.cli.app_tree import idle_app
 from meridian.cli.invocation import get_global_options
+from meridian.lib.core.clock import RealClock
 from meridian.lib.harness.idle_types import BackgroundTask
 from meridian.lib.idle.activity import record_caller_activity
 from meridian.lib.idle.service import IdleService
+from meridian.lib.idle.timeline import epoch_ms
 from meridian.lib.state.idle_store import Stage
 from meridian.lib.state.primary_meta import TurnActivity
 
@@ -133,8 +135,13 @@ def _harness(value: str | None, *, env_fallback: bool = False) -> str:
 
 
 def _service(harness: str | None = None, *, interactive: bool = False) -> IdleService:
+    clock = RealClock()
+
+    def now_ms() -> int:
+        return epoch_ms(clock)
+
     if harness is None:
-        return IdleService(env=os.environ, interactive=interactive)
+        return IdleService(env=os.environ, interactive=interactive, now_ms=now_ms)
 
     from meridian.lib.core.types import HarnessId
     from meridian.lib.harness.registry import get_process_ports
@@ -145,6 +152,7 @@ def _service(harness: str | None = None, *, interactive: bool = False) -> IdleSe
         interactive=interactive,
         detect_ttl=bundle.detect_ttl,
         native_idle_hook=bundle.native_idle_hook,
+        now_ms=now_ms,
     )
 
 

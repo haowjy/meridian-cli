@@ -35,6 +35,7 @@ from meridian.lib.streaming.control_socket import (
     socket_directory,
 )
 from tests.support.launch_paths import launch_paths
+from tests.support.process_observation import HANG_GUARD
 
 
 @pytest.mark.asyncio
@@ -61,6 +62,7 @@ async def test_claude_primary_message_reaches_published_inbox(
     server.bind(str(inbox))
     server.listen()
     received: list[bytes] = []
+    received_eof = threading.Event()
 
     def receive() -> None:
         with server.accept()[0] as connection:
@@ -68,6 +70,7 @@ async def test_claude_primary_message_reaches_published_inbox(
             while chunk := connection.recv(4096):
                 chunks.append(chunk)
             received.append(b"".join(chunks))
+            received_eof.set()
 
     receiver = threading.Thread(target=receive, daemon=True)
     receiver.start()
@@ -118,12 +121,11 @@ async def test_claude_primary_message_reaches_published_inbox(
         ) as serve:
             serve(os.getpid())
             result = await message_cli.send_message("p1", "Reply exactly ACK", sender_spawn_id="p2")
+        assert received_eof.wait(HANG_GUARD), "Claude inbox did not receive EOF"
+        receiver.join()
     finally:
         server.close()
         inbox.unlink(missing_ok=True)
-        receiver.join(timeout=2)
-
-    assert not receiver.is_alive()
     framed = (
         "[Meridian] Message from spawn p2 (chat c1). To answer, run "
         '`meridian message c1 "..."`.\n\nReply exactly ACK'

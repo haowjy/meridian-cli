@@ -13,9 +13,12 @@ from meridian.lib.ops.session_archive import (
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
+from tests.support.fakes import FakeClock
 from tests.support.launch_paths import launch_paths
+from tests.support.runtime_corpus import create_project, runtime_root_for
 
-OLD = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+NOW = 2_000_000_000
+OLD = (datetime.fromtimestamp(NOW, UTC) - timedelta(days=30)).isoformat()
 RUNNER_FILES = (
     "spawns/{key}/history.jsonl",
     "spawns/{key}/last-observed-event.json",
@@ -34,13 +37,8 @@ KEPT_FILES = (
 
 
 def corpus(tmp_path: Path) -> tuple[Path, Path, Path]:
-    project = tmp_path / "project"
-    project.mkdir()
-    (project / "meridian.toml").write_text('[project]\nid="prune-runner"\n')
-    from meridian.lib.state.user_paths import get_project_home
-
-    root = get_project_home("prune-runner")
-    root.mkdir(parents=True)
+    project = create_project(tmp_path / "project", project_id="prune-runner")
+    root = runtime_root_for(project)
     store = tmp_path / "native"
     store.mkdir()
     return project, root, store
@@ -158,7 +156,8 @@ def prune(project: Path, *, apply: bool = False, after_days: int | None = None):
             prune_runner_history=True,
             apply=apply,
             after_days=after_days,
-        )
+        ),
+        clock=FakeClock(NOW),
     )
     assert result.runner_history is not None
     return result.runner_history
@@ -173,7 +172,7 @@ def test_qualification_matrix_and_apply_removes_only_runner_files(tmp_path: Path
     running_launch = LaunchSlot()
     try:
         prunable = add_spawn(root, store, 1)
-        recent = add_spawn(root, store, 2, finished_at=datetime.now(UTC).isoformat())
+        recent = add_spawn(root, store, 2, finished_at=FakeClock(NOW).utc_now_iso())
         running = add_spawn(root, store, 3, finished_at=None, launch_lock=running_launch)
         unbound = add_spawn(root, store, 4, bound=False)
         missing = add_spawn(root, store, 5)

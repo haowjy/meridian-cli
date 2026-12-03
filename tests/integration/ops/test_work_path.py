@@ -23,25 +23,22 @@ def _setup_ambient_project(tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
     return project_root
 
 
-def test_work_path_rejects_scope_escape(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    _setup_ambient_project(tmp_path, monkeypatch)
-
-    with pytest.raises(ValueError, match="escapes scope directory"):
-        work_path_sync(WorkPathInput(relpath="../escape.md"))
-
-
 @pytest.mark.parametrize(
-    "relpath",
+    ("relpath", "error"),
     [
-        "/tmp/abs.md",  # POSIX-absolute (drive-relative on Windows)
-        "\\rooted.md",  # rooted on Windows
-        "C:relative.md",  # Windows drive-relative
+        pytest.param("../escape.md", "escapes scope directory", id="escapes"),
+        pytest.param("/tmp/abs.md", "must be relative", id="posix-absolute"),
+        pytest.param(r"\rooted.md", "must be relative", id="windows-rooted"),
+        pytest.param("C:relative.md", "must be relative", id="windows-drive-relative"),
     ],
 )
-def test_work_path_rejects_absolute_relpath(
-    tmp_path: Path, monkeypatch: MonkeyPatch, relpath: str
+def test_work_path_rejects_paths_outside_scope(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    relpath: str,
+    error: str,
 ) -> None:
     _setup_ambient_project(tmp_path, monkeypatch)
 
-    with pytest.raises(ValueError, match="must be relative"):
+    with pytest.raises(ValueError, match=error):
         work_path_sync(WorkPathInput(relpath=relpath))

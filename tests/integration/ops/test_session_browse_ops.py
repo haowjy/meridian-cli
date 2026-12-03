@@ -7,8 +7,8 @@ from meridian.lib.ops.reference import resolve_session_reference
 from meridian.lib.ops.session_list import SessionListInput, session_list_sync
 from meridian.lib.ops.session_reentry import Blocked, Fork, Resume, resolve_session_reentry
 from meridian.lib.state import primary_meta, session_store, spawn_store
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from tests.support.launch_paths import launch_paths
+from tests.support.runtime_corpus import runtime_root_for
 
 
 def _project_roots(tmp_path: Path) -> tuple[Path, Path]:
@@ -18,8 +18,7 @@ def _project_roots(tmp_path: Path) -> tuple[Path, Path]:
         '[settings]\ntargets = [".claude", ".codex"]\n',
         encoding="utf-8",
     )
-    runtime_root = resolve_project_runtime_root_for_write(project_root)
-    runtime_root.mkdir(parents=True, exist_ok=True)
+    runtime_root = runtime_root_for(project_root)
     return project_root, runtime_root
 
 

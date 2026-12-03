@@ -10,7 +10,7 @@ import pytest
 
 from meridian.lib.ops.session_repair import SessionRepairInput, repair_session_reference_sync
 from meridian.lib.state import session_store
-from meridian.lib.state.paths import resolve_project_runtime_root_for_write
+from tests.support.runtime_corpus import runtime_root_for
 
 START, STOP = "2026-07-17T12:43:00Z", "2026-07-17T12:50:00Z"
 
@@ -24,8 +24,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Pa
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     project = tmp_path / "repo"
     project.mkdir()
-    runtime = resolve_project_runtime_root_for_write(project)
-    runtime.mkdir(parents=True, exist_ok=True)
+    runtime = runtime_root_for(project)
     return home, project, runtime
 
 

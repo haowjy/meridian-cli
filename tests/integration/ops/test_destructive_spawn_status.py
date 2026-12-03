@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -31,9 +30,16 @@ from meridian.lib.state.native_snapshot import (
     SourceRevision,
     write_snapshot,
 )
-from meridian.lib.state.paths import LAUNCH_FILE_NAMES, resolve_project_runtime_root_for_write
+from meridian.lib.state.paths import LAUNCH_FILE_NAMES
 from meridian.lib.utils.json_shapes import loads_json_object
 from tests.support import legacy_rows
+from tests.support.fakes import FakeClock
+from tests.support.runtime_corpus import (
+    create_project,
+    runtime_root_for,
+    seed_mars_project,
+    set_tree_mtime,
+)
 
 OLD = "2000-01-01T00:00:00+00:00"
 OLD_MTIME = 946_684_800.0
@@ -47,12 +53,8 @@ def _old_active_spawn(
     *,
     held: bool,
 ) -> Iterator[tuple[Path, Path, str]]:
-    project = tmp_path / "project"
-    project.mkdir()
-    (project / "meridian.toml").write_text('[project]\nid = "destructive-status"\n')
-    (project / "mars.toml").write_text("[settings]\n")
-    (project / ".mars" / "agents").mkdir(parents=True)
-    (project / ".mars" / "skills").mkdir(parents=True)
+    project = create_project(tmp_path / "project", project_id="destructive-status")
+    seed_mars_project(project)
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("_MERIDIAN_DEPTH", "0")
     monkeypatch.setattr(
@@ -61,8 +63,7 @@ def _old_active_spawn(
         lambda *_args, **_kwargs: mars_ops.UpgradeAvailability(),
     )
 
-    root = resolve_project_runtime_root_for_write(project)
-    root.mkdir(parents=True, exist_ok=True)
+    root = runtime_root_for(project)
     native_store = tmp_path / "native"
     native_store.mkdir()
     native_id = "00000001-1111-4111-8111-111111111111"
@@ -142,8 +143,7 @@ def _old_active_spawn(
                 (SnapshotRecord(source="claude", ordinal=0, raw=raw_record),),
                 lambda: snapshot_observation,
             )
-        for path in (spawn_dir, *spawn_dir.rglob("*")):
-            os.utime(path, (OLD_MTIME, OLD_MTIME))
+        set_tree_mtime(spawn_dir, OLD_MTIME)
         if not held:
             launch.close()
         yield project, root, spawn_id
@@ -163,8 +163,9 @@ def _run_entry_point(
     project: Path,
     tmp_path: Path,
 ) -> DoctorOutput | SessionArchiveOutput:
+    clock = FakeClock(2_000_000_000)
     if entry_point == "doctor":
-        return doctor_sync(DoctorInput(project_root=str(project), prune=True))
+        return doctor_sync(DoctorInput(project_root=str(project), prune=True), clock=clock)
     if entry_point == "runner-history":
         return session_archive_sync(
             SessionArchiveInput(
@@ -172,7 +173,8 @@ def _run_entry_point(
                 prune_runner_history=True,
                 apply=True,
                 after_days=0,
-            )
+            ),
+            clock=clock,
         )
     return session_archive_sync(
         SessionArchiveInput(
@@ -181,69 +183,46 @@ def _run_entry_point(
             eligible=True,
             apply=True,
             after_days=0,
-        )
+        ),
+        clock=clock,
     )
 
 
 @pytest.mark.parametrize("entry_point", ["doctor", "runner-history", "history-archive"])
-def test_old_lock_held_spawn_survives_destructive_entry_point_byte_identical(
+@pytest.mark.parametrize("held", [True, False], ids=["held-lock", "free-lock"])
+def test_destructive_policy_preserves_stored_active_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     entry_point: EntryPoint,
+    held: bool,
 ) -> None:
-    with _old_active_spawn(tmp_path, monkeypatch, held=True) as (project, root, spawn_id):
+    with _old_active_spawn(tmp_path, monkeypatch, held=held) as (project, root, spawn_id):
         before = _spawn_bytes(root, spawn_id)
-
         result = _run_entry_point(entry_point, project, tmp_path)
-
-        assert _spawn_bytes(root, spawn_id) == before
-        if entry_point == "doctor":
-            assert isinstance(result, DoctorOutput)
-            assert result.pruned_spawn_artifacts == 0
-        elif entry_point == "runner-history":
-            assert isinstance(result, SessionArchiveOutput)
-            assert result.runner_history is not None
-            assert result.runner_history.skipped == {"running": (spawn_id,)}
-        else:
-            assert isinstance(result, SessionArchiveOutput)
-            assert result.selected == ()
-            assert result.reclaimed == ()
-            assert spawn_id in result.protected
-
-
-@pytest.mark.parametrize("entry_point", ["doctor", "runner-history", "history-archive"])
-def test_old_free_lock_stored_active_row_uses_each_destructive_policy(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    entry_point: EntryPoint,
-) -> None:
-    with _old_active_spawn(tmp_path, monkeypatch, held=False) as (project, root, spawn_id):
-        before = _spawn_bytes(root, spawn_id)
-        state_before = before["state.json"]
-
-        result = _run_entry_point(entry_point, project, tmp_path)
-
         after = _spawn_bytes(root, spawn_id)
-        assert after["state.json"] == state_before
+
         if entry_point == "doctor":
             assert isinstance(result, DoctorOutput)
-            # Doctor protects every stored-active row from whole-directory pruning.
             assert result.pruned_spawn_artifacts == 0
             assert after == before
         elif entry_point == "runner-history":
             assert isinstance(result, SessionArchiveOutput)
-            # Runner-history pruning uses derived liveness and may remove only its
-            # redundant legacy streams; it never captures or retires the spawn row.
             assert result.runner_history is not None
-            assert [row.spawn_id for row in result.runner_history.pruned] == [spawn_id]
-            assert set(before) - set(after) == {"history.jsonl"}
+            if held:
+                assert result.runner_history.skipped == {"running": (spawn_id,)}
+                assert after == before
+            else:
+                assert [row.spawn_id for row in result.runner_history.pruned] == [spawn_id]
+                assert after == {
+                    name: data for name, data in before.items() if name != "history.jsonl"
+                }
         else:
             assert isinstance(result, SessionArchiveOutput)
-            # Archive selection is destructive and therefore requires stored-terminal.
             assert result.selected == ()
             assert result.reclaimed == ()
             assert spawn_id in result.protected
             assert after == before
-            with pytest.raises(ValueError, match="terminal record"):
-                materialize_native_history(project, root, spawn_id)
-            assert not list((tmp_path / "archives").glob("*.zip"))
+            if not held:
+                with pytest.raises(ValueError, match="terminal record"):
+                    materialize_native_history(project, root, spawn_id)
+                assert not list((tmp_path / "archives").glob("*.zip"))
