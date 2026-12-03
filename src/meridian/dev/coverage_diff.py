@@ -556,7 +556,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 Both suites run against the working source in temporary copies; only tests/
 comes from BASE. Uncommitted changes are included.
 Only base test modules that differ from the working tree are measured, unless a
-conftest, helper or fixture under tests/ changed; the working suite always runs whole.
+conftest, helper or fixture changed in a tests/ directory the working tree keeps;
+the working suite always runs whole.
 
 Output: each file's base-only lines and branch arcs (line->target; a negative
 target exits a scope), then one mechanical break per gap, tried separately:
@@ -575,6 +576,8 @@ before mutation, else 0. Unprobed gaps do not change the exit code.
 Not checked: a weaker assertion on lines and branches both suites still run;
 code that only a subprocess runs, which coverage cannot tie to a test; and a
 process that exits without saving coverage, whose lines never show as covered.
+Coverage that depends on timing differs between runs, so a gap can show in one
+run and not the next.
 Only run trusted tests: scratch paths and environment are isolated, but the
 tests run as your user.""",
     )
