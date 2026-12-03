@@ -107,7 +107,7 @@ class PiDrainScenario:
             nudges,
             cleanups,
         )
-        await scenario.await_refresh()
+        await scenario.await_refresh(0)
         if mark_idle:
             await scenario.idle()
         return scenario
@@ -185,7 +185,10 @@ class PiDrainScenario:
         timed = await self.timeout(PI_MICRO_DRAIN_TIMEOUT_SECONDS + 0.001)
         if timed.recorded_outcome is not None:
             return timed.recorded_outcome
-        await self.await_refresh()
+        request = self.coordinator._coordinator._success_validation
+        if request is None:
+            return None
+        await self.await_refresh(request)
         return (await self.coordinator.handle_aux_wake()).recorded_outcome
 
     def done(self) -> None:

@@ -307,9 +307,10 @@ async def test_spawn_rearm_op_extends_resident_deadline(
         await harness.await_step("turn/completed")
         assert connection.fake_resident_backend.awaiting_done_values == [True]
         assert not completion_task.done()
-        # Advance below the original deadline; poll once to consume the rearm.
-        await harness.advance(0.15)
-        await harness.await_step("timeout")
+        # Save the rearm below the original deadline. A heartbeat makes the
+        # drain handle the signal without resetting the work deadline.
+        harness.clock.advance(0.15)
+        heartbeat = resident_event(HarnessId.CODEX, "thread/tokenUsage/updated", {})
 
         result = spawn_control.spawn_rearm_sync(
             SpawnRearmInput(spawn_id=str(spawn_id), reason="p2 is still running"),
@@ -318,21 +319,22 @@ async def test_spawn_rearm_op_extends_resident_deadline(
         )
         assert result.status == "succeeded"
 
-        harness.request_refresh()
-        await wait_until(
-            lambda: (
-                (row := spawn_store.get_spawn(runtime_root, spawn_id)) is not None
-                and row.resident_rearm_count == 1
-            ),
-            description="rearm consumption",
-        )
-        await harness.advance(0.06)
-        await harness.await_step("timeout")
-        assert not completion_task.done()
+        connection.emit(heartbeat)
+        await harness.await_step(heartbeat.event_type)
+        row = spawn_store.get_spawn(runtime_root, spawn_id)
+        assert row is not None and row.resident_rearm_count == 1
 
-        await harness.advance(0.2)
+        harness.clock.advance(0.06)
+        connection.emit(heartbeat)
+        await harness.await_step(heartbeat.event_type)
+        assert not completion_task.done()
+        assert not connection.fake_resident_backend.injected_messages
+
+        harness.clock.advance(0.2)
+        connection.emit(heartbeat)
         await wait_until(lambda: bool(connection.fake_resident_backend.injected_messages))
-        await harness.advance(IDLE_NUDGE_ANSWER_SECONDS + 0.001)
+        harness.clock.advance(IDLE_NUDGE_ANSWER_SECONDS + 0.001)
+        connection.emit(heartbeat)
         outcome = await asyncio.wait_for(completion_task, 10)
         assert outcome is not None
         assert outcome.status == "timed_out"
