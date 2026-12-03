@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.3] - 2026-12-03
+
+### Added
+- Set `idle.compact_min_tokens` to change when Claude and agy offer `compact-now` in the state reminder. The default is 100,000 input tokens. Smaller conversations still get the reminder without the compaction offer.
+
 ## [0.33.2] - 2026-12-03
 
 ### Upgrade notes
