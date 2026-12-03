@@ -41,6 +41,7 @@ def test_two_servers_adopt_one_conversation(
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
+    from meridian.lib.harness.agy import holds
     from meridian.lib.harness.agy.holds import ConversationHolds
     from meridian.lib.harness.agy.state import request_path, write_private_json
     from meridian.lib.state import session_store
@@ -54,19 +55,23 @@ def test_two_servers_adopt_one_conversation(
     write_private_json(request_path(proc, conversation), {"role": "primary", "cwd": str(project)})
     native_chats = session_store.native_chats
     first_read = Event()
-    next_read = Event()
+    peer_at_lock = Event()
+    lock_file = holds.lock_file
 
     def overlap_reads(root: Path, native_id: str) -> tuple[str, ...]:
         chats = native_chats(root, native_id)
-        if native_id == conversation and not chats:
-            if first_read.is_set():
-                next_read.set()
-            else:
-                first_read.set()
-                next_read.wait(1)
+        if native_id == conversation and not chats and not first_read.is_set():
+            first_read.set()
+            assert peer_at_lock.wait(10), "peer never attempted adoption"
         return chats
 
+    def observe_lock(path, *args, **kwargs):
+        if first_read.is_set() and path.name == f"{conversation}.lock":
+            peer_at_lock.set()
+        return lock_file(path, *args, **kwargs)
+
     monkeypatch.setattr(session_store, "native_chats", overlap_reads)
+    monkeypatch.setattr(holds, "lock_file", observe_lock)
     first, second = ConversationHolds(proc), ConversationHolds(proc)
     try:
         with ThreadPoolExecutor() as pool:

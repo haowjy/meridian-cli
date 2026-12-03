@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -15,28 +14,12 @@ from meridian.lib.streaming.drain_coordinator import DrainTerminalDecision
 from meridian.lib.streaming.drain_policy import DrainAction
 from tests.support import legacy_rows
 from tests.support.launch_paths import launch_paths
-from tests.support.pi import PiDrainScenario, pi_event, write_json
-from tests.support.resident_drain import start_row
+from tests.support.pi import PiDrainScenario, pi_event, start_row, write_json
 
 _AGENT_END = pi_event("agent_settled")
 _SUCCESS = TerminalEventOutcome(status="succeeded", exit_code=0)
 _TERMINATE = DrainAction(terminate=True, emit_turn_boundary=False)
 _start_pi = PiDrainScenario.start
-
-
-async def _finish_after_refresh(started: PiDrainScenario):  # type: ignore[no-untyped-def]
-    decision = None
-    for _ in range(5):
-        await asyncio.wait_for(started.coordinator.wait_for_aux_wake(), timeout=5)
-        decision = await started.coordinator.handle_aux_wake()
-        if decision.recorded_outcome is not None:
-            return decision
-        started.clock.advance(0.05)
-        decision = await started.coordinator.handle_timeout()
-        if decision.recorded_outcome is not None:
-            return decision
-    assert decision is not None
-    return decision
 
 
 async def _assess_terminal(started: PiDrainScenario) -> DrainTerminalDecision:
@@ -64,7 +47,7 @@ async def test_pi_tree_authority_waits_for_finalizing_child_publication_and_cons
         )
         started.clock.advance(0.25)
         await started.coordinator.handle_timeout()
-        await started.coordinator.wait_for_aux_wake()
+        await started.await_refresh()
         unpublished = await started.coordinator.handle_aux_wake()
         assert unpublished.recorded_outcome is None
         assert any(
@@ -81,14 +64,7 @@ async def test_pi_tree_authority_waits_for_finalizing_child_publication_and_cons
                 "observed_spawn_ids": ["p2"],
             },
         )
-        started.clock.advance(0.25)
-        ready = await started.coordinator.handle_timeout()
-        started.clock.advance(0.05)
-        await started.coordinator.handle_timeout()
-        stabilized = await _finish_after_refresh(started)
-
-        assert ready.recorded_outcome is None
-        assert stabilized.recorded_outcome == _SUCCESS
+        assert await started.settle() == _SUCCESS
     finally:
         child_runner.close()
         await started.coordinator.stop()

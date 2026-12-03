@@ -41,7 +41,7 @@ async def test_pi_eof_during_stabilization_cannot_bypass_child_validation(
     started = await _start_coordinator(tmp_path, monkeypatch)
     coordinator = started.coordinator
     try:
-        await coordinator.wait_for_aux_wake()
+        await started.await_refresh()
         await coordinator.handle_aux_wake()
         await coordinator.observe_event(normalize_event(_AGENT_END))
         terminal = await coordinator.handle_terminal_event(
@@ -60,7 +60,7 @@ async def test_pi_eof_during_stabilization_cannot_bypass_child_validation(
         started.clock.advance(0.05)
         requested = await coordinator.handle_timeout()
         assert requested.recorded_outcome is None
-        await coordinator.wait_for_aux_wake()
+        await started.await_refresh()
         refreshed = await coordinator.handle_aux_wake()
         started.clock.advance(0.001)
         rejected = await coordinator.handle_timeout()

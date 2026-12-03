@@ -1,4 +1,4 @@
-"""Native OpenCode transcript rows survive the provider boundary before rendering."""
+"""OpenCode native rows, schema-aware reads and attempt-owned reports."""
 
 from __future__ import annotations
 
@@ -9,6 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from meridian.lib.core.types import SpawnId
+from meridian.lib.harness.connections.base import RawHarnessEvent
+from meridian.lib.harness.extractors.opencode import OPENCODE_EXTRACTOR
 from meridian.lib.harness.opencode_transcript import (
     OpenCodeV2StorageTranscriptProvider,
     detect_opencode_db_schema,
@@ -24,11 +27,17 @@ from meridian.lib.harness.transcript import (
     iter_transcript_events,
     parse_transcript_events_with_prologues,
 )
+from meridian.lib.launch.extract import enrich_finalize
+from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.native_snapshot import TranscriptValidation
+from tests.support.launch_paths import launch_paths
 from tests.support.opencode_db import (
+    V2_MESSAGES,
+    V2_SESSION_ID,
     write_opencode_db_session,
     write_opencode_db_session_with_parts,
     write_opencode_v2_db_session,
+    write_v2_fixture,
 )
 
 
@@ -165,33 +174,6 @@ def test_raw_projection_preserves_supported_content_beside_diagnostic(
     assert parsed.rendering_reason and parsed.segments[0][0].content == "kept"
 
 
-_SESSION = "ses_v2_fixture"
-_V2_MESSAGES: list[tuple[str, dict[str, object]]] = [
-    ("user", {"time": {"created": 1}, "text": "say hi"}),
-    (
-        "assistant",
-        {
-            "time": {"created": 2},
-            "agent": "build",
-            "model": {"id": "mimo-v2.5-free", "providerID": "opencode"},
-            "content": [
-                {"type": "text", "text": "hello"},
-                {
-                    "type": "tool",
-                    "name": "shell",
-                    "state": {
-                        "status": "completed",
-                        "input": {"command": "echo hi"},
-                        "content": [{"type": "text", "text": "hi\n"}],
-                    },
-                },
-            ],
-        },
-    ),
-    ("idle", {"time": {"created": 3}, "outcome": "succeeded"}),
-]
-
-
 def _no_json_events(
     path: Path,
     *,
@@ -202,36 +184,15 @@ def _no_json_events(
     return iter(())
 
 
-def _write_v2(
-    tmp_path: Path,
-    *,
-    session_id: str = _SESSION,
-    messages: list[tuple[str, dict[str, object]]] | None = None,
-    model: dict[str, object] | None = None,
-    parent_id: str | None = None,
-    idle_outcome: str | None = None,
-) -> Path:
-    path = tmp_path / "opencode.db"
-    write_opencode_v2_db_session(
-        db_path=path,
-        session_id=session_id,
-        messages=_V2_MESSAGES if messages is None else messages,
-        model={"id": "mimo-v2.5-free", "providerID": "opencode"} if model is None else model,
-        parent_id=parent_id,
-        idle_outcome=idle_outcome,
-    )
-    return path
-
-
 def test_v2_rows_read_into_transcript_types(tmp_path: Path) -> None:
-    path = _write_v2(tmp_path, parent_id="ses_parent", idle_outcome="succeeded")
-    events = list(iter_opencode_v2_db_events(session_id=_SESSION, db_path=path))
+    path = write_v2_fixture(tmp_path, parent_id="ses_parent", idle_outcome="succeeded")
+    events = list(iter_opencode_v2_db_events(session_id=V2_SESSION_ID, db_path=path))
 
     assert [event["record"] for event in events] == ["opencode.transcript.v2"] * 4
     assert [event["type"] for event in events] == ["session", "user", "assistant", "idle"]
     session_row = events[0]["data"]
     assert isinstance(session_row, dict)
-    assert session_row["id"] == _SESSION
+    assert session_row["id"] == V2_SESSION_ID
     assert session_row["parent_id"] == "ses_parent"
     assert session_row["idle_outcome"] == "succeeded"
 
@@ -247,14 +208,14 @@ def test_v2_rows_read_into_transcript_types(tmp_path: Path) -> None:
 
 
 def test_v2_unknown_message_type_sets_rendering_reason(tmp_path: Path) -> None:
-    path = _write_v2(
+    path = write_v2_fixture(
         tmp_path,
         messages=[
             ("user", {"text": "hi"}),
             ("summary", {"text": "condensed"}),
         ],
     )
-    events = list(iter_opencode_v2_db_events(session_id=_SESSION, db_path=path))
+    events = list(iter_opencode_v2_db_events(session_id=V2_SESSION_ID, db_path=path))
     assert [event["type"] for event in events] == ["session", "user", "summary"]
 
     parsed = parse_transcript_events_with_prologues(events)
@@ -264,8 +225,8 @@ def test_v2_unknown_message_type_sets_rendering_reason(tmp_path: Path) -> None:
 def test_provider_selection_is_schema_aware(tmp_path: Path) -> None:
     storage_home = tmp_path / "opencode2"
     v2_db = storage_home / "opencode.db"
-    write_opencode_v2_db_session(db_path=v2_db, session_id=_SESSION, messages=_V2_MESSAGES)
-    session_file = storage_home / "storage" / "session" / f"{_SESSION}.json"
+    write_opencode_v2_db_session(db_path=v2_db, session_id=V2_SESSION_ID, messages=V2_MESSAGES)
+    session_file = storage_home / "storage" / "session" / f"{V2_SESSION_ID}.json"
     session_file.parent.mkdir(parents=True)
     session_file.write_text("{}\n")
 
@@ -275,8 +236,8 @@ def test_provider_selection_is_schema_aware(tmp_path: Path) -> None:
     assert records and set(records) == {"opencode.transcript.v2"}
 
     v1_db = storage_home / "v1" / "opencode.db"
-    write_opencode_db_session(db_path=v1_db, session_id=_SESSION, messages=[])
-    v1_file = v1_db.parent / "storage" / "session" / f"{_SESSION}.json"
+    write_opencode_db_session(db_path=v1_db, session_id=V2_SESSION_ID, messages=[])
+    v1_file = v1_db.parent / "storage" / "session" / f"{V2_SESSION_ID}.json"
     v1_file.parent.mkdir(parents=True)
     v1_file.write_text("{}\n")
     assert provider.supports(v1_file) is False
@@ -287,17 +248,177 @@ def test_missing_table_and_fresh_db_are_graceful(tmp_path: Path) -> None:
     with sqlite3.connect(empty):
         pass
 
-    assert list(iter_opencode_v2_db_events(session_id=_SESSION, db_path=empty)) == []
-    assert read_last_model(_SESSION, db_path=empty) is None
-    assert opencode_db_v2_session_exists(session_id=_SESSION, db_path=empty) is False
-    assert opencode_db_any_session_exists(session_id=_SESSION, db_path=empty) is False
+    assert list(iter_opencode_v2_db_events(session_id=V2_SESSION_ID, db_path=empty)) == []
+    assert read_last_model(V2_SESSION_ID, db_path=empty) is None
+    assert opencode_db_v2_session_exists(session_id=V2_SESSION_ID, db_path=empty) is False
+    assert opencode_db_any_session_exists(session_id=V2_SESSION_ID, db_path=empty) is False
     assert detect_opencode_db_schema(tmp_path / "not-created.db") is None
 
-    no_messages = _write_v2(tmp_path, messages=[])
+    no_messages = write_v2_fixture(tmp_path, messages=[])
     with sqlite3.connect(no_messages) as connection:
         connection.execute("DROP TABLE session_message")
-    assert list(iter_opencode_v2_db_events(session_id=_SESSION, db_path=no_messages)) == []
-    assert list(iter_opencode_db_session_events(session_id=_SESSION, db_path=no_messages)) == []
+    assert list(iter_opencode_v2_db_events(session_id=V2_SESSION_ID, db_path=no_messages)) == []
+    assert (
+        list(iter_opencode_db_session_events(session_id=V2_SESSION_ID, db_path=no_messages)) == []
+    )
 
-    missing_session = _write_v2(tmp_path / "other")
+    missing_session = write_v2_fixture(tmp_path / "other")
     assert list(iter_opencode_v2_db_events(session_id="ses_nope", db_path=missing_session)) == []
+
+
+def test_unsupported_fork_is_rejected_instead_of_reusing_native_session():
+    from meridian.lib.launch.context import _resolve_session_continuation
+    from meridian.lib.launch.request import SessionRequest, SpawnRequest
+
+    harness = type(
+        "Harness",
+        (),
+        {
+            "id": "opencode",
+            "capabilities": type(
+                "Capabilities",
+                (),
+                {
+                    "supports_session_resume": True,
+                    "supports_session_fork": False,
+                },
+            )(),
+        },
+    )()
+    request = SpawnRequest(
+        prompt="fork me",
+        session=SessionRequest(
+            requested_harness_session_id="ses_source",
+            continue_fork=True,
+        ),
+    )
+    with pytest.raises(ValueError, match=r"opencode cannot fork sessions"):
+        _resolve_session_continuation(request=request, harness=harness)
+
+
+def test_extract_opencode_report_reads_v2_db_final_assistant(tmp_path: Path, monkeypatch):
+    """assistantMessageID joins session_message.id, in the recorded store only."""
+    recorded, ambient = tmp_path / "recorded.db", tmp_path / "ambient.db"
+    session = "ses_v2"
+    for db, text in [(recorded, "owned native reply"), (ambient, "WRONG STORE")]:
+        write_opencode_v2_db_session(
+            db_path=db,
+            session_id=session,
+            messages=[
+                ("user", {"text": "question"}),
+                ("assistant", {"content": [{"type": "text", "text": text}]}),
+                ("assistant", {"content": [{"type": "text", "text": "LATER UNOWNED TURN"}]}),
+            ],
+        )
+    monkeypatch.setenv("OPENCODE_DB", str(ambient))
+    fold = OPENCODE_EXTRACTOR.create_fold()
+    facts = fold.facts
+    _fold(
+        fold,
+        {
+            "type": "session.text.ended",
+            "sessionID": session,
+            "assistantMessageID": f"{session}_msg_1",
+            "text": "stream fallback",
+        },
+    )
+    assert facts.native_turn_ids == (f"{session}_msg_1",)
+    extraction = enrich_finalize(
+        facts=facts,
+        extractor=OPENCODE_EXTRACTOR,
+        native_key=NativeKey("opencode", str(recorded), session),
+        launch=launch_paths(tmp_path / "run", SpawnId("p1")),
+    )
+    assert extraction.report.content == "owned native reply"
+    assert extraction.harness_session_id == session
+
+
+@pytest.mark.parametrize("ids", [(), ("ses_other_msg_0",)])
+def test_no_native_report_without_exact_attribution(tmp_path: Path, ids):
+    db = tmp_path / "native.db"
+    for session in ["ses_owned", "ses_other"]:
+        write_opencode_v2_db_session(
+            db_path=db,
+            session_id=session,
+            messages=[
+                ("assistant", {"content": [{"type": "text", "text": "must not leak"}]}),
+            ],
+        )
+    assert (
+        OPENCODE_EXTRACTOR.read_native_turn(NativeKey("opencode", str(db), "ses_owned"), ids)
+        is None
+    )
+
+
+def test_child_events_before_parent_user_do_not_supply_run_facts():
+    fold = OPENCODE_EXTRACTOR.create_fold()
+    fold.bind_scope("ses_parent")
+    facts = fold.facts
+    _fold(
+        fold,
+        {
+            "type": "session.text.ended",
+            "sessionID": "ses_child",
+            "assistantMessageID": "child",
+            "text": "child reply",
+        },
+    )
+    assert facts.first_session_id is None
+    assert facts.final_text is None
+    assert facts.native_turn_ids == ()
+    _fold(
+        fold,
+        {
+            "type": "session.text.ended",
+            "sessionID": "ses_parent",
+            "assistantMessageID": "parent",
+            "text": "parent reply",
+        },
+    )
+    assert facts.first_session_id == "ses_parent"
+    assert facts.final_text == "parent reply"
+    assert facts.native_turn_ids == ("parent",)
+
+
+def test_v1_report_replaces_the_previous_assistant_message() -> None:
+    fold = OPENCODE_EXTRACTOR.create_fold()
+    for session, message_id, text, expected in (
+        ("ses_parent", "first", "earlier reply", "earlier reply"),
+        ("ses_child", "child", "nested reply", "earlier reply"),
+        ("ses_parent", "second", "final reply", "final reply"),
+    ):
+        _fold(
+            fold,
+            {
+                "type": "message.updated",
+                "properties": {
+                    "info": {"role": "assistant", "sessionID": session, "id": message_id}
+                },
+            },
+        )
+        _fold(
+            fold,
+            {
+                "type": "message.part.updated",
+                "properties": {
+                    "part": {
+                        "sessionID": session,
+                        "messageID": message_id,
+                        "type": "text",
+                        "text": text,
+                    },
+                },
+            },
+        )
+        assert fold.facts.first_session_id == "ses_parent"
+        assert fold.facts.final_text == expected
+
+
+def _fold(fold, payload):
+    fold(
+        RawHarnessEvent(
+            harness_id="fixture",
+            event_type=payload.get("type", payload.get("event_type", "")),
+            payload=payload,
+        )
+    )

@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.delivery import DeliveryError
 from meridian.lib.core.domain import SpawnStatus
 from meridian.lib.core.types import SpawnId
@@ -462,18 +462,17 @@ class PiDrainCoordinator:
         cls,
         *,
         launch: LaunchPaths,
-        receiver: HarnessConnection[ResolvedLaunchSpec],
         session_role: str | None,
         child_wave_timeout_seconds: float | None,
         emit_phase: EmitPiPhase,
         cancel_descendants: CancelPiDescendants | None = None,
         send_done_nudge: SendPiDoneNudge | None = None,
+        clock: Clock | None = None,
     ) -> PiDrainCoordinator:
-        del receiver
         runtime_root = launch.runtime_root
         spawn_id = launch.spawn_id
         normalized_role = (session_role or "").strip().lower()
-        clock = lambda: time.monotonic()  # noqa: E731 - preserve runtime clock patching
+        monotonic = (clock or RealClock()).monotonic
         ledger = PiPrivateWorkLedger()
         lifecycle_tracker = PiLifecycleTracker.empty()
         quiescence_tracker = PiQuiescenceTracker.for_connection(
@@ -488,7 +487,7 @@ class PiDrainCoordinator:
             spawn_id=spawn_id,
             lifecycle_tracker=lifecycle_tracker,
             quiescence_tracker=quiescence_tracker,
-            clock=clock,
+            clock=monotonic,
         )
         profile = PiCompletionProfile(
             launch=launch,
@@ -498,7 +497,7 @@ class PiDrainCoordinator:
             send_done_nudge=send_done_nudge,
             evidence=evidence,
             stabilization_seconds=PI_MICRO_DRAIN_TIMEOUT_SECONDS,
-            clock=clock,
+            clock=monotonic,
         )
         cleanup = PiCompletionCleanup(
             quiescence_tracker=quiescence_tracker,
@@ -511,7 +510,7 @@ class PiDrainCoordinator:
             evidence=evidence,
             profile=profile,
             cleanup=cleanup,
-            clock=clock,
+            clock=monotonic,
         )
         return cls(
             coordinator=coordinator,
@@ -670,15 +669,16 @@ def build_pi_drain_plan(
 
     coordinator = PiDrainCoordinator.for_connection(
         launch=context.launch,
-        receiver=receiver,
         session_role=context.config.pi_session_role,
         child_wave_timeout_seconds=context.config.pi_child_wave_timeout_seconds,
         emit_phase=_emit_pi_phase,
         cancel_descendants=_cancel_pi_descendants,
         send_done_nudge=_send_pi_done_nudge,
+        clock=context.clock,
     )
     return DrainPlan(
         coordinator=coordinator,
+        clock=context.clock,
         policy=PiRpcQuiescenceDrainPolicy(
             quiescence_check=coordinator.is_quiescent,
         ),

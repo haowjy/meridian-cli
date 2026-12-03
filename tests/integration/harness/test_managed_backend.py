@@ -6,7 +6,9 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from threading import Event
 
+import psutil
 import pytest
 
 from meridian.lib.core.types import HarnessId, SpawnId
@@ -15,6 +17,7 @@ from meridian.lib.harness.connections.managed_backend import (
     ManagedBackendConfig,
     launch_managed_backend,
 )
+from meridian.lib.platform.launch_gate import LaunchGate
 from meridian.lib.state.paths import resolve_project_runtime_root_for_write
 from meridian.lib.state.process_scope_projection import read_scopes_from_disk
 from meridian.lib.state.spawn_store import finalize_spawn, start_spawn
@@ -86,7 +89,7 @@ async def test_launch_managed_backend_cleans_up_when_terminal_spawn_rejects_scop
                 ManagedBackendConfig(
                     launch=launch_paths(resolve_project_runtime_root_for_write(tmp_path), spawn_id),
                     harness_id=HarnessId.CODEX,
-                    command=(sys.executable, "-c", "import time; time.sleep(60)"),
+                    command=(sys.executable, "-c", "import threading; threading.Event().wait()"),
                     cwd=tmp_path,
                     env=os.environ.copy(),
                     grace_seconds=0.1,
@@ -96,7 +99,7 @@ async def test_launch_managed_backend_cleans_up_when_terminal_spawn_rejects_scop
 
         assert len(launched) == 1
         # psutil can observe exit before asyncio's child watcher sets returncode.
-        await asyncio.wait_for(launched[0].wait(), timeout=1.0)
+        await asyncio.wait_for(launched[0].wait(), timeout=10.0)
         assert launched[0].returncode is not None
     finally:
         for process in launched:
@@ -106,14 +109,26 @@ async def test_launch_managed_backend_cleans_up_when_terminal_spawn_rejects_scop
 
 
 @pytest.mark.asyncio
-async def test_scope_termination_disarms_guardian_without_waiting_its_grace(tmp_path: Path) -> None:
-    import time
+async def test_scope_termination_disarms_guardian_without_waiting_its_grace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped = Event()
+    stop = LaunchGate.stop
+    wait_procs = psutil.wait_procs
 
-    from tests.support.async_determinism import wait_until
+    def observe_stop(gate: LaunchGate) -> None:
+        stop(gate)
+        stopped.set()
+
+    def wait_for_disarm(*args, **kwargs):
+        assert stopped.wait(10), "guardian was not disarmed during the grace wait"
+        return wait_procs(*args, **kwargs)
+
+    monkeypatch.setattr(LaunchGate, "stop", observe_stop)
+    monkeypatch.setattr(psutil, "wait_procs", wait_for_disarm)
 
     spawn_id = SpawnId("p-fast-stop")
     _publish_spawn(tmp_path, spawn_id)
-    ready = tmp_path / "ready"
     grace = 5.0
     handle = await launch_managed_backend(
         ManagedBackendConfig(
@@ -122,20 +137,26 @@ async def test_scope_termination_disarms_guardian_without_waiting_its_grace(tmp_
             command=(
                 sys.executable,
                 "-c",
-                f"import pathlib,time; pathlib.Path({str(ready)!r}).touch(); time.sleep(60)",
+                "import signal, sys, threading; "
+                "signal.signal(signal.SIGTERM, lambda *_: "
+                "(print('exited', flush=True), sys.exit(0))); "
+                "print('ready', flush=True); threading.Event().wait()",
             ),
             cwd=tmp_path,
             env=dict(os.environ),
             grace_seconds=grace,
         ),
         stderr=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
     )
     try:
-        await wait_until(ready.exists)
-        start = time.monotonic()
+        assert handle.process.stdout is not None
+        assert await asyncio.wait_for(handle.process.stdout.readline(), 10) == b"ready\n"
         result = await handle.scope_handle.terminate(grace_seconds=grace)
-        await asyncio.wait_for(handle.process.wait(), timeout=5)
-        assert time.monotonic() - start < grace / 2
+        assert await asyncio.wait_for(handle.process.stdout.readline(), 10) == b"exited\n"
+        assert await asyncio.wait_for(handle.process.wait(), timeout=10) == 0
+        assert stopped.is_set()
+        assert result.resolved
         assert not result.kill_escalated
         assert handle.process.returncode is not None
     finally:

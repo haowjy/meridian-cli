@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from meridian.lib.core.delivery import DeliveryKind
 from meridian.lib.core.types import HarnessId, SpawnId
@@ -25,8 +25,9 @@ from meridian.lib.harness.semantics import (
     normalize_event,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
-from meridian.lib.state import spawn_store
-from meridian.lib.state.launch_lock import LaunchSlot
+from meridian.lib.streaming import spawn_manager
+from meridian.lib.streaming.drain_coordinator import DrainStep
+from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.drain_policy import (
     TURN_BOUNDARY_EVENT_TYPE,
     DrainAction,
@@ -35,8 +36,12 @@ from meridian.lib.streaming.hold_state import IDLE_NUDGE_ANSWER_SECONDS
 from meridian.lib.streaming.resident_drain import ResidentDrainCoordinator
 from meridian.lib.streaming.spawn_manager import SpawnManager
 from tests.support.fakes import FakeClock
+from tests.support.history import warm_history_index
 from tests.support.launch_paths import launch_paths
 from tests.support.pi import NoopControlServer
+
+if TYPE_CHECKING:
+    import pytest
 
 
 class FakeResidentBackendControl:
@@ -224,66 +229,125 @@ async def next_turn_boundary(
             return event.raw
 
 
-def start_row(
-    runtime_root: Path,
-    spawn_id: str,
-    harness: HarnessId,
-    parent_id: str | None,
-    *,
-    launch_lock: LaunchSlot | None = None,
-) -> None:
-    spawn_store.start_spawn(
-        runtime_root,
-        spawn_id=SpawnId(spawn_id),
-        chat_id=f"c{spawn_id.removeprefix('p')}",
-        parent_id=parent_id,
-        model="test-model",
-        agent="test-agent",
-        harness=harness.value,
-        prompt="hello",
-        status="running",
-        launch_lock=launch_lock,
+class ResidentDrainHarness:
+    def __init__(
+        self,
+        runtime_root: Path,
+        harness_id: HarnessId = HarnessId.CODEX,
+        *,
+        spawn_id: SpawnId | None = None,
+    ) -> None:
+        self.runtime_root = runtime_root
+        self.spawn_id = spawn_id or SpawnId("p1")
+        self.connection = FakeResidentConnection(harness_id)
+        self.clock = FakeClock(start=100.0)
+        self.steps: asyncio.Queue[DrainStep] = asyncio.Queue()
+
+    def coordinator(
+        self,
+        *,
+        deadline_seconds: float = 30.0,
+        poll_seconds: float = 0.01,
+        rearm_budget: int | None = None,
+    ) -> ResidentDrainCoordinator:
+        warm_history_index(self.runtime_root)
+        connection = self.connection
+        return ResidentDrainCoordinator.build(
+            launch=launch_paths(self.runtime_root, self.spawn_id),
+            send_nudge=connection.send_user_message,
+            backend=connection.resident_backend,
+            backend_dead=connection.backend_dead,
+            native=None,
+            deadline_seconds=deadline_seconds,
+            poll_seconds=poll_seconds,
+            rearm_budget=rearm_budget,
+            cancel_descendants=descendant_cancellation_from_roots(
+                self.runtime_root, self.runtime_root
+            ),
+            clock=self.clock,
+        )
+
+    async def start_manager(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        project_root: Path | None = None,
+        resident_deadline_seconds: float = 30.0,
+    ) -> SpawnManager:
+        def build(**kwargs):
+            plan = build_drain_plan(**kwargs, clock=self.clock, on_step=self.steps.put_nowait)
+            assert isinstance(plan.coordinator, ResidentDrainCoordinator)
+            self._manager_coordinator = plan.coordinator
+            return plan
+
+        monkeypatch.setattr(spawn_manager, "build_drain_plan", build)
+        warm_history_index(self.runtime_root)
+        connection = self.connection
+
+        async def start_connection(
+            config: ConnectionConfig, spec: ResolvedLaunchSpec
+        ) -> HarnessConnection[Any]:
+            await connection.start(config, spec)
+            return connection
+
+        manager = SpawnManager(
+            runtime_root=self.runtime_root,
+            project_root=project_root or self.runtime_root,
+            start_connection=start_connection,
+            control_server_factory=lambda *_: NoopControlServer(),
+        )
+        await manager.start_spawn(
+            ConnectionConfig(
+                launch=launch_paths(self.runtime_root, self.spawn_id),
+                harness_id=connection.harness_id,
+                prompt="hello",
+                control_root=self.runtime_root,
+                child_env={},
+                resident_deadline_seconds=resident_deadline_seconds,
+                resident_poll_seconds=0.01,
+            ),
+            ResolvedLaunchSpec(harness=connection.harness_id.value, prompt="hello"),
+        )
+        return manager
+
+    async def await_step(self, event_type: str) -> None:
+        async with asyncio.timeout(10):
+            while True:
+                event = await self.steps.get()
+                if (
+                    event.event_type if isinstance(event, RawHarnessEvent) else event
+                ) == event_type:
+                    return
+
+    def request_refresh(self) -> None:
+        self._manager_coordinator._evidence._descendants.request()
+
+    async def advance(self, seconds: float) -> None:
+        await wait_until(lambda: self.clock.next_deadline() is not None)
+        self.clock.advance(seconds)
+
+
+async def wait_until(predicate: Callable[[], bool], *, description: str = "condition") -> None:
+    """Observe a condition; the timer can only report a hung test."""
+    try:
+        async with asyncio.timeout(10):
+            while not predicate():
+                await asyncio.sleep(0)
+    except TimeoutError:
+        raise AssertionError(f"timed out waiting for {description}") from None
+
+
+async def await_validation(coordinator: ResidentDrainCoordinator) -> None:
+    request = coordinator._success_validation
+    assert request is not None
+    await asyncio.wait_for(
+        coordinator._evidence._descendants.wait_until_validated(request), timeout=10
     )
 
 
-async def start_manager(
-    tmp_path: Path,
-    connection: FakeResidentConnection,
-    *,
-    spawn_id: SpawnId,
-    project_root: Path | None = None,
-    resident_deadline_seconds: float = 30.0,
-    resident_poll_seconds: float = 0.01,
-) -> SpawnManager:
-    async def _start_connection(
-        config: ConnectionConfig,
-        spec: ResolvedLaunchSpec,
-    ) -> HarnessConnection[Any]:
-        await connection.start(config, spec)
-        return connection
-
-    manager = SpawnManager(
-        runtime_root=tmp_path,
-        project_root=project_root or tmp_path,
-        start_connection=_start_connection,
-        control_server_factory=lambda _spawn_id, _socket_path, _manager: NoopControlServer(),
-    )
-    await manager.start_spawn(
-        ConnectionConfig(
-            launch=launch_paths(tmp_path, spawn_id),
-            harness_id=connection.harness_id,
-            prompt="hello",
-            control_root=tmp_path,
-            child_env={},
-            resident_deadline_seconds=resident_deadline_seconds,
-            resident_poll_seconds=resident_poll_seconds,
-        ),
-        ResolvedLaunchSpec(
-            harness=connection.harness_id.value,
-            prompt="hello",
-        ),
-    )
-    return manager
+async def refresh_descendants(coordinator: ResidentDrainCoordinator) -> None:
+    owner = coordinator._evidence._descendants
+    await asyncio.wait_for(owner.wait_until_validated(owner.request()), timeout=10)
 
 
 async def expire_idle_window(coordinator: ResidentDrainCoordinator, clock: Any) -> Any:
@@ -294,30 +358,14 @@ async def expire_idle_window(coordinator: ResidentDrainCoordinator, clock: Any) 
     return await coordinator.handle_timeout()
 
 
-async def coordinator_with_clock(
-    tmp_path: Path,
-    connection: FakeResidentConnection,
-    clock: FakeClock,
-    *,
-    deadline_seconds: float = 3300.0,
-    poll_seconds: float = 5.0,
-) -> ResidentDrainCoordinator:
-    coordinator = ResidentDrainCoordinator.build(
-        launch=launch_paths(tmp_path, SpawnId("p1")),
-        send_nudge=connection.send_user_message,
-        backend=connection.resident_backend,
-        backend_dead=connection.backend_dead,
-        native=None,
-        deadline_seconds=deadline_seconds,
-        poll_seconds=poll_seconds,
-        rearm_budget=None,
-        cancel_descendants=descendant_cancellation_from_roots(tmp_path, tmp_path),
-    )
-    terminal_event = resident_event(connection.harness_id, "agent_end", {})
-    await coordinator.observe_event(normalize_event(terminal_event))
+async def coordinator_with_candidate(harness: ResidentDrainHarness) -> ResidentDrainCoordinator:
+    coordinator = harness.coordinator(deadline_seconds=10.0)
+    event = resident_event(harness.connection.harness_id, "turn/completed", {})
+    await coordinator.observe_event(normalize_event(event))
     await coordinator.handle_terminal_event(
-        terminal_event,
+        event,
         TerminalEventOutcome(status="succeeded", exit_code=0),
         DrainAction(terminate=True, emit_turn_boundary=False),
     )
+    await refresh_descendants(coordinator)
     return coordinator

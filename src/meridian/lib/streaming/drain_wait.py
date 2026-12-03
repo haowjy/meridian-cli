@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from typing import Any, cast
 
+from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.streaming.drain_coordinator import AuxWakeCoordinator
 
@@ -45,7 +46,9 @@ class DrainInputWaiter:
         aux_wake: AuxWakeCoordinator,
         *,
         task_context: str = "drain input",
+        clock: Clock | None = None,
     ) -> None:
+        self._clock = clock or RealClock()
         self._events_iter = events_iter
         self._aux_wake = aux_wake
         self._task_context = task_context
@@ -82,7 +85,8 @@ class DrainInputWaiter:
                     return DrainAuxWake()
                 wait_tasks.add(self._pending_disk_task)
             if timeout_seconds is not None:
-                timeout_task = asyncio.create_task(asyncio.sleep(timeout_seconds))
+                deadline = self._clock.monotonic() + timeout_seconds
+                timeout_task = asyncio.create_task(self._clock.sleep_until(deadline))
                 wait_tasks.add(timeout_task)
 
             if not wait_tasks:

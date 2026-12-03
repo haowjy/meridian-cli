@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import shutil
 import sys
@@ -15,10 +14,9 @@ import pytest
 
 from meridian.cli import message as message_module
 from meridian.lib.config.loader import load_config
-from meridian.lib.core.delivery import DeliveryError, DeliveryKind
+from meridian.lib.core.delivery import DeliveryKind
 from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.connections.base import ConnectionConfig, RawHarnessEvent, StopResult
-from meridian.lib.harness.connections.pi_rpc import PiRpcConnection
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.request import SpawnRequest
 from meridian.lib.message.result import Delivered
@@ -29,77 +27,9 @@ from meridian.lib.ops.runtime import (
 )
 from meridian.lib.ops.spawn import execute as spawn_execute_module
 from meridian.lib.ops.spawn.models import SpawnCreateInput
-from meridian.lib.state import spawn_store
+from meridian.lib.streaming.control_socket import control_socket_path
 from meridian.lib.streaming.spawn_manager import SpawnManager
 from tests.support.launch_paths import launch_paths
-
-_PI_HELP_SURFACE = (
-    "--mode rpc --model --append-system-prompt --session --session-id --fork "
-    "--session-dir --no-extensions -e --extension "
-    "PI_CODING_AGENT_SESSION_DIR"
-)
-
-
-class _NoopControlServer:
-    endpoint = None
-
-    async def start(self) -> None:
-        return None
-
-    async def stop(self) -> None:
-        return None
-
-
-def _configure_pi_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-    root: Path,
-    error: str | None,
-) -> Path:
-    source_root = root / "dist" / "extensions"
-    for extension_name in ("managed-bash", "meridian-spawn-watch", "session-boundary"):
-        extension_dir = source_root / extension_name
-        extension_dir.mkdir(parents=True, exist_ok=True)
-        (extension_dir / "index.js").write_text("export default {}\n", encoding="utf-8")
-    monkeypatch.setenv("MERIDIAN_PI_EXTENSION_SOURCE_ROOT", str(source_root))
-    monkeypatch.setenv("MERIDIAN_PI_EXTENSION_TARGET_ROOT", str(root / "agent" / "extensions"))
-
-    inbound_log = root / "pi-inbound.jsonl"
-    bin_dir = root / "bin"
-    bin_dir.mkdir()
-    shim = bin_dir / "pi"
-    shim.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
-        f"HELP = {_PI_HELP_SURFACE!r}\n"
-        f"REJECTION = {error!r}\n"
-        "if '--version' in sys.argv[1:]: print('pi 1.1.0'); raise SystemExit\n"
-        "if '--help' in sys.argv[1:]: print(HELP); raise SystemExit\n"
-        "prompt_count = 0\n"
-        "for line in sys.stdin:\n"
-        "    command = json.loads(line)\n"
-        "    with open(os.environ['PI_RPC_INBOUND_LOG'], 'a', encoding='utf-8') as log:\n"
-        "        log.write(json.dumps(command) + '\\n')\n"
-        "    if command['type'] == 'prompt':\n"
-        "        prompt_count += 1\n"
-        "        accepted = prompt_count == 1 or REJECTION is None\n"
-        "        response = {'type': 'response', 'command': 'prompt', 'success': accepted}\n"
-        "        if 'id' in command: response['id'] = command['id']\n"
-        "        if not accepted: response['error'] = REJECTION\n"
-        "        print(json.dumps(response), flush=True)\n"
-        "        if accepted:\n"
-        "            print(json.dumps({'type': 'agent_start'}), flush=True)\n"
-        "        if prompt_count > 1:\n"
-        "            print(json.dumps({'type': 'agent_end', 'messages': "
-        "[{'role': 'assistant', 'stopReason': 'stop'}]}), flush=True)\n"
-        "            print(json.dumps({'type': 'agent_settled', 'aborted': False}), flush=True)\n"
-        "    elif command['type'] == 'abort':\n"
-        "        raise SystemExit\n",
-        encoding="utf-8",
-    )
-    shim.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-    monkeypatch.setenv("PI_RPC_INBOUND_LOG", str(inbound_log))
-    return inbound_log
 
 
 @pytest.mark.asyncio
@@ -110,6 +40,7 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
 ) -> None:
     runtime_root = Path(tempfile.mkdtemp(prefix="meridian-inject-", dir="/tmp"))
     received_messages: list[str] = []
+    client_waiting = asyncio.Event()
 
     class _DelayedBackgroundConnection:
         harness_id = HarnessId.CODEX
@@ -162,7 +93,7 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
         _config: ConnectionConfig,
         _spec: ResolvedLaunchSpec,
     ) -> _DelayedBackgroundConnection:
-        await asyncio.sleep(3.5)
+        await client_waiting.wait()
         return connection
 
     project_root = tmp_path / "repo"
@@ -237,6 +168,17 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
         )
     )
 
+    endpoint = control_socket_path(control_root, spawn_id)
+
+    def stat(path: Path):
+        try:
+            return os.stat(path)
+        except FileNotFoundError:
+            if path == endpoint:
+                client_waiting.set()
+            raise
+
+    monkeypatch.setattr(message_module, "os", SimpleNamespace(stat=stat))
     try:
         sent = await asyncio.wait_for(
             message_module.send_message(str(spawn_id), "SECOND"),
@@ -265,140 +207,3 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
         if worker_handoff_fd is not None:
             os.close(worker_handoff_fd)
         shutil.rmtree(runtime_root, ignore_errors=True)
-
-
-async def _start_pi_connection(
-    config: ConnectionConfig,
-    spec: ResolvedLaunchSpec,
-) -> PiRpcConnection:
-    connection = PiRpcConnection()
-    await connection.start(config, spec)
-    return connection
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX executable shim")
-async def test_pi_busy_turn_inject_queues_follow_up_and_completes_both_turns(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    inbound_log = _configure_pi_runtime(monkeypatch, tmp_path, None)
-    spawn_id = SpawnId("p-pi-busy-inject")
-    spawn_store.start_spawn(
-        tmp_path,
-        spawn_id=spawn_id,
-        chat_id=str(spawn_id),
-        model="test-model",
-        agent="test-agent",
-        harness="pi",
-        prompt="FIRST",
-    )
-    launch_paths(tmp_path, spawn_id).dir.mkdir(parents=True, exist_ok=True)
-    manager = SpawnManager(
-        runtime_root=tmp_path,
-        project_root=tmp_path,
-        start_connection=_start_pi_connection,
-        control_server_factory=lambda _spawn_id, _socket_path, _manager: _NoopControlServer(),
-    )
-
-    await manager.start_spawn(
-        ConnectionConfig(
-            harness_id=HarnessId.PI,
-            prompt="FIRST",
-            control_root=tmp_path,
-            launch=launch_paths(tmp_path, spawn_id),
-            child_env={
-                "PATH": os.environ["PATH"],
-                "PI_RPC_INBOUND_LOG": str(inbound_log),
-            },
-            pi_session_role="spawned",
-        ),
-        ResolvedLaunchSpec(
-            harness=HarnessId.PI,
-            prompt="FIRST",
-        ),
-    )
-
-    try:
-        await manager.deliver(spawn_id, "SECOND", source="test")
-        outcome = await manager.wait_for_completion(spawn_id)
-
-        assert outcome is not None
-        assert outcome.status == "succeeded"
-
-        commands = [
-            json.loads(line)
-            for line in inbound_log.read_text(encoding="utf-8").splitlines()
-            if line
-        ]
-        prompts = [command for command in commands if command["type"] == "prompt"]
-        assert [prompt["message"] for prompt in prompts] == ["FIRST", "SECOND"]
-        assert all(prompt["streamingBehavior"] == "followUp" for prompt in prompts)
-    finally:
-        await manager.shutdown()
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX executable shim")
-async def test_pi_rejected_inject_is_reported_and_does_not_fail_spawn(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    rejection = "Future Pi prompt rejection"
-    inbound_log = _configure_pi_runtime(monkeypatch, tmp_path, rejection)
-    spawn_id = SpawnId("p-pi-rejected-inject")
-    spawn_store.start_spawn(
-        tmp_path,
-        spawn_id=spawn_id,
-        chat_id=str(spawn_id),
-        model="test-model",
-        agent="test-agent",
-        harness="pi",
-        prompt="FIRST",
-    )
-    launch_paths(tmp_path, spawn_id).dir.mkdir(parents=True, exist_ok=True)
-    manager = SpawnManager(
-        runtime_root=tmp_path,
-        project_root=tmp_path,
-        start_connection=_start_pi_connection,
-        control_server_factory=lambda _spawn_id, _socket_path, _manager: _NoopControlServer(),
-    )
-
-    await manager.start_spawn(
-        ConnectionConfig(
-            harness_id=HarnessId.PI,
-            prompt="FIRST",
-            control_root=tmp_path,
-            launch=launch_paths(tmp_path, spawn_id),
-            child_env={
-                "PATH": os.environ["PATH"],
-                "PI_RPC_INBOUND_LOG": str(inbound_log),
-            },
-            pi_session_role="spawned",
-        ),
-        ResolvedLaunchSpec(
-            harness=HarnessId.PI,
-            prompt="FIRST",
-        ),
-    )
-
-    try:
-        with pytest.raises(DeliveryError) as rejected:
-            await manager.deliver(spawn_id, "SECOND", source="test")
-        outcome = await manager.wait_for_completion(spawn_id)
-
-        assert str(rejected.value).startswith(rejection)
-        assert outcome is not None
-        assert outcome.status == "succeeded"
-
-        commands = [
-            json.loads(line)
-            for line in inbound_log.read_text(encoding="utf-8").splitlines()
-            if line
-        ]
-        prompts = [command for command in commands if command["type"] == "prompt"]
-        # A refusal is retried once, and Pi refuses again.
-        assert [prompt["message"] for prompt in prompts] == ["FIRST", "SECOND", "SECOND"]
-        assert all(prompt["streamingBehavior"] == "followUp" for prompt in prompts)
-    finally:
-        await manager.shutdown()

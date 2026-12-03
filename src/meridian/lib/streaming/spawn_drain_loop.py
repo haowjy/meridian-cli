@@ -97,6 +97,7 @@ class SpawnDrainLoop:
             events_iter,
             drain_plan.aux_wake or _NoAuxWake(),
             task_context=f"spawn {spawn_id}",
+            clock=drain_plan.clock,
         )
         try:
             while True:
@@ -135,12 +136,16 @@ class SpawnDrainLoop:
                     break
                 if isinstance(wake, DrainAuxWake):
                     aux_wake_outcome = await _handle_aux_wake(drain_plan)
+                    if drain_plan.on_step is not None:
+                        drain_plan.on_step("aux")
                     if aux_wake_outcome.recorded_outcome is not None:
                         recorded_terminal_outcome = aux_wake_outcome.recorded_outcome
                         break
                     continue
                 if isinstance(wake, DrainTimeoutWake):
                     timeout_outcome = await _handle_timeout(coordinator)
+                    if drain_plan.on_step is not None:
+                        drain_plan.on_step("timeout")
                     if timeout_outcome.recorded_outcome is not None:
                         recorded_terminal_outcome = timeout_outcome.recorded_outcome
                         break
@@ -155,6 +160,8 @@ class SpawnDrainLoop:
                 )
                 normalized_event = await _observe_event(coordinator, normalized_event)
                 if normalized_event is None:
+                    if drain_plan.on_step is not None:
+                        drain_plan.on_step(event)
                     continue
                 receiver.observe_event_semantics(normalized_event.semantics)
 
@@ -177,6 +184,8 @@ class SpawnDrainLoop:
                     # Disk change arrived concurrently with this event; reevaluate now
                     # that hooks have run and observers were notified.
                     aux_wake_outcome = await _handle_aux_wake(drain_plan)
+                    if drain_plan.on_step is not None:
+                        drain_plan.on_step("aux")
                     if aux_wake_outcome.recorded_outcome is not None:
                         recorded_terminal_outcome = aux_wake_outcome.recorded_outcome
                         break
@@ -210,6 +219,8 @@ class SpawnDrainLoop:
                         await self._fan_out_turn_boundary(spawn_id, event_outcome)
 
                 after_event_outcome = await _after_event(coordinator)
+                if drain_plan.on_step is not None:
+                    drain_plan.on_step(event)
                 if after_event_outcome.recorded_outcome is not None:
                     recorded_terminal_outcome = after_event_outcome.recorded_outcome
                     break

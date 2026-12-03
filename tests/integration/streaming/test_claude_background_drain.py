@@ -21,24 +21,20 @@ from meridian.lib.harness.connections.base import (
 from meridian.lib.harness.connections.claude_ws import ClaudeConnection
 from meridian.lib.harness.semantics import NormalizedHarnessEvent
 from meridian.lib.state.spawn_signals import spawn_signal_path
-from meridian.lib.streaming import resident_drain
+from meridian.lib.streaming.drain_coordinator import DrainStep
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.hold_state import (
     IDLE_NUDGE_ANSWER_SECONDS,
     NATIVE_WAKE_SETTLE_SECONDS,
 )
+from meridian.lib.streaming.resident_drain import ResidentDrainCoordinator
 from meridian.lib.streaming.spawn_drain_loop import SpawnDrainLoop
 from meridian.lib.streaming.spawn_session import DrainOutcome, SpawnSession
 from tests.support.fakes import FakeClock
+from tests.support.history import warm_history_index
 from tests.support.launch_paths import launch_paths
 from tests.support.pi import start_row
-
-
-async def _wait_for_descendant_evidence(plan: Any) -> None:
-    """Block until the descendant read has finished, so an expired deadline cannot race it."""
-    owner = plan.coordinator._evidence._descendants
-    while owner.assessment.disposition == "unknown":
-        await asyncio.sleep(0.001)
+from tests.support.resident_drain import refresh_descendants, wait_until
 
 
 @pytest.mark.asyncio
@@ -49,22 +45,23 @@ async def _wait_for_descendant_evidence(plan: Any) -> None:
 async def test_claude_waits_for_background_snapshot_and_followup_result(
     tmp_path: Path,
     scenario: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = FakeClock(1000.0)
-    # The coordinator binds `time.monotonic` at build time; swap only this module's view
-    # so the deadline expires when the test says so, not when the host is slow.
-    monkeypatch.setattr(resident_drain, "time", clock)
+    frames: asyncio.Queue[RawHarnessEvent | None] = asyncio.Queue()
+    handled: asyncio.Queue[DrainStep] = asyncio.Queue()
+    nudge_sent = asyncio.Event()
     delivered: list[NormalizedHarnessEvent] = []
     outcomes: list[DrainOutcome] = []
     spawn_id = SpawnId("p-claude-bg")
     messages: list[str] = []
     start_row(tmp_path, str(spawn_id), HarnessId.CLAUDE, None)
+    warm_history_index(tmp_path)
 
     async def deliver(
         _id: SpawnId, message: str, *, source: str = "control_socket"
     ) -> DeliveryKind:
         messages.append(message)
+        nudge_sent.set()
         return DeliveryKind.ACKNOWLEDGED
 
     def frame(kind: str, **payload: object) -> RawHarnessEvent:
@@ -86,82 +83,18 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
             pass
 
         async def events(self) -> AsyncIterator[RawHarnessEvent]:
-            yield frame(
-                "system",
-                subtype="background_tasks_changed",
-                tasks=[{"task_id": "bg", "description": "Write marker", "task_type": "local_bash"}],
-            )
-            yield frame("result", subtype="success", result="Still running")
-            assert not messages
-            # Neither the first result nor task completion may publish success:
-            # Claude's automatic follow-up turn still owes its own result.
-            assert not outcomes
-            if scenario == "stop":
-                assert plan.coordinator is not None
-                close = plan.coordinator.handle_close(intentional_stop=True)
-                assert close is not None
-                assert close.error == "stream_closed_while_awaiting_done"
-                return
-            if scenario == "rearm_quiet":
-                # #872: a rearm while the task still runs keeps later turn ends quiet.
-                rearm = spawn_signal_path(launch_paths(tmp_path, spawn_id), "rearm")
-                rearm.parent.mkdir(parents=True, exist_ok=True)
-                rearm.touch()
-                for _ in range(5):
-                    yield frame("assistant", message={"content": []})
-                    while rearm.exists():
-                        await asyncio.sleep(0.001)
-                    yield frame("result", subtype="success", result="Still running")
-                    await asyncio.sleep(0.05)
-                assert not messages
-                assert not outcomes
-                return
-            if scenario == "no_result":
-                # A stuck active native turn without done is bounded: one nudge at
-                # the idle limit, then cleanup when no turn answers it.
-                yield frame("assistant", message={"content": []})
-                clock.advance(3600)
-                while not messages:
-                    await asyncio.sleep(0.001)
-                assert not outcomes
-                clock.advance(IDLE_NUDGE_ANSWER_SECONDS + 1)
-                await asyncio.sleep(3600)
-            if scenario.startswith("done"):
-                yield frame("assistant", message={"content": []})
-                signal = spawn_signal_path(launch_paths(tmp_path, spawn_id), "done")
-                signal.parent.mkdir(parents=True, exist_ok=True)
-                signal.touch()
-                yield frame("assistant", message={"content": []})
-                if scenario == "done_no_result":
-                    # done waits out an active follow-up turn, but a turn idle for the
-                    # whole window is nudged once and cleaned up, not published as success.
-                    await _wait_for_descendant_evidence(plan)
-                    clock.advance(3600)
-                    while not messages:
-                        await asyncio.sleep(0.001)
-                    assert not outcomes
-                    clock.advance(IDLE_NUDGE_ANSWER_SECONDS + 1)
-                    await asyncio.sleep(3600)
-                if scenario == "done_poll":
-                    # The done signal alone must not publish while the turn is active.
-                    await _wait_for_descendant_evidence(plan)
-                    await asyncio.sleep(0.05)
-                    assert not outcomes
-                yield frame("result", subtype="success", result="Final done report")
-                await asyncio.sleep(3600)  # Native connection stays open after result.
-                return
-            yield frame("system", subtype="task_notification", task_id="bg", status="completed")
-            yield frame("system", subtype="background_tasks_changed", tasks=[])
-            assert not outcomes
-            yield frame("result", subtype="success", result="Marker read: done")
-            # The hold cleared in that turn: no wake came, so the settle runs out and it closes.
-            assert not outcomes
-            coordinator = cast("resident_drain.ResidentDrainCoordinator", plan.coordinator)
-            while coordinator.state.phase != "stabilizing":
-                await asyncio.sleep(0.001)
-            clock.advance(NATIVE_WAKE_SETTLE_SECONDS)
-            while not outcomes:
-                await asyncio.sleep(0.001)
+            while (event := await frames.get()) is not None:
+                yield event
+
+    async def send(kind: str, **payload: object) -> None:
+        event = frame(kind, **payload)
+        frames.put_nowait(event)
+        while await handled.get() is not event:
+            pass
+
+    async def advance(seconds: float) -> None:
+        await wait_until(lambda: clock.next_deadline() is not None)
+        clock.advance(seconds)
 
     receiver = cast("HarnessConnection[Any]", Receiver())
     plan = build_drain_plan(
@@ -169,6 +102,8 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
         project_root=tmp_path,
         emit_event=lambda *_: None,
         deliver=deliver,
+        clock=clock,
+        on_step=handled.put_nowait,
         build_spawn_application_service=cast("Any", None),
         receiver=receiver,
         config=ConnectionConfig(
@@ -199,13 +134,68 @@ async def test_claude_waits_for_background_snapshot_and_followup_result(
         fan_out_event=lambda _, event: delivered.append(event),
         fan_out_turn_boundary=AsyncMock(),
     )
-    try:
-        await asyncio.wait_for(
-            loop.run(spawn_id=spawn_id, receiver=receiver, drain_plan=plan, tracer=None),
-            timeout=30.0,  # hang guard only; the fake clock decides every deadline
+    async with asyncio.timeout(15):
+        drain_task = asyncio.create_task(
+            loop.run(spawn_id=spawn_id, receiver=receiver, drain_plan=plan, tracer=None)
         )
-    except TimeoutError:
-        pytest.fail("drain hung")
+        try:
+            await send(
+                "system",
+                subtype="background_tasks_changed",
+                tasks=[{"task_id": "bg", "description": "Write marker", "task_type": "local_bash"}],
+            )
+            await send("result", subtype="success", result="Still running")
+            assert not messages
+            assert not outcomes
+            assert isinstance(plan.coordinator, ResidentDrainCoordinator)
+            await refresh_descendants(plan.coordinator)
+
+            if scenario == "stop":
+                close = plan.coordinator.handle_close(intentional_stop=True)
+                assert close is not None
+                assert close.error == "stream_closed_while_awaiting_done"
+                frames.put_nowait(None)
+            elif scenario == "rearm_quiet":
+                rearm = spawn_signal_path(launch_paths(tmp_path, spawn_id), "rearm")
+                rearm.parent.mkdir(parents=True, exist_ok=True)
+                rearm.touch()
+                for _ in range(5):
+                    await send("assistant", message={"content": []})
+                    assert not rearm.exists()
+                    await send("result", subtype="success", result="Still running")
+                assert not messages
+                assert not outcomes
+                frames.put_nowait(None)
+            elif scenario in {"no_result", "done_no_result", "done_poll"}:
+                await send("assistant", message={"content": []})
+                if scenario.startswith("done"):
+                    signal = spawn_signal_path(launch_paths(tmp_path, spawn_id), "done")
+                    signal.parent.mkdir(parents=True, exist_ok=True)
+                    signal.touch()
+                    await send("assistant", message={"content": []})
+                    assert not signal.exists()
+                assert not outcomes
+                if scenario == "done_poll":
+                    frames.put_nowait(
+                        frame("result", subtype="success", result="Final done report")
+                    )
+                else:
+                    await advance(3600)
+                    await nudge_sent.wait()
+                    assert not outcomes
+                    await advance(IDLE_NUDGE_ANSWER_SECONDS + 1)
+            else:
+                await send("system", subtype="task_notification", task_id="bg", status="completed")
+                await send("system", subtype="background_tasks_changed", tasks=[])
+                assert not outcomes
+                await send("result", subtype="success", result="Marker read: done")
+                assert not outcomes
+                await advance(NATIVE_WAKE_SETTLE_SECONDS + 0.001)
+            await drain_task
+        finally:
+            if not drain_task.done():
+                drain_task.cancel()
+                await asyncio.gather(drain_task, return_exceptions=True)
     if scenario == "rearm_quiet":
         return
     if scenario == "stop":
