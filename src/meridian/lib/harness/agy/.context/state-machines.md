@@ -24,7 +24,8 @@ stateDiagram-v2
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
   the turn ends and asks for a watcher if no command holds the lock, including after
-  a wake. Esc can leave the busy mark behind; agy
+  a wake, unless the conversation is quiet after a failed compaction. Esc can leave the
+  busy mark behind; agy
   will not wake for a background command again until the person types.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
   The inbox owns its stamp. The MCP server polls for finished owed children of its
@@ -57,21 +58,58 @@ The sensor offers `compact-now` only when the address resolves to the registered
 process: the process birth matches, it is at or below the terminal's reported process,
 its TTY matches, and its job is in the foreground. A launcher can be above agy even when
 agy owns the screen (`meridian agy` keeps a parent). Before typing, the sensor checks
-ownership again and checks for the `? for shortcuts` footer and an empty prompt box:
-a bare `>` or agy's `> Auto mode: …` placeholder. It also needs the conversation's
-presence lock and an unchanged transcript since the reminder's reply. Before typing
-or pressing Enter in tmux, it checks `pane_in_mode` and skips if copy mode or another
-pane mode is active. It types `/compact` without Enter, then reads the prompt box again
-and presses Enter only if agy's slash menu is visible and the prompt line shows exactly
-`> /compact`. A keystroke that changes the prompt box between typing and that re-read
-can leave `/compact` in the person's prompt box: Meridian sends no Enter and does not
-erase or retry. The re-read and Enter are not atomic. Meridian sends no Enter after
-the deadline.
+ownership again and requires the conversation's presence lock and an unchanged transcript
+since the reminder's reply. It leaves tmux copy mode; in herdr, `hc read` already reads
+the live screen regardless of a viewer's scroll position. Ctrl-End leaves agy's own
+scrollback and moves to the bottom of its input box. The sensor captures the visible
+rows there, then reads again before editing. It doesn't scroll up to collect hidden
+rows. Ctrl-U clears to the start of the current logical line; repeating End and Ctrl-U
+clears the lines and breaks. The bound counts all rows, including hidden ones, but
+clearing stops as soon as a press stops making progress. A shrinking draft or rows
+uncovered by its scroll indicator are not new text.
+
+The sensor types `/compact` without Enter, then checks the active slash suggestion
+and exact box text before pressing Enter. These reads and keystrokes aren't atomic.
+herdr holds viewer keys during a batch, but can delay the batch until the viewer
+stops typing and still runs it if its client disconnects. A batch of Ctrl-U,
+`/compact` and Enter can therefore submit part of a new multi-line draft without
+a chance to recheck.
+
+Once clearing starts, both success and failure go through draft recovery. If
+clearing stalls on a partial draft, the sensor uses agy's Undo to reverse the
+observed edits instead of trying to erase the same text again. On failure it removes
+exactly the `/compact` it typed if that is still in the box. It won't replace new text
+or type into another conversation. Into an empty box it puts back the captured rows,
+not the hidden-row indicator. A capture can't tell wrapped rows from deliberate
+line breaks; recovery retypes both as line breaks. herdr's named keys can't retain
+every character; tmux pastes so a leading `?` doesn't open agy's shortcuts.
 
 The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
-command's exit code. A person's `/compact` counts as a return and closes the idle
-stretch without arming. A standalone checkpoint or Meridian's `/compact` ends the
+command's exit code. If agy still shows that it's compacting or the pane can't be read,
+the sensor keeps waiting, but stops after at most three minutes. A person's `/compact`
+counts as a return and closes the idle stretch without arming. A standalone checkpoint or Meridian's `/compact` ends the
 prompts without arming or recording a return. For a checkpoint within a normal turn,
 the turn still arms the idle schedule and its `compacted` flag ends the stretch's
 prompts. The sidecar logs the compaction outcome in the launch's `debug.jsonl`.
+
+The watcher exits to deliver the reminder. `Stop` still asks for another watcher
+when the model chooses `compact-now`: otherwise there would be no watcher to deliver
+a skip notice or wake for messages after a successful compaction.
+
+If an idle compaction fails, the sensor queues one quiet notice with the skip
+reason, says if the draft was put back, and asks the model to relay it. Before changing
+the inbox stamp it stores the transcript offset at `quiet/<conversation>` in the private PID/birth directory. The
+stamp wakes agy through the watcher that exits for it; `Stop` sees the quiet marker
+and doesn't ask for another. If another native task wakes agy first, the hook leaves
+the notice queued until the watcher exits. The notice has no cache deadline: the wake
+costs a model call either way. The hook doesn't inject the notice into another process
+or after a typed prompt, and doesn't retry it. No notice is
+queued for a user return, a changed draft, a running turn, or a conversation or
+transcript that can no longer establish that the attempt still belongs to it.
+
+While quiet, inbox messages and finished spawns wait for typed input. The hook
+checks only the transcript past the recorded offset; an explicit user step clears
+the quiet marker before the typed turn's `Stop`. The sensor clears the mark when the TUI drops
+the conversation's presence lock (including on `/clear`); a fresh registration clears
+its own mark, and a different PID/birth never inherits one.

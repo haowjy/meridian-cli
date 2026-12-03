@@ -564,10 +564,21 @@ To try it, ask agy to run `meridian work start "Track this fix"` through its Mer
 The reminder can offer `compact-now` whether you start the session with `meridian agy`
 or plain `agy` with the Meridian plugin. Start agy in a herdr terminal or tmux pane and
 leave it in the foreground there. If the model chooses `compact-now`, Meridian types
-`/compact` while the cache is warm, only if the prompt box is visibly empty and no new
-turn has started. Meridian skips compaction in tmux copy mode and checks that the prompt
-box still shows only `/compact` before pressing Enter. Outside herdr or tmux, the reminder
-still asks for the update but does not offer to compact.
+`/compact` while the cache is warm. Meridian leaves tmux copy mode, moves to the
+end of the draft, and checks the live prompt box twice before changing it. It clears
+the draft, then tries to put back the captured lines without pressing Enter, whether
+compaction succeeds or fails. The input box only shows part of a long draft, so lines
+above the captured view can be lost. Wrapped text can gain line breaks, and herdr can
+only retype some characters. If the box shows new text or a new turn starts, Meridian
+does not submit the command or replace your new input. It checks for exactly
+`/compact` before sending Enter and waits up to three minutes for confirmation.
+Leave the terminal alone while compaction is running.
+
+If Meridian can't compact an idle conversation, it lets the cache go cold and asks the
+model to tell you why, even if the cache is already cold. The conversation goes quiet:
+messages and finished spawns wait for your next prompt. Type in the same window to resume, or
+start a new session from its work item and context with `meridian agy --from <chat>`.
+Outside herdr or tmux, the reminder still asks for the update but does not offer to compact.
 
 An `agy` session gets the idle push notice and cache warning like other harnesses
 ([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,

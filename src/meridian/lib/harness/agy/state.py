@@ -274,6 +274,26 @@ def asked_path(proc_dir: Path, conversation_id: str) -> Path:
     return proc_dir / "asked" / conversation_id
 
 
+def quiet_path(proc_dir: Path, conversation_id: str) -> Path:
+    """Transcript offset at which the conversation went quiet."""
+
+    return proc_dir / "quiet" / conversation_id
+
+
+def is_quiet(proc_dir: Path, conversation_id: str, transcript: str | None) -> bool:
+    from meridian.lib.harness.agy.context import typed_since
+
+    marker = quiet_path(proc_dir, conversation_id)
+    try:
+        offset = int(marker.read_text())
+    except (OSError, ValueError):
+        return False
+    if typed_since(transcript, offset):
+        marker.unlink(missing_ok=True)
+        return False
+    return True
+
+
 def ask_backoff_path(proc_dir: Path, conversation_id: str) -> Path:
     """``<missed asks> <turn ends left to skip>``: how far the ``Stop`` hook has backed off
     asking this conversation for a watcher. Absent or unreadable means not backed off."""

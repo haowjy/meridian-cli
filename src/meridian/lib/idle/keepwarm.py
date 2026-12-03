@@ -150,10 +150,12 @@ class Keepwarm:
         if choice == COMPACT and isinstance(self._sink, CompactSink):
             if event.implies_return:
                 self._report_compaction("compaction skipped: the user returned")
-            elif kw.lead_ms is None:
-                self._report_compaction("compaction skipped: no cache deadline")
             else:
-                cold_at = now + kw.lead_ms + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
+                cold_at = (
+                    None
+                    if kw.lead_ms is None
+                    else now + kw.lead_ms + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
+                )
                 self._compact_task = asyncio.create_task(
                     self._compact(self._sink, kw, now + COMPACT_QUIET_MS, cold_at)
                 )
@@ -189,12 +191,14 @@ class Keepwarm:
                 await task
             self._report_compaction(f"compaction skipped: {reason}")
 
-    async def _compact(self, sink: CompactSink, kw: Stretch, quiet_at: int, cold_at: int) -> None:
+    async def _compact(
+        self, sink: CompactSink, kw: Stretch, quiet_at: int, cold_at: int | None
+    ) -> None:
         try:
-            await self._clock.sleep_until_ms(min(quiet_at, cold_at))
-            if self._clock.now_ms() >= cold_at:
-                reason = "the cache went cold"
-            elif not self._ctx.tui_alive() or not await self._stretch_open(kw):
+            await self._clock.sleep_until_ms(
+                quiet_at if cold_at is None else min(quiet_at, cold_at)
+            )
+            if not self._ctx.tui_alive() or not await self._stretch_open(kw):
                 reason = "the stretch closed"
             elif await self._busy():
                 reason = "another turn is running"
