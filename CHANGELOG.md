@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.16] - 2026-12-04
+
+### Fixed
+- Claude Code's statusline turned the context segment yellow at 40% of the auto-compact
+  window, so a session at 178k of a 400k window showed `178k/1000k` in yellow, long before
+  compaction. It now turns yellow at 75% and red at 90% of that window: 300k and 360k of 400k.
+  Antigravity CLI uses the same thresholds, measured against the model's window.
+
 ## [0.33.15] - 2026-12-04
 
 ### Changed
