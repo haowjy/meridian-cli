@@ -22,6 +22,7 @@ class StatuslineData:
     term_width: int | None = None
     conversation_id: str = ""
     cost_usd: float | None = None
+    ctx_tokens_k: int | None = None
 
 
 def _object(value: object) -> dict[str, object]:
@@ -50,20 +51,6 @@ def _used_quota(value: object) -> int | None:
     return round((1 - remaining) * 100) if remaining is not None and 0 <= remaining <= 1 else None
 
 
-def _claude_context_size(
-    size: int | float | None, used: int | float | None, tokens: int | float | None
-) -> int | float | None:
-    """The window Claude's percentage is measured against, or None when it can't be told."""
-    if size is None or not used or not tokens or used <= 0 or tokens <= 0:
-        return size
-    # Claude measures against its auto-compact window, rounds to a whole percent, caps at
-    # 100, and doesn't send the window: keep the one candidate (the model's window or a 100k
-    # step of the settings picker) whose rounded percentage matches.
-    candidates = [*range(100_000, int(size), 100_000), size]
-    fits = [w for w in candidates if round(min(tokens / w * 100, 100)) == round(used)]
-    return fits[0] if len(fits) == 1 else None
-
-
 def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     try:
         payload = _object(json.loads(raw_json))
@@ -75,12 +62,11 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     workspace = _object(payload.get("workspace"))
     cwd = _text(workspace.get("current_dir")) or _text(payload.get("cwd"))
     context = _object(payload.get("context_window"))
-    used = _number(context.get("used_percentage"))
-    ctx_pct = round(used) if used is not None else None
+    ctx_pct = _round(context.get("used_percentage"))
     size = _number(context.get("context_window_size"))
-    if harness == "claude":
-        size = _claude_context_size(size, used, _number(context.get("total_input_tokens")))
     size_k = int(size // 1000) if size is not None and size >= 1000 else None
+    tokens = _number(context.get("total_input_tokens"))
+    tokens_k = round(tokens / 1000) if tokens is not None and tokens >= 0 else None
     cost = _object(payload.get("cost"))
 
     if harness == "agy":
@@ -91,6 +77,7 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
             cwd=cwd,
             ctx_pct=ctx_pct,
             ctx_size_k=size_k,
+            ctx_tokens_k=tokens_k,
             five_h_pct=_used_quota(quota.get(f"{pool}-5h")),
             seven_d_pct=_used_quota(quota.get(f"{pool}-weekly")),
             branch=_text(_object(payload.get("vcs")).get("branch")),
@@ -108,6 +95,7 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
         cwd=cwd,
         ctx_pct=ctx_pct,
         ctx_size_k=size_k,
+        ctx_tokens_k=tokens_k,
         five_h_pct=_round(_object(limits.get("five_hour")).get("used_percentage")),
         seven_d_pct=_round(_object(limits.get("seven_day")).get("used_percentage")),
         cache_warm=warm if isinstance(warm, bool) else None,

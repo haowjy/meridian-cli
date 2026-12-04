@@ -126,8 +126,13 @@ def render_statusline(
 
     context = ""
     if data.ctx_pct is not None:
-        size = f"/{data.ctx_size_k}k" if data.ctx_size_k else ""
-        context = _colored(_pct_color(data.ctx_pct, 40, 60), f"{data.ctx_pct}%{size}")
+        # Claude's percentage is of its auto-compact window, which it doesn't send, so
+        # show tokens over the model window when the count is known.
+        if data.ctx_tokens_k is not None and data.ctx_size_k:
+            text = f"{data.ctx_tokens_k}k/{data.ctx_size_k}k"
+        else:
+            text = f"{data.ctx_pct}%" + (f"/{data.ctx_size_k}k" if data.ctx_size_k else "")
+        context = _colored(_pct_color(data.ctx_pct, 40, 60), text)
     # Claude Code already names the agent on the prompt border.
     profile = _display_text(agent) if harness != "claude" else ""
     mid = _display_text(meridian_id)
