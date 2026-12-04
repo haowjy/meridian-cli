@@ -87,7 +87,7 @@ omitted. Pi's extension does not read `segments`.
 | Segment | Shows |
 | --- | --- |
 | `model` | The active model display name. |
-| `context` | Context usage percentage and window size. |
+| `context` | Context usage percentage and the window it is measured against, when known. |
 | `quota` | Five-hour and weekly quota usage percentages, when reported by the harness. |
 | `cache` | Prompt cache status (`CW cold` or remaining warm time like `12m`). Claude Code only. |
 | `agent` | The Meridian agent profile name, such as `tech-lead`. Not shown in Claude Code, which already names the agent on the prompt's top border. |
@@ -95,3 +95,11 @@ omitted. Pi's extension does not read `segments`.
 | `cost` | Total session cost in USD, when reported. |
 | `cwd` | Basename of the current working directory. |
 | `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the session ID. |
+
+In Claude Code, `12%/400k` means 12% of a 400,000-token window, even if the
+model supports 1 million tokens. Claude Code rounds the percentage to a whole
+number without reporting the auto-compact window directly. Meridian infers
+the size from the token count and percentage, using the model's full window
+and Claude Code's 100k picker steps as candidates. If the numbers don't
+identify one candidate, such as early in a session, Meridian shows just the
+percentage. At 0% or without a token count, it falls back to the model's window.

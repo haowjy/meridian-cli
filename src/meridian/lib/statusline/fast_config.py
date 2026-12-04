@@ -21,7 +21,7 @@ DEFAULT_SEGMENTS: tuple[str, ...] = (
 )
 SEGMENT_SPECS: tuple[tuple[str, str, str], ...] = (
     ("model", "Model", "The model answering this session."),
-    ("context", "Context", "Percentage used and total context window size."),
+    ("context", "Context", "Percentage used and the window it is measured against."),
     ("quota", "Quota", "Usage in the five-hour and weekly quota windows."),
     ("cache", "Prompt cache", "Time left before the warm prompt cache expires."),
     ("agent", "Agent", "Meridian agent profile; Claude Code shows its own instead."),
