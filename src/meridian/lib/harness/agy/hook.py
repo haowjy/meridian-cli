@@ -156,8 +156,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
     turn. The ask keeps the turn going, so ``busy`` stays and ``asked`` is what stops a second
     ask on the continuation's own ``Stop``. A subagent is never asked (its model would
     start a watcher the person's session does not own), a cancelled turn is not nagged, and
-    a print-mode ``agy`` is never asked: it exits after its turn, and a running watcher would
-    hold it open until its ``--print-timeout``.
+    a print-mode ``agy`` is never asked: it exits after its turn instead of waiting for a wake.
     A model or person that declines is asked again next turn. After two asks in a row ended
     with no watcher, the hook skips 2 turn ends, then asks again, then skips 4, 8 and so on
     up to 32, so a person who always declines pays little and a model that only forgot is

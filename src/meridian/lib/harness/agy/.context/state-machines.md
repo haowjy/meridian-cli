@@ -4,6 +4,8 @@ One sandboxed background command for one agy process and conversation. The `Stop
 hook passes the loop inline to system Perl because the sandbox hides Meridian and
 the plugin files. The command holds that conversation's watch lock until it exits.
 Only agy wakes the model, in response to the exit of a command the model started.
+The watcher uses `IsDaemon true`: a non-daemon watcher makes agy 1.5.19+ resume
+every 30 minutes, so each extra turn resets the cache-warning clock.
 
 For `meridian agy`, the parent does not own the hold or the watcher. The project
 hook and the user-wide MCP server share the same process key: agy's PID and birth token. Before reaping agy, Meridian reads the MCP
@@ -99,9 +101,11 @@ A checkpoint seen outside a turn does not by itself arm or end a stretch.
 
 ## Ending idle prompts
 
-The watcher exits to deliver each idle prompt. `Stop` asks for another before the
-sidecar sees the turn end. The transcript marker identifies a delivered prompt even
-when that turn has no text reply. The sidecar ends the prompts after the final delivery
+The watcher exits to deliver each idle prompt. Both the state reminder and the
+keepwarm ping ask the model to restart it in that turn. If the model doesn't,
+`Stop` can still ask for another before the sidecar sees the turn end. The transcript
+marker identifies a delivered prompt even when that turn has no text reply. The sidecar
+ends the prompts after the final delivery
 or another ending, such as a warning that sent neither a ping nor a reminder. `Stop`
 doesn't make that decision: the turn can still leave prompts owed.
 

@@ -29,7 +29,7 @@ def run_prompt_policy() -> RunPromptPolicy:
         meridian_wait_in_shell=False,
         meridian_shell_env=False,
         primary_waiting_line=(
-            "- Start the watcher when the Stop hook asks, then end your turn. "
+            "- Start the watcher as a daemon when the Stop hook asks, then end your turn. "
             "It wakes you when child results are ready. Acknowledge them as instructed "
             "on the next turn. Do not block on `meridian spawn wait`."
         ),

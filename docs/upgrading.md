@@ -2,6 +2,17 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.33.12
+
+### Antigravity's watcher no longer causes 30-minute check-ins
+
+Restart open agy sessions after upgrading. A watcher already running as a
+non-daemon task won't change modes, and the running Meridian MCP server still
+has the old state-reminder text. The next turn can start a daemon watcher.
+If you're using current project hooks, no `meridian mars sync` is needed for
+this fix: the hook script runs the installed Meridian to get the watcher command.
+See [Antigravity idle notices and keepwarm](harnesses.md#idle-notices-and-keepwarm).
+
 ## 0.33.11
 
 ### Statuslines show the Meridian agent profile

@@ -49,17 +49,18 @@ logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 1.0
 
-# Match the Claude mod's ``reminderText``. The wake notice, not the prompt, asks the model to
-# restart the watcher. Unlike Claude, agy's ping turn is not kept read-only.
+# Unlike Claude's idle prompts, agy's must rearm the watcher that exited to deliver them.
+_RESTART_WATCHER = "Restart the watcher as a daemon before ending this turn."
 _KEEPWARM_PING = (
-    "[Meridian] Keepwarm ping. Waiting for the user, keeping warm. Do no other work this turn: "
-    "only restart the watcher and reply briefly."
+    "[Meridian] Keepwarm ping. Waiting for the user, keeping warm. "
+    f"{_RESTART_WATCHER} Reply briefly and do no other work this turn."
 )
 _STATE_REMINDER = (
     "[Meridian] State reminder. This turn keeps your prompt cache warm while the user is "
     "away; it is about to expire. Run `meridian work show` and update the work item's "
     "recorded state in place: status, decisions with their reasons, open questions, promises "
-    "to other sessions, where you stopped. If nothing changed, write nothing."
+    "to other sessions, where you stopped. If nothing changed, write nothing to the work item. "
+    f"{_RESTART_WATCHER}"
 )
 
 

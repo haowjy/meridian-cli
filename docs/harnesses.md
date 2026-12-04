@@ -519,8 +519,9 @@ session's attached item. If that shell can read Meridian's state, pass the item 
   it in `agy`'s transcript and queues it again if it is missing, up to three sends.
 - **Waking for messages and child results.** An idle session wakes when a message or a child
   result is ready while its watcher runs. At the end of a turn the plugin asks the model
-  to start a background command in agy's default sandbox. It uses system Perl, not
-  `meridian` inside the sandbox, and the TUI shows it as `1 task(s)`.
+  to start a daemon task in agy's default sandbox. It uses system Perl, not
+  `meridian` inside the sandbox. The task can exit to wake the session without
+  keeping the turn open while it waits.
   The plugin never asks in `agy -p`. If you or the model decline twice, it asks less often.
 
   For example, to have an interactive agy session send a task to a configured `coder`, ask
@@ -544,14 +545,15 @@ session's attached item. If that shell can read Meridian's state, pass the item 
   does not recognize are skipped and the log says it is incomplete. Native `agy` subagents are
   not sessions and do not appear in `spawn list`.
 
-After upgrading Meridian, run `meridian mars sync` in each project that uses `agy`, then restart
-its running `agy` sessions: the hook script changed, and until it is rewritten a session can be
-woken in the middle of a turn.
+When upgrading Meridian, check the [upgrade notes](upgrading.md) for releases that
+need a project sync or an agy restart.
 
 ### Limits
 
 - A message to a session whose watcher is not running waits until you type. Child results
   stay available through `spawn wait` if you cannot run the watcher.
+- On agy 1.5.19 and later, other non-daemon tasks or subagents can still wake an idle
+  session after 30 minutes. A model turn from that wake restarts the cache-warning clock.
 - After you cancel a turn with Esc, `agy` waits for you to type before it acts on a finished
   background command, so a message sent after Esc waits too. The idle push and cache warning
   still go out.
@@ -618,9 +620,10 @@ keepwarm_pings = 3    # at most this many per stretch (the reminder takes the fi
 ```
 
 With `keepwarm = true`, Meridian sends up to `keepwarm_pings` prompts at and after the
-warning, one lead apart. A prompt normally takes two model calls: one to answer and one
-to rearm the watcher. The final notice is one more call, without a rearm. A ping only goes
-out when the session can be woken. Typing `/compact` counts as a return and ends
+warning, one lead apart. Both the state reminder and the keepwarm ping ask the model
+to restart the watcher in the same turn. If it doesn't, the Stop hook can ask again
+in a follow-up call. The final notice asks the model to leave the watcher stopped. A ping
+only goes out when the session can be woken. Typing `/compact` counts as a return and ends
 the old stretch. If agy compacts automatically, for example while handling a finished
 spawn, that doesn't retire the watcher or cancel any remaining idle prompts. Unlike
 Claude's ping, agy's ping runs an ordinary turn that can use tools. A ping still queued when the cache goes cold is dropped. See the
