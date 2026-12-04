@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import cast
 
@@ -50,6 +51,36 @@ def _used_quota(value: object) -> int | None:
     return round((1 - remaining) * 100) if remaining is not None and 0 <= remaining <= 1 else None
 
 
+def _claude_context_size(
+    size: int | float | None, used: int | float | None, tokens: int | float | None
+) -> int | float | None:
+    if not (
+        isinstance(size, int)
+        and 0 < size < 2**53
+        and isinstance(used, int)
+        and 0 < used <= 100
+        and isinstance(tokens, int)
+        and tokens > 0
+    ):
+        return size
+
+    # Claude rounds to a whole percent and caps it at 100. Only show a size
+    # when exactly one candidate (the full window or a 100k picker step) fits.
+    def usage(window: int) -> float:
+        return min(tokens, window) / window * 100
+
+    low, high = used - 0.5, used + 0.5
+    steps = range(100_000, size, 100_000)
+    # Usage decreases as the candidate window grows.
+    first = bisect_right(steps, -high, key=lambda window: -usage(window))
+    full_fits = low <= usage(size) < high
+    if first == len(steps) or usage(steps[first]) < low:
+        return size if full_fits else None
+    if full_fits or (first + 1 < len(steps) and usage(steps[first + 1]) >= low):
+        return None
+    return steps[first]
+
+
 def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     try:
         payload = _object(json.loads(raw_json))
@@ -61,8 +92,11 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     workspace = _object(payload.get("workspace"))
     cwd = _text(workspace.get("current_dir")) or _text(payload.get("cwd"))
     context = _object(payload.get("context_window"))
-    ctx_pct = _round(context.get("used_percentage"))
+    used = _number(context.get("used_percentage"))
+    ctx_pct = round(used) if used is not None else None
     size = _number(context.get("context_window_size"))
+    if harness == "claude":
+        size = _claude_context_size(size, used, _number(context.get("total_input_tokens")))
     size_k = int(size // 1000) if size is not None and size >= 1000 else None
     cost = _object(payload.get("cost"))
 

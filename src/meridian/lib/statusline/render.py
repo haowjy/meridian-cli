@@ -28,7 +28,11 @@ SAMPLE_PAYLOADS: dict[str, dict[str, object]] = {
     "claude": {
         "model": {"display_name": "Claude Opus"},
         "workspace": {"current_dir": "/work/meridian-cli"},
-        "context_window": {"used_percentage": 32, "context_window_size": 200_000},
+        "context_window": {
+            "used_percentage": 12,
+            "total_input_tokens": 46_693,
+            "context_window_size": 1_000_000,
+        },
         "rate_limits": {
             "five_hour": {"used_percentage": 61},
             "seven_day": {"used_percentage": 22},
