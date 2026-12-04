@@ -10,14 +10,15 @@ No migration is needed. Claude Code and Antigravity CLI show the agent profile
 next to the session ID in the default layout. If you saved a custom layout,
 add `agent` to your [segment list](statusline.md#edit-the-layout-in-toml).
 Open agy sessions keep showing only the ID until reopened: their old
-per-process rows don't record the profile. No sessions or transcripts are changed.
+per-process rows don't record the profile. In agy, the statusline now prefers
+the session's own row over Meridian variables inherited from an outer session. No sessions or transcripts are changed.
 
 If you installed the Pi extension earlier, run
 `meridian statusline uninstall --harness pi` and then
 `meridian statusline install --harness pi` to update it. Restart Pi to load it.
 
-Meridian 0.33.10 ignores the new field in agy's rows. On rollback, reinstall
-the Pi extension with 0.33.10 if you want the ID-only footer back.
+Meridian 0.33.10 ignores the new field in agy's rows. On rollback, uninstall and
+reinstall the Pi extension with 0.33.10 if you want the ID-only footer back.
 
 ## 0.33.1
 

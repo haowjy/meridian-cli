@@ -32,18 +32,33 @@ def resolve_statusline_identity(
     ppid: int | None = None,
 ) -> StatuslineIdentity:
     source = os.environ if env is None else env
+    if harness == "agy":
+        # An interactive agy's row names its own session; the env may be an outer session's.
+        row = _agy_row(source, conversation_id, env=env, user_home=user_home, ppid=ppid)
+        if row is not None:
+            return row
     direct = source.get("MERIDIAN_CHAT_ID") or source.get("MERIDIAN_SPAWN_ID") or ""
     if direct:
         return StatuslineIdentity(direct, source.get("MERIDIAN_SESSION_AGENT", ""))
-    if harness != "agy":
-        return StatuslineIdentity()
+    return StatuslineIdentity()
+
+
+def _agy_row(
+    source: Mapping[str, str],
+    conversation_id: str,
+    *,
+    env: Mapping[str, str] | None,
+    user_home: Path | None,
+    ppid: int | None,
+) -> StatuslineIdentity | None:
+    """The identity in the rows of the agy process above us, or None without one."""
 
     try:
         root = agy_state_root(user_home or get_user_home(env=env))
         if not root.is_dir():
-            return StatuslineIdentity()
+            return None
     except (OSError, RuntimeError, ValueError):
-        return StatuslineIdentity()
+        return None
     conversation = conversation_id or source.get("ANTIGRAVITY_CONVERSATION_ID", "")
     pid = ppid or os.getppid()
     for _ in range(6):
@@ -60,7 +75,7 @@ def resolve_statusline_identity(
         except OSError:
             return StatuslineIdentity()
         pid = parent
-    return StatuslineIdentity()
+    return None
 
 
 def _row_identity(proc_dir: Path, conversation: str) -> StatuslineIdentity:

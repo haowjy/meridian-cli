@@ -144,7 +144,13 @@ def test_statusline_uses_live_agy_process_row(dirs: tuple[Path, Path, Path]) -> 
             "MERIDIAN_SPAWN_ID": "p3",
             "MERIDIAN_SESSION_AGENT": "reviewer",
         },
-    ) == ("c2", "reviewer")
+    ) == ("c1", "tech-lead")
+    assert resolve_statusline_identity(
+        "agy",
+        ppid=1,
+        user_home=user_home,
+        env={"MERIDIAN_SPAWN_ID": "p3", "MERIDIAN_SESSION_AGENT": "reviewer"},
+    ) == ("p3", "reviewer")
     (rows / "a.json").write_text("[malformed")
     assert resolve_statusline_identity(
         "agy", conversation_id="a", ppid=pid, user_home=user_home, env={}
