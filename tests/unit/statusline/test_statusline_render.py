@@ -58,6 +58,7 @@ def test_statusline_parses_agy_quota_pool(model: str, expected: tuple[int, int])
         term_width=100,
         conversation_id="ag1",
         cost_usd=0.19,
+        ctx_tokens_k=457,
     )
 
 

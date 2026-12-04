@@ -43,7 +43,7 @@ SAMPLE_PAYLOADS: dict[str, dict[str, object]] = {
     "agy": {
         "model": {"id": "gemini-pro", "display_name": "Gemini Pro"},
         "workspace": {"current_dir": "/work/meridian-cli"},
-        "context_window": {"used_percentage": 51, "context_window_size": 1_000_000},
+        "context_window": {"used_percentage": 14.24, "context_window_size": 1_048_576},
         "quota": {
             "gemini-5h": {"remaining_fraction": 0.67},
             "gemini-weekly": {"remaining_fraction": 0.14},
@@ -126,8 +126,11 @@ def render_statusline(
 
     context = ""
     if data.ctx_pct is not None:
-        size = f"/{data.ctx_size_k}k" if data.ctx_size_k else ""
-        context = _colored(_pct_color(data.ctx_pct, 40, 60), f"{data.ctx_pct}%{size}")
+        if data.ctx_tokens_k is not None and data.ctx_size_k:
+            text = f"{data.ctx_tokens_k}k/{data.ctx_size_k}k"
+        else:
+            text = f"{data.ctx_pct}%" + (f"/{data.ctx_size_k}k" if data.ctx_size_k else "")
+        context = _colored(_pct_color(data.ctx_pct, 40, 60), text)
     # Claude Code already names the agent on the prompt border.
     profile = _display_text(agent) if harness != "claude" else ""
     mid = _display_text(meridian_id)
