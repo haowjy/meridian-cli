@@ -118,7 +118,6 @@ def test_statusline_layout_colors_and_missing_fields() -> None:
 @pytest.mark.parametrize(
     ("harness", "width", "plain"),
     [
-        ("claude", 29, "Model tech-lead p123 main"),
         ("claude", 19, "Model p123 main"),
         ("claude", 14, "Model main"),
         ("agy", 14, "Model tech-lead p123 main"),

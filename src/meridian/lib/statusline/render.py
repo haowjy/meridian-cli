@@ -124,7 +124,8 @@ def render_statusline(
     if data.ctx_pct is not None:
         size = f"/{data.ctx_size_k}k" if data.ctx_size_k else ""
         context = _colored(_pct_color(data.ctx_pct, 40, 60), f"{data.ctx_pct}%{size}")
-    profile = _display_text(agent)
+    # Claude Code already names the agent on the prompt border.
+    profile = _display_text(agent) if harness != "claude" else ""
     mid = _display_text(meridian_id)
     rendered = {
         "model": _colored(_CYAN, _display_text(data.model) or "?"),
@@ -148,14 +149,10 @@ def render_statusline(
     left_segments = shown[:-1]
     left = " ".join(rendered[segment] for segment in left_segments)
     gap = usable - _visible_length(left) - len(branch)
-    if usable and harness == "claude":
-        for optional in ("agent", "meridian_id"):
-            if gap >= 1:
-                break
-            if optional in left_segments:
-                left_segments = [segment for segment in left_segments if segment != optional]
-                left = " ".join(rendered[segment] for segment in left_segments)
-                gap = usable - _visible_length(left) - len(branch)
+    if usable and harness == "claude" and gap < 1 and "meridian_id" in left_segments:
+        left_segments = [segment for segment in left_segments if segment != "meridian_id"]
+        left = " ".join(rendered[segment] for segment in left_segments)
+        gap = usable - _visible_length(left) - len(branch)
     padding = " " * gap if gap >= 1 else " " if left else ""
     return left + padding + rendered["branch"]
 

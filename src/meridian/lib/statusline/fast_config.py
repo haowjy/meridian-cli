@@ -24,7 +24,7 @@ SEGMENT_SPECS: tuple[tuple[str, str, str], ...] = (
     ("context", "Context", "Percentage used and total context window size."),
     ("quota", "Quota", "Usage in the five-hour and weekly quota windows."),
     ("cache", "Prompt cache", "Time left before the warm prompt cache expires."),
-    ("agent", "Agent", "Meridian agent profile for this session."),
+    ("agent", "Agent", "Meridian agent profile; Claude Code shows its own instead."),
     ("meridian_id", "Meridian ID", "Chat or spawn ID for a session tracked by Meridian."),
     ("cost", "Cost", "Total session cost in USD, when reported."),
     ("cwd", "Directory", "Name of the current working directory."),

@@ -90,8 +90,8 @@ omitted. Pi's extension does not read `segments`.
 | `context` | Context usage percentage and window size. |
 | `quota` | Five-hour and weekly quota usage percentages, when reported by the harness. |
 | `cache` | Prompt cache status (`CW cold` or remaining warm time like `12m`). Claude Code only. |
-| `agent` | The Meridian agent profile name, such as `tech-lead`. |
+| `agent` | The Meridian agent profile name, such as `tech-lead`. Not shown in Claude Code, which already names the agent on the prompt's top border. |
 | `meridian_id` | The Meridian session ID (chat ID for interactive sessions, spawn ID for spawned children). |
 | `cost` | Total session cost in USD, when reported. |
 | `cwd` | Basename of the current working directory. |
-| `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the agent first, then the session ID if needed. |
+| `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the session ID. |
