@@ -54,3 +54,6 @@ src/meridian/claude_runtime/*/.claude-plugin/types/
 # Agent coordination scratch
 plan/
 .work-artifacts/
+
+# macOS
+.DS_Store
