@@ -234,7 +234,7 @@ def run_primary_launch(
     continue_ref: str | None,
     fork_ref: str | None,
     fork_fresh_ref: str | None,
-    from_ref: str | None = None,
+    from_refs: tuple[str, ...] = (),
     model: str | None,
     harness: str | None,
     agent: str | None,
@@ -305,10 +305,9 @@ def run_primary_launch(
     resume_target = parse_ref(normalized_continue_ref).value if normalized_continue_ref else None
     raw_fork_target = fork_ref.strip() if fork_ref is not None else ""
     raw_fork_fresh_target = fork_fresh_ref.strip() if fork_fresh_ref is not None else ""
-    raw_from_target = from_ref.strip() if from_ref is not None else ""
     fork_target_requested = raw_fork_target or None
     fork_fresh_target_requested = raw_fork_fresh_target or None
-    context_from_requested = (raw_from_target,) if raw_from_target else ()
+    context_from_requested = tuple(ref.strip() for ref in from_refs if ref.strip())
     normalized_task_dir = (task_dir or "").strip() or None
     resolved_approval = approval if approval is not None else ("never" if yolo else "default")
 

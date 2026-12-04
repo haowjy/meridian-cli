@@ -154,16 +154,17 @@ def root(
             ),
         ),
     ] = None,
-    from_ref: Annotated[
-        str | None,
+    from_refs: Annotated[
+        tuple[str, ...],
         Parameter(
             name="--from",
             help=(
                 "Start a fresh primary session with context from a prior spawn or "
-                "session ref. Does not fork transcript lineage."
+                "session ref (repeatable). Does not fork transcript lineage."
             ),
+            negative_iterable=(),
         ),
-    ] = None,
+    ] = (),
     references: Annotated[
         tuple[str, ...],
         Carried.REFERENCES,
@@ -377,7 +378,7 @@ def root(
                 continue_ref=continue_ref,
                 fork_ref=fork_ref,
                 fork_fresh_ref=fork_fresh_ref,
-                from_ref=from_ref,
+                from_refs=from_refs,
                 model=model,
                 harness=global_harness or explicit_harness,
                 agent=agent,
