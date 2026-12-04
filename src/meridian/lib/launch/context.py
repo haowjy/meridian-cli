@@ -1573,7 +1573,7 @@ def bind_launch_context(
         )
 
     task_cwd_projection_missing = task_cwd is not None and (
-        workspace_projection.applicability != "active"
+        workspace_projection.applicability not in ("active", "unrestricted")
         or not _is_task_cwd_covered_by_projection(
             task_cwd=task_cwd,
             control_root=resolved_control_root,
