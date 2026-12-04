@@ -15,7 +15,7 @@ from meridian.lib.harness.agy.process_identity import (
     agy_state_root,
     process_parent_and_birth,
 )
-from meridian.lib.harness.agy.state import AGENT_ENV, PROJECT_ENV
+from meridian.lib.harness.agy.state import AGENT_ENV
 from meridian.lib.state.user_paths import get_user_home
 
 
@@ -34,14 +34,11 @@ def resolve_statusline_identity(
 ) -> StatuslineIdentity:
     source = os.environ if env is None else env
     if harness == "agy":
-        # An interactive agy's row names its own session; the env may be an outer session's.
+        # Meridian binds no session IDs into an interactive agy's env, so any there are an
+        # outer session's. Its row appears at the first message; until then only the agent
+        # the launch named is known.
         row = _agy_row(source, conversation_id, env=env, user_home=user_home, ppid=ppid)
-        agent = source.get(AGENT_ENV, "")
-        if row is not None:
-            return row if row.agent else row._replace(agent=agent)
-        if source.get(PROJECT_ENV):
-            # Meridian launched this agy; it has no row until its first message.
-            return StatuslineIdentity("", agent)
+        return row if row.agent else row._replace(agent=source.get(AGENT_ENV, ""))
     direct = source.get("MERIDIAN_CHAT_ID") or source.get("MERIDIAN_SPAWN_ID") or ""
     if direct:
         return StatuslineIdentity(direct, source.get("MERIDIAN_SESSION_AGENT", ""))
@@ -55,15 +52,15 @@ def _agy_row(
     env: Mapping[str, str] | None,
     user_home: Path | None,
     ppid: int | None,
-) -> StatuslineIdentity | None:
-    """The identity in the rows of the agy process above us, or None without one."""
+) -> StatuslineIdentity:
+    """The identity in the rows of the agy process above us, empty without one."""
 
     try:
         root = agy_state_root(user_home or get_user_home(env=env))
         if not root.is_dir():
-            return None
+            return StatuslineIdentity()
     except (OSError, RuntimeError, ValueError):
-        return None
+        return StatuslineIdentity()
     conversation = conversation_id or source.get("ANTIGRAVITY_CONVERSATION_ID", "")
     pid = ppid or os.getppid()
     for _ in range(6):
@@ -80,7 +77,7 @@ def _agy_row(
         except OSError:
             return StatuslineIdentity()
         pid = parent
-    return None
+    return StatuslineIdentity()
 
 
 def _row_identity(proc_dir: Path, conversation: str) -> StatuslineIdentity:
