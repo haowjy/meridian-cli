@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.19] - 2026-12-04
+
+### Fixed
+- Antigravity CLI's statusline shows the agent profile as soon as `meridian agy` starts it, before
+  the first message. It used to show no agent and no session ID until then, or, when started from
+  inside another Meridian session, that outer session's ID. Sessions whose rows were written
+  before agy rows recorded the agent now show the launch's agent too.
+
 ## [0.33.18] - 2026-12-04
 
 ### Changed
