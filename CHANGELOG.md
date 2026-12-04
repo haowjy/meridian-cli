@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.18] - 2026-12-04
+
+### Changed
+- The statusline's context segment in Claude Code and Antigravity CLI changes colour by tokens
+  in context: yellow at 50% and red at 70% of the model's window, capped at 300k and 500k. A 1M
+  model turns yellow at 300k and red at 500k; a 200k model at 100k and 140k. This replaces
+  thresholds of 75% and 90% of Claude Code's auto-compact window from 0.33.16.
+
 ## [0.33.17] - 2026-12-04
 
 ### Fixed
