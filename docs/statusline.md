@@ -97,11 +97,12 @@ omitted. Pi's extension does not read `segments`.
 | `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the session ID. |
 
 In Claude Code and Antigravity CLI the segment reads `47k/1000k`: 47,000 tokens in context, of
-a model that takes 1,000,000. Claude Code measures its own percentage against its auto-compact
-window and doesn't send that window to the statusline, so Meridian shows its token count over
-the model's window. The colour warns before Claude Code compacts: Claude Code also sends how
-full its auto-compact window is, and the segment turns yellow at 75% and red at 90% of that
-window (300k and 360k of a 400k window). Antigravity CLI measures its percentage against the
-model's window, and Meridian works the tokens out from it. There the segment turns yellow at
-75% and red at 90% of the model's window. Pi draws its own footer, which shows the percentage of the model's window
-(`4.7%/1.0M`); Meridian's Pi extension doesn't change it.
+a model that takes 1,000,000. Claude Code doesn't send its auto-compact window to the statusline,
+so Meridian shows the token count over the model's window. The colour warns before Claude Code
+compacts: Claude Code also sends how full its auto-compact window is, and the segment turns
+yellow at 75% and red at 90% of that window (300k and 360k of a 400k window). With auto-compact
+off, or before Claude Code 2.1.337, that measure is of the model's window instead. Antigravity
+CLI measures its percentage against the model's window, and Meridian works the tokens out from
+it. There the segment turns yellow at 75% and red at 90% of the model's window. Pi draws its own
+footer, which shows the percentage of the model's window (`4.7%/1.0M`); Meridian's Pi extension
+doesn't change it.
