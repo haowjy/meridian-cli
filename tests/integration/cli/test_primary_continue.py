@@ -764,3 +764,20 @@ def test_complete_claude_key_projects_exact_resume_command(
 
     assert "--resume" in output.command
     assert native_id in output.command
+
+
+def test_primary_from_takes_every_repeated_ref(tmp_path, monkeypatch):
+    from meridian.cli.app_tree import app
+    from meridian.cli.root_commands import root  # noqa: F401 -- registers the root command
+
+    received: list[tuple[str, ...]] = []
+
+    def run_primary_launch(**kwargs: Any) -> PrimaryLaunchOutput:
+        received.append(kwargs["from_refs"])
+        raise SystemExit(0)
+
+    monkeypatch.setattr(primary_launch_module, "run_primary_launch", run_primary_launch)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit):
+        app(["--from", "c1", "--from", "p2", "--from", "c3"])
+    assert received == [("c1", "p2", "c3")]

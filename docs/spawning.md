@@ -141,6 +141,10 @@ ends. A bare `meridian --continue` opens `meridian session browse` to pick one. 
 `/resume` inside a harness is followed on a best-effort basis; `--continue CHAT` and
 `session browse` are the reliable routes because they record which run owns the chat.
 
+Pass `--from` more than once to start from several sessions at once, as in
+`meridian --from c12 --from c15`: each source gets its own reference block in the prompt, and
+the new session joins the first source's work item that exists here.
+
 `--from` also tells the new spawn where the old one stopped: for a chat or primary it
 shows the session and the report of the spawn that ran it, or, with no report, the catch-up
 steps (the work item's state, `session log <chat> --tail 20`, then `session search`).
