@@ -99,8 +99,10 @@ omitted. Pi's extension does not read `segments`.
 In Claude Code and Antigravity CLI the segment reads `47k/1000k`: 47,000 tokens in context, of
 a model that takes 1,000,000. It turns yellow at 50% and red at 70% of the model's window, capped
 at 300k and 500k tokens. A 200k model turns yellow at 100k and red at 140k; a 1M model turns
-yellow at 300k and red at 500k. Claude Code doesn't send its auto-compact window to the
-statusline, so the thresholds don't follow it: with a 400k auto-compact window, a 1M model
-compacts after turning yellow and before turning red. Antigravity CLI sends a percentage of the
-model's window, and Meridian works the tokens out from it. Pi draws its own footer, which shows
-the percentage of the model's window (`4.7%/1.0M`); Meridian's Pi extension doesn't change it.
+yellow at 300k and red at 500k. Claude Code doesn't report the window it auto-compacts at, so the
+thresholds don't follow it: if a 1M model compacts at 400k (`autoCompactWindow` in Claude
+Code's settings), it compacts after turning yellow and before turning red. When a harness sends
+only a percentage, the segment shows it and turns yellow at 40% and red at 60%. Antigravity
+CLI sends a percentage of the model's window, and Meridian works the tokens out from it. Pi
+draws its own footer, which shows the percentage of the model's window (`4.7%/1.0M`);
+Meridian's Pi extension doesn't change it.
