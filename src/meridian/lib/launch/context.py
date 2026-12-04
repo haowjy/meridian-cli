@@ -678,6 +678,20 @@ def _collect_context_projection_roots(resolved: ResolvedContextPaths) -> tuple[P
     return tuple(roots)
 
 
+def _ambient_ref_roots() -> tuple[Path, ...]:
+    """Shared reference-repo cache (``~/.meridian/ref``), projected when present."""
+    from meridian.lib.state.user_paths import get_user_home
+
+    ref_dir = get_user_home() / "ref"
+    try:
+        if not ref_dir.is_dir():
+            return ()
+        resolved = ref_dir.resolve()
+    except OSError:
+        return ()
+    return (resolved,) if resolved.is_dir() else ()
+
+
 def _dedupe_roots_in_order(roots: tuple[Path, ...]) -> tuple[Path, ...]:
 
     deduped: list[Path] = []
@@ -1535,6 +1549,7 @@ def bind_launch_context(
             *workspace_roots,
             *git_context_roots,
             *context_projection_roots,
+            *_ambient_ref_roots(),
         )
     )
     if task_cwd is not None and not _is_task_cwd_covered_by_projection(

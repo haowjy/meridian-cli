@@ -8,6 +8,7 @@ from typing import Literal, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.config.project_paths import ProjectConfigPaths, resolve_project_config_paths
+from meridian.lib.config.project_root import resolve_user_config_path
 
 WorkspaceStatus = Literal["none", "present", "invalid"]
 WorkspaceFindingCode = Literal[
@@ -62,11 +63,11 @@ class WorkspaceFinding(BaseModel):
     payload: dict[str, object] | None = None
 
 
-WorkspaceRootSource = Literal["committed", "local", "merged"]
+WorkspaceRootSource = Literal["user", "committed", "local", "merged"]
 
 
 class WorkspaceEntryConfig(BaseModel):
-    """One named `[workspace.<name>]` entry from repo config."""
+    """One named `[workspace.<name>]` entry from user or repo config."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -128,12 +129,12 @@ def get_projectable_roots(snapshot: WorkspaceSnapshot) -> tuple[Path, ...]:
 
 def _resolve_named_workspace_root_path(
     *,
-    project_root: Path,
+    base_dir: Path,
     declared_path: str,
 ) -> Path:
     candidate = Path(declared_path).expanduser()
     if not candidate.is_absolute():
-        candidate = project_root / candidate
+        candidate = base_dir / candidate
     return candidate.resolve()
 
 
@@ -217,47 +218,55 @@ def _unknown_workspace_key_findings(
 def _evaluate_named_workspace_config(
     *,
     project_root: Path,
+    user_path: Path | None,
     committed_path: Path,
     local_path: Path,
+    user_entries: dict[str, WorkspaceEntryConfig],
     committed_entries: dict[str, WorkspaceEntryConfig],
     local_entries: dict[str, WorkspaceEntryConfig],
     source_paths: tuple[Path, ...],
     initial_findings: tuple[WorkspaceFinding, ...] = (),
 ) -> WorkspaceSnapshot:
-    committed_raw = {
-        name: entry.model_dump(exclude={"extra_keys"}) for name, entry in committed_entries.items()
-    }
-    local_raw = {
-        name: entry.model_dump(exclude={"extra_keys"}) for name, entry in local_entries.items()
-    }
-    merged_raw = _merge_nested_dicts(
-        cast("dict[str, object]", committed_raw),
-        cast("dict[str, object]", local_raw),
-    )
+    layer_maps: list[
+        tuple[Literal["user", "committed", "local"], Path, dict[str, WorkspaceEntryConfig]]
+    ] = []
+    if user_path is not None and user_entries:
+        layer_maps.append(("user", user_path, user_entries))
+    if committed_entries:
+        layer_maps.append(("committed", committed_path, committed_entries))
+    if local_entries:
+        layer_maps.append(("local", local_path, local_entries))
 
-    ordered_names = list(committed_entries.keys())
-    ordered_names.extend(name for name in local_entries if name not in committed_entries)
+    merged_raw: dict[str, object] = {}
+    ordered_names: list[str] = []
+    for _kind, _path, entries in layer_maps:
+        layer_raw = {
+            name: entry.model_dump(exclude={"extra_keys"}) for name, entry in entries.items()
+        }
+        merged_raw = _merge_nested_dicts(merged_raw, cast("dict[str, object]", layer_raw))
+        for name in entries:
+            if name not in ordered_names:
+                ordered_names.append(name)
 
     roots: list[ResolvedWorkspaceRoot] = []
     findings: list[WorkspaceFinding] = list(initial_findings)
     missing_committed_roots: list[str] = []
     for name in ordered_names:
+        matching: list[tuple[Literal["user", "committed", "local"], Path]] = [
+            (kind, path) for kind, path, entries in layer_maps if name in entries
+        ]
+        winning_kind, winning_path = matching[-1]
         raw_entry = merged_raw[name]
         entry = _parse_workspace_entry(
             name=name,
             raw_entry=raw_entry,
-            source_path=local_path if name in local_entries else committed_path,
+            source_path=winning_path,
         )
-        source: WorkspaceRootSource
-        if name in committed_entries and name in local_entries:
-            source = "merged"
-        elif name in local_entries:
-            source = "local"
-        else:
-            source = "committed"
+        source: WorkspaceRootSource = "merged" if len(matching) > 1 else winning_kind
 
+        base_dir = winning_path.parent if winning_kind == "user" else project_root
         resolved_path = _resolve_named_workspace_root_path(
-            project_root=project_root,
+            base_dir=base_dir,
             declared_path=entry.path,
         )
         exists = resolved_path.is_dir()
@@ -273,12 +282,14 @@ def _evaluate_named_workspace_config(
         )
         if exists:
             continue
-        if source in {"local", "merged"}:
+        if source in {"user", "local", "merged"}:
+            label = "User" if source == "user" else "Local"
             findings.append(
                 WorkspaceFinding(
                     code="workspace_local_missing_root",
                     message=(
-                        f"Local workspace root '{name}' does not exist: {resolved_path.as_posix()}."
+                        f"{label} workspace root '{name}' does not exist: "
+                        f"{resolved_path.as_posix()}."
                     ),
                     payload={"name": name, "path": resolved_path.as_posix()},
                 )
@@ -312,51 +323,67 @@ def resolve_workspace_snapshot(
 ) -> WorkspaceSnapshot:
 
     resolved_config_paths = config_paths or resolve_project_config_paths(project_root)
+    user_path = resolve_user_config_path(None)
     committed_path = resolved_config_paths.meridian_toml
     local_path = resolved_config_paths.meridian_local_toml
 
-    raw_layers: list[tuple[Path, dict[str, object]]] = []
-    for config_path in (committed_path, local_path):
+    candidate_layers: list[tuple[Literal["user", "committed", "local"], Path]] = []
+    if user_path is not None:
+        candidate_layers.append(("user", user_path))
+    candidate_layers.append(("committed", committed_path))
+    candidate_layers.append(("local", local_path))
+
+    raw_layers: list[tuple[Literal["user", "committed", "local"], Path, dict[str, object]]] = []
+    for kind, config_path in candidate_layers:
         try:
             workspace_table = _load_workspace_table(config_path)
+        except OSError:
+            if kind == "user":
+                continue
+            raise
         except ValueError as exc:
             return WorkspaceSnapshot.invalid(path=config_path.resolve(), message=str(exc))
         if workspace_table is not None:
-            raw_layers.append((config_path.resolve(), workspace_table))
+            raw_layers.append((kind, config_path.resolve(), workspace_table))
 
     if not raw_layers:
         return WorkspaceSnapshot.none()
 
     failed_source_path: Path | None = None
     try:
+        user_entries: dict[str, WorkspaceEntryConfig] = {}
         committed_entries: dict[str, WorkspaceEntryConfig] = {}
         local_entries: dict[str, WorkspaceEntryConfig] = {}
         parsed_layers: list[tuple[Path, dict[str, WorkspaceEntryConfig]]] = []
-        for source_path, raw_workspace in raw_layers:
+        for kind, source_path, raw_workspace in raw_layers:
             failed_source_path = source_path
             entries = _parse_workspace_layer(
                 raw_workspace=raw_workspace,
                 source_path=source_path,
             )
             parsed_layers.append((source_path, entries))
-            if source_path == committed_path.resolve():
+            if kind == "user":
+                user_entries = entries
+            elif kind == "committed":
                 committed_entries = entries
             else:
                 local_entries = entries
     except ValueError as exc:
         return WorkspaceSnapshot.invalid(
-            path=failed_source_path or raw_layers[0][0],
+            path=failed_source_path or raw_layers[0][1],
             message=str(exc),
         )
 
     findings = _unknown_workspace_key_findings(entries_by_path=parsed_layers)
     return _evaluate_named_workspace_config(
         project_root=resolved_config_paths.project_root,
+        user_path=user_path.resolve() if user_path is not None else None,
         committed_path=committed_path.resolve(),
         local_path=local_path.resolve(),
+        user_entries=user_entries,
         committed_entries=committed_entries,
         local_entries=local_entries,
-        source_paths=tuple(path for path, _raw_workspace in raw_layers),
+        source_paths=tuple(path for _kind, path, _raw_workspace in raw_layers),
         initial_findings=tuple(findings),
     )
 
