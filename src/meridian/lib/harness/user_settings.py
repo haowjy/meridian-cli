@@ -1,4 +1,4 @@
-"""Add Meridian's entries to a harness's user settings file, leaving every other byte alone.
+"""Edit a harness's user settings file without reformatting it.
 
 Each adapter names the files and entries it needs in ``user_settings``. A real launch
 adds what's missing before the harness starts, keeping the person's own entries,
@@ -8,12 +8,17 @@ accepted. Bind warns about malformed files and conflicting entries, which stay u
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from meridian.lib.platform.atomic import AtomicReplaceDurabilityError, atomic_replace
+from meridian.lib.platform.locking import lock_file
+from meridian.lib.state.user_paths import get_user_home
 
 type JsonValue = object
 type KeyPath = tuple[str, ...]
@@ -24,9 +29,16 @@ class _Node:
     start: int
     end: int
     value: JsonValue
-    # Objects: (key, value node) in file order. Arrays: (None, item node).
-    children: list[tuple[str | None, _Node]]
+    children: list[_Child]
     kind: str  # "object", "array" or "scalar"
+
+
+@dataclass
+class _Child:
+    key: str | None
+    start: int
+    node: _Node
+    comma: int | None
 
 
 class _ParseError(ValueError):
@@ -35,6 +47,13 @@ class _ParseError(ValueError):
 
 class _ConflictError(ValueError):
     pass
+
+
+def _bad_constant(token: str) -> JsonValue:
+    raise _ParseError(f"invalid JSON constant: {token}")
+
+
+_DECODER = json.JSONDecoder(parse_constant=_bad_constant)
 
 
 class _Parser:
@@ -80,8 +99,8 @@ class _Parser:
             return self._container("array", "]")
         start = self.pos
         try:
-            value, end = json.JSONDecoder().raw_decode(self.text, start)
-        except json.JSONDecodeError as error:
+            value, end = _DECODER.raw_decode(self.text, start)
+        except ValueError as error:
             raise _ParseError(f"invalid value at offset {start}") from error
         self.pos = end
         return _Node(start, end, value, [], "scalar")
@@ -89,32 +108,36 @@ class _Parser:
     def _container(self, kind: str, close: str) -> _Node:
         start = self.pos
         self.pos += 1
-        children: list[tuple[str | None, _Node]] = []
+        children: list[_Child] = []
         while True:
             self._skip()
             if self.text.startswith(close, self.pos):
                 self.pos += 1
                 break
+            entry_start = self.pos
             key: str | None = None
             if kind == "object":
+                if self.text[self.pos : self.pos + 1] != '"':
+                    raise _ParseError(f"object key is not a string at offset {self.pos}")
                 key_node = self._value()
-                if not isinstance(key_node.value, str):
-                    raise _ParseError(f"object key is not a string at offset {key_node.start}")
+                assert isinstance(key_node.value, str)
                 key = key_node.value
                 self._skip()
                 if not self.text.startswith(":", self.pos):
                     raise _ParseError(f"expected ':' at offset {self.pos}")
                 self.pos += 1
-            children.append((key, self._value()))
+            child = self._value()
             self._skip()
-            if self.text.startswith(",", self.pos):
+            comma = self.pos if self.text.startswith(",", self.pos) else None
+            if comma is not None:
                 self.pos += 1
             elif not self.text.startswith(close, self.pos):
                 raise _ParseError(f"expected ',' or {close!r} at offset {self.pos}")
+            children.append(_Child(key, entry_start, child, comma))
         value: JsonValue = (
-            {key: child.value for key, child in children}
+            {child.key: child.node.value for child in children}
             if kind == "object"
-            else [child.value for _, child in children]
+            else [child.node.value for child in children]
         )
         return _Node(start, self.pos, value, children, kind)
 
@@ -132,19 +155,20 @@ class _Style:
     def separator(self, text: str, node: _Node) -> str:
         """What goes before a new child: a new line at the children's indent, or a space."""
 
-        if not node.children:
+        if "\n" not in text[node.start : node.end]:
             return " "
-        last = node.children[-1][1]
-        if "\n" not in text[node.start : last.start]:
-            return " "
-        return self.newline + _line_indent(text, last.start)
+        if node.children:
+            last = node.children[-1]
+            if "\n" in text[node.start : last.start]:
+                return self.newline + _line_indent(text, last.start)
+        return self.newline + _line_indent(text, node.start) + "  "
 
     def render(self, value: JsonValue, indent: str | None, unit: int) -> str:
         """``value`` on one line, or over lines under ``indent``, ``unit`` spaces a level."""
 
         if indent is None:
-            return json.dumps(value, ensure_ascii=False)
-        rendered = json.dumps(value, ensure_ascii=False, indent=unit)
+            return json.dumps(value, ensure_ascii=False, allow_nan=False)
+        rendered = json.dumps(value, ensure_ascii=False, indent=unit, allow_nan=False)
         return rendered.replace("\n", self.newline + indent)
 
 
@@ -190,37 +214,57 @@ def _insert(text: str, node: _Node, pieces: list[str], style: _Style) -> str:
     """Add ``pieces`` (rendered children) after the last child of a container."""
 
     separator = style.separator(text, node)
+    at = node.end - 1
+    while at > node.start + 1 and text[at - 1] in " \t\r\n":
+        at -= 1
+    insertion = ("," + separator).join(pieces)
     if node.children:
-        at = node.children[-1][1].end
-        insertion = "".join(f",{separator}{piece}" for piece in pieces)
-    else:
-        at = node.start + 1
-        insertion = ", ".join(pieces)
+        last = node.children[-1]
+        if last.comma is not None:
+            insertion += ","
+        else:
+            at += 1
+            text = text[: last.node.end] + "," + text[last.node.end :]
+    insertion = separator + insertion if node.children or separator != " " else insertion
     return text[:at] + insertion + text[at:]
 
 
-def _apply(text: str, wanted: ListEntries | ObjectEntry, style: _Style) -> str:
-    """Splice in the missing entry or return the text unchanged."""
-
-    node = _Parser(text).document()
-    if node.kind != "object":
+def _parse_object(text: str) -> _Node:
+    try:
+        root = _Parser(text).document()
+    except RecursionError as error:
+        raise _ParseError("settings are nested too deeply") from error
+    if root.kind != "object":
         raise _ParseError("the top level is not an object")
+    return root
+
+
+def _child(node: _Node, key: str) -> _Node | None:
+    return next((child.node for child in reversed(node.children) if child.key == key), None)
+
+
+def _apply(
+    text: str, wanted: ListEntries | ObjectEntry, style: _Style, *, replace: bool = False
+) -> str:
+    """Splice in the missing entry, or overwrite only the value if asked explicitly."""
+
+    node = _parse_object(text)
     key_path = wanted.key_path
     for depth, key in enumerate(key_path):
-        child = next((child for name, child in reversed(node.children) if name == key), None)
+        child = _child(node, key)
         if child is None:
             missing: JsonValue = (
                 list(wanted.entries) if isinstance(wanted, ListEntries) else wanted.value
             )
             for outer in reversed(key_path[depth + 1 :]):
                 missing = {outer: missing}
-            separator = style.separator(text, node)
-            indent = separator[len(style.newline) :] if separator != " " else None
-            unit = len(indent or "") - len(_line_indent(text, node.start))
-            rendered = style.render(missing, indent, unit if unit > 0 else 2)
+            rendered = _render_child(text, node, style, missing)
             return _insert(text, node, [f"{json.dumps(key)}: {rendered}"], style)
         final = depth == len(key_path) - 1
         if final and isinstance(wanted, ObjectEntry):
+            if replace:
+                rendered = _render_child(text, node, style, wanted.value)
+                return text[: child.start] + rendered + text[child.end :]
             if wanted.conflict is not None and (problem := wanted.conflict(child.value)):
                 raise _ConflictError(problem)
             return text
@@ -229,7 +273,7 @@ def _apply(text: str, wanted: ListEntries | ObjectEntry, style: _Style) -> str:
             raise _ParseError(f"{'.'.join(key_path[: depth + 1])} is not an {expected}")
         node = child
     assert isinstance(wanted, ListEntries)
-    seen = {wanted.identity(item.value) for _, item in node.children}
+    seen = {wanted.identity(item.node.value) for item in node.children}
     absent = [entry for entry in wanted.entries if wanted.identity(entry) not in seen]
     if not absent:
         return text
@@ -237,7 +281,34 @@ def _apply(text: str, wanted: ListEntries | ObjectEntry, style: _Style) -> str:
     return _insert(text, node, pieces, style)
 
 
+def _render_child(text: str, parent: _Node, style: _Style, value: JsonValue) -> str:
+    separator = style.separator(text, parent)
+    indent = separator[len(style.newline) :] if separator != " " else None
+    unit = len(indent or "") - len(_line_indent(text, parent.start))
+    return style.render(value, indent, unit if unit > 0 else 2)
+
+
 _BOM = "\ufeff"
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def _split_document(text: str) -> tuple[str, str, _Style]:
+    bom = _BOM if text.startswith(_BOM) else ""
+    body = text.removeprefix(bom)
+    return bom, body, _Style("\r\n" if "\r\n" in body else "\n")
+
+
+def _write_text(target: Path, text: str) -> None:
+    # Bytes, so no newline translation touches the file's own line endings.
+    with atomic_replace(target, mode="wb") as handle:
+        handle.write(text.encode("utf-8", errors="backslashreplace"))
 
 
 def _planned(settings: UserSettings) -> tuple[Path, str | None, str]:
@@ -247,22 +318,21 @@ def _planned(settings: UserSettings) -> tuple[Path, str | None, str]:
     """
 
     target = settings.path.resolve()
-    try:
-        with target.open(encoding="utf-8", newline="") as handle:
-            original: str | None = handle.read()
-    except FileNotFoundError:
-        original = None
-    current = original or ""
-    bom = _BOM if current.startswith(_BOM) else ""
-    body = current.removeprefix(bom)
+    original = _read_text(target)
+    return target, original, _updated_document(original, settings.entries)
+
+
+def _updated_document(
+    original: str | None, entries: tuple[ListEntries | ObjectEntry, ...], *, replace: bool = False
+) -> str:
+    bom, body, style = _split_document(original or "")
     fresh = not body.strip()
-    style = _Style("\r\n" if "\r\n" in body else "\n")
     text = "{}" if fresh else body
-    for wanted in settings.entries:
-        text = _apply(text, wanted, style)
+    for wanted in entries:
+        text = _apply(text, wanted, style, replace=replace)
     if fresh:
         text = json.dumps(json.loads(text), ensure_ascii=False, indent=2) + "\n"
-    return target, original, bom + text
+    return bom + text
 
 
 def _warning(settings: UserSettings, error: Exception) -> str:
@@ -288,18 +358,25 @@ def user_settings_problem(settings: UserSettings) -> str | None:
     return None
 
 
+@contextmanager
+def user_settings_transaction(path: Path) -> Generator[None]:
+    """Serialize Meridian's writers of the same native settings file."""
+
+    digest = hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+    with lock_file(get_user_home() / "locks" / "user-settings" / f"{digest}.lock"):
+        yield
+
+
 def ensure_user_settings(files: tuple[UserSettings, ...]) -> tuple[str, ...]:
     """Add missing entries independently to each file and return any warnings."""
 
     warnings: list[str] = []
     for settings in files:
         try:
-            target, original, text = _planned(settings)
-            if text != original:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                # Bytes, so no newline translation touches the file's own line endings.
-                with atomic_replace(target, mode="wb") as handle:
-                    handle.write(text.encode("utf-8"))
+            with user_settings_transaction(settings.path):
+                target, original, text = _planned(settings)
+                if text != original:
+                    _write_text(target, text)
         except AtomicReplaceDurabilityError:
             # The rename committed; only crash durability of the directory entry is weaker.
             pass
@@ -308,10 +385,104 @@ def ensure_user_settings(files: tuple[UserSettings, ...]) -> tuple[str, ...]:
     return tuple(warnings)
 
 
+def _entry_parent(path: Path, body: str, keys: KeyPath) -> _Node | None:
+    if not body.strip():
+        return None
+    try:
+        node = _parse_object(body)
+    except _ParseError as error:
+        raise _ParseError(f"{path}: {error}") from error
+    for key in keys:
+        child = _child(node, key)
+        if child is None or child.kind != "object":
+            return None
+        node = child
+    return node
+
+
+def _require_key_path(key_path: KeyPath) -> None:
+    if not key_path:
+        raise ValueError("settings key path cannot be empty")
+
+
+def read_object_entry(path: Path, key_path: KeyPath) -> tuple[bool, JsonValue]:
+    """Read one effective key, distinguishing an absent key from a JSON null."""
+
+    _require_key_path(key_path)
+    original = _read_text(path)
+    if original is None:
+        return False, None
+    parent = _entry_parent(path, original.removeprefix(_BOM), key_path[:-1])
+    child = _child(parent, key_path[-1]) if parent is not None else None
+    return (True, child.value) if child is not None else (False, None)
+
+
+def set_object_entry(path: Path, key_path: KeyPath, value: JsonValue) -> None:
+    """Set a key, creating missing parents and keeping unrelated settings text."""
+
+    _require_key_path(key_path)
+    target = path.resolve()
+    original = _read_text(target)
+    try:
+        updated = _updated_document(original, (ObjectEntry(key_path, value),), replace=True)
+    except _ParseError as error:
+        raise _ParseError(f"{target}: {error}") from error
+    if updated != original:
+        _write_text(target, updated)
+
+
+def _entry_span(text: str, child: _Child) -> tuple[int, int]:
+    start, end = child.start, child.node.end
+    if child.comma is not None and not text[end : child.comma].strip():
+        end = child.comma + 1
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end != -1 and not text[line_start:start].strip() and not text[end:line_end].strip():
+        return line_start, line_end + 1
+    return start, end
+
+
+def remove_object_entry(path: Path, key_path: KeyPath) -> bool:
+    """Remove a key and its separators, leaving other entries and comments alone."""
+
+    _require_key_path(key_path)
+    target = path.resolve()
+    original = _read_text(target)
+    if original is None:
+        return False
+    bom, body, _ = _split_document(original)
+    parent = _entry_parent(target, body, key_path[:-1])
+    if parent is None:
+        return False
+    spans: list[tuple[int, int]] = []
+    last_kept: _Child | None = None
+    for child in parent.children:
+        if child.key != key_path[-1]:
+            last_kept = child
+            continue
+        start, end = _entry_span(body, child)
+        spans.append((start, end))
+        if child.comma is not None and child.comma >= end:
+            # Keep comments between the value and the comma.
+            spans.append((child.comma, child.comma + 1))
+    if not spans:
+        return False
+    if parent.children[-1].comma is None and last_kept is not None and last_kept.comma is not None:
+        spans.append((last_kept.comma, last_kept.comma + 1))
+    for start, end in sorted(spans, reverse=True):
+        body = body[:start] + body[end:]
+    _write_text(target, bom + body)
+    return True
+
+
 __all__ = [
     "ListEntries",
     "ObjectEntry",
     "UserSettings",
     "ensure_user_settings",
+    "read_object_entry",
+    "remove_object_entry",
+    "set_object_entry",
     "user_settings_problem",
+    "user_settings_transaction",
 ]

@@ -22,6 +22,18 @@ meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
 it does with two clones, and how an ID issued before 0.28 behaves in another project (with the
 table of what each command does then) is in [Messaging](../messaging.md).
 
+## Statuslines
+
+Teaching: [Harness statuslines](../statusline.md).
+
+| Command | Does |
+| --- | --- |
+| `meridian statusline` | Preview and edit the layout in a terminal; show status elsewhere |
+| `meridian statusline status` | Show the segment list and setup for each harness |
+| `meridian statusline install [--harness HARNESS]` | Install for Claude Code, agy, Pi, or all detected harnesses |
+| `meridian statusline uninstall [--harness HARNESS]` | Restore the previous entry or remove Meridian's statusline |
+| `meridian statusline render --harness claude\|agy` | Render one line from a harness's JSON payload on stdin |
+
 ## Launching a primary session
 
 Teaching: [Getting started](../getting-started.md), [Delegating work](../spawning.md),

@@ -71,10 +71,12 @@ from the environment. Output is text or `--json`, which scripts and other progra
 ## ops
 
 `lib/ops/`: what each command does once it has its arguments: spawns (`ops/spawn/`), sessions,
-work items, Mars, config, locating a reference (`locate.py`).
+work items, Mars, config, locating a reference (`locate.py`). `lib/statusline/` runs
+the statusline installer, saves the user's segment list, and provides a stdlib-only
+renderer used by both the CLI fast path and the terminal preview.
 
 - Kind: package
-- Paths: `src/meridian/lib/ops`
+- Paths: `src/meridian/lib/ops`, `src/meridian/lib/statusline`
 
 Under `ops/spawn/`, the depth guard and the sandbox check run before any row exists, and
 foreground and background spawns meet at one function (`AGENTS.md` there).

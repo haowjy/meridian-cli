@@ -55,9 +55,10 @@ half-initialized module. A `SpawnParams` field an adapter ignores must be listed
   surface that opens or resumes a session must select the reserved policy agent, or the
   session runs without Meridian's permissions.
 - **A harness's user settings file belongs to the person.** Never remove or rewrite an
-  entry, and write nothing project-specific there. Adapters name the files and entries in
-  `user_settings()`; the shared writer adds only what is missing. It leaves malformed files
-  and conflicting entries alone ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
+  entry during launch, and write nothing project-specific there. Adapters name the files and
+  entries in `user_settings()`; the shared writer adds only what is missing and leaves
+  malformed files and conflicts alone. Explicit statusline setup may replace its own target
+  entry after backing it up ([projections CONTEXT](projections/.context/CONTEXT.md#user-settings)).
 - **`env_defaults()` fills missing or blank child values** from the launch context and
   effective child env, never ambient env. Forced adapter policy rides
   `project_launch_env()`.

@@ -29,6 +29,9 @@ check harnesses.
 On this page: [Claude](#claude), [Codex](#codex), [OpenCode](#opencode), [Pi](#pi),
 [agy](#agy-antigravity).
 
+To customize what Claude Code, agy, or Pi shows in its footer, see
+[Harness statuslines](statusline.md).
+
 ## Claude
 
 ```bash

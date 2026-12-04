@@ -31,6 +31,7 @@ from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.content import project_headless_content
 from meridian.lib.harness.agy.events import AGY_EXTRACTOR, AGY_SEMANTICS
 from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_permissions
+from meridian.lib.harness.agy.process_identity import agy_rows_dir
 from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
@@ -407,7 +408,7 @@ def _resume_chats(pid: int) -> tuple[str, ...]:
     if proc_dir is None:
         return ()
     chats: set[str] = set()
-    for path in (proc_dir / "rows").glob("*.json"):
+    for path in agy_rows_dir(proc_dir).glob("*.json"):
         row = read_json(path)
         chat = row.get("chat_id") if row is not None else None
         if isinstance(chat, str) and is_chat_id(chat):

@@ -150,6 +150,10 @@ _GROUP_HELP: dict[str, GroupHelp] = {
             "clear",
         ),
     ),
+    "statusline": GroupHelp(
+        summary="Preview and set up harness statuslines.",
+        long_help="Open a live preview to choose and reorder statusline segments. Without an interactive terminal, show installation status instead.",
+    ),
     "config": GroupHelp(
         summary="Show resolved configuration and sources.",
         long_help="Repository-level config (meridian.toml) for default agent, model, harness, timeouts, idle notifications, and output verbosity.\n\nResolved values are evaluated independently per field -- a CLI override on one field does not pull other fields from the same source. Use `meridian config show` to see each value with its source annotation.",
@@ -359,6 +363,12 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
         agent_root=True,
         human_root_order=2,
         registration_bucket="work",
+        has_group_app=True,
+    ),
+    "statusline": CommandGroupSpec(
+        help=_GROUP_HELP["statusline"],
+        human_root_order=8,
+        registration_bucket="statusline",
         has_group_app=True,
     ),
     "config": CommandGroupSpec(

@@ -30,8 +30,12 @@ The adapter names the files and entries. Bind warns about each file that can't t
 entry. Real launches (including plugin-held primaries, which have no runner) use
 `lib/harness/user_settings.py` to add missing list items and object keys without changing
 other bytes. The writer follows symlinks, leaves conflicts alone, and tries each file
-independently. It can't coordinate with a harness that writes its own config without a
-shared lock. Meridian never cleans up older grants or writes `~/.claude.json` or
+independently. Explicit statusline setup uses the same settings-file lock but may replace
+`statusLine`: it saves the prior JSON value before touching the file and restores the value
+on uninstall only if Meridian's command is still installed. The backup is keyed by the
+resolved settings path, so separate config directories don't share a backup. Meridian
+writers cannot coordinate with harnesses that do not share the lock.
+Meridian never cleans up older grants or writes `~/.claude.json` or
 `$CODEX_HOME/config.toml`: `meridian doctor` prints one-time setup instructions for
 hand-started sessions.
 

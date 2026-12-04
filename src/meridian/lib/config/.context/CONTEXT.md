@@ -9,3 +9,7 @@ routing follows Mars-installed agents rather than project config.
 
 KB `mars/model-resolution.md` ("Policies and fallback") explains how routing
 and per-launch policy layer over project config.
+
+The statusline reads its segments directly from user config on each render. Keep the
+reader free of third-party dependencies; it runs before the CLI imports the regular
+config loader. Project config cannot choose the segments.

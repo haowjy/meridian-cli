@@ -1,0 +1,94 @@
+# Harness statuslines
+
+Meridian bundles a customizable statusline for Claude Code and Antigravity CLI
+(`agy`), and a Pi extension that adds the Meridian session ID (chat ID for
+interactive sessions, spawn ID for spawned children) to Pi's existing footer.
+Nothing changes in your harness configs until you run `meridian statusline install`.
+
+## Install, check, or uninstall
+
+To install Meridian's statusline in Claude Code, check what is configured, and
+later restore your previous setting:
+
+```bash
+meridian statusline install --harness claude
+meridian statusline status
+meridian statusline uninstall --harness claude
+```
+
+Pass `--harness agy` or `--harness pi` to target those harnesses individually.
+Without `--harness`, `install` targets every supported harness whose config
+directory or executable (`claude`, `agy`, `pi`) is present, and `uninstall`
+targets every supported harness with a config directory or saved backup.
+Restart an open harness session if it doesn't pick up the updated setting right
+away.
+
+| Harness | File Meridian edits | Behavior |
+| --- | --- | --- |
+| Claude Code | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`) | Replaces only the `statusLine` key with `meridian statusline render --harness claude`; preserves the rest of the file and comments. |
+| `agy` | `~/.gemini/antigravity-cli/settings.json` | Replaces only the `statusLine` key with `meridian statusline render --harness agy`; preserves the rest of the file and comments. |
+| Pi | `$PI_CODING_AGENT_DIR/extensions/meridian-statusline.ts` (default `~/.pi/agent/extensions/meridian-statusline.ts`) | Writes a Meridian-managed extension adding the Meridian session ID to Pi's stock footer. Leaves any existing unmanaged file at that path untouched. |
+
+Before replacing `statusLine` in Claude Code or `agy`, Meridian saves the
+previous entry (or records that none existed) under
+`~/.meridian/statusline/backups/`, keyed by the resolved settings file path.
+`uninstall` edits a settings file only while its `statusLine.command` still
+points at `meridian statusline render`: it restores the backup (or removes
+`statusLine` if none existed before install) and deletes the backup. If you
+changed or removed `statusLine` by hand after installing, `uninstall` leaves
+the settings file untouched and clears the unused backup.
+
+Codex and OpenCode are unsupported.
+
+Pass `--json` to `status`, `install`, or `uninstall` for machine-readable
+output (`segments` plus per-harness `harness`, `supported`, `state`,
+`settings_path`, `has_backup`, and `detail` / `outcome`). If any harness fails
+during `install` or `uninstall`, Meridian still processes the remaining
+harnesses and exits nonzero.
+
+## Preview and customize
+
+Run `meridian statusline` in an interactive terminal to open the live
+customizer. The top panel previews the Claude Code and `agy` layouts with
+sample data at your terminal width (Pi uses its own footer and is not previewed
+here).
+
+- Use Up/Down or `k`/`j` to select a segment. Space or Enter toggles it.
+- Use Shift+Up/Down, `K`/`J`, or `[`/`]` to reorder segments. Enabled segments
+  render in the order shown. Press `r` to reset the preview to the default
+  layout (press `s` afterwards if you want to save that reset).
+- Press `s` to save the segment list to `~/.meridian/config.toml`, then `q` or
+  Esc to quit. The `* unsaved` marker means the preview differs from
+  `~/.meridian/config.toml`; quitting without saving discards those edits.
+- Press `i` to run `install` or `u` to run `uninstall` across detected
+  harnesses immediately (these keys do not save the preview layout).
+
+Without an interactive terminal (for example when piped or redirected),
+`meridian statusline` prints the same summary as `meridian statusline status`.
+
+## Edit the layout in TOML
+
+To show the model, session cost, and Git branch in that order, edit
+`~/.meridian/config.toml` (project `meridian.toml` files cannot override this
+section):
+
+```toml
+[statusline]
+segments = ["model", "cost", "branch"]
+```
+
+`meridian statusline render` reads `~/.meridian/config.toml` on each redraw, so
+Claude Code and `agy` pick up layout edits without reinstalling. The renderer
+skips any segment whose data the harness did not supply. Pi's extension does
+not read `segments`.
+
+| Segment | Shows |
+| --- | --- |
+| `model` | The active model display name. |
+| `context` | Context usage percentage and window size. |
+| `quota` | Five-hour and weekly quota usage percentages, when reported by the harness. |
+| `cache` | Prompt cache status (`CW cold` or remaining warm time like `12m`). Claude Code only. |
+| `meridian_id` | The Meridian session ID (chat ID for interactive sessions, spawn ID for spawned children). |
+| `cost` | Total session cost in USD, when reported. |
+| `cwd` | Basename of the current working directory. |
+| `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. |

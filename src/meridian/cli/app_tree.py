@@ -46,6 +46,7 @@ models_app = _group_app("models")
 streaming_app = _group_app("streaming")
 test_app = _group_app("test")
 config_app = _group_app("config")
+statusline_app = _group_app("statusline")
 workspace_app = _group_app("workspace")
 kg_app = _group_app("kg")
 mermaid_app = _group_app("mermaid")
@@ -78,6 +79,7 @@ app.command(models_app, name="models")
 app.command(streaming_app, name="streaming")
 app.command(test_app, name="test")
 app.command(config_app, name="config")
+app.command(statusline_app, name="statusline")
 app.command(workspace_app, name="workspace")
 app.command(kg_app, name="kg")
 app.command(mermaid_app, name="mermaid")
@@ -97,6 +99,7 @@ for _group_name, _group_app_obj in {
     "session": session_app,
     "work": work_app,
     "config": config_app,
+    "statusline": statusline_app,
     "context": context_app,
     "hooks": hooks_app,
     "task-dir": task_dir_app,
@@ -139,6 +142,7 @@ __all__ = [
     "report_app",
     "session_app",
     "spawn_app",
+    "statusline_app",
     "streaming_app",
     "task_dir_app",
     "telemetry_app",

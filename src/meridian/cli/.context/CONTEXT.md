@@ -42,6 +42,12 @@ this one included, takes its environment from `mars_launch.mars_env`: a variable
 passes Mars goes there. A value that needs the Meridian config (`MERIDIAN_DELIVERS_AGENTS`)
 is a `mars_env` argument the caller computes, so `mars_launch` never imports the loader.
 
+`meridian statusline render` uses a separate stdlib-only entrypoint path: each
+harness repaint starts a process, so it must not pay for CLI setup or load
+the project config. Help goes through normal dispatch; the handler uses the
+same renderer. The group owns `--harness` after its command name, where it
+selects settings to manage rather than a harness to launch.
+
 `meridian harness-mcp stdio` also enters through the fast path. It serves one tool using
 the inherited session identity; stdout belongs to MCP. `meridian harness-mcp agy` enters
 through the plugin-hosted dispatch because it still owns interactive rows.
