@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.14] - 2026-12-04
+
+### Fixed
+- Claude Code's statusline shows the window its context percentage is measured against
+  (`12%/400k`) instead of the model's full window (`12%/1000k`), which made 47k tokens
+  read as 120k. When the window can't be told, only the percentage shows.
+
 ## [0.33.13] - 2026-12-04
 
 ### Changed
