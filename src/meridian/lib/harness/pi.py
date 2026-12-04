@@ -24,6 +24,7 @@ from meridian.lib.harness.adapter import (
     SpawnParams,
     TranscriptFileFacts,
     TranscriptView,
+    WorkspaceRoots,
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
 from meridian.lib.harness.bundle import (
@@ -273,6 +274,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             transport_ids=(TransportId.STREAMING,),
             launch_spec_cls="ResolvedLaunchSpec",
             bootstrap_mode=BootstrapMode.SUBPROCESS_ONLY,
+            workspace_roots=WorkspaceRoots.UNRESTRICTED,
             primary_stderr_log=True,
             forbidden_child_env_keys=_PI_FORBIDDEN_CHILD_ENV,
         )

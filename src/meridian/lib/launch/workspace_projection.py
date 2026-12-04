@@ -9,6 +9,7 @@ from meridian.lib.harness.adapter import WorkspaceRoots
 
 WorkspaceApplicability = Literal[
     "active",
+    "unrestricted",
     "unsupported:requires_config_generation",
     "ignored:no_roots",
 ]
@@ -47,6 +48,9 @@ def project_workspace_roots(
     support: WorkspaceRoots,
     roots: tuple[Path, ...],
 ) -> ProjectionResult:
+
+    if support is WorkspaceRoots.UNRESTRICTED:
+        return ProjectionResult(applicability="unrestricted")
 
     if not roots:
         return ProjectionResult(applicability="ignored:no_roots")

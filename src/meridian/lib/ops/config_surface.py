@@ -86,7 +86,11 @@ class ConfigSurfaceWorkspace(BaseModel):
                     roots=projectable_roots,
                 ).applicability
                 for harness_id, contract in _contracts_in_id_order()
-                if contract.workspace_roots is not WorkspaceRoots.NONE
+                if contract.workspace_roots
+                not in (
+                    WorkspaceRoots.NONE,
+                    WorkspaceRoots.UNRESTRICTED,
+                )
             },
             roots_detail=tuple(
                 ConfigSurfaceWorkspaceRootDetail(

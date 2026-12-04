@@ -115,6 +115,8 @@ class WorkspaceRoots(StrEnum):
     """How a harness takes extra workspace roots."""
 
     NONE = "none"
+    # Harness enforces no filesystem boundary, so extra roots need no projection.
+    UNRESTRICTED = "unrestricted"
     # `--add-dir <root>` arguments on the launch command.
     ADD_DIR_ARGS = "add_dir_args"
     # The adapter's `project_launch_env` carries the roots.
