@@ -435,11 +435,12 @@ an empty success. Scoped `ask` rules become denies so the model can report the r
 `approval: never` skips permission prompts, but does not bypass deny rules.
 agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project
 and `/tmp` writes remain possible, but Meridian writes under `~/.meridian` fail
-read-only. Meridian registers the MCP tool before starting agy, including for
+read-only. Meridian registers the MCP tool and adds `mcp(meridian/meridian)` to
+`~/.gemini/antigravity-cli/settings.json` before starting agy, including for
 background spawns. For example:
 
 ```bash
-meridian spawn -m neon --approval never -p 'Use mcp_meridian_meridian to run spawn list.'
+meridian spawn -m neon -p 'Use mcp_meridian_meridian to run spawn list.'
 ```
 
 The tool uses the spawn's own Meridian identity even in an unsynced checkout.
@@ -495,7 +496,7 @@ The model calls `mcp_meridian_meridian` with the arguments after `meridian` in
 `inbox`, the granted work lifecycle commands, `notify`, help and read-only commands.
 Config writes, root launches and other ungranted actions are refused.
 These commands go through the tool on the first attempt, not through a shell or
-`BypassSandbox`. The first call in a conversation asks you. On the first hook call the session also
+`BypassSandbox`. Meridian allows `mcp(meridian/meridian)` in `~/.gemini/antigravity-cli/settings.json` so calls do not prompt once agy has loaded that file. On the first hook call the session also
 gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool;
 its own chat and spawn IDs arrive one message later, so the first prompt lacks them.
 
@@ -526,13 +527,14 @@ session's attached item. If that shell can read Meridian's state, pass the item 
   budget. Use `spawn show` if you need the rest of a truncated report. The session
   does not need to block on `spawn wait`. A result already collected by `spawn wait`
   is not delivered again.
-- **The watcher's sandbox grant.** The watcher runs in `agy`'s terminal
-  sandbox, which hides `~/.meridian`. So `meridian agy` (and the plugin, when a conversation
-  registers) adds `read_file(<home>/.meridian/agy/watch)` to `permissions.allow` in
+- **The watcher and Meridian tool grants.** The watcher runs in `agy`'s terminal
+  sandbox, which hides `~/.meridian`, and MCP tools require approval unless allowed. So
+  `meridian agy`, `meridian spawn` and the plugin (when a conversation registers) add
+  `read_file(<home>/.meridian/agy/watch)` and `mcp(meridian/meridian)` to `permissions.allow` in
   `~/.gemini/antigravity-cli/settings.json`. That folder holds only lock and timestamp files:
   message text and senders stay outside the sandbox. Every other key in the file is kept, a file
-  Meridian cannot parse is left alone, and the rule is added again if `agy`'s `/config` removes
-  it. `agy` reads the file only at start, so restart an `agy` that began before the rule existed.
+  Meridian cannot parse is left alone, and the rules are added again if `agy`'s `/config` removes
+  them. `agy` reads the file only at start, so restart an `agy` that began before the rules existed.
 - **Reading.** `meridian session log`, `session search` and `spawn --from <chat>` work on an
   `agy` chat as on any other. Google does not document the transcript format; entries Meridian
   does not recognize are skipped and the log says it is incomplete. Native `agy` subagents are

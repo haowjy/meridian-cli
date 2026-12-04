@@ -108,6 +108,7 @@ def test_first_background_launch_registers_mcp_before_exec(
         "#!/bin/sh\n"
         'if [ -n "$_MERIDIAN_AGY_RUNNER" ]; then\n'
         '  cat "$HOME/.gemini/config/mcp_config.json" > mcp-at-start.json\n'
+        '  cat "$HOME/.gemini/antigravity-cli/settings.json" > settings-at-start.json\n'
         "fi\n"
     )
 
@@ -131,6 +132,8 @@ def test_first_background_launch_registers_mcp_before_exec(
     meridian("spawn", "wait", spawn_id)
     config = json.loads((project / "mcp-at-start.json").read_text())
     assert config["mcpServers"]["meridian"]["args"] == ["harness-mcp", "agy"]
+    settings = json.loads((project / "settings-at-start.json").read_text())
+    assert "mcp(meridian/meridian)" in settings["permissions"]["allow"]
 
 
 def test_tool_result_shows_stdout_stderr_and_exit_code() -> None:

@@ -94,7 +94,7 @@ Agents route to their configured model and harness automatically. Each spawn get
 ## Uninstalling
 
 `uv tool uninstall meridian-cli` removes only the command. Meridian can also leave a sync
-service, Codex rule files, a server registration and a sandbox rule in Antigravity,
+service, Codex rule files, a server registration and allow rules in Antigravity,
 entries in Claude's and OpenCode's user settings, files in your projects' harness folders and its state in
 `~/.meridian`, and it never cleans any of them up. The sessions it launched stay in each
 harness's own store (`~/.claude`, `~/.codex`, `~/.pi`, …) and remain resumable without
@@ -144,9 +144,10 @@ everywhere below. Steps 1 to 7 need the `meridian` command, so do them before st
    Only remove the Meridian registrations. Claude Code and Codex sessions started
    through Meridian get their registration per launch; those need no cleanup.
    For Antigravity, use `agy mcp remove meridian` to remove the user-wide entry.
-   In ~/.gemini/antigravity-cli/settings.json (Antigravity's settings), remove the one
-   entry `read_file(<Meridian home>/agy/watch)` from `permissions.allow`, where <Meridian
-   home> is ~/.meridian written out in full. Keep the file valid JSON.
+   In ~/.gemini/antigravity-cli/settings.json (Antigravity's settings), remove the entries
+   `read_file(<Meridian home>/agy/watch)` and `mcp(meridian/meridian)` from
+   `permissions.allow`, where <Meridian home> is ~/.meridian written out in full. Keep the
+   file valid JSON.
 
 5. Harness user settings. In settings.json in ~/.claude (or $CLAUDE_CONFIG_DIR), remove
    the `mcp__meridian__meridian` allow and the entries of `permissions.allow` that start
