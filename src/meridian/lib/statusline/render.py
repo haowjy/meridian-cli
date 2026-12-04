@@ -125,12 +125,19 @@ def render_statusline(
     branch = _display_text(branch)
 
     context = ""
-    if data.ctx_pct is not None:
-        if data.ctx_tokens_k is not None and data.ctx_size_k:
-            text = f"{data.ctx_tokens_k}k/{data.ctx_size_k}k"
-        else:
-            text = f"{data.ctx_pct}%" + (f"/{data.ctx_size_k}k" if data.ctx_size_k else "")
-        context = _colored(_pct_color(data.ctx_pct, 75, 90), text)
+    if data.ctx_tokens_k is not None and data.ctx_size_k:
+        tokens, size = data.ctx_tokens_k, data.ctx_size_k
+        color = (
+            _RED
+            if tokens >= min(size * 0.7, 500)
+            else _YELLOW
+            if tokens >= min(size * 0.5, 300)
+            else _GREEN
+        )
+        context = _colored(color, f"{tokens}k/{size}k")
+    elif data.ctx_pct is not None:
+        text = f"{data.ctx_pct}%" + (f"/{data.ctx_size_k}k" if data.ctx_size_k else "")
+        context = _colored(_pct_color(data.ctx_pct, 40, 60), text)
     # Claude Code already names the agent on the prompt border.
     profile = _display_text(agent) if harness != "claude" else ""
     mid = _display_text(meridian_id)
