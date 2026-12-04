@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.17] - 2026-12-04
+
+### Fixed
+- `meridian --from` can be passed more than once to start a primary from several sessions, as `meridian spawn --from` already could. Before, a second `--from` failed with "Parameter --from specified multiple times."
+
 ## [0.33.16] - 2026-12-04
 
 ### Fixed
