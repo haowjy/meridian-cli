@@ -15,6 +15,7 @@ from meridian.lib.harness.agy.process_identity import (
     agy_state_root,
     process_parent_and_birth,
 )
+from meridian.lib.harness.agy.state import AGENT_ENV, PROJECT_ENV
 from meridian.lib.state.user_paths import get_user_home
 
 
@@ -35,8 +36,12 @@ def resolve_statusline_identity(
     if harness == "agy":
         # An interactive agy's row names its own session; the env may be an outer session's.
         row = _agy_row(source, conversation_id, env=env, user_home=user_home, ppid=ppid)
+        agent = source.get(AGENT_ENV, "")
         if row is not None:
-            return row
+            return row if row.agent else row._replace(agent=agent)
+        if source.get(PROJECT_ENV):
+            # Meridian launched this agy; it has no row until its first message.
+            return StatuslineIdentity("", agent)
     direct = source.get("MERIDIAN_CHAT_ID") or source.get("MERIDIAN_SPAWN_ID") or ""
     if direct:
         return StatuslineIdentity(direct, source.get("MERIDIAN_SESSION_AGENT", ""))

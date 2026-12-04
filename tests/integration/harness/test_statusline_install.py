@@ -151,6 +151,21 @@ def test_statusline_uses_live_agy_process_row(dirs: tuple[Path, Path, Path]) -> 
         user_home=user_home,
         env={"MERIDIAN_SPAWN_ID": "p3", "MERIDIAN_SESSION_AGENT": "reviewer"},
     ) == ("p3", "reviewer")
+    # A Meridian-launched agy has no row before its first message; the env's chat is an
+    # outer session's.
+    assert resolve_statusline_identity(
+        "agy",
+        ppid=1,
+        user_home=user_home,
+        env={
+            "MERIDIAN_CHAT_ID": "c2",
+            "_MERIDIAN_AGY_PROJECT": "/repo",
+            "_MERIDIAN_AGY_AGENT": "tech-lead",
+        },
+    ) == ("", "tech-lead")
+    assert resolve_statusline_identity(
+        "agy", ppid=pid, user_home=user_home, env={"_MERIDIAN_AGY_AGENT": "coder"}
+    ) == ("p2", "coder")
     (rows / "a.json").write_text("[malformed")
     assert resolve_statusline_identity(
         "agy", conversation_id="a", ppid=pid, user_home=user_home, env={}
