@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-from bisect import bisect_right
 from dataclasses import dataclass
 from typing import cast
 
@@ -54,31 +53,15 @@ def _used_quota(value: object) -> int | None:
 def _claude_context_size(
     size: int | float | None, used: int | float | None, tokens: int | float | None
 ) -> int | float | None:
-    if not (
-        isinstance(size, int)
-        and 0 < size < 2**53
-        and isinstance(used, int)
-        and 0 < used <= 100
-        and isinstance(tokens, int)
-        and tokens > 0
-    ):
+    """The window Claude's percentage is measured against, or None when it can't be told."""
+    if size is None or not used or not tokens or used <= 0 or tokens <= 0:
         return size
-
-    # Claude rounds to a whole percent and caps it at 100. Only show a size
-    # when exactly one candidate (the full window or a 100k picker step) fits.
-    def usage(window: int) -> float:
-        return min(tokens, window) / window * 100
-
-    low, high = used - 0.5, used + 0.5
-    steps = range(100_000, size, 100_000)
-    # Usage decreases as the candidate window grows.
-    first = bisect_right(steps, -high, key=lambda window: -usage(window))
-    full_fits = low <= usage(size) < high
-    if first == len(steps) or usage(steps[first]) < low:
-        return size if full_fits else None
-    if full_fits or (first + 1 < len(steps) and usage(steps[first + 1]) >= low):
-        return None
-    return steps[first]
+    # Claude measures against its auto-compact window, rounds to a whole percent, caps at
+    # 100, and doesn't send the window: keep the one candidate (the model's window or a 100k
+    # step of the settings picker) whose rounded percentage matches.
+    candidates = [*range(100_000, int(size), 100_000), size]
+    fits = [w for w in candidates if round(min(tokens / w * 100, 100)) == round(used)]
+    return fits[0] if len(fits) == 1 else None
 
 
 def parse_payload(harness: str, raw_json: str) -> StatuslineData:
