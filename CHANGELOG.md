@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.9] - 2026-12-04
+
+### Fixed
+- `meridian agy` and `agy` spawns now pass this project's Meridian runtime root (`~/.meridian/projects/<id>`) via `--add-dir`, matching Claude and Codex, so writing prompt files or artifacts into an ambient work directory (`spawns/<id>/work/` or `sessions/<chat>/work/`) no longer triggers `agy`'s `outside workspace` approval prompt.
+
 ## [0.33.8] - 2026-12-04
 
 ### Fixed
