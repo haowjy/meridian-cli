@@ -66,7 +66,7 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     ctx_pct = round(used) if used is not None else None
     size = _number(context.get("context_window_size"))
     size_k = int(size // 1000) if size is not None and size >= 1000 else None
-    # Claude's percentage is of its auto-compact window, so take its token count. Agy's
+    # Claude's percentage is of its auto-compact window (when on), so take its token count. Agy's
     # percentage is of the window it sends, and its token field leaves out output tokens.
     if harness == "agy":
         tokens = used * size / 100 if used is not None and size is not None else None
