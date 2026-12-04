@@ -88,14 +88,25 @@ def test_statusline_layout_colors_and_missing_fields() -> None:
     line = render_statusline(
         data,
         harness="agy",
-        segments=("model", "context", "quota", "cache", "meridian_id", "cost", "cwd", "branch"),
+        segments=(
+            "model",
+            "context",
+            "quota",
+            "cache",
+            "agent",
+            "meridian_id",
+            "cost",
+            "cwd",
+            "branch",
+        ),
+        agent="tech-\nlead",
         meridian_id="p123",
         width=78,
     )
     assert line == (
         "\x1b[36mModel\x1b[0m \x1b[33m40%/200k\x1b[0m 5h \x1b[31m85%\x1b[0m "
-        "7d \x1b[32m59%\x1b[0m \x1b[38;5;111mp123\x1b[0m "
-        "\x1b[2m$1.23\x1b[0m \x1b[2mrepo\x1b[0m" + " " * 26 + "\x1b[35mmain\x1b[0m"
+        "7d \x1b[32m59%\x1b[0m \x1b[38;5;111mtech-lead\x1b[0m \x1b[38;5;111mp123\x1b[0m "
+        "\x1b[2m$1.23\x1b[0m \x1b[2mrepo\x1b[0m" + " " * 16 + "\x1b[35mmain\x1b[0m"
     )
     assert len(re.sub(r"\x1b\[[\d;]*m", "", line)) == 74
     assert render_statusline(StatuslineData(), harness="claude") == "\x1b[36m?\x1b[0m"
@@ -105,11 +116,17 @@ def test_statusline_layout_colors_and_missing_fields() -> None:
 
 
 @pytest.mark.parametrize(
-    ("harness", "plain"), [("claude", "Model main"), ("agy", "Model p123 main")]
+    ("harness", "width", "plain"),
+    [
+        ("claude", 29, "Model tech-lead p123 main"),
+        ("claude", 19, "Model p123 main"),
+        ("claude", 14, "Model main"),
+        ("agy", 14, "Model tech-lead p123 main"),
+    ],
 )
-def test_statusline_narrow_layout(harness: str, plain: str) -> None:
-    data = StatuslineData(model="Model", branch="main", term_width=14)
-    line = render_statusline(data, harness=harness, meridian_id="p123")
+def test_statusline_narrow_layout(harness: str, width: int, plain: str) -> None:
+    data = StatuslineData(model="Model", branch="main", term_width=width)
+    line = render_statusline(data, harness=harness, agent="tech-lead", meridian_id="p123")
     assert re.sub(r"\x1b\[[\d;]*m", "", line) == plain
     reordered = render_statusline(data, harness=harness, segments=("branch", "model"), width=80)
     assert re.sub(r"\x1b\[[\d;]*m", "", reordered) == "main Model"

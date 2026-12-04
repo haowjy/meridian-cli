@@ -381,6 +381,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
             {
                 "spawn_id": held.spawn_id,
                 "chat_id": held.chat_id,
+                "agent": agent,
                 "project_root": project_root.as_posix(),
                 "runtime_root": runtime_root.as_posix(),
                 "launch_number": launch.n,

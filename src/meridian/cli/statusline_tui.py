@@ -97,6 +97,7 @@ def _preview(harness: str, segments: Sequence[str], width: int) -> ANSI:
         data,
         harness=harness,
         segments=segments,
+        agent="tech-lead",
         meridian_id="c20928",
         now=expires - 12 * 60 if expires is not None else None,
         width=width,

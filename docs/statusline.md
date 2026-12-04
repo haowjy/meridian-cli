@@ -1,8 +1,8 @@
 # Harness statuslines
 
 Meridian bundles a customizable statusline for Claude Code and Antigravity CLI
-(`agy`), and a Pi extension that adds the Meridian session ID (chat ID for
-interactive sessions, spawn ID for spawned children) to Pi's existing footer.
+(`agy`), and a Pi extension that adds the Meridian agent profile and session ID
+(chat ID for interactive sessions, spawn ID for spawned children) to Pi's footer.
 Nothing changes in your harness configs until you run `meridian statusline install`.
 
 ## Install, check, or uninstall
@@ -27,7 +27,7 @@ away.
 | --- | --- | --- |
 | Claude Code | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`) | Replaces only the `statusLine` key with `meridian statusline render --harness claude`; preserves the rest of the file and comments. |
 | `agy` | `~/.gemini/antigravity-cli/settings.json` | Replaces only the `statusLine` key with `meridian statusline render --harness agy`; preserves the rest of the file and comments. |
-| Pi | `$PI_CODING_AGENT_DIR/extensions/meridian-statusline.ts` (default `~/.pi/agent/extensions/meridian-statusline.ts`) | Writes a Meridian-managed extension adding the Meridian session ID to Pi's stock footer. Leaves any existing unmanaged file at that path untouched. |
+| Pi | `$PI_CODING_AGENT_DIR/extensions/meridian-statusline.ts` (default `~/.pi/agent/extensions/meridian-statusline.ts`) | Writes a Meridian-managed extension adding the agent profile and Meridian session ID to Pi's stock footer. Leaves any existing unmanaged file at that path untouched. |
 
 Before replacing `statusLine` in Claude Code or `agy`, Meridian saves the
 previous entry (or records that none existed) under
@@ -68,19 +68,21 @@ Without an interactive terminal (for example when piped or redirected),
 
 ## Edit the layout in TOML
 
-To show the model, session cost, and Git branch in that order, edit
+To show the model, Meridian agent profile, session ID, and Git branch in that order, edit
 `~/.meridian/config.toml` (project `meridian.toml` files cannot override this
 section):
 
 ```toml
 [statusline]
-segments = ["model", "cost", "branch"]
+segments = ["model", "agent", "meridian_id", "branch"]
 ```
 
 `meridian statusline render` reads `~/.meridian/config.toml` on each redraw, so
-Claude Code and `agy` pick up layout edits without reinstalling. The renderer
-skips any segment whose data the harness did not supply. Pi's extension does
-not read `segments`.
+Claude Code and `agy` pick up layout edits without reinstalling. The default
+order is model, context, quota, cache, agent, Meridian ID, then branch. If you
+already saved a custom segment list, add `agent` to it to show the profile
+selected by a launch such as `meridian agy -a tech-lead`. Missing values are
+omitted. Pi's extension does not read `segments`.
 
 | Segment | Shows |
 | --- | --- |
@@ -88,7 +90,8 @@ not read `segments`.
 | `context` | Context usage percentage and window size. |
 | `quota` | Five-hour and weekly quota usage percentages, when reported by the harness. |
 | `cache` | Prompt cache status (`CW cold` or remaining warm time like `12m`). Claude Code only. |
+| `agent` | The Meridian agent profile name, such as `tech-lead`. |
 | `meridian_id` | The Meridian session ID (chat ID for interactive sessions, spawn ID for spawned children). |
 | `cost` | Total session cost in USD, when reported. |
 | `cwd` | Basename of the current working directory. |
-| `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. |
+| `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the agent first, then the session ID if needed. |

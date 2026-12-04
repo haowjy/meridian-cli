@@ -2,6 +2,24 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.33.11
+
+### Statuslines show the Meridian agent profile
+
+No migration is needed. Claude Code and Antigravity CLI show the agent profile
+next to the session ID in the default layout. If you saved a custom layout,
+add `agent` to your [segment list](statusline.md#edit-the-layout-in-toml).
+Open agy sessions keep showing only the ID until reopened: their old
+per-process rows don't record the profile. In agy, the statusline now prefers
+the session's own row over Meridian variables inherited from an outer session. No sessions or transcripts are changed.
+
+If you installed the Pi extension earlier, run
+`meridian statusline uninstall --harness pi` and then
+`meridian statusline install --harness pi` to update it. Restart Pi to load it.
+
+Meridian 0.33.10 ignores the new field in agy's rows. On rollback, uninstall and
+reinstall the Pi extension with 0.33.10 if you want the ID-only footer back.
+
 ## 0.33.1
 
 ### Antigravity loads the Meridian tool from user config

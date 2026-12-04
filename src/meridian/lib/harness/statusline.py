@@ -16,7 +16,8 @@ export default function (pi: ExtensionAPI) {{
     pi.on(event, (_event, ctx) => {{
       if (!ctx.hasUI) return;
       const mid = process.env.MERIDIAN_CHAT_ID || process.env.MERIDIAN_SPAWN_ID;
-      ctx.ui.setStatus("meridian", mid);
+      const agent = process.env.MERIDIAN_SESSION_AGENT;
+      ctx.ui.setStatus("meridian", mid && agent ? `${{agent}} ${{mid}}` : mid);
     }});
   }}
 }}
