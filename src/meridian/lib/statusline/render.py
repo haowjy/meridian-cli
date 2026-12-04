@@ -10,7 +10,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from meridian.lib.harness.statusline_identity import resolve_meridian_id
+from meridian.lib.harness.statusline_identity import StatuslineIdentity, resolve_statusline_identity
 from meridian.lib.statusline.fast_config import DEFAULT_SEGMENTS, load_fast_statusline_config
 from meridian.lib.statusline.payload import StatuslineData, parse_payload
 
@@ -109,6 +109,7 @@ def render_statusline(
     *,
     harness: str,
     segments: Sequence[str] = DEFAULT_SEGMENTS,
+    agent: str = "",
     meridian_id: str = "",
     now: float | None = None,
     width: int | None = None,
@@ -123,6 +124,7 @@ def render_statusline(
     if data.ctx_pct is not None:
         size = f"/{data.ctx_size_k}k" if data.ctx_size_k else ""
         context = _colored(_pct_color(data.ctx_pct, 40, 60), f"{data.ctx_pct}%{size}")
+    profile = _display_text(agent)
     mid = _display_text(meridian_id)
     rendered = {
         "model": _colored(_CYAN, _display_text(data.model) or "?"),
@@ -131,6 +133,7 @@ def render_statusline(
             filter(None, (_quota("5h", data.five_h_pct), _quota("7d", data.seven_d_pct)))
         ),
         "cache": _cache(data, now) if "cache" in segments else "",
+        "agent": _colored(_ID, profile) if profile else "",
         "meridian_id": _colored(_ID, mid) if mid else "",
         "cost": _colored(_DIM, f"${data.cost_usd:.2f}") if data.cost_usd is not None else "",
         "cwd": _colored(_DIM, _display_text(Path(data.cwd).name)) if data.cwd else "",
@@ -145,9 +148,14 @@ def render_statusline(
     left_segments = shown[:-1]
     left = " ".join(rendered[segment] for segment in left_segments)
     gap = usable - _visible_length(left) - len(branch)
-    if usable and gap < 1 and harness == "claude" and "meridian_id" in left_segments:
-        left = " ".join(rendered[segment] for segment in left_segments if segment != "meridian_id")
-        gap = usable - _visible_length(left) - len(branch)
+    if usable and harness == "claude":
+        for optional in ("agent", "meridian_id"):
+            if gap >= 1:
+                break
+            if optional in left_segments:
+                left_segments = [segment for segment in left_segments if segment != optional]
+                left = " ".join(rendered[segment] for segment in left_segments)
+                gap = usable - _visible_length(left) - len(branch)
     padding = " " * gap if gap >= 1 else " " if left else ""
     return left + padding + rendered["branch"]
 
@@ -167,10 +175,10 @@ def run_render_fast_path(argv: Sequence[str]) -> int:
         raw = ""
     data = parse_payload(harness, raw)
     config = load_fast_statusline_config()
-    mid = (
-        resolve_meridian_id(harness, conversation_id=data.conversation_id)
-        if "meridian_id" in config.segments
-        else ""
+    identity = (
+        resolve_statusline_identity(harness, conversation_id=data.conversation_id)
+        if "agent" in config.segments or "meridian_id" in config.segments
+        else StatuslineIdentity()
     )
     width = data.term_width
     if not width:
@@ -180,7 +188,12 @@ def run_render_fast_path(argv: Sequence[str]) -> int:
             width = None
     print(
         render_statusline(
-            data, harness=harness, segments=config.segments, meridian_id=mid, width=width
+            data,
+            harness=harness,
+            segments=config.segments,
+            agent=identity.agent,
+            meridian_id=identity.meridian_id,
+            width=width,
         )
     )
     return 0

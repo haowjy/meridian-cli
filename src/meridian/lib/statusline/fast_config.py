@@ -10,12 +10,21 @@ from typing import cast
 
 from meridian.lib.state.user_paths import get_user_home
 
-DEFAULT_SEGMENTS: tuple[str, ...] = ("model", "context", "quota", "cache", "meridian_id", "branch")
+DEFAULT_SEGMENTS: tuple[str, ...] = (
+    "model",
+    "context",
+    "quota",
+    "cache",
+    "agent",
+    "meridian_id",
+    "branch",
+)
 SEGMENT_SPECS: tuple[tuple[str, str, str], ...] = (
     ("model", "Model", "The model answering this session."),
     ("context", "Context", "Percentage used and total context window size."),
     ("quota", "Quota", "Usage in the five-hour and weekly quota windows."),
     ("cache", "Prompt cache", "Time left before the warm prompt cache expires."),
+    ("agent", "Agent", "Meridian agent profile for this session."),
     ("meridian_id", "Meridian ID", "Chat or spawn ID for a session tracked by Meridian."),
     ("cost", "Cost", "Total session cost in USD, when reported."),
     ("cwd", "Directory", "Name of the current working directory."),

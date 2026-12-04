@@ -1,4 +1,4 @@
-"""Resolve the chat or spawn ID visible to the statusline process."""
+"""Resolve the session identity visible to the statusline process."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 from meridian.lib.harness.agy.process_identity import (
     agy_process_dir,
@@ -18,25 +18,32 @@ from meridian.lib.harness.agy.process_identity import (
 from meridian.lib.state.user_paths import get_user_home
 
 
-def resolve_meridian_id(
+class StatuslineIdentity(NamedTuple):
+    meridian_id: str = ""
+    agent: str = ""
+
+
+def resolve_statusline_identity(
     harness: str,
     *,
     conversation_id: str = "",
     env: Mapping[str, str] | None = None,
     user_home: Path | None = None,
     ppid: int | None = None,
-) -> str:
+) -> StatuslineIdentity:
     source = os.environ if env is None else env
     direct = source.get("MERIDIAN_CHAT_ID") or source.get("MERIDIAN_SPAWN_ID") or ""
-    if direct or harness != "agy":
-        return direct
+    if direct:
+        return StatuslineIdentity(direct, source.get("MERIDIAN_SESSION_AGENT", ""))
+    if harness != "agy":
+        return StatuslineIdentity()
 
     try:
         root = agy_state_root(user_home or get_user_home(env=env))
         if not root.is_dir():
-            return ""
+            return StatuslineIdentity()
     except (OSError, RuntimeError, ValueError):
-        return ""
+        return StatuslineIdentity()
     conversation = conversation_id or source.get("ANTIGRAVITY_CONVERSATION_ID", "")
     pid = ppid or os.getppid()
     for _ in range(6):
@@ -49,19 +56,19 @@ def resolve_meridian_id(
         proc_dir = agy_process_dir(root, pid, birth)
         try:
             if agy_rows_dir(proc_dir).is_dir():
-                return _row_id(proc_dir, conversation)
+                return _row_identity(proc_dir, conversation)
         except OSError:
-            return ""
+            return StatuslineIdentity()
         pid = parent
-    return ""
+    return StatuslineIdentity()
 
 
-def _row_id(proc_dir: Path, conversation: str) -> str:
+def _row_identity(proc_dir: Path, conversation: str) -> StatuslineIdentity:
     try:
         if conversation:
             # A supplied ID must never name a file outside this process's rows.
             if "/" in conversation or "\x00" in conversation:
-                return ""
+                return StatuslineIdentity()
             row = agy_row_path(proc_dir, conversation)
         else:
             row = max(
@@ -70,15 +77,16 @@ def _row_id(proc_dir: Path, conversation: str) -> str:
                 default=None,
             )
         if row is None:
-            return ""
+            return StatuslineIdentity()
         value: object = json.loads(row.read_bytes())
     except (OSError, ValueError, RecursionError):
-        return ""
+        return StatuslineIdentity()
     if not isinstance(value, dict):
-        return ""
+        return StatuslineIdentity()
     fields = cast("dict[str, object]", value)
     for key in ("chat_id", "spawn_id"):
         mid = fields.get(key)
         if isinstance(mid, str) and mid:
-            return mid
-    return ""
+            agent = fields.get("agent")
+            return StatuslineIdentity(mid, agent if isinstance(agent, str) else "")
+    return StatuslineIdentity()

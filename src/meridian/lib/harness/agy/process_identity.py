@@ -40,6 +40,6 @@ def agy_rows_dir(proc_dir: Path) -> Path:
 
 
 def agy_row_path(proc_dir: Path, conversation_id: str) -> Path:
-    """The Meridian row the server holds for a conversation: spawn ID, chat ID, roots."""
+    """The Meridian row the server holds for a conversation: IDs, agent profile, roots."""
 
     return agy_rows_dir(proc_dir) / f"{conversation_id}.json"

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from meridian.lib.harness.agy.state import process_dir
-from meridian.lib.harness.statusline_identity import resolve_meridian_id
+from meridian.lib.harness.statusline_identity import resolve_statusline_identity
 from meridian.lib.harness.user_settings import read_object_entry
 from meridian.lib.statusline.install import (
     get_statusline_statuses,
@@ -121,37 +121,34 @@ def test_statusline_uses_live_agy_process_row(dirs: tuple[Path, Path, Path]) -> 
     assert proc is not None
     rows = proc / "rows"
     rows.mkdir(parents=True)
-    (rows / "a.json").write_text('{"chat_id": "c1", "spawn_id": "p1"}')
+    (rows / "a.json").write_text('{"chat_id": "c1", "spawn_id": "p1", "agent": "tech-lead"}')
     (rows / "b.json").write_text('{"spawn_id": "p2"}')
     os.utime(rows / "a.json", ns=(1, 1))
     os.utime(rows / "b.json", ns=(2, 2))
     pid = os.getpid()
     user_home = dirs[0] / ".meridian"
-    assert resolve_meridian_id("agy", ppid=pid, user_home=user_home, env={}) == "p2"
-    assert (
-        resolve_meridian_id("agy", conversation_id="a", ppid=pid, user_home=user_home, env={})
-        == "c1"
-    )
-    assert (
-        resolve_meridian_id(
-            "agy", ppid=pid, user_home=user_home, env={"ANTIGRAVITY_CONVERSATION_ID": "a"}
-        )
-        == "c1"
-    )
-    assert (
-        resolve_meridian_id(
-            "agy",
-            conversation_id="a",
-            ppid=pid,
-            user_home=user_home,
-            env={"MERIDIAN_CHAT_ID": "c2", "MERIDIAN_SPAWN_ID": "p3"},
-        )
-        == "c2"
-    )
-    (rows / "a.json").write_text("[malformed")
-    assert not resolve_meridian_id(
+    assert resolve_statusline_identity("agy", ppid=pid, user_home=user_home, env={}) == ("p2", "")
+    assert resolve_statusline_identity(
         "agy", conversation_id="a", ppid=pid, user_home=user_home, env={}
-    )
+    ) == ("c1", "tech-lead")
+    assert resolve_statusline_identity(
+        "agy", ppid=pid, user_home=user_home, env={"ANTIGRAVITY_CONVERSATION_ID": "a"}
+    ) == ("c1", "tech-lead")
+    assert resolve_statusline_identity(
+        "agy",
+        conversation_id="a",
+        ppid=pid,
+        user_home=user_home,
+        env={
+            "MERIDIAN_CHAT_ID": "c2",
+            "MERIDIAN_SPAWN_ID": "p3",
+            "MERIDIAN_SESSION_AGENT": "reviewer",
+        },
+    ) == ("c2", "reviewer")
+    (rows / "a.json").write_text("[malformed")
+    assert resolve_statusline_identity(
+        "agy", conversation_id="a", ppid=pid, user_home=user_home, env={}
+    ) == ("", "")
 
 
 @pytest.mark.parametrize(
