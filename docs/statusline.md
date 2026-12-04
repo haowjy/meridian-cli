@@ -87,7 +87,7 @@ omitted. Pi's extension does not read `segments`.
 | Segment | Shows |
 | --- | --- |
 | `model` | The active model display name. |
-| `context` | Tokens in context over the model's context window, such as `47k/1000k`; the percentage and window size where the harness sends no token count. |
+| `context` | Tokens in context over the model's context window, such as `47k/1000k`. When the token count isn't known, the percentage and window size. |
 | `quota` | Five-hour and weekly quota usage percentages, when reported by the harness. |
 | `cache` | Prompt cache status (`CW cold` or remaining warm time like `12m`). Claude Code only. |
 | `agent` | The Meridian agent profile name, such as `tech-lead`. Not shown in Claude Code, which already names the agent on the prompt's top border. |
@@ -96,9 +96,10 @@ omitted. Pi's extension does not read `segments`.
 | `cwd` | Basename of the current working directory. |
 | `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the session ID. |
 
-Claude Code and Antigravity CLI send a token count, so the segment reads `47k/1000k`: 47,000
-tokens in context, of a model that takes 1,000,000. In Claude Code it turns yellow at 40% and
-red at 60% of Claude Code's auto-compact window. Claude Code measures its percentage against
-that window and doesn't send it to the statusline, which is why Meridian shows tokens over the
-model's window instead. Pi draws its own footer, which shows the percentage of the model's
-window (`4.7%/1.0M`); Meridian's Pi extension doesn't change it.
+In Claude Code and Antigravity CLI the segment reads `47k/1000k`: 47,000 tokens in context, of
+a model that takes 1,000,000. Claude Code measures its own percentage against its auto-compact
+window and doesn't send that window to the statusline, so Meridian shows its token count over
+the model's window; the segment turns yellow at 40% and red at 60% of the auto-compact window.
+Antigravity CLI measures its percentage against the model's window, and Meridian works the
+tokens out from it. Pi draws its own footer, which shows the percentage of the model's window
+(`4.7%/1.0M`); Meridian's Pi extension doesn't change it.

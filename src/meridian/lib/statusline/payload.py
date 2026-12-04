@@ -62,11 +62,17 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     workspace = _object(payload.get("workspace"))
     cwd = _text(workspace.get("current_dir")) or _text(payload.get("cwd"))
     context = _object(payload.get("context_window"))
-    ctx_pct = _round(context.get("used_percentage"))
+    used = _number(context.get("used_percentage"))
+    ctx_pct = round(used) if used is not None else None
     size = _number(context.get("context_window_size"))
     size_k = int(size // 1000) if size is not None and size >= 1000 else None
-    tokens = _number(context.get("total_input_tokens"))
-    tokens_k = round(tokens / 1000) if tokens is not None and tokens >= 0 else None
+    # Claude's percentage is of its auto-compact window, so take its token count. Agy's
+    # percentage is of the window it sends, and its token field leaves out output tokens.
+    if harness == "agy":
+        tokens = used * size / 100 if used is not None and size is not None else None
+    else:
+        tokens = _number(context.get("total_input_tokens"))
+    tokens_k = int(tokens + 500) // 1000 if tokens is not None and tokens >= 0 else None
     cost = _object(payload.get("cost"))
 
     if harness == "agy":

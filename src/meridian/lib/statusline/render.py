@@ -43,7 +43,7 @@ SAMPLE_PAYLOADS: dict[str, dict[str, object]] = {
     "agy": {
         "model": {"id": "gemini-pro", "display_name": "Gemini Pro"},
         "workspace": {"current_dir": "/work/meridian-cli"},
-        "context_window": {"used_percentage": 51, "context_window_size": 1_000_000},
+        "context_window": {"used_percentage": 14.24, "context_window_size": 1_048_576},
         "quota": {
             "gemini-5h": {"remaining_fraction": 0.67},
             "gemini-weekly": {"remaining_fraction": 0.14},
@@ -126,8 +126,6 @@ def render_statusline(
 
     context = ""
     if data.ctx_pct is not None:
-        # Claude's percentage is of its auto-compact window, which it doesn't send, so
-        # show tokens over the model window when the count is known.
         if data.ctx_tokens_k is not None and data.ctx_size_k:
             text = f"{data.ctx_tokens_k}k/{data.ctx_size_k}k"
         else:
