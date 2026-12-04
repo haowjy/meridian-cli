@@ -126,11 +126,15 @@ def render_statusline(
 
     context = ""
     if data.ctx_pct is not None:
+        color = _pct_color(data.ctx_pct, 40, 60)
         if data.ctx_tokens_k is not None and data.ctx_size_k:
             text = f"{data.ctx_tokens_k}k/{data.ctx_size_k}k"
+            size = data.ctx_size_k
+            warn, critical = min(size * 50 // 100, 300), min(size * 70 // 100, 500)
+            color = _pct_color(data.ctx_tokens_k, warn, critical)
         else:
             text = f"{data.ctx_pct}%" + (f"/{data.ctx_size_k}k" if data.ctx_size_k else "")
-        context = _colored(_pct_color(data.ctx_pct, 75, 90), text)
+        context = _colored(color, text)
     # Claude Code already names the agent on the prompt border.
     profile = _display_text(agent) if harness != "claude" else ""
     mid = _display_text(meridian_id)

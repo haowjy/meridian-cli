@@ -79,7 +79,7 @@ def test_statusline_layout_colors_and_missing_fields() -> None:
     data = StatuslineData(
         model="Model",
         cwd="/tmp/repo",
-        ctx_pct=75,
+        ctx_pct=40,
         ctx_size_k=200,
         five_h_pct=85,
         seven_d_pct=59,
@@ -105,15 +105,21 @@ def test_statusline_layout_colors_and_missing_fields() -> None:
         width=78,
     )
     assert line == (
-        "\x1b[36mModel\x1b[0m \x1b[33m75%/200k\x1b[0m 5h \x1b[31m85%\x1b[0m "
+        "\x1b[36mModel\x1b[0m \x1b[33m40%/200k\x1b[0m 5h \x1b[31m85%\x1b[0m "
         "7d \x1b[32m59%\x1b[0m \x1b[38;5;111mtech-lead\x1b[0m \x1b[38;5;111mp123\x1b[0m "
         "\x1b[2m$1.23\x1b[0m \x1b[2mrepo\x1b[0m" + " " * 16 + "\x1b[35mmain\x1b[0m"
     )
     assert len(re.sub(r"\x1b\[[\d;]*m", "", line)) == 74
     assert render_statusline(StatuslineData(), harness="claude") == "\x1b[36m?\x1b[0m"
     assert render_statusline(
-        StatuslineData(ctx_pct=90), harness="claude", segments=("context",)
-    ) == ("\x1b[31m90%\x1b[0m")
+        StatuslineData(ctx_pct=60), harness="claude", segments=("context",)
+    ) == ("\x1b[31m60%\x1b[0m")
+    # The token thresholds cap at 300k and 500k, whatever percentage the harness sends.
+    assert render_statusline(
+        StatuslineData(ctx_pct=30, ctx_size_k=1000, ctx_tokens_k=300),
+        harness="claude",
+        segments=("context",),
+    ) == ("\x1b[33m300k/1000k\x1b[0m")
 
 
 @pytest.mark.parametrize(
