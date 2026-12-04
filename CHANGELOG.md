@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.10] - 2026-12-04
+
+### Added
+- `[workspace.<name>]` entries in user-level `~/.meridian/config.toml` are now loaded as the base workspace layer across all projects, overridden by repo `meridian.toml` and `meridian.local.toml` by entry name.
+- When `~/.meridian/ref` exists (including as a symlink to a directory), Meridian automatically projects it into every harness's workspace and sandbox roots so reference-repo studies work without per-project configuration.
+
 ## [0.33.9] - 2026-12-04
 
 ### Fixed
