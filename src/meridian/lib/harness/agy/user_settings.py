@@ -1,4 +1,4 @@
-"""The sandbox grant and MCP registration Meridian adds to agy's user files."""
+"""The sandbox, MCP tool allow, and MCP registration Meridian adds to agy's user files."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from meridian.lib.utils.json_shapes import json_object
 
 _COMMAND = "meridian"
 _ARGS = ["harness-mcp", "agy"]
+_MERIDIAN_MCP_ALLOW = "mcp(meridian/meridian)"
 
 
 def _server_conflict(value: object) -> str | None:
@@ -27,9 +28,14 @@ def agy_user_settings() -> tuple[UserSettings, ...]:
     return (
         UserSettings(
             user_settings_path(),
-            (ListEntries(("permissions", "allow"), (f"read_file({watch_root().as_posix()})",)),),
-            description="its watcher grant",
-            problem_hint="The message watcher may not be able to read Meridian's state.",
+            (
+                ListEntries(
+                    ("permissions", "allow"),
+                    (f"read_file({watch_root().as_posix()})", _MERIDIAN_MCP_ALLOW),
+                ),
+            ),
+            description="its watcher and Meridian tool grants",
+            problem_hint="The message watcher or Meridian tool may need approval.",
         ),
         UserSettings(
             get_home_path() / ".gemini" / "config" / "mcp_config.json",

@@ -22,7 +22,8 @@ OpenCode V2 adds allows for the catalog-derived shell grants (`launch/permission
 the person's list already has a rule for the same resource. `OPENCODE_CONFIG` names
 a file read in addition to the user config, so it is not edited. Pi has no permission file.
 
-agy adds the watcher grant and the user-wide MCP server to separate files. Unlike Claude
+agy adds the watcher and `mcp(meridian/meridian)` grants to `settings.json` and the user-wide
+MCP server to `mcp_config.json`. Unlike Claude
 and OpenCode's grants, agy needs these files at process start. The project hook also adds
 the entries for hand-started sessions, where they apply at the next start.
 
