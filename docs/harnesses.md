@@ -393,10 +393,11 @@ What Meridian maps for you:
 - **Model and effort** are one choice. Mars folds `--effort` into the model slug (`gemini-3.8-flash`
   plus `high` is `gemini-3.8-flash-high`). A continue always passes `--model`; `agy` resumes on
   your default model otherwise.
-- **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`
-  and `--work`'s directory become `--add-dir`, except roots that would load another plugin,
-  skills or agents. A pointer to an absent plugin does not exclude a worktree.
-  Skipped roots stay reachable by absolute path but may not be writable under `--sandbox`.
+- **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`,
+  `--work`'s directory and this project's Meridian runtime root (for ambient work directories)
+  become `--add-dir`, except roots that would load another plugin, skills or agents. A pointer
+  to an absent plugin does not exclude a worktree. Skipped roots stay reachable by absolute path
+  but may not be writable under `--sandbox`.
 - **Approval.** No `--approval` adds no flag. `--approval auto` adds `--mode auto`;
   `--approval never` and `--yolo` add `--dangerously-skip-permissions`. `--approval confirm` is
   refused: `agy` has no mode that asks before every edit.

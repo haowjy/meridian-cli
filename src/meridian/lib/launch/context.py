@@ -1779,7 +1779,9 @@ def bind_launch_context(
         task_cwd=(task_cwd.as_posix() if task_cwd is not None else None),
         projected_roots=projected_roots,
         workspace_roots=tuple(
-            root for root in workspace_authority_roots if root != resolved_control_root
+            root
+            for root in _dedupe_roots_in_order((*workspace_authority_roots, runtime_root))
+            if root != resolved_control_root
         ),
         interactive=is_primary_launch,
         continue_harness_session_id=effective_session_id,
