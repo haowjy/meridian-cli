@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.8] - 2026-12-04
+
+### Fixed
+- Spawns on harnesses with no filesystem sandbox (Pi) no longer emit a false `Task cwd is outside control root and projected workspace roots` warning when `--task-dir` points outside the project root.
+
 ## [0.33.7] - 2026-12-04
 
 ### Fixed
