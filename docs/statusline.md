@@ -96,7 +96,9 @@ omitted. Pi's extension does not read `segments`.
 | `cwd` | Basename of the current working directory. |
 | `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the session ID. |
 
-In Claude Code the segment reads `47k/1000k`: 47,000 tokens in context, of a model that takes
-1,000,000. It turns yellow at 40% and red at 60% of Claude Code's auto-compact window. Claude
-Code measures that percentage against its auto-compact window, which it doesn't send to the
-statusline, so Meridian shows the token count over the model's window instead.
+Claude Code and Antigravity CLI send a token count, so the segment reads `47k/1000k`: 47,000
+tokens in context, of a model that takes 1,000,000. In Claude Code it turns yellow at 40% and
+red at 60% of Claude Code's auto-compact window. Claude Code measures its percentage against
+that window and doesn't send it to the statusline, which is why Meridian shows tokens over the
+model's window instead. Pi draws its own footer, which shows the percentage of the model's
+window (`4.7%/1.0M`); Meridian's Pi extension doesn't change it.
