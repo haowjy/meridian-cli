@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.12] - 2026-12-04
+
+### Upgrade notes
+- Restart open Antigravity sessions after upgrading so running watchers and Meridian MCP servers pick up the fix. See [Antigravity watcher upgrade notes](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#antigravitys-watcher-no-longer-causes-30-minute-check-ins).
+
+### Fixed
+- Antigravity's Meridian watcher no longer causes 30-minute check-ins that reset the cache-warning timer and delay keepwarm pings and state reminders. Both idle prompts now ask the model to restart the watcher before ending the turn.
+
 ## [0.33.11] - 2026-12-04
 
 ### Upgrade notes
