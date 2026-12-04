@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.6] - 2026-12-04
+
+### Added
+- Add `meridian statusline` to preview, customize, install, and uninstall bundled statuslines for Claude Code and Antigravity CLI (`agy`), plus a Meridian session ID footer extension for Pi. Uninstall restores each settings file's prior `statusLine` entry without overwriting later user edits.
+
+### Changed
+- Rebuilding the session history index is faster: an empty rebuild of `meridian session index rebuild --metadata-only` drops from about 1.05 s to 0.59 s on ext4, most of which is now CLI startup.
+
 ## [0.33.5] - 2026-12-03
 
 ### Security
