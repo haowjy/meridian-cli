@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.7] - 2026-12-04
+
+### Fixed
+- Headless and interactive `agy` sessions no longer fail or prompt on Meridian MCP tool calls when `approval` is left at its default: Meridian now adds `mcp(meridian/meridian)` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` alongside its watcher grant, matching Claude and Codex.
+
 ## [0.33.6] - 2026-12-04
 
 ### Added
