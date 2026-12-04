@@ -101,7 +101,8 @@ DYNAMIC_SECTION_DESCRIPTORS: dict[str, DynamicSectionDescriptor] = {
         model=None,
         scaffold_lines=(
             "# -- Workspace root examples -------------------------------------------------",
-            "# Named workspace entries live in meridian.toml / meridian.local.toml.",
+            "# Named workspace entries live in ~/.meridian/config.toml,",
+            "# meridian.toml, or meridian.local.toml.",
             "",
             "# [workspace.docs]",
             '# path = "./docs"',

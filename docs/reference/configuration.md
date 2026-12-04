@@ -354,17 +354,23 @@ daemon then keeps it on the remote's default branch. A clone syncs when any cont
 
 ## Workspace
 
-Workspace entries widen the filesystem a harness may touch, so they live only in `meridian.toml`
-(committed layout the team expects) and `meridian.local.toml` (this machine); there is no user-level
-workspace. They are separate from context: they create no environment variables and are not listed in
-the system prompt.
+Workspace entries widen the filesystem a harness may touch. They can be declared in
+`~/.meridian/config.toml` (shared across projects on this machine), `meridian.toml`
+(committed layout the team expects), and `meridian.local.toml` (local overrides for this repo),
+merging in that order by entry name. If `~/.meridian/ref` exists, Meridian also projects it
+automatically for every harness. Workspace entries are separate from context: they create no
+environment variables and are not listed in the system prompt.
 
 ```toml
+# ~/.meridian/config.toml — shared across every project on this machine
+[workspace.ref]
+path = "~/.meridian/ref"
+
 # meridian.toml — committed convention
 [workspace.prompts]
 path = "../prompts/meridian-base"
 
-# meridian.local.toml — this machine; the same name replaces the committed path
+# meridian.local.toml — this machine; the same name replaces the committed or user path
 [workspace.prompts]
 path = "/home/user/src/prompts/meridian-base"
 
@@ -372,16 +378,17 @@ path = "/home/user/src/prompts/meridian-base"
 path = "/data/large-dataset"
 ```
 
-`path` is the only field (required). Relative paths resolve against the project root, `~` expands,
+`path` is the only field (required). Relative paths resolve against the project root (or against
+the user config directory for `~/.meridian/config.toml`), `~` expands,
 and only paths that exist as directories are projected. A name matches `^[a-z][a-z0-9_-]*$`, and
 names are merge keys, not environment variables. Unknown keys in an entry give a
 `workspace_unknown_key` finding and are ignored; scalars directly under `[workspace]` are invalid.
 Teaching: [Organizing work](../work.md).
 
 A committed entry that does not exist on this machine is skipped with a `workspace_missing_root`
-finding (partial checkouts are fine, drift is shown); a missing local entry gives
-`workspace_local_missing_root`, since it is likely stale. A local entry with the same name replaces
-the committed path, and local-only entries append in file order. There is no `enabled` field and no
+finding (partial checkouts are fine, drift is shown); a missing user or local entry gives
+`workspace_local_missing_root`, since it is likely stale. A later layer with the same name replaces
+the earlier path, and new entries append in file order. There is no `enabled` field and no
 subtractive override.
 
 | Harness | How roots are projected |
