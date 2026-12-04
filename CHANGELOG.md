@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.15] - 2026-12-04
+
+### Changed
+- The statusline's context segment in Claude Code and Antigravity CLI shows tokens in context
+  over the model's window (`47k/1000k`). This replaces 0.33.14's `12%/400k`, which guessed
+  Claude Code's auto-compact window and could show a wrong one. In Claude Code the colour still
+  follows Claude's own percentage of that window: yellow at 40%, red at 60%.
+
 ## [0.33.14] - 2026-12-04
 
 ### Fixed
