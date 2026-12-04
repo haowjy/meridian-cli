@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.11] - 2026-12-04
+
+### Upgrade notes
+- Reopen running agy sessions and reinstall the Pi statusline extension to see the agent profile there. See [statusline upgrade notes](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#statuslines-show-the-meridian-agent-profile).
+
+### Added
+- Show the Meridian agent profile next to the session ID in the default Claude Code and agy statuslines and in the Pi footer extension. Add `agent` to a saved custom layout to show it there.
+
 ## [0.33.10] - 2026-12-04
 
 ### Added
