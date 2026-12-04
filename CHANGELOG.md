@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.13] - 2026-12-04
+
+### Changed
+- Claude Code's statusline no longer shows the agent profile, since Claude Code already names the agent on the prompt border. agy and the Pi footer still show it.
+
 ## [0.33.12] - 2026-12-04
 
 ### Upgrade notes
