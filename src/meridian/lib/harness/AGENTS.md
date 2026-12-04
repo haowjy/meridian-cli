@@ -194,20 +194,21 @@ same transcript reader as interactive sessions.
   compaction hook; `guard.sh` greps the transcript bytes after the `seen` offset for
   `CHECKPOINT`.
 - Idle wake (`watch.py`; the `Stop` hook and `guard.sh` are its other halves). `agy` wakes the
-  agent when a background command it started exits. The hook gives it a self-contained
+  agent when the daemon command it started exits. A non-daemon watcher makes agy 1.5.19+
+  resume every 30 minutes, resetting the cache-warning timer. The hook gives it a self-contained
   Perl command: the sandbox exposes system Perl but hides the installed Meridian and
   Mars's `.agy` hook files. The command opens its lock in `watch/` (which `Stop` creates)
   read-only and holds its `flock` until it exits. It exits when the session is idle and
   an inbox or child-result stamp is new. See [the agy watcher state machine](agy/.context/state-machines.md)
   for how the MCP server and hook share result ownership and delivery with `spawn collect`.
-  Keepwarm pings and the state reminder still arrive as inbox messages. It exits silently
-  when its parent is gone (`getppid()` changes); it checks no PID of `agy`'s, so it works
-  inside the sandbox's own process list.
+  Keepwarm pings and the state reminder arrive as inbox messages and ask for a restart.
+  The watcher exits silently when its parent is gone (`getppid()` changes). It checks no
+  PID of `agy`'s, so it works inside the sandbox's own process list.
   `guard.sh` creates the busy mark on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
   per turn (`asked`) to start one; it never asks for a subagent, a cancelled turn or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
-  which waits for non-daemon background commands before it exits. When it
+  which exits instead of waiting for a wake. When it
   doesn't ask, it removes `busy` and `asked`. After a notice ending idle prompts, it
   doesn't ask again until the user types. The quiet marker lives with the conversation in the private
   process directory, never in `watch/`. After two asks in a row end with no watcher, it

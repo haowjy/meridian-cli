@@ -98,7 +98,8 @@ def _command(process: str, conversation: str, *, report_polls: bool = False) -> 
 def start_instructions(process: str, conversation: str) -> str:
     return (
         f"Run `{shlex.join(_command(process, conversation))}` exactly as given with run_command, "
-        "WaitMsBeforeAsync 500 and IsDaemon false, so it runs in the background. "
+        "WaitMsBeforeAsync 500 and IsDaemon true, so it runs in the background without keeping "
+        "the turn active. "
         "Then end your turn without waiting for it or polling it."
     )
 
