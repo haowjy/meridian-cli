@@ -2,6 +2,15 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.33.13
+
+### Claude Code's statusline no longer repeats the agent profile
+
+No action is needed. Claude Code already shows the agent name on the prompt's
+top border, so Meridian's statusline leaves the `agent` segment out there, even
+when your segment list includes it. Antigravity CLI and Pi still show it. See
+[Edit the layout in TOML](statusline.md#edit-the-layout-in-toml).
+
 ## 0.33.12
 
 ### Antigravity's watcher no longer causes 30-minute check-ins
