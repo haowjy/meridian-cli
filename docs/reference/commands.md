@@ -488,11 +488,16 @@ meridian telemetry query --domain server --spawn p1234 --since 24h
 ```
 
 Look for `mcp.memory.threshold`. Each report lists which thresholds (1, 4 and
-16 GiB RSS) the server first reached in that poll. On Linux it records native
+8 GiB RSS) the server first reached in that poll. On Linux it records native
 thread IDs and CPU times, so you can match a hot thread in your process monitor
 to its Python stack. On macOS it records Python threads only (native IDs, names
 and stacks), without CPU times. A server with no held sessions or invoking
 spawn to report to writes these reports to stderr instead.
+
+At 8 GiB, the server marks the report with `"stopping": true`, prints its
+location to stderr, and shuts down. The Antigravity session stays open, but
+loses that server's Meridian tools. If reporting or shutdown stalls, the server
+exits hard five seconds after the poll detects the ceiling.
 
 ## Mars
 
