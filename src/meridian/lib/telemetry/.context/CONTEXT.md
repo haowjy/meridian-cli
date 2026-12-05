@@ -20,6 +20,18 @@ legacy format and is read as having none, so retention can still age it out.
 
 ## Rootless processes
 
-The MCP stdio server (`meridian serve`) has no project root, so it has no runtime directory to
-write segments into. It emits to stderr only, and `tail`, `query` and `status` never see those
-events.
+The rootless `meridian serve` command writes its events to stderr only.
+
+The harness MCP servers (`meridian harness-mcp stdio` and `meridian harness-mcp agy`)
+have no process-wide project root. Their daemon samples RSS about every ten seconds and
+records one `mcp.memory.threshold` event per process at each of 1, 4 and 16 GiB, with
+swap where available, native thread IDs, names, CPU times and Python stack locations.
+On macOS it reports Python threads only; psutil's thread indices there do not match
+their native IDs. Stack locations do not include source text or locals.
+
+With no held rows, the report goes to stderr, outside `telemetry query`. When agy
+holds rows, the daemon writes the report to each row's runtime root through
+`LocalJSONLSink` with the row's spawn ID as owner. Each copy lists the held
+conversations in that root, not in other projects. The daemon writes directly to
+the sink rather than changing the process-global router or making shutdown wait
+for a flush.

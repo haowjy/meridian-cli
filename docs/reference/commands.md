@@ -476,8 +476,22 @@ meridian telemetry query --global --since 1h
 meridian telemetry status --global
 ```
 
-Retention keeps 7 days and 100 MB. The MCP server (`meridian serve`) has no project, so its events
-go to stderr and these commands do not show them.
+Retention keeps 7 days and 100 MB. The rootless `meridian serve` command sends its
+events to stderr, outside these commands.
+
+If the Antigravity MCP server uses too much memory, look for a memory report beside
+the session it held. From that project's directory, replace `p1234` with the
+session's spawn ID:
+
+```bash
+meridian telemetry query --domain server --spawn p1234 --since 24h
+```
+
+Look for `mcp.memory.threshold`. The server records once per threshold (1, 4 and
+16 GiB RSS). On Linux it records native thread IDs and CPU times, so you can match
+a hot thread in your process monitor to its Python stack. On macOS it records
+Python thread IDs and stacks, without CPU times.
+An MCP server with no held sessions writes these reports to stderr instead.
 
 ## Mars
 

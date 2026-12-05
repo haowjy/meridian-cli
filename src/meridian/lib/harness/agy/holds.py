@@ -41,6 +41,7 @@ from meridian.lib.platform.locking import lock_file
 
 if TYPE_CHECKING:
     from meridian.lib.launch.continue_launch import ContinueHold
+    from meridian.lib.mcp.memory_watch import HeldConversation
     from meridian.lib.state.paths import LaunchPaths
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,16 @@ class ConversationHolds:
                 "conversation open, close it; the next call retries."
             )
         return hold.row
+
+    def held_conversations(self) -> tuple[HeldConversation, ...]:
+        from meridian.lib.mcp.memory_watch import HeldConversation
+
+        # A memory report must still work if adoption is stuck holding _lock.
+        return tuple(
+            HeldConversation(hold.conversation, row.spawn_id, row.chat_id, row.runtime_root)
+            for hold in self._holds.copy().values()
+            if (row := hold.row) is not None and hold.borrowed_launch_number is None
+        )
 
     def close(self) -> None:
         """End every row now; whatever a kill leaves unfinished reads as crashed."""
@@ -322,7 +333,8 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
         adoption.enter_context(lock_file(agy_root() / "adoption-locks" / f"{conversation}.lock"))
         peer = _peer_row(proc_dir, conversation, project_root, runtime_root, cwd)
         if peer is not None:
-            hold.row, hold.borrowed_launch_number = peer
+            borrowed, hold.borrowed_launch_number = peer
+            hold.row = borrowed
             return
         may_spawn = _may_spawn(project_root, agent)
         service = build_spawn_application_service_from_roots(project_root, runtime_root)

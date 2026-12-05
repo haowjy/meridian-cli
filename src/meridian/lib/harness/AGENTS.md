@@ -90,6 +90,9 @@ validates options and runs the TUI in its directory with the adapter's environme
 overlay, as a child in the shell's foreground job; the launcher waits for it and stays
 its parent (`launch/plugin_primary.py`).
 The plugin registers the conversation, including new conversations from `/clear`.
+The MCP memory watcher uses only rows this server owns, never rows borrowed from
+a peer. It takes its snapshot without the adoption lock, so it can report a thread
+stuck in adoption. See [telemetry](../telemetry/.context/CONTEXT.md).
 
 `meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
 workspace note and the explicit continue-row environment handle.
