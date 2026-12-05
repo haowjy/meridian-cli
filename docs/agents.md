@@ -14,19 +14,32 @@ meridian spawn -a explorer -m opus -p "Review the diff on this branch" --bg
 
 ## See your agents and pick a model for one run
 
-`meridian spawn subagents --all` lists every agent the project has, one line each (the lines
-below are shortened; `meridian-base` gives `cold-reader`, `explorer`, `kb-lead`, `kb-maintainer`,
-`session-miner` and `subagent`):
+`meridian spawn subagents --all` lists every agent the project has, one line each, then what each
+model it names is for (the lines below are shortened; `meridian-base` gives `cold-reader`,
+`explorer`, `kb-lead`, `kb-maintainer`, `session-miner` and `subagent`):
 
 ```
-- explorer [luna → haiku · claude · medium]: Spawn to find what bears on a question in an area of files and history too large to search yourself; ...
-- kb-lead [opus · claude · medium]: Spawn when a change settles, after its review fixes land, ...
-- subagent [luna → sonnet · claude · medium]: Spawn for a bounded task no specialist agent fits. Pass the full task and the context it needs.
+- explorer [luna → haiku]: Spawn to find what bears on a question in an area of files and history too large to search yourself; ...
+- kb-lead [opus; backups sonnet, haiku]: Spawn when a change settles, after its review fixes land, ...
+- subagent [luna → sonnet; backup haiku]: Spawn for a bounded task no specialist agent fits. Pass the full task and the context it needs.
+What each model is for:
+  haiku: Summaries, classification, notes and light parallel subagents.
+  opus: Orchestration, conversation, writing, and judging code quality and direction.
+  sonnet: Daily implementation, frontend polish, documents and bounded review.
+In brackets: the model a spawn runs on now, then its backups in the order tried (cached, not checked). -m MODEL runs one spawn on another model, listed here or not.
+More: meridian spawn subagents NAME (an agent's on-request models, when to pick each, why one can't run).
 ```
 
-The bracket is what a spawn started now would run on: model alias, harness and effort.
-`luna → haiku` means the default `luna` can't run in this project (it routes to a harness the
-project doesn't link or that isn't installed) and its backup `haiku` replaces it. `can't run` means no model on the list can.
+The name before the bracket is what `-a` takes, and every model in the bracket is what `-m`
+takes. The first model is what a spawn started now would run on. `luna → haiku` means the
+default `luna` can't run in this project (it routes to a harness the project doesn't link or that
+isn't installed) and its backup `haiku` replaces it. The models after `backups` are the ones a
+launch tries next, in order, when that one is down; only backups that can run are shown. `can't
+run` means no model on the list can. The bracket comes from cached data: a model it shows can
+still fail at launch, and `meridian spawn subagents NAME` then says why.
+
+Under the agents, each model the brackets offer appears once with its `description` and `note`
+from `[models.NAME]` in Mars config, so you can pick between backups without another command.
 `(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
 one only when nobody will steer it.
 
@@ -47,6 +60,7 @@ Change it for one spawn with -m:
   deepseek  backup           can't run: no installed, permitted harness offers `deepseek`
   hydrogen  backup           can't run: no installed, permitted harness offers `hydrogen`
   haiku     backup   medium  Summaries, classification, notes and light parallel subagents.
+Any model a harness here runs works with -m, on this list or not: meridian mars models aliases (aliases and what each is for), meridian mars models list (harness models; --all adds hidden ones).
 ```
 
 The path in brackets is the file that decided the list: the installed profile, or `mars.toml`
@@ -63,6 +77,10 @@ meridian spawn -a explorer -m sonnet -p "Map the retry layer" --dry-run
 needs `-p` or `--prompt-file`). A model you name with `-m` is the one that runs; it is never
 swapped for a backup. `-m` is the way to try a model once. To change what an agent uses every
 time, edit its list as below.
+
+`-m` isn't limited to the agent's list: it takes any alias or model ID a harness here runs.
+`meridian mars models aliases` lists the aliases with what each is for, and
+`meridian mars models list` the models your harnesses offer (`--all` adds the hidden ones).
 
 ## Change an agent's models
 

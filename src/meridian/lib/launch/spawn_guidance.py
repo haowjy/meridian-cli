@@ -38,7 +38,7 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
         "or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its checkout with `--task-dir`, or override its model with `-m` "
-        "(an agent's models to pick from: `meridian spawn subagents NAME`)."
+        "(each agent's models: `meridian spawn subagents`)."
     )
     if offer == "declared":
         return (
@@ -58,8 +58,7 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
     return (
         f"{delegate}\n"
         f"- Built-in subagents: {agents}. Omit `-a` for a general bounded task. "
-        "Run `meridian spawn subagents --all` for other installed agents, "
-        "or `meridian spawn subagents NAME` for an agent's models."
+        "Run `meridian spawn subagents --all` for other installed agents."
     )
 
 

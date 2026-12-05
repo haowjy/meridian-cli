@@ -2,6 +2,7 @@
 
 The fixtures under ``tests/fixtures/mars_0_42`` are Mars's stdout with ``route_trace`` removed
 and paths made generic; they carry the nulls (``description``, ``model``) the views must read.
+A list row's ``models`` are the rows ``show`` gives for that agent, as later Mars lists send them.
 """
 
 from __future__ import annotations
@@ -57,13 +58,14 @@ def test_views_read_real_mars_output_and_print_nothing(
     inventory = mars.mars_agent_inventory(tmp_path, ["claude"])
     by_name = {entry.name: entry for entry in inventory.agents}
     entries = tuple(
-        SpawnSubagentEntry(name=e.name, mode=e.mode, default=e.default) for e in inventory.agents
+        SpawnSubagentEntry(name=e.name, mode=e.mode, default=e.default, models=e.models)
+        for e in inventory.agents
     )
     listing = SpawnSubagentsOutput(agents=entries).format_text()
     # A primary is routed without a spawn's exclusions: `meridian -a` applies none.
     assert by_name["lead"].default is not None and by_name["lead"].default.harness == "claude"
     assert by_name["coder"].default is not None and by_name["coder"].default.harness == "claude"
-    assert "- coder [neon → terra · claude · medium]" in listing
+    assert "- coder [neon → terra]" in listing
     assert inventory.warnings == (
         "harness_order in /proj/mars.toml replaces the list in /home/u/config.toml",
     )

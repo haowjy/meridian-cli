@@ -95,6 +95,8 @@ class MarsAgentEntry(BaseModel):
     # Harnesses the last sync installed the agent into natively.
     native_harnesses: tuple[str, ...] = ()
     default: MarsRoute | None = None
+    # Every entry of the agent's model list, from the same walk as `default`.
+    models: tuple[MarsModelRow, ...] = ()
 
 
 def _is_head_constraint(value: object) -> bool:
@@ -369,7 +371,9 @@ def mars_agent_inventory(
         raise ValueError("mars agents list failed: mars is not installed")
     location = mars_location(project_root)
     payload, warnings = _list_payload(executable, location, exclude_harnesses)
-    primary_defaults: dict[str, object] = {}
+    # A primary's whole row from the listing without exclusions, so its `default` and
+    # `models` come from one walk.
+    primary_rows: dict[str, dict[str, object]] = {}
     has_primary = any(
         isinstance(row, dict) and cast("dict[str, object]", row).get("mode") == "primary"
         for row in cast("list[object]", payload["agents"])
@@ -380,7 +384,7 @@ def mars_agent_inventory(
             if isinstance(row_obj, dict):
                 row = cast("dict[str, object]", row_obj)
                 if row.get("mode") == "primary":
-                    primary_defaults[str(row.get("name"))] = row.get("default")
+                    primary_rows[str(row.get("name"))] = row
     entries: list[MarsAgentEntry] = []
     seen: set[str] = set()
     for row_obj in cast("list[object]", payload["agents"]):
@@ -394,7 +398,9 @@ def mars_agent_inventory(
         seen.add(normalized)
         source_path = row.get("source_path")
         description = row.get("description")
-        default = primary_defaults.get(normalized, row.get("default"))
+        routed = primary_rows.get(normalized, row)
+        default = routed.get("default")
+        models = routed.get("models")
         entries.append(
             MarsAgentEntry(
                 name=normalized,
@@ -408,6 +414,13 @@ def mars_agent_inventory(
                 model_invocable=row.get("model-invocable") is not False,
                 native_harnesses=_string_tuple(row.get("native-harnesses")),
                 default=MarsRoute.model_validate(default) if isinstance(default, dict) else None,
+                models=tuple(
+                    MarsModelRow.model_validate(model)
+                    for model in cast("list[object]", models)
+                    if isinstance(model, dict)
+                )
+                if isinstance(models, list)
+                else (),
             )
         )
     root = parse_mars_root(cast("object", payload))
