@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.25] - 2026-12-05
+
+### Added
+- `meridian standing` prints how things stand for the calling session: the standing orders for its agent on this project, then its work item's goal and status with a count of its spawns, and, for a session that may spawn, a pointer to `meridian spawn subagents`. Standing orders are Markdown files you write under the context named `standing` (shared) or `~/.meridian/context/<project id>/standing/` (this machine). See [Standing orders](https://github.com/haowjy/meridian-cli/blob/main/docs/work.md#standing-orders).
+
+### Changed
+- Spawned and primary sessions are told to run `meridian standing` when they start and after a compaction or `meridian work switch`, instead of `meridian work show`.
+- `meridian spawn subagents` shows each agent's backups: `[opus; backups neon, sol]` is the model a spawn runs on now, then the models tried next when it is down, in order. Harness and effort leave the list; `spawn subagents NAME` still shows them. Under the agents, each model alias the list names appears once with its description and note from `[models.*]` (a raw model ID has no entry), so you can pick a backup without another command. `--json` rows gain `models`, Mars's full list for that agent.
+- `meridian spawn subagents NAME` ends by saying `-m` takes any model a harness here runs, and names `meridian mars models aliases` and `meridian mars models list`.
+
+### Fixed
+- `meridian work show` and `meridian standing` no longer fail when the calling session's own spawn row is torn or was written by a newer build: the row reads as missing, and spawn lists show its stored copy.
+
 ## [0.33.24] - 2026-12-05
 
 ### Fixed

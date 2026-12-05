@@ -1,6 +1,6 @@
 [package]
 name = "meridian-sync"
-version = "0.33.24"
+version = "0.33.25"
 edition = "2021"
 description = "Keeps Meridian's git contexts in sync with their remotes"
 license = "MIT"
