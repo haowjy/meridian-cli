@@ -192,7 +192,8 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
         assert isinstance(sent, Delivered)
         assert sent.delivery == "acknowledged"
         assert received_messages == [
-            "[Meridian] Message with no sender identity; it has no reply address.\n\nSECOND"
+            "[Meridian] Message sent from outside any session (by Meridian, a person, or a "
+            "script); it has no reply address.\n\nSECOND"
         ]
     finally:
         if not launch_task.done():

@@ -88,7 +88,7 @@ def notice(message_id: str, message: Message, holder: str | None = None) -> str:
     machine = f" --machine {holder}" if holder else ""
     # Each command has a line to itself and no quoting: Claude's delivery drops backticks.
     return (
-        f"A message is waiting in {where} and looks like yours: {line}.\n"
+        f"Meridian inbox notice: a message is waiting in {where} and looks like yours: {line}.\n"
         f"To read it without claiming it, run: meridian inbox read {message_id}{machine}\n"
         f"To claim it and print it, run: meridian inbox take {message_id}{machine}\n"
         "An unfamiliar sender or project doesn't mean it isn't yours: if you aren't sure, "

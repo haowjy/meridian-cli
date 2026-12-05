@@ -34,8 +34,9 @@ _SEND_TIMEOUT_SECONDS = 40.0
 
 def _notice_text(entry: inbox.InboxEntry, session: str) -> str:
     return (
-        f"Your message to {session} was not delivered: it never reached the model (the "
-        "Antigravity session ended first, or its transcript never showed the message). "
+        f"Meridian delivery notice: your message to {session} was not delivered: "
+        "it never reached the model (the Antigravity session ended first, or its transcript "
+        "never showed the message). "
         "Send it again if it still matters.\n\n"
         f"The message began: {entry.text.partition(chr(10) * 2)[2][:120]}"
     )
