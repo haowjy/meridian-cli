@@ -50,11 +50,15 @@ ships joins that branch; patches still merge to `main` on their own.
    for the release as a whole (point to the part PRs for detail), and the whole-release review
    and live checks under Verification.
 2. Point each part's PR at the release branch, with no release label, and merge it yourself
-   once its review and CI pass. Copy its `## Changelog` into the release PR's: the release job
-   reads only `main`'s first-parent history, so a part never renders on its own.
-3. The release is complete when no part PR is open against the branch, each part's live checks
-   have run, and the full gate passes. Tell Jimmy; he merges the release PR, and CI releases
-   once.
+   once CI passes and you have read its diff. A part gets no review of its own: the release
+   is reviewed once, as a whole, so findings that span parts surface together and are fixed
+   once. Copy its `## Changelog` into the release PR's: the release job reads only `main`'s
+   first-parent history, so a part never renders on its own.
+3. Once no part PR is open against the branch, give the whole release, against `main`, one
+   review round: the review, fixes to its blocking findings, and one re-review of those fixes.
+   Then run each part's live checks on the fixed branch. The release is complete when no
+   blocking finding is open and the full gate passes. Tell Jimmy; he
+   merges the release PR, and CI releases once.
 
 A part another release depends on gets its own release; decide that when planning the work.
 
