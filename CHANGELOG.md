@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.24] - 2026-12-05
+
+### Fixed
+- A message sent from outside any session now says so in its header (`Message sent from outside any session (by Meridian, a person, or a script)`), not `Message with no sender identity`. Meridian's own notices open by saying what they are (`Meridian delivery notice:` for an Antigravity message that was never delivered, `Meridian inbox notice:` for an inbox offer), so they no longer read like a message from an unknown session.
+
 ## [0.33.23] - 2026-12-05
 
 ### Fixed
