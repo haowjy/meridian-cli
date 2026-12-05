@@ -383,8 +383,9 @@ def mars_agent_inventory(
         for row_obj in cast("list[object]", unrestricted["agents"]):
             if isinstance(row_obj, dict):
                 row = cast("dict[str, object]", row_obj)
-                if row.get("mode") == "primary":
-                    primary_rows[str(row.get("name"))] = row
+                name = row.get("name")
+                if row.get("mode") == "primary" and isinstance(name, str):
+                    primary_rows[name.strip()] = row
     entries: list[MarsAgentEntry] = []
     seen: set[str] = set()
     for row_obj in cast("list[object]", payload["agents"]):

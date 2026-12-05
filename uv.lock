@@ -832,15 +832,15 @@ wheels = [
 
 [[package]]
 name = "mars-agents"
-version = "0.45.1"
+version = "0.45.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/73/67/008a919c4b2d5f0702a20823d0501d0dfcda2d0b278b633a6c1e180ec85b/mars_agents-0.45.1.tar.gz", hash = "sha256:c4dadcd20b77892fb56111a905c547915b0703a7e230f5212916dadae595cf4d", size = 1726911, upload-time = "2026-12-02T08:12:34.231Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5f/4c/e244ee58d5de5551e5302d49a778c3f71d970d4d8160b2edf146901741c4/mars_agents-0.45.3.tar.gz", hash = "sha256:1a2ad4c4fba100719637118995429c33bf9fdf1bd459aa21054fec63ccea3d7d", size = 1731262, upload-time = "2026-12-05T23:18:46.861Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4e/88/38b613dbe0be24e09002a52dd46cd4982eea652a77604c619c9d542d6e2c/mars_agents-0.45.1-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:60a3b3fa31c38b96a684883a9cbd6b9185f5e43f0e23997be9a51508464d4df2", size = 6704477, upload-time = "2026-12-02T08:12:24.461Z" },
-    { url = "https://files.pythonhosted.org/packages/88/3b/4cc59b865f8af853b13ec91bf9b8bc6293a014524ea49a50d98e0d051df6/mars_agents-0.45.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:159a3195563f72c0cde480f61d0dfc1855a61bcb2163df04c67af114fb6b48cb", size = 6303730, upload-time = "2026-12-02T08:12:26.651Z" },
-    { url = "https://files.pythonhosted.org/packages/aa/00/2485cce0ceaeaef3dc37fc4cdce6ef77e0fe1af56621e52bc65afaf42909/mars_agents-0.45.1-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:3e0b4ccd31b02bd601f95e9ca2e2f323b1062126cde8ed479a8e960aadc76103", size = 6464166, upload-time = "2026-12-02T08:12:28.568Z" },
-    { url = "https://files.pythonhosted.org/packages/5b/4a/dcb0b64f3f08a84af0584e3ad6c293f80c2805a5025d6b6160e469897c0d/mars_agents-0.45.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:62f57f96126f07a8141b2e42adfefb91ab7e1f8acef065552882fcd5a2ca3aa4", size = 6985223, upload-time = "2026-12-02T08:12:30.909Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/1c/091fee26df171c321a86f5b193cc94859cb3457e68f2b1403351e6823fc2/mars_agents-0.45.1-py3-none-win_amd64.whl", hash = "sha256:aa0445290ee0719e37843ff1b114cb96d90a9d9a7c174d811ef7977452c2708b", size = 7284256, upload-time = "2026-12-02T08:12:32.513Z" },
+    { url = "https://files.pythonhosted.org/packages/98/39/894b8ec276c80006ab8bb499390e26c238f666324d19893500a59890dfbe/mars_agents-0.45.3-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:142305474ab34799908709864700cf2a6743337e2140a3b5a3906392fdbe1ea8", size = 6821169, upload-time = "2026-12-05T23:18:37.666Z" },
+    { url = "https://files.pythonhosted.org/packages/09/ce/aa356990d0df178e0026cb8a394bf6485065ecd694882fdff0e122683d74/mars_agents-0.45.3-py3-none-macosx_11_0_arm64.whl", hash = "sha256:4c760bd7474406b8d8a842af8bf4975f15fc2d79063fe52fc2a7409f356317d6", size = 6425105, upload-time = "2026-12-05T23:18:39.741Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/d8/e07c9a0ee8080869f0579a8dc71c7c14653ddc5292ac04a690d4581f440b/mars_agents-0.45.3-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b79d2c406a27d07d0ab8be4491f3535698a803a31d6df58b18fec45f68481efa", size = 6583110, upload-time = "2026-12-05T23:18:41.358Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/da/5399d0c3b60779efd007ce5bc295cd19bd4ceac45028b5e1dd926fa328ee/mars_agents-0.45.3-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:86c657ce849668aa9d7ec8c53348df0037e8cbf1f4efc6b8d9167bb6f88e5099", size = 7123349, upload-time = "2026-12-05T23:18:43.135Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/00/99c8aa19f4efb979422d9aa44271d4e470eb10e3013ef3525997ac3f1a8b/mars_agents-0.45.3-py3-none-win_amd64.whl", hash = "sha256:c163b7265f5642f686342a306f49186c1edde1d245743f7bdc9383cfe79bf166", size = 7435074, upload-time = "2026-12-05T23:18:45.181Z" },
 ]
 
 [[package]]
@@ -938,7 +938,7 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'app'", specifier = ">=0.28" },
     { name = "jinja2", marker = "extra == 'templates'", specifier = ">=3.1" },
     { name = "markdown-it-py", specifier = ">=4.0" },
-    { name = "mars-agents", specifier = "==0.45.1" },
+    { name = "mars-agents", specifier = "==0.45.3" },
     { name = "mcp", specifier = ">=1.0,<2" },
     { name = "meridian-sync", marker = "sys_platform != 'win32'", directory = "crates/meridian-sync" },
     { name = "pathspec", specifier = ">=1.1.0" },

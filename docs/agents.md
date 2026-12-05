@@ -2,9 +2,9 @@
 
 An agent is a markdown profile: a model list, skills, tool limits and a system prompt. This page
 shows how to see which agents you have, run one on a different model, change which models it
-uses, write a new one, make one the default for `meridian`, and limit what it can do. Every
-command below was run against Meridian 0.30.1 with Mars 0.42.1, in the project
-[getting started](getting-started.md) builds (`meridian-base`), from a plain terminal.
+uses, write a new one, make one the default for `meridian`, and limit what it can do. The
+examples run in the project [getting started](getting-started.md) builds (`meridian-base`), from
+a plain terminal.
 
 ```bash
 meridian spawn subagents --all            # every agent the project has
