@@ -15,14 +15,14 @@ meridian spawn -a explorer -m opus -p "Review the diff on this branch" --bg
 ## See your agents and pick a model for one run
 
 `meridian spawn subagents --all` lists every agent the project has, one line each, then what each
-model it names is for (the lines below are shortened; `meridian-base` gives `cold-reader`,
+alias it names is for (the lines below are shortened; `meridian-base` gives `cold-reader`,
 `explorer`, `kb-lead`, `kb-maintainer`, `session-miner` and `subagent`):
 
 ```
 - explorer [luna → haiku]: Spawn to find what bears on a question in an area of files and history too large to search yourself; ...
 - kb-lead [opus; backups sonnet, haiku]: Spawn when a change settles, after its review fixes land, ...
 - subagent [luna → sonnet; backup haiku]: Spawn for a bounded task no specialist agent fits. Pass the full task and the context it needs.
-What each model is for:
+What each model alias is for:
   haiku: Summaries, classification, notes and light parallel subagents.
   opus: Orchestration, conversation, writing, and judging code quality and direction.
   sonnet: Daily implementation, frontend polish, documents and bounded review.
@@ -38,8 +38,10 @@ launch tries next, in order, when that one is down; only backups that can run ar
 run` means no model on the list can. The bracket comes from cached data: a model it shows can
 still fail at launch, and `meridian spawn subagents NAME` then says why.
 
-Under the agents, each model the brackets offer appears once with its `description` and `note`
-from `[models.NAME]` in Mars config, so you can pick between backups without another command.
+Under the agents, each alias the brackets offer appears once with its `description` and `note`
+from `[models.NAME]` in Mars config, so you can pick between backups without another command. A
+bracket can also name a raw model ID, such as `opencode-go/deepseek-v4.1-flash`; it has no alias,
+so it has no description and no line in the key.
 `(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
 one only when nobody will steer it.
 

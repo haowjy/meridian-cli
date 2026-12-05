@@ -123,12 +123,17 @@ def _read_standing(
             candidates.append(("agent", store, root / "agents" / f"{agent}.md"))
     for scope, store, path in candidates:
         try:
-            text = path.read_bytes().decode("utf-8", errors="replace")
+            raw = path.read_bytes()
         except FileNotFoundError:
             continue
         except OSError as exc:
             warnings.append(f"standing file {path} skipped: {exc.strerror or exc}")
             continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+            warnings.append(f"standing file {path} has bytes that are not UTF-8; shown replaced")
         if text.strip():
             files.append(StandingFile(scope=scope, store=store, path=path.as_posix(), text=text))
     return tuple(files), tuple(warnings)

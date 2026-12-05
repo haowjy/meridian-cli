@@ -1522,8 +1522,9 @@ def _bracket(agent: SpawnSubagentEntry, route: MarsRoute) -> str:
 
 
 def _model_key(agents: Sequence[SpawnSubagentEntry]) -> list[str]:
-    """``NAME: description note`` for each model a bracket offers, once, in order of first
-    mention. A model that can't run is not offered."""
+    """``NAME: description note`` for each alias a bracket offers, once, in order of first
+    mention. A model that can't run is not offered; a raw model ID has no description, so no
+    line."""
 
     entries: dict[str, str] = {}
     for agent in agents:
@@ -1601,7 +1602,7 @@ class SpawnSubagentsOutput(BaseModel):
                 label = f"{agent.name} [{bracket}]" + label[len(agent.name) :]
             lines.append(f"- {label}: {agent.description}" if agent.description else f"- {label}")
         if key := _model_key(self.agents):
-            lines.append("What each model is for:")
+            lines.append("What each model alias is for:")
             lines.extend(key)
         if any(a.mode == "primary" or a.native for a in self.agents):
             lines.append(_LAUNCH_RULE_FOOTER)
