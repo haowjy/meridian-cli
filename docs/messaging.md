@@ -1,8 +1,8 @@
 # Talk across sessions, people and machines
 
 `meridian message ADDRESS "text"` sends a message to a running session, a person, another
-machine or this machine's inbox. The receiver sees who sent it and the command that
-answers.
+machine or this machine's inbox. A receiving session sees the sending session's name
+and a reply command when one is available.
 
 ## Send a message and read the reply
 
@@ -34,6 +34,15 @@ refused with `not_running`. Use the new chat ID if you mean the running session.
 (The two outputs above come from the source and were not run: a live exchange needs two
 paid sessions. `meridian message c1 "hi"` in a project with no such session prints
 `Error: Chat 'c1' not found` and exits 1; that was run.)
+
+A message sent outside a session has no reply command. Its first line is:
+
+```text
+[Meridian] Message sent from outside any session (by Meridian, a person, or a script); it has no reply address.
+```
+
+If the body starts with `Meridian delivery notice:`, Antigravity never showed your
+earlier message to its model. Send the original again if it still matters.
 
 `ADDRESS` is one of:
 
@@ -337,7 +346,7 @@ meridian inbox take m412 --machine jimyao-raspberrypi
   with `unreachable`: nothing changed.
 - **Offering to a session elsewhere.** Run `offer` on the machine that holds the message and
   name the session `<machine>/<id>`: on `jimyao-raspberrypi`, which holds `m412`,
-  `meridian inbox offer m412 jimyao-minibox/c2041`. The session's notice gives
+  `meridian inbox offer m412 jimyao-minibox/c2041`. The session sees a `Meridian inbox notice:` with
   `meridian inbox read m412 --machine jimyao-raspberrypi` and the `take` form. `--machine`
   with a session on a third machine is refused.
 - **An older Meridian there** refuses with `version` when it can't take calls at all, or

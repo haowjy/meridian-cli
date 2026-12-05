@@ -172,7 +172,10 @@ def framed_message(message: str, sender: Sender | None = None) -> str:
     """
 
     if sender is None:
-        provenance = f"{MARKER} Message with no sender identity; it has no reply address."
+        provenance = (
+            f"{MARKER} Message sent from outside any session (by Meridian, a person, or a script); "
+            "it has no reply address."
+        )
     elif sender.reply is None:
         provenance = f"{MARKER} Message from {sender.where}; {sender.no_reply}."
     else:
