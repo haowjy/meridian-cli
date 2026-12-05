@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.20] - 2026-12-05
+
+### Fixed
+- Bound how much command output the Meridian MCP server holds in memory. It still drains stdout and stderr and reports the command's exit code.
+
 ## [0.33.19] - 2026-12-04
 
 ### Fixed
