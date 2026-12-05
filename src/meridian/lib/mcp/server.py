@@ -61,9 +61,17 @@ def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str
     return args
 
 
-def _clip(data: bytes) -> str:
-    text = data[:_OUTPUT_LIMIT].decode(errors="replace")
-    return text + "\n[output truncated]" if len(data) > _OUTPUT_LIMIT else text
+async def _read_output(stream: asyncio.StreamReader) -> str:
+    data = bytearray()
+    truncated = False
+    while chunk := await stream.read(64 * 1024):
+        remaining = _OUTPUT_LIMIT - len(data)
+        if remaining:
+            data.extend(chunk[:remaining])
+        if len(chunk) > remaining:
+            truncated = True
+    text = data.decode(errors="replace")
+    return text + "\n[output truncated]" if truncated else text
 
 
 def format_result(stdout: str, stderr: str, exit_code: int) -> str:
@@ -101,16 +109,25 @@ async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path) ->
             env=dict(env),
             cwd=cwd,
         )
-    assert process is not None
+    assert process is not None and process.stdout is not None and process.stderr is not None
+    stdout = asyncio.create_task(_read_output(process.stdout))
+    stderr = asyncio.create_task(_read_output(process.stderr))
+    readers = (stdout, stderr)
     try:
-        out, err = await process.communicate()
+        # Unlike gather(), wait() leaves the readers running on cancellation.
+        done, _ = await asyncio.wait(readers, return_when=asyncio.FIRST_EXCEPTION)
+        for reader in done:
+            reader.result()
+        exit_code = await process.wait()
     except BaseException:
         with CancelScope(shield=True):
             if process.returncode is None:
                 process.kill()
-            await process.communicate()
+            # Keep draining while the child exits, even if one reader failed.
+            await asyncio.gather(*readers, return_exceptions=True)
+            await process.wait()
         raise
-    return format_result(_clip(out), _clip(err), process.returncode or 0)
+    return format_result(stdout.result(), stderr.result(), exit_code)
 
 
 def build_server(
