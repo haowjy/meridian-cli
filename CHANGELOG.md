@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.21] - 2026-12-05
+
+### Added
+- Harness MCP servers record a thread snapshot when RSS first reaches 1, 4 or 16 GiB. Find reports beside held Antigravity sessions or the invoking Meridian spawn with `meridian telemetry query`.
+
 ## [0.33.20] - 2026-12-05
 
 ### Fixed
