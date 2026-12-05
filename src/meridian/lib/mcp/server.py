@@ -162,11 +162,15 @@ def serve_stdio(
 ) -> None:
     configure_logging()
 
-    async def serve() -> None:
+    async def serve() -> bool:
         loop = asyncio.get_running_loop()
         serving = loop.create_task(server.run_stdio_async())
 
+        memory_stop = False
+
         def request_shutdown() -> None:
+            nonlocal memory_stop
+            memory_stop = True
             loop.call_soon_threadsafe(serving.cancel)
 
         loop.add_signal_handler(signal.SIGTERM, serving.cancel)
@@ -177,5 +181,7 @@ def serve_stdio(
             pass
         finally:
             loop.remove_signal_handler(signal.SIGTERM)
+        return memory_stop
 
-    asyncio.run(serve())
+    if asyncio.run(serve()):
+        raise SystemExit(1)

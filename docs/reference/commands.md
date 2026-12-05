@@ -495,7 +495,7 @@ and stacks), without CPU times. A server with no held sessions or invoking
 spawn to report to writes these reports to stderr instead.
 
 At 8 GiB, the server marks the report with `"stopping": true`, prints its
-location to stderr, and shuts down. The Antigravity session stays open, but
+location to stderr, and exits with status 1. The harness session stays open, but
 loses that server's Meridian tools. If reporting or shutdown stalls, the server
 exits hard five seconds after the poll detects the ceiling.
 

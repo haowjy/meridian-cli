@@ -43,8 +43,9 @@ than changing the process-global router or making shutdown wait for a flush.
 At 8 GiB the watcher marks the report's data with `"stopping": true` and
 prints the report location to stderr. It then schedules the same serving
 task cancellation as SIGTERM, so agy's outer cleanup can close held rows.
-A pending stdin pipe read must be cancellable for that cleanup to run while
-the client still has stdin open.
+A pending stdin read on a harness pipe or socket must be cancellable for
+that cleanup to run while the client still has stdin open. The process
+exits with status 1 even if cleanup finishes.
 A separate daemon thread forces this process to exit five seconds after
 the crossing if reporting or shutdown stalls. Remove the ceiling once
 the cause of unbounded MCP memory growth is fixed.
