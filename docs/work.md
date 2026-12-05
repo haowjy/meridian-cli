@@ -200,11 +200,14 @@ remote = "git@github.com:team/docs.git"
 path   = "project/standing"
 ```
 
-The local root is `~/.meridian/context/<project id>/standing/`, for orders that hold only on
-this machine. Meridian creates neither root: make the directories and files yourself.
+Set the context up as in [Share context through git](#share-context-through-git). The local
+root is `~/.meridian/context/<project id>/standing/`, for orders that hold only on this machine;
+`meridian context` prints the ID as `project_id`. Meridian creates neither root: make the
+directories and files yourself.
 
-Agents read them with `meridian standing`. Spawned agents are told to run it when they start
-and again after a compaction or `meridian work switch`; nothing puts the text into a prompt.
+Agents read them with `meridian standing`. Every session Meridian launches, primary or spawned,
+is told to run it when it starts and again after a compaction or `meridian work switch`; nothing
+puts the text into a prompt.
 
 ```console
 $ meridian standing
@@ -226,14 +229,15 @@ Agents to delegate to, with their models and when to use each: meridian spawn su
 ```
 
 It prints the shared `project.md`, the shared `agents/<agent>.md`, then the local pair, and
-then the work item's details as `meridian work show` prints them, without the spawn and
-session tables. The last line appears only for a session whose launch lets it start spawns;
+then the work item's details as `meridian work show` prints them, without the active-spawn
+and session tables; the one `Spawns:` count line stays. The last line appears only for a session whose launch lets it start spawns;
 staffing rules for your project ("reviewers run on the strongest model") belong in a standing
 file. The agent is the profile the session was launched with; a session with no
 profile, or a person at a terminal, gets only the `project.md` files. A file that is missing,
 empty or only whitespace is skipped. A file that can't be read is skipped with a warning.
-`--json` gives the same content as fields: `standing` (each file's `scope`, `store`, `path`
-and `text`), `agent`, `may_spawn` and `work` (`null` when unknown or absent) and `warnings`.
+`--json` gives the same content as fields: `project` and `project_id`, `standing` (each
+file's `scope`, `store`, `path` and `text`), `agent`, `may_spawn` and `work` (`null` when
+unknown or absent) and `warnings`.
 
 Every agent on the project can read every standing file, so keep secrets out of them. If you
 already use a context named `standing` for something else, Meridian reads only `project.md`

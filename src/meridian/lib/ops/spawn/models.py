@@ -1616,9 +1616,9 @@ class SpawnSubagentsOutput(BaseModel):
             if self.source is not None:
                 more += f", {self._all_command()} (every installed agent)"
             lines.append(
-                "In brackets: the model a spawn runs on now, then its backups in the order "
-                "tried (cached, not checked). -m MODEL runs one spawn on another model, "
-                "listed here or not."
+                "In brackets: the model a spawn runs on now (after an arrow, the default "
+                "before it can't run), then its backups in the order tried (cached, not "
+                "checked). -m MODEL runs one spawn on another model, listed here or not."
             )
             lines.append(more + ".")
         return "\n".join(lines)

@@ -26,15 +26,17 @@ What each model alias is for:
   haiku: Summaries, classification, notes and light parallel subagents.
   opus: Orchestration, conversation, writing, and judging code quality and direction.
   sonnet: Daily implementation, frontend polish, documents and bounded review.
-In brackets: the model a spawn runs on now, then its backups in the order tried (cached, not checked). -m MODEL runs one spawn on another model, listed here or not.
+In brackets: the model a spawn runs on now (after an arrow, the default before it can't run), then its backups in the order tried (cached, not checked). -m MODEL runs one spawn on another model, listed here or not.
 More: meridian spawn subagents NAME (an agent's on-request models, when to pick each, why one can't run).
 ```
 
 The name before the bracket is what `-a` takes, and every model in the bracket is what `-m`
-takes. The first model is what a spawn started now would run on. `luna → haiku` means the
-default `luna` can't run in this project (it routes to a harness the project doesn't link or that
-isn't installed) and its backup `haiku` replaces it. The models after `backups` are the ones a
-launch tries next, in order, when that one is down; only backups that can run are shown. `can't
+takes. A spawn started now runs on the first model, unless the bracket opens with an arrow:
+then it runs on the model after the arrow, and the one before it is the default that can't run.
+`luna → haiku` means the default `luna` can't run in this project (it routes to a harness that
+isn't installed, that the project doesn't link, or that the project denies with
+`[spawn] deny_headless_harnesses`), so its backup `haiku` runs instead. The models after
+`backups` are the ones a launch tries next, in order, when the running one is down; only backups that can run are shown. `can't
 run` means no model on the list can. The bracket comes from cached data: a model it shows can
 still fail at launch, and `meridian spawn subagents NAME` then says why.
 
@@ -65,9 +67,9 @@ Change it for one spawn with -m:
 Any model a harness here runs works with -m, on this list or not: meridian mars models aliases (aliases and what each is for), meridian mars models list (harness models; --all adds hidden ones).
 ```
 
-The path in brackets is the file that decided the list: the installed profile, or `mars.toml`
-when an overlay replaced the list or set `model` (an overlay that only appends with `"..."`
-leaves the profile's path). Each other entry is a **backup** (tried in order when the entries
+The path in brackets is the file that decided the list: the installed profile, or the config
+file whose overlay replaced the list or set `model` (`~/.mars/config.toml`, `mars.toml` or
+`mars.local.toml`; an overlay that only appends with `"..."` leaves the profile's path). Each other entry is a **backup** (tried in order when the entries
 before it can't run) or **on request** (it runs only when a caller asks, with the note saying when
 asking is worth it). Pass `-m` to run one spawn on any of them:
 
