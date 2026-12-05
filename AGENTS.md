@@ -115,3 +115,19 @@ contract) needs Jimmy's approval before it starts. Before opening a PR or mergin
 
 Patch changes merge to `main` once the checks pass. A minor or major change collects on its
 release branch; you decide when the release is complete, and Jimmy merges it.
+
+## Watching
+
+Open problems whose cause is unknown. If you see one's signal, follow its steps.
+
+- **MCP server memory blowup.** A `meridian harness-mcp agy` server once grew to 24 GB
+  and thrashed the machine; the cause wasn't found. Healthy servers sit near 130 MB.
+  - Signal: a harness session loses its Meridian tools, its MCP log says "Meridian MCP
+    server stopped at its memory ceiling", or a `meridian` MCP server passes 1 GiB RSS.
+  - Read the report: from that session's project, run
+    `meridian telemetry query --domain server --spawn <spawn id> --since 24h` and find
+    `mcp.memory.threshold`. The thread with the most CPU time, and its Python stack, show
+    where the memory went. A server outside any spawn writes the report to stderr.
+  - Then: fix that cause, and in the same PR remove the 8 GiB stop in
+    `src/meridian/lib/mcp/memory_watch.py`, a stopgap until the cause is known. Remove
+    this entry.
