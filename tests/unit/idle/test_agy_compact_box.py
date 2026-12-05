@@ -9,26 +9,26 @@ from meridian.lib.harness.agy.terminal import (
 )
 
 RULE = "────────────────────────────────────────────────────────────────────────────────"
+STATUSLINE = "Gemini 4 Neon (Medium) 211k/1048k 5h 5% 7d 25% ux-lead c3092 main"
+WATCHER = f"  ● [10:24:41] /usr/bin/perl -MFcntl=:flock ... running\n{RULE}"
+MENU = "> /compact  Summarize context\n\n↑/↓ Navigate · enter Select · tab Complete"
 
 
-def test_compaction_reads_agy_drafts_above_the_watcher_panel() -> None:
-    # Trimmed from agy 1.5.22 herdr/tmux captures, including the live watcher panel.
-    footer = "? for shortcuts         auto · Gemini 4 Hydrogen · low · 1 task(s) · /tasks"
-    watcher = f"  ● [10:24:41] /usr/bin/perl -MFcntl=:flock ... running\n{RULE}"
-    for box in (">", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"):
-        assert _draft(f"{RULE}\n{box}\n{RULE}\n{footer}\n\n") == Draft()
-        assert _draft(f"{RULE}\n{box}\n{RULE}\n{watcher}\n{footer}\n") == Draft()
-    assert _draft(f"{RULE}\n> keepme\n  and this\n{RULE}\n{watcher}\n  auto · Gemini 4") == Draft(
-        ("keepme", "and this")
-    )
+def test_compaction_reads_the_lowest_agy_input_box() -> None:
+    older_box = f"{RULE}\n> not the draft\n{RULE}\n"
+    for below in ("", "\n? for shortcuts", f"\n{STATUSLINE}\nsecond line", f"\n{WATCHER}"):
+        assert _draft(f"{older_box}{RULE}\n>\n{RULE}{below}\n") == Draft()
+    assert _draft(
+        f"{RULE}\n> ↑ 2 more lines\n  keepme\n  and this\n{RULE}\n{WATCHER}\n{STATUSLINE}"
+    ) == Draft(("keepme", "and this"), above=2)
     with pytest.raises(TerminalUnavailable):
-        _draft(f"{RULE}\n>\n{RULE}\nesc to cancel")
+        _draft(f"{RULE}\n> a clipped box\n{STATUSLINE}")
 
 
 def test_compaction_requires_the_exact_command_before_enter() -> None:
-    menu = (
-        "> /compact  Summarize context\n\n↑/↓ Navigate · enter Select · tab Complete\nesc to cancel"
-    )
-    _require_compact_box(f"{RULE}\n> /compact\n{RULE}\n{menu}")
+    for footer in ("esc to cancel", STATUSLINE):
+        _require_compact_box(f"{RULE}\n> /compact\n{RULE}\n{MENU}\n{footer}")
     with pytest.raises(DraftChanged):
-        _require_compact_box(f"{RULE}\n> /compact\n  someone's draft\n{RULE}\n{menu}")
+        _require_compact_box(f"{RULE}\n> /compact\n  someone's draft\n{RULE}\n{MENU}\n{STATUSLINE}")
+    with pytest.raises(TerminalUnavailable):
+        _require_compact_box(f"{RULE}\n> /compact\n{RULE}\n{STATUSLINE}")

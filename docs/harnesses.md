@@ -581,13 +581,16 @@ offers `compact-now` only if the latest response's input reaches `compact_min_to
 offer it sooner. Start agy in a herdr terminal or tmux pane and leave it in the foreground
 there so Meridian can verify the terminal. If the model chooses `compact-now`, Meridian types
 `/compact` while the cache is warm. Meridian leaves tmux copy mode, moves to the
-end of the draft, and checks the live prompt box twice before changing it. It clears
-the draft, then tries to put back the captured lines without pressing Enter, whether
-compaction succeeds or fails. The input box only shows part of a long draft, so lines
-above the captured view can be lost. Wrapped text can gain line breaks, and herdr can
-only retype some characters. If the box shows new text or a new turn starts, Meridian
-does not submit the command or replace your new input. It checks for exactly
-`/compact` before sending Enter and waits up to three minutes for confirmation.
+end of the draft, and checks that a period appears at the end of the input before
+clearing it. This works with a custom statusline. If the box hides any of the
+draft's lines, Meridian skips compaction rather than clearing text it can't put back.
+If compaction stops before Enter, Meridian uses agy's Undo to recover a cleared
+draft and removes its period. Once agy accepts Enter, Undo is no longer available.
+Meridian tries to retype the draft into the empty box without submitting it. Wrapped text
+can gain line breaks, and herdr can retype only some characters. If Meridian can't
+tell where the period landed or sees new input, it stops rather than editing further;
+the period may remain. Meridian checks for exactly `/compact` before sending Enter
+and waits up to three minutes for confirmation.
 Leave the terminal alone while compaction is running. Outside herdr or tmux, the reminder
 still asks for the update but does not offer to compact.
 

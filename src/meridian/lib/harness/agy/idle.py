@@ -425,6 +425,7 @@ class AgyIdleSensor:
         notice_offset = offset if offset is not None else self._offset
         terminal = self._terminal
         submitted_at = None
+        original = Draft()
         progress: list[Draft] = []
         command_started = False
         end = None
@@ -446,14 +447,17 @@ class AgyIdleSensor:
             await terminal.verify(self._proc_dir)
             if draft != await terminal.read_draft():
                 raise DraftChanged("the input box changed while reading the draft")
-            if draft.below:
-                raise TerminalUnavailable("agy did not scroll to the end of the draft")
+            if draft.above or draft.below:
+                raise TerminalUnavailable("agy is not showing the whole draft")
             await asyncio.to_thread(self._require_idle, offset)
             self._require_warm(expires_at)
-            if draft:
-                progress.append(draft)
-                await terminal.clear_draft(progress)
-                await asyncio.to_thread(self._require_idle, offset)
+            original, probed = await terminal.probe_draft(draft)
+            progress.append(probed)
+            await terminal.verify(self._proc_dir)
+            await asyncio.to_thread(self._require_idle, offset)
+            self._require_warm(expires_at)
+            await terminal.clear_draft(progress)
+            await asyncio.to_thread(self._require_idle, offset)
             command_started = True
             await terminal.type_compact()
             await terminal.verify(self._proc_dir)
@@ -468,8 +472,10 @@ class AgyIdleSensor:
         else:
             reason = None
         finally:
-            if terminal is not None and (progress or (command_started and end is None)):
-                restored = await self._recover_draft(terminal, progress, command_started, end)
+            if terminal is not None and progress:
+                restored = await self._recover_draft(
+                    terminal, original, progress, command_started, submitted_at, end
+                )
             else:
                 restored = False
         if end is not None:
@@ -531,7 +537,13 @@ class AgyIdleSensor:
             raise TerminalUnavailable("agy did not confirm compaction") from exc
 
     async def _recover_draft(
-        self, terminal: Terminal, progress: list[Draft], command_started: bool, end: int | None
+        self,
+        terminal: Terminal,
+        original: Draft,
+        progress: list[Draft],
+        command_started: bool,
+        submitted_at: int | None,
+        end: int | None,
     ) -> bool:
         try:
             await terminal.verify(self._proc_dir)
@@ -545,8 +557,10 @@ class AgyIdleSensor:
                 # Don't send keys to another conversation, even to recover a draft.
                 await asyncio.to_thread(self._require_present)
             return await terminal.recover_draft(
-                progress if end is None else progress[:1],
+                original,
+                progress,
                 remove_compact=command_started and end is None,
+                enter_attempted=submitted_at is not None,
             )
         except (TerminalUnavailable, CompactionInterrupted, TimeoutError) as exc:
             logger.warning("agy %s draft not restored: %s", self._conversation, exc)

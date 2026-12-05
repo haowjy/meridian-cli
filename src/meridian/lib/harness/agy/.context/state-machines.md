@@ -66,27 +66,40 @@ ownership again and requires the conversation's presence lock and an unchanged t
 since the reminder's reply. It leaves tmux copy mode; in herdr, `hc read` already reads
 the live screen regardless of a viewer's scroll position. Ctrl-End leaves agy's own
 scrollback and moves to the bottom of its input box. The sensor captures the visible
-rows there, then reads again before editing. It doesn't scroll up to collect hidden
-rows. Ctrl-U clears to the start of the current logical line; repeating End and Ctrl-U
-clears the lines and breaks. The bound counts all rows, including hidden ones, but
-clearing stops as soon as a press stops making progress. A shrinking draft or rows
-uncovered by its scroll indicator are not new text.
+rows in the lowest box bounded by horizontal rules, regardless of what appears
+below it. It reads again before editing and skips compaction if a scroll indicator
+shows any hidden lines. With the conversation idle and the draft stable, it types
+a period and checks that the only change was the added character, either appended
+to the last visible row or wrapped onto a new one. A space would be invisible
+because the terminal capture trims trailing blanks. If the box shows only the
+period, the original draft was empty: a mode or command hint was replaced.
+If the check fails, the sensor leaves the period where it landed and does not clear
+the box.
 
-The sensor types `/compact` without Enter, then checks the active slash suggestion
-and exact box text before pressing Enter. These reads and keystrokes aren't atomic.
+Ctrl-U clears to the start of the current logical line; repeating End and Ctrl-U
+clears the lines and breaks, including the period. Clearing stops as soon as a press
+stops making progress. The sensor types `/compact` without Enter, then checks the
+exact box text and the active slash suggestion below it. The statusline can replace
+the menu's Escape hint, so the check uses the navigation hint instead.
+These reads and keystrokes aren't atomic.
 herdr holds viewer keys during a batch, but can delay the batch until the viewer
 stops typing and still runs it if its client disconnects. A batch of Ctrl-U,
 `/compact` and Enter can therefore submit part of a new multi-line draft without
 a chance to recheck.
 
-Once clearing starts, both success and failure go through draft recovery. If
-clearing stalls on a partial draft, the sensor uses agy's Undo to reverse the
-observed edits instead of trying to erase the same text again. On failure it removes
-exactly the `/compact` it typed if that is still in the box. It won't replace new text
-or type into another conversation. Into an empty box it puts back the captured rows,
-not the hidden-row indicator. A capture can't tell wrapped rows from deliberate
-line breaks; recovery retypes both as line breaks. herdr's named keys can't retain
-every character; tmux pastes so a leading `?` doesn't open agy's shortcuts.
+Recovery starts as soon as the sensor proves the period landed. Before Enter it
+uses agy's Undo to reverse the observed clears, whether they were partial or complete.
+From an unsubmitted `/compact`, the first Undo goes straight to the last nonempty
+step of the clear: typing the slash command creates no Undo entry.
+Once Undo reaches the draft with the period, the sensor deletes only that last
+character. It won't replace new text or type into another conversation.
+
+Entering `/compact` discards agy's Undo history. If the box is empty after the
+attempt to press Enter, the sensor puts back the rows captured before the period.
+A capture can't tell wrapped rows from deliberate line breaks; recovery retypes
+both as line breaks. herdr's named keys can't retain every character and are paced,
+so the timeout grows with the batch. tmux pastes so a leading `?` doesn't open agy's
+shortcuts.
 
 The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
