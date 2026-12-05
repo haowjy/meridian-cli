@@ -25,6 +25,7 @@ COMMAND_PAGES: dict[tuple[str, ...], tuple[str, str | None]] = {
     ("config",): ("reference/configuration.md", None),
     ("context",): ("work.md", "Share context through git"),
     ("sync",): ("work.md", "Share context through git"),
+    ("standing",): ("work.md", "Standing orders"),
     ("doctor",): ("troubleshooting.md", "The Meridian MCP tool is missing"),
     ("ext",): ("reference/extensions-and-mcp.md", "`meridian ext`"),
     ("hooks",): ("hooks.md", None),

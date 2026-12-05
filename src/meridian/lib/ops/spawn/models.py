@@ -1487,18 +1487,58 @@ class SpawnSubagentEntry(BaseModel):
     declared: bool = True
     # What a spawn started now gets, from cached data.
     default: MarsRoute | None = None
+    # Every entry of the agent's model list, as Mars evaluated it beside `default`.
+    models: tuple[MarsModelRow, ...] = ()
 
 
-def _route_label(route: MarsRoute) -> str:
+# What the list shows of an agent's models is decided here and in `_model_key`; the rows
+# are all in `models`, so changing what the list shows touches nothing else.
+def _listed_backups(agent: SpawnSubagentEntry) -> tuple[MarsModelRow, ...]:
+    """The backups the list offers: entries a launch falls back to that can run, in order.
+
+    Mars picked the running model as the first entry that runs, so a backup before it can't
+    run and this leaves the ones after it.
+    """
+
+    if agent.default is None or agent.default.harness is None:
+        return ()
+    return tuple(
+        row
+        for row in agent.models
+        if row.role == "backup" and row.runs and row.model != agent.default.model
+    )
+
+
+def _bracket(agent: SpawnSubagentEntry, route: MarsRoute) -> str:
     if route.harness is None:
         return f"{route.model} · can't run" if route.model else "can't run"
     model = route.model or "(harness default)"
     if route.fell_back_from:
         model = f"{route.fell_back_from} → {model}"
-    parts = [model, route.harness]
-    if route.effort:
-        parts.append(route.effort)
-    return " · ".join(parts)
+    backups = [row.model for row in _listed_backups(agent) if row.model]
+    if not backups:
+        return model
+    return f"{model}; {'backup' if len(backups) == 1 else 'backups'} {', '.join(backups)}"
+
+
+def _model_key(agents: Sequence[SpawnSubagentEntry]) -> list[str]:
+    """``NAME: description note`` for each alias a bracket offers, once, in order of first
+    mention. A model that can't run is not offered; a raw model ID has no description, so no
+    line."""
+
+    entries: dict[str, str] = {}
+    for agent in agents:
+        route = agent.default
+        if route is None or route.harness is None:
+            continue
+        running = [row for row in agent.models if row.model == route.model][:1]
+        for row in (*running, *_listed_backups(agent)):
+            if row.model is None or row.model in entries:
+                continue
+            text = " ".join(part for part in (row.description, row.note) if part)
+            if text:
+                entries[row.model] = text
+    return [f"  {name}: {text}" for name, text in entries.items()]
 
 
 def _decided_by(route: MarsRoute) -> str:
@@ -1558,21 +1598,29 @@ class SpawnSubagentsOutput(BaseModel):
                 markers.append("outside your subagents list")
             label = f"{agent.name} ({'; '.join(markers)})" if markers else agent.name
             if agent.default is not None:
-                label = f"{agent.name} [{_route_label(agent.default)}]" + label[len(agent.name) :]
+                bracket = _bracket(agent, agent.default)
+                label = f"{agent.name} [{bracket}]" + label[len(agent.name) :]
             lines.append(f"- {label}: {agent.description}" if agent.description else f"- {label}")
-        if any(agent.default is not None for agent in self.agents):
-            one = command_for_reader("meridian spawn subagents NAME", project=self.project_root)
-            lines.append(
-                "Configured defaults, not checked. "
-                f"What runs now, and the other models to pick: {one}"
-            )
+        if key := _model_key(self.agents):
+            lines.append("What each model alias is for:")
+            lines.extend(key)
         if any(a.mode == "primary" or a.native for a in self.agents):
             lines.append(_LAUNCH_RULE_FOOTER)
         if self.source == "builtin":
-            lines.append(
-                f"Omit -a for a general bounded task. Run `{self._all_command()}` "
-                "to list every installed agent."
+            lines.append("Omit -a for a general bounded task.")
+        if any(agent.default is not None for agent in self.agents):
+            one = command_for_reader("meridian spawn subagents NAME", project=self.project_root)
+            more = (
+                f"More: {one} (an agent's on-request models, when to pick each, why one can't run)"
             )
+            if self.source is not None:
+                more += f", {self._all_command()} (every installed agent)"
+            lines.append(
+                "In brackets: the model a spawn runs on now (after an arrow, the default "
+                "before it can't run), then its backups in the order tried (cached, not "
+                "checked). -m MODEL runs one spawn on another model, listed here or not."
+            )
+            lines.append(more + ".")
         return "\n".join(lines)
 
 
@@ -1589,6 +1637,8 @@ class SpawnSubagentOutput(BaseModel):
     mode: Literal["primary", "subagent"] = "subagent"
     # `[spawn] deny_headless_harnesses`: what a spawn skips and `meridian -a` does not.
     skipped_harnesses: tuple[str, ...] = Field(default=(), exclude=True)
+    # The project listed, for the commands a reader on another machine runs.
+    project_root: Path | None = Field(default=None, exclude=True)
 
     def _reason_text(self, row: MarsModelRow) -> str:
         reason = row.reason
@@ -1656,6 +1706,13 @@ class SpawnSubagentOutput(BaseModel):
         briefing = "\n".join(text for text in (selected.prompting, selected.note) if text)
         if briefing and selected.model is not None:
             lines.append(f"Briefing {selected.model}: {briefing}")
+        aliases = command_for_reader("meridian mars models aliases", project=self.project_root)
+        harness_models = command_for_reader("meridian mars models list", project=self.project_root)
+        lines.append(
+            f"Any model a harness here runs works with -m, on this list or not: {aliases} "
+            f"(aliases and what each is for), {harness_models} (harness models; --all adds "
+            "hidden ones)."
+        )
         return "\n".join(lines)
 
 

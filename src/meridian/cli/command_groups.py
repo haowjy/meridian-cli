@@ -164,6 +164,10 @@ _GROUP_HELP: dict[str, GroupHelp] = {
         summary="Show context paths for work and knowledge.",
         long_help="Resolve context paths for handoffs and artifact placement — the active work dir and knowledge-base roots. With no args it prints the set; pass --name for one path.",
     ),
+    "standing": GroupHelp(
+        summary="Show standing orders and current work.",
+        long_help="Print the standing orders for you on this project (hand-written Markdown files, shared and on this machine), then the goal and status of your work item. Run it when you start, and again after a compaction or `meridian work switch`. It only reads: edit the files themselves to change an order.",
+    ),
     "doctor": GroupHelp(
         summary="Health check and orphan reconciliation.",
         long_help="Health check and auto-repair for meridian state.\n\nReconciles crashed spawns and missing spawn directories, cleans stale session locks, scans telemetry retention, and warns about missing or malformed configuration.\n\nUse --kill-orphans to terminate orphaned spawn process groups before finalizing stale runs. Use --prune to delete stale spawn artifacts, telemetry segments, and other stale retention targets for the current project. Add --global to also prune stale orphan project dirs globally across ~/.meridian/projects/.\n\nDoctor is idempotent - re-running converges on the same result. Spawn show/list/wait already project runner crashes from the launch lock; run doctor after a crash or force-kill to persist outcomes and clean scopes.",
@@ -380,6 +384,13 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
     "context": CommandGroupSpec(
         help=_GROUP_HELP["context"],
         agent_root_description="Show the folders (as env vars) where shared files and project\nknowledge live, so you read and write them in the right place.",
+        agent_root=True,
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "standing": CommandGroupSpec(
+        help=_GROUP_HELP["standing"],
+        agent_root_description="Re-orient: the standing orders for you on this project, then your\nwork item's goal and status.",
         agent_root=True,
         registration_bucket="misc",
         has_group_app=True,

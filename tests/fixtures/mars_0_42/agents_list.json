@@ -18,6 +18,35 @@
    "fanout": false,
    "mode": "subagent",
    "model-invocable": true,
+   "models": [
+    {
+     "description": null,
+     "effort": "medium",
+     "harness": null,
+     "model": "neon",
+     "model_id": "neon",
+     "note": null,
+     "prompting": null,
+     "reason": {
+      "code": "no_route",
+      "message": "no installed, permitted harness offers `neon`"
+     },
+     "role": "default",
+     "runs": false
+    },
+    {
+     "description": "Fast sonnet route",
+     "effort": "medium",
+     "harness": "claude",
+     "model": "terra",
+     "model_id": "claude-sonnet-5-5",
+     "note": "Avoid low effort.",
+     "prompting": null,
+     "reason": null,
+     "role": "backup",
+     "runs": true
+    }
+   ],
    "name": "coder",
    "native-harnesses": [],
    "scope": "root",
@@ -38,6 +67,20 @@
    "fanout": false,
    "mode": "primary",
    "model-invocable": true,
+   "models": [
+    {
+     "description": null,
+     "effort": null,
+     "harness": "claude",
+     "model": null,
+     "model_id": null,
+     "note": null,
+     "prompting": null,
+     "reason": null,
+     "role": "default",
+     "runs": true
+    }
+   ],
    "name": "lead",
    "native-harnesses": [],
    "scope": "root",
@@ -66,6 +109,67 @@
    "fanout": false,
    "mode": "subagent",
    "model-invocable": true,
+   "models": [
+    {
+     "description": null,
+     "effort": null,
+     "harness": null,
+     "model": "opus",
+     "model_id": "opus",
+     "note": null,
+     "prompting": null,
+     "reason": {
+      "code": "no_route",
+      "message": "no installed, permitted harness offers `opus`"
+     },
+     "role": "default",
+     "runs": false
+    },
+    {
+     "description": null,
+     "effort": null,
+     "harness": null,
+     "model": "gpt55",
+     "model_id": "gpt55",
+     "note": null,
+     "prompting": null,
+     "reason": {
+      "code": "no_route",
+      "message": "no installed, permitted harness offers `gpt55`"
+     },
+     "role": "backup",
+     "runs": false,
+     "when": "Proving invariants, brute-forcing edge cases"
+    },
+    {
+     "description": null,
+     "effort": null,
+     "harness": null,
+     "model": "fable",
+     "model_id": "fable",
+     "note": null,
+     "prompting": null,
+     "reason": {
+      "code": "no_route",
+      "message": "no installed, permitted harness offers `fable`"
+     },
+     "role": "on-request",
+     "runs": false,
+     "when": "Rare full step-back review"
+    },
+    {
+     "description": "Fast sonnet route",
+     "effort": null,
+     "harness": "claude",
+     "model": "terra",
+     "model_id": "claude-sonnet-5-5",
+     "note": "Avoid low effort.",
+     "prompting": null,
+     "reason": null,
+     "role": "backup",
+     "runs": true
+    }
+   ],
    "name": "reviewer",
    "native-harnesses": [],
    "scope": "root",

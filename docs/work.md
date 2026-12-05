@@ -173,6 +173,76 @@ a real ssh remote for this page; the commands are the standard systemd and OpenS
 
 An https remote with a credential helper avoids the agent altogether.
 
+## Standing orders
+
+A standing order is a rule an agent keeps getting wrong in this project that `AGENTS.md`
+and the agent's profile can't hold: `AGENTS.md` loads for every agent, and a profile applies
+in every project. "The reviewer here runs the full suite, not the quick gate" is one; "the
+GPU on this box is shared, ask before using it" is another. Keep the bar as high as for
+`AGENTS.md`: a mistake made twice, or a fact no file shows. Explanations still go in
+`.context/` or the knowledge base.
+
+Orders are Markdown files you write by hand, under two roots with one layout:
+
+```text
+<root>/project.md          every agent on this project
+<root>/agents/<agent>.md   one agent profile on this project
+```
+
+The shared root is the context named `standing`, so it syncs to every machine like any
+other git context. It can live in the same repo as your work items:
+
+```toml
+# meridian.toml
+[context.standing]
+source = "git"
+remote = "git@github.com:team/docs.git"
+path   = "project/standing"
+```
+
+Set the context up as in [Share context through git](#share-context-through-git). The local
+root is `~/.meridian/context/<project id>/standing/`, for orders that hold only on this machine;
+`meridian context` prints the ID as `project_id`. Meridian creates neither root: make the
+directories and files yourself.
+
+Agents read them with `meridian standing`. Every session Meridian launches, primary or spawned,
+is told to run it when it starts and again after a compaction or `meridian work switch`; nothing
+puts the text into a prompt.
+
+```console
+$ meridian standing
+Standing: my-app · agent tech-lead · work auth-fix
+
+--- project (shared): /home/me/.meridian/git/team-docs/project/standing/project.md ---
+Run `uv run pytest tests/` before signing off; the quick gate misses the API tests.
+
+--- tech-lead (this machine): /home/me/.meridian/context/<project id>/standing/agents/tech-lead.md ---
+The staging database on this box is read-only; use the fixtures.
+
+Work: auth-fix
+Status: open
+Goal: ...
+...
+Spawns: 1 active, 4 finished: meridian spawn list --work auth-fix --view all --limit 5
+
+Agents to delegate to, with their models and when to use each: meridian spawn subagents
+```
+
+It prints the shared `project.md`, the shared `agents/<agent>.md`, then the local pair, and
+then the work item's details as `meridian work show` prints them, without the active-spawn
+and session tables; the one `Spawns:` count line stays. The last line appears only for a session whose launch lets it start spawns;
+staffing rules for your project ("reviewers run on the strongest model") belong in a standing
+file. The agent is the profile the session was launched with; a session with no
+profile, or a person at a terminal, gets only the `project.md` files. A file that is missing,
+empty or only whitespace is skipped. A file that can't be read is skipped with a warning.
+`--json` gives the same content as fields: `project` and `project_id`, `standing` (each
+file's `scope`, `store`, `path` and `text`), `agent`, `may_spawn` and `work` (`null` when
+unknown or absent) and `warnings`.
+
+Every agent on the project can read every standing file, so keep secrets out of them. If you
+already use a context named `standing` for something else, Meridian reads only `project.md`
+and `agents/*.md` from it; rename the context if those names are taken.
+
 ## Workspace roots for sibling repos
 
 An agent can only touch the project and the paths Meridian projects into its sandbox. To work

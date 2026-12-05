@@ -651,6 +651,7 @@ def spawn_subagents_sync(
                 "selected": row["selected"],
                 "models": row["models"],
                 "skipped_harnesses": excluded,
+                "project_root": project_root,
             }
         )
     spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
@@ -690,6 +691,7 @@ def spawn_subagents_sync(
             native=harness in entry.native_harnesses,
             declared=not declared or entry.name in declared,
             default=entry.default,
+            models=entry.models,
         )
         for entry in entries
     )

@@ -45,7 +45,7 @@ checkable end state ("`pytest tests/auth` passes"), not a restatement of the tas
 ## Choose the agent and model
 
 ```bash
-meridian spawn subagents              # recommended agents for this session
+meridian spawn subagents              # recommended agents, their models and backups
 meridian spawn subagents explorer     # what one runs on now, and its other models
 meridian spawn -a explorer -p "Find where this project loads its config" --dry-run
 ```

@@ -25,6 +25,7 @@ flowchart LR
     index["history index<br/><small>SQLite, rebuilt from the rows</small>"]:::store
     roots["roots/ and origin.json<br/><small>the folders this machine holds it in</small>"]:::files
   end
+  context["context/PROJECT/<br/><small>local contexts and standing/</small>"]:::files
   sockets["/tmp/meridian-UID/<br/><small>control sockets, one per running spawn</small>"]:::files
   native["harness stores<br/><small>the transcripts</small>"]:::store
   claims -->|"a spawn ID's link points at"| spawns
@@ -154,6 +155,19 @@ once. An ad-hoc project, a folder with no `meridian.toml`, keeps its one folder 
 
 - Kind: files
 - Paths: `src/meridian/lib/state/project_identity.py`
+
+## context
+
+`~/.meridian/context/<project id>/`: the project's hand-written context on this machine, beside
+the runtime root, not in it (`doctor --prune --global` removes an orphaned ad-hoc project's
+with its runtime root). Local-source `work` and `kb` sit here
+by default (git-source contexts live in their clone under `~/.meridian/git/`). `standing/` holds
+the machine's standing orders (`project.md`, `agents/<agent>.md`), which `meridian standing`
+reads; the shared ones are in the context named `standing`. Meridian creates neither standing
+root and never writes them.
+
+- Kind: files
+- Paths: `src/meridian/lib/state/user_paths.py`, `src/meridian/lib/ops/standing.py`
 
 ## sockets
 

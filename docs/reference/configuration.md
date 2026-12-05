@@ -338,6 +338,9 @@ path   = "project/strategy"
 | `path` | all | `work`: `{user_home}/context/{project}/work`; `kb`: `.../kb`; others: none | The directory; for `git`, relative to the clone root; for `local`, an absolute path as given, or relative to the project root |
 | `archive` | `work` | `{user_home}/context/{project}/archive/work` | The work archive directory |
 
+`standing` is the one extra name with a meaning: `meridian standing` reads its `project.md` and
+`agents/<agent>.md`. See [Standing orders](../work.md#standing-orders).
+
 `path` takes two placeholders: `{user_home}` (the Meridian user home, `~/.meridian`) and `{project}`
 (the project ID in `meridian.toml`). Meridian clones a git remote into a cache and resolves paths
 inside the clone. Each context also becomes `MERIDIAN_CONTEXT_<NAME>_DIR` in the environment.
