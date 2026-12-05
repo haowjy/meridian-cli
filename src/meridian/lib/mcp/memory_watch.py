@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from collections.abc import Callable, Generator
@@ -12,6 +13,8 @@ from traceback import walk_stack
 
 import psutil
 
+from meridian.lib.core.refs import is_spawn_id
+from meridian.lib.state.caller import CallerIdentity, caller_identity
 from meridian.lib.telemetry.events import TelemetryEnvelope, utc_timestamp, validate_event
 from meridian.lib.telemetry.local_jsonl import LocalJSONLSink
 from meridian.lib.telemetry.sinks import StderrSink
@@ -120,27 +123,31 @@ def _record(
 
     validate_event("server", _EVENT, "warning")
 
-    def reports(ids: dict[str, str] | None, held: list[dict[str, str]]) -> list[TelemetryEnvelope]:
-        return [
-            TelemetryEnvelope(
-                v=1,
-                ts=ts,
-                domain="server",
-                event=_EVENT,
-                scope="mcp.server",
-                severity="warning",
-                ids=ids,
-                data={**data, "threshold_bytes": threshold, "held_conversations": held},
-            )
-            for threshold in crossed
-        ]
+    def report(ids: dict[str, str] | None, held: list[dict[str, str]]) -> TelemetryEnvelope:
+        return TelemetryEnvelope(
+            v=1,
+            ts=ts,
+            domain="server",
+            event=_EVENT,
+            scope="mcp.server",
+            severity="warning",
+            ids=ids,
+            data={**data, "crossed_thresholds_bytes": crossed, "held_conversations": held},
+        )
 
     rows: tuple[HeldConversation, ...] = ()
     if held_conversations is not None:
         with suppress(Exception):
             rows = held_conversations()
     if not rows:
-        StderrSink().write_batch(reports(None, []))
+        caller: CallerIdentity | None = None
+        with suppress(Exception):
+            caller = caller_identity(os.environ)
+        if caller is not None and is_spawn_id(caller.spawn_id):
+            sink = LocalJSONLSink(caller.runtime_root, logical_owner=caller.spawn_id)
+            sink.write_batch([report({"spawn_id": caller.spawn_id}, [])])
+        else:
+            StderrSink().write_batch([report(None, [])])
         return
 
     by_root: dict[Path, list[dict[str, str]]] = {}
@@ -152,8 +159,10 @@ def _record(
         with suppress(Exception):
             sink = LocalJSONLSink(row.runtime_root, logical_owner=row.spawn_id)
             sink.write_batch(
-                reports(
-                    {"spawn_id": row.spawn_id, "chat_id": row.chat_id},
-                    by_root[row.runtime_root],
-                )
+                [
+                    report(
+                        {"spawn_id": row.spawn_id, "chat_id": row.chat_id},
+                        by_root[row.runtime_root],
+                    )
+                ]
             )
