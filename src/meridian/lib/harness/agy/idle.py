@@ -452,10 +452,10 @@ class AgyIdleSensor:
             await asyncio.to_thread(self._require_idle, offset)
             self._require_warm(expires_at)
             original, probed = await terminal.probe_draft(draft)
+            progress.append(probed)
             await terminal.verify(self._proc_dir)
             await asyncio.to_thread(self._require_idle, offset)
             self._require_warm(expires_at)
-            progress.append(probed)
             await terminal.clear_draft(progress)
             await asyncio.to_thread(self._require_idle, offset)
             command_started = True
@@ -474,7 +474,7 @@ class AgyIdleSensor:
         finally:
             if terminal is not None and progress:
                 restored = await self._recover_draft(
-                    terminal, original, progress, command_started, end
+                    terminal, original, progress, command_started, submitted_at, end
                 )
             else:
                 restored = False
@@ -542,6 +542,7 @@ class AgyIdleSensor:
         original: Draft,
         progress: list[Draft],
         command_started: bool,
+        submitted_at: int | None,
         end: int | None,
     ) -> bool:
         try:
@@ -559,6 +560,7 @@ class AgyIdleSensor:
                 original,
                 progress,
                 remove_compact=command_started and end is None,
+                enter_attempted=submitted_at is not None,
             )
         except (TerminalUnavailable, CompactionInterrupted, TimeoutError) as exc:
             logger.warning("agy %s draft not restored: %s", self._conversation, exc)

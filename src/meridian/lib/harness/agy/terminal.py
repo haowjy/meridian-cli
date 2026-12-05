@@ -17,7 +17,6 @@ from meridian.lib.harness.agy.state import process_dir_alive
 
 _SCREEN_SETTLE_POLLS = 10
 _SCREEN_POLL_SECONDS = 0.05
-_AUTO_PLACEHOLDER = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
 _MORE_ABOVE = re.compile(r"↑ (\d+) more lines")
 _MORE_BELOW = re.compile(r"↓ (\d+) more lines")
 _COMPACTING = re.compile(r"^[⠀-⣿] +Compacting conversation… \(.*esc to cancel\)$", re.M)
@@ -263,10 +262,13 @@ class Terminal:
         after = await self.read_settled_draft(before=before)
         if after == before:
             raise TerminalUnavailable("the input box did not accept the focus probe")
-        if after == Draft((".",)) and before == Draft((_AUTO_PLACEHOLDER,)):
+        if after == Draft((".",)):
+            # One keystroke can replace a hint, but cannot replace a draft.
             return Draft(), after
-        last = before.lines[-1] if before.lines else ""
-        if after != Draft((*before.lines[:-1], last + ".")):
+        if not before.lines or after not in (
+            Draft((*before.lines[:-1], before.lines[-1] + ".")),
+            Draft((*before.lines, ".")),
+        ):
             raise DraftChanged("the input box changed during the focus probe")
         return before, after
 
@@ -309,24 +311,28 @@ class Terminal:
         raise TerminalUnavailable("agy did not clear the draft")
 
     async def recover_draft(
-        self, original: Draft, progress: list[Draft], *, remove_compact: bool
+        self,
+        original: Draft,
+        progress: list[Draft],
+        *,
+        remove_compact: bool,
+        enter_attempted: bool,
     ) -> bool:
         box = await self.read_settled_draft()
-        if remove_compact and box == Draft(("/compact",)):
-            await self.clear_draft([box])
-            box = Draft()
-        if not box:
+        if not box and enter_attempted:
+            # agy discards the Undo history on submission.
             if not original:
                 return False
             await self._type_draft(original)
             return bool(await self.read_settled_draft(before=box))
-        if box != progress[-1]:
+        # Typing /compact into the cleared box creates no Undo entry.
+        pending_compact = remove_compact and box == Draft(("/compact",))
+        if box != progress[-1] and not pending_compact:
             if not progress[-1] or _introduces_text(progress[-1], box):
                 raise DraftChanged("the input box changed before the draft could be restored")
             # The last Ctrl-U can land before its subprocess or screen read fails.
             progress = [*progress, box]
-        # Clearing stalled with part of the draft still in the box. Undo our known
-        # edits instead of trying to clear the same text again or duplicating it.
+        # Undo the known clears, including a complete clear if Enter hasn't emptied the box.
         for expected in reversed(progress[:-1]):
             await self._keys("ctrl+shift+-", tmux_keys=("C-_",))
             after = await self.read_settled_draft(before=box)
