@@ -17,6 +17,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
+from meridian.lib.mcp.memory_watch import HeldConversation, watch_memory
 from meridian.lib.platform.python_module import module_argv
 
 _ACTION_GROUPS = ", ".join(
@@ -153,7 +154,11 @@ def build_server(
     return server
 
 
-def serve_stdio(server: FastMCP[Any]) -> None:
+def serve_stdio(
+    server: FastMCP[Any],
+    *,
+    held_conversations: Callable[[], tuple[HeldConversation, ...]] | None = None,
+) -> None:
     configure_logging()
 
     async def serve() -> None:
@@ -167,4 +172,5 @@ def serve_stdio(server: FastMCP[Any]) -> None:
         finally:
             loop.remove_signal_handler(signal.SIGTERM)
 
-    asyncio.run(serve())
+    with watch_memory(held_conversations):
+        asyncio.run(serve())

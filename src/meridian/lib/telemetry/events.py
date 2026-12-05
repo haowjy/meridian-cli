@@ -69,6 +69,11 @@ EVENT_REGISTRY: dict[str, EventDefinition] = {
     "spawn.cancelled": _spawn_event_definition("cancelled"),
     "spawn.timed_out": _spawn_event_definition("timed_out"),
     # Server domain.
+    "mcp.memory.threshold": {
+        "domain": "server",
+        "concerns": ("operational",),
+        "ids": ("spawn_id", "chat_id"),
+    },
     "mcp.command.invoked": {
         "domain": "server",
         "concerns": ("operational", "usage"),
