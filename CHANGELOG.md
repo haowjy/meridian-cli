@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.22] - 2026-12-05
+
+### Fixed
+- Harness MCP servers record a memory report and stop at 8 GiB RSS so runaway memory use does not take down the host. Reports now mark the stop crossing instead of waiting for a 16 GiB report.
+- Harness MCP servers shut down on SIGTERM even if the client leaves a stdin pipe or socket open, so Antigravity's held sessions can end cleanly.
+
 ## [0.33.21] - 2026-12-05
 
 ### Added
