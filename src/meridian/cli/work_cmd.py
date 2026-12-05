@@ -19,6 +19,7 @@ from meridian.lib.ops.context import (
     work_root_sync,
 )
 from meridian.lib.ops.work_dashboard import (
+    NO_WORK_ITEM_TEXT,
     WorkDashboardInput,
     WorkListInput,
     WorkSessionsInput,
@@ -143,11 +144,7 @@ def _work_show(
 ) -> None:
     output = work_show_sync(WorkShowInput(work_id=work_id)).root
     if output is None:
-        emit(
-            None
-            if get_global_options().output.format == "json"
-            else "No work item attached; start one with `meridian work start`"
-        )
+        emit(None if get_global_options().output.format == "json" else NO_WORK_ITEM_TEXT)
         return
     if output.warning:
         current_output_sink().warning(output.warning)

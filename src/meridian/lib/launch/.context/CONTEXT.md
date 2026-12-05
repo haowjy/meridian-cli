@@ -145,7 +145,10 @@ session links there too: changing those bytes in the system prompt would invalid
 sibling prompt caches. A primary's own chat and links remain in its capability block
 because continue replays no user turn. A primary goal is guidance, not a user turn:
 otherwise a bare launch would submit it as the first message. A work item's goal is
-looked up with `meridian work show` so the prompt cannot retain stale text or an ID.
+looked up with `meridian standing` so the prompt cannot retain stale text or an ID; the
+same command prints the caller's standing orders, which never enter a prompt either.
+Primaries and spawns get one wording for that line, so sibling prompts keep one cache
+prefix.
 
 A fresh primary launch adds the inbox line ("3 messages are waiting in this machine's
 inbox") when messages wait for its project. It is a block of its own under `# Inbox`,

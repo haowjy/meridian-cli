@@ -63,6 +63,12 @@ source = "git"
 remote = "git@github.com:voluma-bio/docs.git"
 path = "strategy"
 
+# Standing orders for agents on this project (`meridian standing`)
+[context.standing]
+source = "git"
+remote = "git@github.com:haowjy/meridian-cli-docs.git"
+path = "standing"
+
 # -- Workspace roots ---------------------------------------------------------
 # Use parent directory to avoid Claude Code skill leakage from individual repos.
 [workspace.sibling-repos]

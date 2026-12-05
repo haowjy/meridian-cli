@@ -7,12 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
-from meridian.lib.core.formatting import tabular
+from meridian.lib.core.formatting import kv_block, tabular
 from meridian.lib.core.refs import is_spawn_id
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.ops.runtime import resolve_roots_for_read
+from meridian.lib.ops.runtime import ResolvedRoots, resolve_roots_for_read
 from meridian.lib.ops.work_attachment import (
     CURRENT_WORK_ID,
     resolve_work_id_argument,
@@ -27,6 +27,8 @@ from meridian.lib.ops.work_membership import (
 from meridian.lib.ops.work_sessions import work_session_chat_ids
 from meridian.lib.state import session_store, work_store
 from meridian.lib.state.spawn.model import SpawnRecord
+
+NO_WORK_ITEM_TEXT = "No work item attached; start one with `meridian work start`"
 
 
 def _display_path(project_root: Path, path: Path) -> str:
@@ -323,22 +325,34 @@ class WorkShowOutput(BaseModel):
             return self
         return self.to_cli_wire()
 
-    def format_text(self, ctx: FormatContext | None = None) -> str:
-        _ = ctx
+    def key_values(self) -> list[tuple[str, str | None]]:
+        """The item's key/value rows, as `work show` prints them above its tables."""
 
-        from meridian.lib.core.formatting import kv_block
-
-        kv_rows: list[tuple[str, str | None]] = [
+        return [
             ("Work", self.name),
             ("Status", self.status),
             ("Goal", self.goal or "(none)"),
             ("Description", self.description or "(none)"),
             ("Created", self.created_at),
             ("Dir", self.work_dir),
+            ("Task dir", self.task_dir or "(project root)"),
         ]
-        kv_rows.append(("Task dir", self.task_dir or "(project root)"))
 
-        lines = [kv_block(kv_rows)]
+    def spawn_list_command(self) -> str:
+        """The command that lists every spawn associated with the item."""
+
+        # `--view all` reserves slots for active rows, so the limit must
+        # cover every associated spawn, not only the finished ones.
+        hint_limit = sum(self.spawn_counts.values())
+        return command_for_reader(
+            f"meridian spawn list --work {self.name} --view all --limit {hint_limit}",
+            project=self.project_root,
+        )
+
+    def format_text(self, ctx: FormatContext | None = None) -> str:
+        _ = ctx
+
+        lines = [kv_block(self.key_values())]
         finished = {
             status: count
             for status, count in self.spawn_counts.items()
@@ -354,14 +368,9 @@ class WorkShowOutput(BaseModel):
             if finished:
                 breakdown = ", ".join(f"{count} {status}" for status, count in finished.items())
                 finished_total = sum(finished.values())
-                # `--view all` reserves slots for active rows, so the limit must
-                # cover every associated spawn, not only the finished ones.
-                hint_limit = sum(self.spawn_counts.values())
-                command = command_for_reader(
-                    f"meridian spawn list --work {self.name} --view all --limit {hint_limit}",
-                    project=self.project_root,
+                lines.append(
+                    f"  {finished_total} finished ({breakdown}): {self.spawn_list_command()}"
                 )
-                lines.append(f"  {finished_total} finished ({breakdown}): {command}")
         lines.append("")
         lines.append("Sessions:")
         lines.extend(_format_session_rows(self.sessions, indent="  "))
@@ -538,20 +547,29 @@ def work_show_sync(
         if not requested or requested == CURRENT_WORK_ID:
             return WorkShowResult(root=None)
         raise ValueError(f"Work item '{requested}' not found")
-    project_root = roots.project_root
-    project_state_dir = roots.project_state_dir
-    runtime_state_root = roots.runtime_root
-
     resolved_work_id = resolve_work_reference(
         payload.work_id,
-        project_root=project_root,
-        runtime_root=runtime_state_root,
+        project_root=roots.project_root,
+        runtime_root=roots.runtime_root,
     )
     if resolved_work_id is None:
         return WorkShowResult(root=None)
-    item = work_store.get_work_item(project_state_dir, resolved_work_id)
+    return WorkShowResult(root=work_show_for(roots, resolved_work_id, include_sessions=True))
+
+
+def work_show_for(roots: ResolvedRoots, work_id: str, *, include_sessions: bool) -> WorkShowOutput:
+    """The item *work_id* names, once the caller has resolved which one.
+
+    Without *include_sessions* the session rows stay empty: building them scans the
+    session store, which a caller that never prints them should not pay for.
+    """
+
+    project_root = roots.project_root
+    project_state_dir = roots.project_state_dir
+    runtime_state_root = roots.runtime_root
+    item = work_store.get_work_item(project_state_dir, work_id)
     if item is None:
-        raise ValueError(f"Work item '{resolved_work_id}' not found")
+        raise ValueError(f"Work item '{work_id}' not found")
 
     active_rows: list[WorkDashboardSpawn] = []
     spawn_counts: dict[str, int] = {}
@@ -567,29 +585,31 @@ def work_show_sync(
         wt_exists = Path(wt_path).is_dir()
     task_dir = work_store.task_dir_here(item)
 
-    return WorkShowResult(
-        root=WorkShowOutput(
-            project_root=project_root,
-            name=item.name,
-            status=item.display_status,
-            goal=item.goal,
-            description=item.description,
-            created_at=item.created_at,
-            work_dir=work_dir_display(project_root, project_state_dir, item.name),
-            task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
-            warning=task_dir.note(project_root, project=project_root),
-            spawns=tuple(active_rows),
-            spawn_counts=dict(sorted(spawn_counts.items())),
-            sessions=_work_sessions_for_work_id(
+    return WorkShowOutput(
+        project_root=project_root,
+        name=item.name,
+        status=item.display_status,
+        goal=item.goal,
+        description=item.description,
+        created_at=item.created_at,
+        work_dir=work_dir_display(project_root, project_state_dir, item.name),
+        task_dir=task_dir.path.as_posix() if task_dir.path is not None else None,
+        warning=task_dir.note(project_root, project=project_root),
+        spawns=tuple(active_rows),
+        spawn_counts=dict(sorted(spawn_counts.items())),
+        sessions=(
+            _work_sessions_for_work_id(
                 project_root,
                 runtime_state_root,
                 item.name,
                 include_all=False,
-            ),
-            worktree_path=wt_path,
-            worktree_exists=wt_exists,
-            worktree_pending=item.worktree_pending,
-        )
+            )
+            if include_sessions
+            else ()
+        ),
+        worktree_path=wt_path,
+        worktree_exists=wt_exists,
+        worktree_pending=item.worktree_pending,
     )
 
 
@@ -633,6 +653,7 @@ def work_sessions_sync(
 
 
 __all__ = [
+    "NO_WORK_ITEM_TEXT",
     "WorkDashboardInput",
     "WorkDashboardItem",
     "WorkDashboardOutput",
@@ -650,5 +671,6 @@ __all__ = [
     "work_dir_display",
     "work_list_sync",
     "work_sessions_sync",
+    "work_show_for",
     "work_show_sync",
 ]

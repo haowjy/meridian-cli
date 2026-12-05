@@ -242,7 +242,11 @@ def build_capabilities_prompt(
     # edited mid-conversation, and a primary with no task must start no turn. The
     # command resolves the item itself, so the pointer carries no ID that could go
     # stale after `work switch`.
-    lines.append("- Your work item's goal and status: run `meridian work show`.")
+    lines.append(
+        "- Run `meridian standing` when you start, and again after a compaction or "
+        "`meridian work switch`: it prints the standing orders for you on this project "
+        "and your work item's goal and status."
+    )
 
     lines.extend(_chat_lines(chat_id, project_root, env=shell_env))
 

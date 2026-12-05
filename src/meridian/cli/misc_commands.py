@@ -9,7 +9,7 @@ from typing import Annotated, Literal, cast
 
 from cyclopts import App, Parameter
 
-from meridian.cli.invocation import emit, get_global_options
+from meridian.cli.invocation import current_output_sink, emit, get_global_options
 from meridian.cli.streaming_serve import streaming_serve
 from meridian.lib.core.types import harness_names_text
 
@@ -26,6 +26,7 @@ def register_misc_commands(
     app: App,
     completion_app: App,
     context_app: App,
+    standing_app: App,
     streaming_app: App,
     test_app: App,
 ) -> None:
@@ -145,9 +146,21 @@ def register_misc_commands(
             return
         emit(context_dir_sync(name))
 
+    def standing_cmd() -> None:
+        """Show the standing orders for you on this project, then your work item."""
+
+        from meridian.lib.ops.standing import standing_sync
+
+        output = standing_sync()
+        sink = current_output_sink()
+        for warning in output.warnings:
+            sink.warning(warning)
+        emit(output)
+
     completion_app.command(completion_bash, name="bash")
     completion_app.command(completion_zsh, name="zsh")
     completion_app.command(completion_fish, name="fish")
     completion_app.command(completion_install, name="install")
     streaming_app.command(streaming_serve_cmd, name="serve")
     context_app.default(context_cmd)
+    standing_app.default(standing_cmd)
