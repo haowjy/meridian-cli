@@ -1,4 +1,4 @@
-"""Best-effort diagnostics at the MCP process's RSS high-water marks."""
+"""Report MCP server RSS high-water marks and stop at the memory ceiling."""
 
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ from meridian.lib.telemetry.events import TelemetryEnvelope, utc_timestamp, vali
 from meridian.lib.telemetry.local_jsonl import LocalJSONLSink
 from meridian.lib.telemetry.sinks import StderrSink
 
-_RSS_THRESHOLDS_BYTES = (1 << 30, 4 << 30, 16 << 30)
+_RSS_THRESHOLDS_BYTES = (1 << 30, 4 << 30, 8 << 30)
 _POLL_SECONDS = 10
+_SHUTDOWN_SECONDS = 5
 _EVENT = "mcp.memory.threshold"
 
 
@@ -35,12 +36,13 @@ class HeldConversation:
 @contextmanager
 def watch_memory(
     held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
+    request_shutdown: Callable[[], None],
 ) -> Generator[None]:
     stop = threading.Event()
     with suppress(Exception):
         threading.Thread(
             target=_watch,
-            args=(stop, held_conversations),
+            args=(stop, held_conversations, request_shutdown),
             name="meridian-mcp-memory-watch",
             daemon=True,
         ).start()
@@ -53,6 +55,7 @@ def watch_memory(
 def _watch(
     stop: threading.Event,
     held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
+    request_shutdown: Callable[[], None],
 ) -> None:
     with suppress(Exception):
         process = psutil.Process()
@@ -64,7 +67,39 @@ def _watch(
                 while thresholds and rss >= thresholds[0]:
                     crossed.append(thresholds.pop(0))
                 if crossed:
-                    _record(process, rss, crossed, held_conversations)
+                    if thresholds:
+                        _record(process, rss, crossed, held_conversations, stopping=False)
+                    else:
+                        _stop_server(process, rss, crossed, held_conversations, request_shutdown)
+
+
+def _stop_server(
+    process: psutil.Process,
+    rss: int,
+    crossed: list[int],
+    held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
+    request_shutdown: Callable[[], None],
+) -> None:
+    # Bound report I/O and teardown too, not just cancellation of the event loop.
+    deadline = threading.Timer(_SHUTDOWN_SECONDS, os._exit, args=(1,))
+    deadline.daemon = True
+    deadline.start()
+    paths: list[Path] | None = []
+    with suppress(Exception):
+        paths = _record(process, rss, crossed, held_conversations, stopping=True)
+    if paths is None:
+        report = "memory report above on stderr"
+    elif paths:
+        report = "memory report: " + ", ".join(map(str, paths))
+    else:
+        report = "could not write the memory report"
+    with suppress(Exception):
+        print(
+            f"Meridian MCP server stopped at its memory ceiling; {report}",
+            file=sys.stderr,
+            flush=True,
+        )
+    request_shutdown()
 
 
 def _thread_snapshot(process: psutil.Process) -> list[dict[str, object]]:
@@ -109,9 +144,11 @@ def _record(
     rss: int,
     crossed: list[int],
     held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
-) -> None:
+    *,
+    stopping: bool,
+) -> list[Path] | None:
     ts = utc_timestamp()
-    data: dict[str, object] = {"pid": process.pid, "rss_bytes": rss}
+    data: dict[str, object] = {"pid": process.pid, "rss_bytes": rss, "stopping": stopping}
     with suppress(Exception):
         data["threads"] = _thread_snapshot(process)
     if sys.platform == "linux":
@@ -135,6 +172,14 @@ def _record(
             data={**data, "crossed_thresholds_bytes": crossed, "held_conversations": held},
         )
 
+    paths: list[Path] = []
+
+    def write(root: Path, owner: str, event: TelemetryEnvelope) -> None:
+        sink = LocalJSONLSink(root, logical_owner=owner)
+        path = sink.active_path
+        sink.write_batch([event])
+        paths.append(path)
+
     rows: tuple[HeldConversation, ...] = ()
     if held_conversations is not None:
         with suppress(Exception):
@@ -144,11 +189,10 @@ def _record(
         with suppress(Exception):
             caller = caller_identity(os.environ)
         if caller is not None and is_spawn_id(caller.spawn_id):
-            sink = LocalJSONLSink(caller.runtime_root, logical_owner=caller.spawn_id)
-            sink.write_batch([report({"spawn_id": caller.spawn_id}, [])])
-        else:
-            StderrSink().write_batch([report(None, [])])
-        return
+            write(caller.runtime_root, caller.spawn_id, report({"spawn_id": caller.spawn_id}, []))
+            return paths
+        StderrSink().write_batch([report(None, [])])
+        return None
 
     by_root: dict[Path, list[dict[str, str]]] = {}
     for row in rows:
@@ -157,12 +201,12 @@ def _record(
         )
     for row in rows:
         with suppress(Exception):
-            sink = LocalJSONLSink(row.runtime_root, logical_owner=row.spawn_id)
-            sink.write_batch(
-                [
-                    report(
-                        {"spawn_id": row.spawn_id, "chat_id": row.chat_id},
-                        by_root[row.runtime_root],
-                    )
-                ]
+            write(
+                row.runtime_root,
+                row.spawn_id,
+                report(
+                    {"spawn_id": row.spawn_id, "chat_id": row.chat_id},
+                    by_root[row.runtime_root],
+                ),
             )
+    return paths

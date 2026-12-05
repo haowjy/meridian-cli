@@ -92,7 +92,9 @@ its parent (`launch/plugin_primary.py`).
 The plugin registers the conversation, including new conversations from `/clear`.
 The MCP memory watcher uses only rows this server owns, never rows borrowed from
 a peer. It reads the held rows without taking `ConversationHolds._lock`, so it can
-report a thread stuck while holding that lock. See [telemetry](../telemetry/.context/CONTEXT.md).
+report a thread stuck while holding that lock. At the 8 GiB ceiling, the server
+tries ordinary shutdown so `holds.close()` can end its rows before forced exit.
+See [telemetry](../telemetry/.context/CONTEXT.md).
 
 `meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
 workspace note and the explicit continue-row environment handle.

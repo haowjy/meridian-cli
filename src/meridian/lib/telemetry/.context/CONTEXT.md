@@ -23,7 +23,7 @@ legacy format and is read as having none, so retention can still age it out.
 The rootless `meridian serve` command writes its events to stderr only.
 
 The harness MCP servers (`meridian harness-mcp stdio` and `meridian harness-mcp agy`)
-sample RSS about every ten seconds. A poll that first reaches any of 1, 4 or 16 GiB
+sample RSS about every ten seconds. A poll that first reaches any of 1, 4 or 8 GiB
 records one `mcp.memory.threshold` event listing every threshold newly reached.
 The report includes swap where available, native thread IDs, names, CPU times and
 Python stack locations. On macOS it reports Python threads only, without CPU times:
@@ -39,3 +39,13 @@ With no owned rows, the daemon uses the invoking spawn's runtime root and ID
 if the environment names both. If it has neither a held row nor a complete caller identity,
 it writes to stderr, outside `telemetry query`. The daemon uses the sinks directly rather
 than changing the process-global router or making shutdown wait for a flush.
+
+At 8 GiB the watcher marks the report's data with `"stopping": true` and
+prints the report location to stderr. It then schedules the same serving
+task cancellation as SIGTERM, so agy's outer cleanup can close held rows.
+A pending stdin read on a harness pipe or socket must be cancellable for
+that cleanup to run while the client still has stdin open. The process
+exits with status 1 even if cleanup finishes.
+A separate daemon thread forces this process to exit five seconds after
+the crossing if reporting or shutdown stalls. Remove the ceiling once
+the cause of unbounded MCP memory growth is fixed.

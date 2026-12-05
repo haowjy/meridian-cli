@@ -18,6 +18,7 @@ from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
 from meridian.lib.mcp.memory_watch import HeldConversation, watch_memory
+from meridian.lib.mcp.stdio import StdioMCP
 from meridian.lib.platform.python_module import module_argv
 
 _ACTION_GROUPS = ", ".join(
@@ -138,7 +139,7 @@ def build_server(
     resolve_call: Callable[[ToolContext], Awaitable[CallLocation]] = _stdio_location,
     lifespan: Callable[[FastMCP[Any]], AbstractAsyncContextManager[Any]] | None = None,
 ) -> FastMCP[Any]:
-    server = FastMCP("meridian", lifespan=lifespan)
+    server = StdioMCP("meridian", lifespan=lifespan)
 
     async def meridian(args: list[str], ctx: Context[Any, Any, Any]) -> str:
         command = prepare_command(args, tool_timeout_seconds=tool_timeout_seconds)
@@ -161,16 +162,26 @@ def serve_stdio(
 ) -> None:
     configure_logging()
 
-    async def serve() -> None:
+    async def serve() -> bool:
         loop = asyncio.get_running_loop()
         serving = loop.create_task(server.run_stdio_async())
+
+        memory_stop = False
+
+        def request_shutdown() -> None:
+            nonlocal memory_stop
+            memory_stop = True
+            loop.call_soon_threadsafe(serving.cancel)
+
         loop.add_signal_handler(signal.SIGTERM, serving.cancel)
         try:
-            await serving
+            with watch_memory(held_conversations, request_shutdown):
+                await serving
         except asyncio.CancelledError:
             pass
         finally:
             loop.remove_signal_handler(signal.SIGTERM)
+        return memory_stop
 
-    with watch_memory(held_conversations):
-        asyncio.run(serve())
+    if asyncio.run(serve()):
+        raise SystemExit(1)
