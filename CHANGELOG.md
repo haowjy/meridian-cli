@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.23] - 2026-12-05
+
+### Fixed
+- agy's `compact-now` works with a custom statusline, including Meridian's own. Before, it always stopped with "agy's input box is not visible at the bottom of the terminal".
+- agy compaction no longer cuts off a long draft when it puts it back: a 25-line draft came back with 11 lines. A draft agy can't show in full (`↑/↓ N more lines`) now skips compaction instead of losing its hidden lines.
+- When compaction fails before `/compact` is sent, agy's draft comes back through Undo, exactly as it was, including punctuation and non-ASCII text that retyping dropped.
+
 ## [0.33.22] - 2026-12-05
 
 ### Fixed
