@@ -23,7 +23,7 @@ from meridian.lib.state import session_store, spawn_store, work_store
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.project_identity import resolve_project_identity
 from meridian.lib.state.runtime_root import environment_runtime_root
-from meridian.lib.state.spawn.repository import SpawnStateNewer
+from meridian.lib.state.spawn.repository import SpawnStateNewer, SpawnStateQuarantined
 from meridian.lib.state.work_scope import WorkScope, resolve_work_scope_from_parts
 from meridian.lib.state.work_state import warn_missing_work_item
 
@@ -52,6 +52,9 @@ class LocalFilesystemBackend:
             # ``continue_chat_id`` does for a v3 row.
             report = exc.report
             return (report.current_chat_id or report.chat_id or "").strip() or None
+        except SpawnStateQuarantined:
+            # A torn or unrepaired row names no chat: resolve as if there were no row.
+            return None
         return ((row.continue_chat_id or "") if row is not None else "").strip() or None
 
 

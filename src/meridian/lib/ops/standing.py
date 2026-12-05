@@ -18,7 +18,6 @@ from meridian.lib.core.formatting import kv_block
 from meridian.lib.core.util import FormatContext
 from meridian.lib.machines.caller import command_for_reader, machine_label
 from meridian.lib.ops.work_dashboard import NO_WORK_ITEM_TEXT, WorkShowOutput, work_show_for
-from meridian.lib.state.spawn.model import SpawnRecord
 
 STANDING_CONTEXT = "standing"
 
@@ -135,9 +134,10 @@ def _read_standing(
     return tuple(files), tuple(warnings)
 
 
-def _caller(project_root: Path, runtime_root: Path) -> tuple[str | None, bool | None]:
+def _caller(runtime_root: Path) -> tuple[str | None, bool | None]:
     """The caller's agent profile name and whether its launch may spawn."""
 
+    from meridian.lib.core.caller_boundary import launcher_boundary
     from meridian.lib.state import spawn_store
     from meridian.lib.state.caller import caller_in
     from meridian.lib.state.spawn.repository import SpawnStateQuarantined
@@ -150,30 +150,10 @@ def _caller(project_root: Path, runtime_root: Path) -> tuple[str | None, bool | 
     except SpawnStateQuarantined:
         row = None
     agent = ((row.agent or "").strip() or None) if row is not None else None
-    return agent, _may_spawn(project_root, row)
-
-
-def _may_spawn(project_root: Path, row: SpawnRecord | None) -> bool | None:
-    from meridian.lib.core.caller_boundary import launcher_boundary
-
-    # The launch recorded its own answer (`SpawnAccess.may_spawn`) in the caller boundary;
-    # only a launch by an older build, which left it out, needs the profile read again.
+    # The launch records its answer (`SpawnAccess.may_spawn`); a launch by an older
+    # build left it out, and then there is no answer.
     boundary = launcher_boundary()
-    if boundary is not None and boundary.has_spawn_capability is not None:
-        return boundary.has_spawn_capability
-    if row is None:
-        return None
-    from meridian.lib.catalog.agent import parse_agent_profile
-    from meridian.lib.launch.policies import resolve_spawn_access
-    from meridian.lib.ops.mars import mars_resolve_agent
-
-    profile = None
-    if row.agent:
-        try:
-            profile = parse_agent_profile(mars_resolve_agent(project_root, row.agent))
-        except (OSError, ValueError):
-            return None
-    return resolve_spawn_access(profile, kind=row.kind).may_spawn
+    return agent, boundary.has_spawn_capability if boundary is not None else None
 
 
 def standing_sync() -> StandingOutput:
@@ -205,9 +185,7 @@ def standing_sync() -> StandingOutput:
     if local is not None:
         roots.append(("local", local))
 
-    agent, may_spawn = (
-        _caller(project_root, runtime_root) if runtime_root is not None else (None, None)
-    )
+    agent, may_spawn = _caller(runtime_root) if runtime_root is not None else (None, None)
     standing, warnings = _read_standing(roots, agent)
 
     work: WorkShowOutput | None = None

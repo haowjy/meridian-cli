@@ -232,7 +232,11 @@ def overlay_derived(runtime_root: Path, rows: Iterable[SpawnRecord]) -> list[Spa
         if not is_active_spawn_status(row.status):
             overlaid.append(row)
             continue
-        current = read_derived(runtime_root, row.id)
+        try:
+            current = read_derived(runtime_root, row.id)
+        except SpawnStateQuarantined:
+            # A newer build's or a corrupt row: the caller's copy is all this build can read.
+            current = None
         overlaid.append(row if current is None else current)
     return overlaid
 
