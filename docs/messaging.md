@@ -15,8 +15,10 @@ meridian message c20391 "The API change is merged; rebase before you review."
 ```
 
 ```text
-Message posted to c20391 (no receipt)
+Message posted to spawn p20390 (no receipt)
 ```
+
+The line names the spawn running in chat `c20391` now; `--json` gives both IDs.
 
 The reviewer's session receives the text under a line that names the sender and the
 answer:
@@ -56,9 +58,6 @@ earlier message to its model. Send the original again if it still matters.
 `@latest`, `@last-failed` and `@last-completed` are not addresses. A text of `-` reads
 stdin. For an ID issued before machine-wide IDs, pass `-C <repo>` to name its project.
 
-The old `meridian spawn message ADDRESS --message "text"` works through 0.30.x, prints a
-line on stderr naming the new command, and is removed in 0.31.0.
-
 To send a file's contents rather than its path, run `meridian message c20391
 --prompt-file handoff.md`. Meridian reads the file on the sending machine.
 Use `--prompt-file -` to read stdin instead of a file. Pass either the text
@@ -66,9 +65,18 @@ argument or `--prompt-file`, not both.
 
 ### Delivery and what "delivered" means
 
-`Message delivered` means the harness answered the request that carried the message
-(Codex, OpenCode). `Message posted ... (no receipt)` means the write finished and the
-harness confirms nothing (Claude, Pi). A session with no message route (a Claude launched
+The first line of the output says how far the message got. In `--json` it is `delivery`:
+
+| Output | `delivery` | Meaning | Receivers |
+| --- | --- | --- | --- |
+| `Message delivered to spawn p…` | `acknowledged` | The harness answered the request that carried the message | Codex, OpenCode, a spawned Pi |
+| `Message posted to spawn p… (no receipt)` | `posted` | The write finished and the harness confirms nothing | Claude, a Pi primary, a spawned agy |
+| `Message queued for spawn p…` | `queued` | Waiting for the session's next model call | An agy primary |
+
+A Pi primary runs in Pi's own terminal and takes messages through a Meridian extension,
+which gets no answer from Pi; a spawned Pi runs over Pi's RPC, which answers. An agy primary
+can't take a message mid-turn: Meridian hands it to agy before the next model call and
+sends it again if agy's transcript doesn't show it. A session with no message route (a Claude launched
 with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to 30 seconds
 saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
@@ -132,7 +140,7 @@ A session that reports no idle state is delivered to as before.
 true:
 
 ```json
-{"ok": true, "address": "c20391", "spawn_id": "p20417", "chat_id": "c20391", "delivery": "posted", "note": "..."}
+{"ok": true, "address": "c20391", "spawn_id": "p20390", "chat_id": "c20391", "delivery": "posted", "note": "..."}
 {"ok": false, "address": "c1", "machine": "jimyao-pop-os", "error": {"kind": "not_found", "text": "Chat 'c1' not found"}}
 ```
 
