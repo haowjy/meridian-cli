@@ -95,10 +95,7 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn children [ID]` | Direct children |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
 | `meridian spawn stats [REF]` | Runs, outcomes, cost and duration of a spawn and everything it spawned, or of the whole project |
-| `meridian session log REF` | The conversation: the last 5 entries of user messages and assistant replies |
-| `meridian session log REF --last 20` | The last 20 entries; `-n 20` and `--tail 20` do the same |
-| `meridian session log REF --tools` | Also tool calls, their output and injected messages |
-| `meridian session log REF --full` | The whole segment; add `--no-truncate` for untruncated replies |
+| `meridian session log REF` | The conversation's last 8 entries, in about 8 KB; see [Read a transcript](#read-a-transcript) |
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
 | `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts |
 
@@ -107,6 +104,63 @@ the wait may return a **Still pending** checkpoint before your harness's tool
 timeout. Re-run the wait with the same ID to collect the result. This cap also
 applies if you ask for a longer `--yield-after-secs` or `--timeout`; a shorter
 explicit `--timeout` still fails as it does in a shell. Shell waits are unchanged.
+
+### Read a transcript
+
+`meridian session log` reads the conversation of a chat or spawn: what the user said and what
+the assistant replied. Use it when a spawn's report leaves something out (the commands it ran,
+the test output, where a cancelled run stopped) or to see what a human decided in another chat.
+
+```bash
+meridian session log p12                 # the last 8 entries, in about 8 KB
+meridian session log c30 --around 240    # entry 240 and its neighbours
+meridian session log c30 --user          # only what the user said
+```
+
+A page holds about 8 KB, whatever is in the session, so it fits in one read, including a tool
+result through the Meridian MCP tool. The entry the page is about gets most of that room: the
+newest entry by default, or the one `--around N` or `--from N` names. The others are previews
+of about 600 bytes. Each cut entry ends with the command that opens it:
+
+```text
+**Assistant** [636]
+Here's how much the MCP tool hurts: not much in speed, more in context ...
+[+2,901 chars: meridian session log c30 --around 636]
+```
+
+On a spawn, the newest entry is usually its final message, and the header names the agent and
+how the run ended (`# Session p12 · reviewer · failed (exit 1)`). `meridian spawn report show
+p12` prints the report alone.
+
+Entries are numbered once across the whole session, so entry 240 is entry 240 on every page and
+in `meridian session search`. A page runs back across a compaction like any other turn, and the
+compaction's summary is an entry of its own. The header lists where each compaction starts:
+
+```text
+# Session c30
+755 entries · showing 705-754
+Compactions: [405] starts segment 1 · [626] starts segment 2
+```
+
+`--segment N` jumps to the start of segment N (0 is the start of the session), and the footer
+prints the commands for the previous and next segment. `--segment N --tail 5` and
+`--segment N --full` read only that segment.
+
+| Flag | Gives |
+| --- | --- |
+| `--tail N` | The last N entries (bare `--tail`: 8) |
+| `--around N` | Entry N with its neighbours: 5 entries, or `--limit M` |
+| `--from N` | Entries from N on: 8, or `--limit M`. With `--before B`, the range N to B-1 |
+| `--before N` | The entries just before N; the footer's `Earlier:` command uses it |
+| `--limit M` | How many entries the window holds; alone, the last M |
+| `--segment N` | Jump to segment N's start (`previous` and `current` work too) |
+| `--user` | Only the user's messages, with the same entry numbers |
+| `--tools` | Also tool calls (one line each), their output and injected messages |
+| `--no-truncate` | Every entry on the page whole, tool output expanded |
+| `--full` | The whole session, every entry whole: for a file or a pipe |
+
+To find a term, use `meridian session search TEXT REF` rather than piping a page to `grep`: it
+searches every entry, whole, and prints the command that opens each match.
 
 `spawn wait` takes `--metadata` for model, cost, tokens and duration inline; `spawn show`,
 `status` and `wait` take `--verbose` for internals. `--format json` is for scripts. Fields of the JSON output (`idle`, `activity`,
