@@ -237,7 +237,41 @@ profile, or a person at a terminal, gets only the `project.md` files. A file tha
 empty or only whitespace is skipped. A file that can't be read is skipped with a warning.
 `--json` gives the same content as fields: `project` and `project_id`, `standing` (each
 file's `scope`, `store`, `path` and `text`), `agent`, `may_spawn` and `work` (`null` when
-unknown or absent) and `warnings`.
+unknown or absent), `spawn_id` and `chat_id` (the session answered for, and the chat its work
+item was read from; `null` when there is none) and `warnings`.
+
+### Another session's standing orders
+
+Pass a spawn ID or chat ID to see what that session sees. Use it before you judge a spawn's
+work, to check which orders and work item it is running under now, or to see what a session in another
+project or on another machine is working on.
+
+```console
+$ meridian standing p123
+Standing for p123 (c45): my-app · agent reviewer · work auth-fix
+
+--- project (shared): /home/me/.meridian/git/team-docs/project/standing/project.md ---
+Run `uv run pytest tests/` before signing off; the quick gate misses the API tests.
+
+Work: auth-fix
+...
+```
+
+The first line names the spawn and its chat. The answer comes from that session's project,
+agent and chat, wherever it lives, never from your own environment, so a spawn ID from another
+project prints that project's orders and that chat's work item. A command it prints for you to
+run carries `-C` with that project, unless your shell is already in it.
+
+- A spawn ID answers for that spawn, with the work item of the chat its record names.
+- A chat ID answers for the run live in that chat now, else the spawn that ran it; to ask about
+  an earlier run in the chat, pass its spawn ID.
+- `@latest`, `@last-failed` and `@last-completed` name a spawn in the current project.
+- `<machine>/<id>` runs the command on that machine.
+
+Without an attached work item the line reads `No work item attached`, with no advice to start
+one: `meridian work start` would attach your chat, not theirs. The delegation line appears only
+for your own session, because only your launch records whether you may spawn. A harness session
+ID Meridian has no record of fails with `not found`.
 
 Every agent on the project can read every standing file, so keep secrets out of them. If you
 already use a context named `standing` for something else, Meridian reads only `project.md`

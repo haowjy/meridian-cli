@@ -220,8 +220,6 @@ def test_resolved_native_source_checks_snapshot_binding(tmp_path: Path) -> None:
     target = SessionLogTarget(TranscriptSource.native("pi", "selected-native", path))
     with pytest.raises(ValueError, match="binding"):
         parse_session_target(
-            project_root=tmp_path,
-            runtime_root=None,
             target=target,
             route=SessionLogRoute("ref", "selected-native"),
         )

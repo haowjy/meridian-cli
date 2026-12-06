@@ -15,7 +15,14 @@ from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.help_tiers import ADVANCED_PARAMS
 from meridian.cli.invocation import Emitter, current_output_sink, emit, get_global_options
-from meridian.cli.params import Carried, Stdin, Target
+from meridian.cli.params import (
+    INSPECT_REF_FORMS,
+    RUNNING_REF_FORMS,
+    SELECTORS_NOTE,
+    Carried,
+    Stdin,
+    Target,
+)
 from meridian.cli.utils import (
     parse_csv_list,
     resolve_cli_observer_context,
@@ -110,16 +117,6 @@ _SPAWN_USAGE_EPILOGUE = (
     "A detached launch survives its terminal closing. If the launch command was killed,\n"
     "reconcile with `meridian spawn wait` or `meridian spawn status`.\n"
 )
-# Ref forms by what the command does with the target. A chat ID names the run live in
-# that chat now, else the spawn that ran it. `resolve_spawn_target` also accepts
-# @-selectors everywhere; they name finished spawns, so help lists them only where
-# inspecting one makes sense. A raw harness session ID resolves too, but help leaves it
-# to `--continue` / `--fork`, which document it.
-_RUNNING_REF_FORMS = (
-    "spawn ID or chat ID (a chat names the run live in it now, else the spawn that ran it)"
-)
-_INSPECT_REF_FORMS = f"{_RUNNING_REF_FORMS}, or @latest / @last-failed / @last-completed"
-_SELECTORS_NOTE = "@-selectors also resolve but name finished spawns"
 
 _SPAWN_WAIT_HELP_EPILOGUE = (
     "Without spawn ids, discovers running descendants and finished background\n"
@@ -986,7 +983,7 @@ def _spawn_children(
         Target,
         Parameter(
             name="spawn_id",
-            help=f"Parent: {_INSPECT_REF_FORMS} (defaults to MERIDIAN_SPAWN_ID).",
+            help=f"Parent: {INSPECT_REF_FORMS} (defaults to MERIDIAN_SPAWN_ID).",
         ),
     ] = None,
 ) -> None:
@@ -1007,7 +1004,7 @@ def _spawn_show(
     spawn_ids: Annotated[
         tuple[str, ...],
         Target,
-        Parameter(name="spawn_id", help=f"One or more refs to show: {_INSPECT_REF_FORMS}."),
+        Parameter(name="spawn_id", help=f"One or more refs to show: {INSPECT_REF_FORMS}."),
     ],
     verbose: Annotated[
         bool,
@@ -1049,7 +1046,7 @@ def _spawn_status(
     spawn_ids: Annotated[
         tuple[str, ...],
         Target,
-        Parameter(name="spawn_id", help=f"One or more refs to show: {_INSPECT_REF_FORMS}."),
+        Parameter(name="spawn_id", help=f"One or more refs to show: {INSPECT_REF_FORMS}."),
     ],
     verbose: Annotated[
         bool,
@@ -1160,7 +1157,7 @@ def _spawn_cancel(
         Target,
         Parameter(
             help=(
-                f"Spawn to cancel: {_RUNNING_REF_FORMS}; {_SELECTORS_NOTE}. "
+                f"Spawn to cancel: {RUNNING_REF_FORMS}; {SELECTORS_NOTE}. "
                 "A session may cancel only itself or its descendants."
             )
         ),
@@ -1208,7 +1205,7 @@ def _spawn_wait(
         Parameter(
             name="spawn_id",
             help=(
-                f"Refs to wait for ({_INSPECT_REF_FORMS}). Omit to discover running "
+                f"Refs to wait for ({INSPECT_REF_FORMS}). Omit to discover running "
                 "descendants and unconsumed finished background children, then list children that "
                 "appeared while waiting."
             ),
@@ -1435,8 +1432,8 @@ def _spawn_done(
         Target,
         Parameter(
             help=(
-                f"Spawn to close when its turn ends: {_RUNNING_REF_FORMS}; "
-                f"{_SELECTORS_NOTE} (defaults to MERIDIAN_SPAWN_ID)."
+                f"Spawn to close when its turn ends: {RUNNING_REF_FORMS}; "
+                f"{SELECTORS_NOTE} (defaults to MERIDIAN_SPAWN_ID)."
             )
         ),
     ] = None,
@@ -1460,8 +1457,8 @@ def _spawn_rearm(
         Target,
         Parameter(
             help=(
-                f"Spawn to keep open: {_RUNNING_REF_FORMS}; "
-                f"{_SELECTORS_NOTE} (defaults to MERIDIAN_SPAWN_ID)."
+                f"Spawn to keep open: {RUNNING_REF_FORMS}; "
+                f"{SELECTORS_NOTE} (defaults to MERIDIAN_SPAWN_ID)."
             )
         ),
     ] = None,
@@ -1509,7 +1506,7 @@ def _spawn_rearm(
 
 def _spawn_context(
     emit: Emitter,
-    ref: Annotated[str, Target, Parameter(help=f"The source: {_INSPECT_REF_FORMS}.")],
+    ref: Annotated[str, Target, Parameter(help=f"The source: {INSPECT_REF_FORMS}.")],
 ) -> None:
     """Internal to machine calls: what `--from REF` carries, resolved on this machine, for
     another machine's `--from`: the source's report, session pointer and work item, never its

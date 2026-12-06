@@ -10,6 +10,7 @@ from typing import Annotated, Literal, cast
 from cyclopts import App, Parameter
 
 from meridian.cli.invocation import current_output_sink, emit, get_global_options
+from meridian.cli.params import INSPECT_REF_FORMS, Target
 from meridian.cli.streaming_serve import streaming_serve
 from meridian.lib.core.types import harness_names_text
 
@@ -146,12 +147,18 @@ def register_misc_commands(
             return
         emit(context_dir_sync(name))
 
-    def standing_cmd() -> None:
+    def standing_cmd(
+        ref: Annotated[
+            str | None,
+            Target,
+            Parameter(help=f"Session to answer for: {INSPECT_REF_FORMS}. Omit for your own."),
+        ] = None,
+    ) -> None:
         """Show the standing orders for you on this project, then your work item."""
 
         from meridian.lib.ops.standing import standing_sync
 
-        output = standing_sync()
+        output = standing_sync(ref)
         sink = current_output_sink()
         for warning in output.warnings:
             sink.warning(warning)

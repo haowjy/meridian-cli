@@ -433,7 +433,12 @@ def _session_repair(
     ref: Annotated[
         str,
         Target,
-        Parameter(help="Chat id (c123) or spawn id (p123) of an unbound chat."),
+        Parameter(
+            help=(
+                "The unbound chat: its chat ID (c123), or the spawn ID (p123), harness "
+                "session ID or @latest / @last-failed / @last-completed of a run in it."
+            )
+        ),
     ],
     native: Annotated[
         str | None,

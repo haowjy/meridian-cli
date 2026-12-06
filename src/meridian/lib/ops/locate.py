@@ -3,9 +3,11 @@
 ``locate`` answers "which thing is this?" and nothing else. Each command then takes
 the projection it needs and never re-classifies the string:
 
-- ``locate_run`` / ``resolve_spawn_target``: the spawn to inspect or act on.
+- ``locate_run`` / ``resolve_spawn_target``: the spawn to inspect or act on, and the session
+  ``standing`` answers for.
 - ``resolve_session_reference`` (``ops/reference.py``): the session to resume.
-- ``resolve_transcript_source`` (``ops/session_target.py``): the transcript to read.
+- ``resolve_transcript_source`` (``ops/session_target.py``): the transcript to read, with the
+  record and runtime root it was found in.
 - ``resolve_context_ref`` (``ops/spawn/context_ref.py``): the ``--from`` payload, which
   for another machine's session it asks that machine for.
 
@@ -212,6 +214,36 @@ def locate(
     return replace(located, project_root=project_root)
 
 
+def locate_native(
+    project_root: Path,
+    native_id: str,
+    *,
+    runtime_root: Path | None = None,
+    harness: str | None = None,
+) -> ChatHit | Untracked:
+    """Find the chat recording a harness's own session ID. The ID is never read as a
+    Meridian reference: a transcript file's session ID may look like ``p123`` or ``inbox``."""
+
+    own = runtime_root or resolve_runtime_root_for_read(project_root)
+    if own is None:
+        return Untracked(native_id)
+    located = _native_in(Ref("native", native_id), own, harness=harness)
+    if isinstance(located, Untracked):
+        return located
+    return replace(located, project_root=project_root)
+
+
+def _native_in(parsed: Ref, root: Path, *, harness: str | None) -> ChatHit | Untracked:
+    generations = session_store.native_generations(root, parsed.value, harness=harness)
+    if not generations:
+        return Untracked(parsed.value)
+    chat = generations[-1]
+    other_chats = dict.fromkeys(
+        record.chat_id for record in reversed(generations) if record.chat_id != chat.chat_id
+    )
+    return ChatHit(parsed, root, chat, tuple(other_chats))
+
+
 def unclaimed_hint(ref: Ref, claimed: Path | None) -> str | None:
     """What a spawn or chat ID with no claim on this machine may be, for its "not found":
     another machine's (said only when there are other machines), or, when its number is below
@@ -274,14 +306,7 @@ def _locate_in(
                 raise RefNotFound(parsed.value, parsed.kind, hint=unclaimed_hint(parsed, claimed))
             return _hit(parsed, root, found)
         case "native":
-            generations = session_store.native_generations(root, parsed.value, harness=harness)
-            if not generations:
-                return Untracked(parsed.value)
-            chat = generations[-1]
-            other_chats = dict.fromkeys(
-                record.chat_id for record in reversed(generations) if record.chat_id != chat.chat_id
-            )
-            return ChatHit(parsed, root, chat, tuple(other_chats))
+            return _native_in(parsed, root, harness=harness)
         case "machine" | "inbox":
             raise AssertionError("a machine reference is made local before it is located")
 
@@ -384,6 +409,7 @@ __all__ = [
     "local_id",
     "local_ref",
     "locate",
+    "locate_native",
     "locate_run",
     "require_project_dir",
     "resolve_spawn_target",

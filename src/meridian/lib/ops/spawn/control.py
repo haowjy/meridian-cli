@@ -1,7 +1,6 @@
 """Spawn control: cancel, cancel-all, and the done and rearm signals."""
 
 import asyncio
-import shlex
 from pathlib import Path
 
 from meridian.lib.bootstrap.services import (
@@ -204,11 +203,7 @@ def _resolve_signal_spawn(
     if owner is None or owner == TERMINAL_OWNER_CHAT_ID:
         remedy = "Ask the person who started it to cancel it."
     else:
-        message = f"meridian message {owner}"
-        if target.project_root is not None and not same_runtime_root(
-            resolved_context.runtime_root or runtime_root, target.runtime_root
-        ):
-            message += f" -C {shlex.quote(target.project_root.as_posix())}"
+        message = command_for_reader(f"meridian message {owner}", project=target.project_root)
         remedy = f"Ask its owner ({owner}) with `{message}`."
     raise ValueError(f"Spawn {record.id} is outside your session's scope; {_SIGNAL_SCOPE} {remedy}")
 

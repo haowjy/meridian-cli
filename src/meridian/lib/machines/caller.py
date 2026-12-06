@@ -405,9 +405,11 @@ def command_for_reader(
     command: str, *, project: Path | None = None, machine: str | None = None
 ) -> str:
     """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
-    run it. In a command another machine asked for, that reader is on the other machine: the
-    command gets ``--machine <this machine>``, and ``-C`` with *project*, the project it is
-    about, when there is one: the reader may be in another project.
+    run it. *project* is the project it is about, when there is one. A reader here gets ``-C``
+    with it unless their shell is in it (``_project_option_here``). In a command another
+    machine asked for, that reader is on the other machine: the command gets
+    ``--machine <this machine>``, and ``-C`` with *project*: the reader may be in another
+    project.
 
     An explicit *machine* names the machine the hint is about; when it is the reader's
     own machine, no routing option is needed.
@@ -424,9 +426,9 @@ def command_for_reader(
             from meridian.lib.machines.resolve import this_machine
 
             if machine == this_machine().name:
-                return command
+                return _with_options(command, _project_option_here(project))
     elif caller is None:
-        return command
+        return _with_options(command, _project_option_here(project))
     if machine is None:
         from meridian.lib.state.machine_identity import machine_identity_or_none
 
@@ -435,6 +437,27 @@ def command_for_reader(
     options = f"--machine {machine}"
     if project is not None:
         options += f" -C {shlex.quote(project.as_posix())}"
+    return _with_options(command, options)
+
+
+def _project_option_here(project: Path | None) -> str:
+    """``-C`` for a reader on this machine unless the reader's shell is in *project*: it is
+    where this command runs and the user did not name it (``-C``, ``--project``, a claim's
+    re-run), which would mean the shell may be elsewhere."""
+
+    if project is None:
+        return ""
+    if not project_is_named():
+        from meridian.lib.config.project_root import resolve_project_root_resolution
+
+        if project.expanduser().resolve() == resolve_project_root_resolution().project_root:
+            return ""
+    return f"-C {shlex.quote(project.as_posix())}"
+
+
+def _with_options(command: str, options: str) -> str:
+    if not options:
+        return command
     words = command.removeprefix("meridian ")
     if words.startswith("mars "):
         return f"meridian {options} {words}"
