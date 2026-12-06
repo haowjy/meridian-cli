@@ -33,10 +33,6 @@ The reviewer answers with exactly that command. Use the address in the line, not
 text names: after a `/clear` a session lives in a new chat, and the old chat ID is
 refused with `not_running`. Use the new chat ID if you mean the running session.
 
-(The two outputs above come from the source and were not run: a live exchange needs two
-paid sessions. `meridian message c1 "hi"` in a project with no such session prints
-`Error: Chat 'c1' not found` and exits 1; that was run.)
-
 A message sent outside a session has no reply command. Its first line is:
 
 ```text
@@ -140,7 +136,7 @@ A session that reports no idle state is delivered to as before.
 true:
 
 ```json
-{"ok": true, "address": "c20391", "spawn_id": "p20390", "chat_id": "c20391", "delivery": "posted", "note": "..."}
+{"ok": true, "address": "c20391", "machine": "jimyao-pop-os", "spawn_id": "p20390", "chat_id": "c20391", "delivery": "posted"}
 {"ok": false, "address": "c1", "machine": "jimyao-pop-os", "error": {"kind": "not_found", "text": "Chat 'c1' not found"}}
 ```
 
