@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from collections import defaultdict
@@ -38,6 +39,14 @@ from meridian.lib.state.session_fold import by_native_key
 from meridian.lib.state.session_store import SessionRecord, list_all_session_records
 
 LAZY_SOURCE_BYTES = 64 * 1024 * 1024
+# Reading a session to index it takes about 0.02 s (0.2 s for a 10 MB transcript), so a scope
+# this small reads every source it lacks in seconds; nine in ten work items have fewer.
+DIRECT_READ_SESSIONS = 100
+
+
+def source_deadline(keys: dict[NativeKey, tuple[str, ...]], deadline: float) -> float:
+    """When reading a scope's sources stops: never for a few sessions, as a one-ref search."""
+    return math.inf if len(keys) <= DIRECT_READ_SESSIONS else deadline
 
 
 def native_bindings(

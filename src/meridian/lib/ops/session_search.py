@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from collections import Counter
@@ -19,7 +20,7 @@ from meridian.lib.ops.runtime import (
     resolve_runtime_authority_for_read,
 )
 from meridian.lib.ops.session_corpus import SessionCorpusScope, resolve_session_search_corpus
-from meridian.lib.ops.session_search_index import SearchProjection
+from meridian.lib.ops.session_search_index import SearchProjection, source_deadline
 from meridian.lib.ops.session_target import native_source_label
 from meridian.lib.ops.session_transcript import (
     AbsoluteTranscriptEntry,
@@ -128,7 +129,7 @@ class SessionSearchOutput(BaseModel):
             if self.truncated:
                 reasons.append("100-hit cap reached")
             if not reasons:
-                reasons.append("coverage incomplete")
+                reasons.extend(self.errors or ("coverage incomplete",))
             coverage = (
                 f"Searched {searched}/{self.sources_total} sources (incomplete: "
                 f"{'; '.join(reasons)})."
@@ -170,7 +171,10 @@ def iter_session_subset_search(
     try:
         projection = SearchProjection.open(authority.runtime_root, authority.project_root)
         keys = projection.scope(frozenset(chat_ids))
-        deadline = time.monotonic() + (INITIALIZATION_TIMEOUT if projection.cold else QUERY_TIMEOUT)
+        deadline = source_deadline(
+            keys,
+            time.monotonic() + (INITIALIZATION_TIMEOUT if projection.cold else QUERY_TIMEOUT),
+        )
         projection.inspect(keys, deadline=deadline)
         projection.refresh(keys, deadline=deadline)
         matched = {
@@ -324,10 +328,10 @@ def _collect_scope(
     cold: bool,
     deadline: float,
     cold_deadline: float,
-) -> tuple[SessionCorpusScope, SearchProjection, bool]:
-    projection = SearchProjection.open(scope.runtime_root, scope.project_root or scope.runtime_root)
-    cold = cold or projection.cold
+) -> tuple[SessionCorpusScope, SearchProjection, bool, float]:
+    """Read the scope's sources; return when its query must finish by."""
     if work_id := (payload.work_id or "").strip():
+        # Before opening the projection: listing every record can outlast the query deadline.
         metadata = HistoryIndex(scope.runtime_root)
         if metadata.classify(deadline=cold_deadline).baseline == "absent":
             cold = True
@@ -337,11 +341,15 @@ def _collect_scope(
                 metadata.work_chat_ids(work_id, deadline=cold_deadline if cold else deadline)
             )
         )
+    projection = SearchProjection.open(scope.runtime_root, scope.project_root or scope.runtime_root)
+    cold = cold or projection.cold
     keys = projection.scope(scope.chat_filter)
-    until = cold_deadline if cold else deadline
+    until = source_deadline(keys, cold_deadline if cold else deadline)
     projection.inspect(keys, deadline=until)
     projection.refresh(keys, deadline=until)
-    return scope, projection, cold
+    if until == math.inf:
+        until = time.monotonic() + QUERY_TIMEOUT
+    return scope, projection, cold, until
 
 
 def _render_match(
@@ -438,7 +446,7 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             )
             break
         try:
-            scope, projection, cold = _collect_scope(
+            scope, projection, cold, query_deadline = _collect_scope(
                 payload, scope, cold=cold, deadline=deadline, cold_deadline=cold_deadline
             )
             keys = projection.scope(scope.chat_filter)
@@ -465,7 +473,7 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             if cold:
                 projections.append((scope, projection))
             else:
-                query_scope(scope, projection, deadline)
+                query_scope(scope, projection, query_deadline)
         except (ValueError, OSError, HistoryIndexIncomplete, sqlite3.Error) as exc:
             errors.append(f"{scope.label}: {exc}")
     if cold:
