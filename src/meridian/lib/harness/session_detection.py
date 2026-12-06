@@ -54,13 +54,14 @@ def infer_harness_from_untracked_session_ref(
 _HEADER = TypeAdapter(dict[str, object])
 
 
-def detect_transcript_file(path: Path) -> tuple[str | None, str]:
-    """The harness (None when no store names it) and session ID of a native transcript file
-    passed by path; ``ValueError`` when the file is not one.
+def detect_transcript_file(path: Path) -> tuple[str, str]:
+    """The harness and session ID of a native transcript file passed by path;
+    ``ValueError`` when the file is not one.
 
     A file is one when it is JSONL and some harness recognises its first line. Its harness
-    is the first, in registration order, whose store holds the path; its session ID is the
-    first a harness reads from the file name, else the file's stem.
+    is the first, in registration order, whose store holds the path, else the one that
+    recognised the first line (each keys on a field the others' first lines lack); its
+    session ID is the first a harness reads from the file name, else the file's stem.
     """
 
     with path.open("rb") as handle:
@@ -81,6 +82,8 @@ def detect_transcript_file(path: Path) -> tuple[str | None, str]:
     if path.suffix.lower() != ".jsonl" or not any(fact.header for _, fact in facts):
         raise ValueError("not a native transcript")
     harness = next((harness_id.value for harness_id, fact in facts if fact.in_store), None)
+    if harness is None:
+        harness = next(harness_id.value for harness_id, fact in facts if fact.header)
     session_id = next((fact.session_id for _, fact in facts if fact.session_id), None)
     if session_id is None:
         session_id = path.stem if path.suffix == ".jsonl" and path.stem else path.name

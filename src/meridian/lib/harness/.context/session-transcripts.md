@@ -40,7 +40,9 @@ source with `iter_session_events` instead: a V2 session missing from the store y
 events and capture ends `known-incomplete`, where `open_session_snapshot` raises. A file passed by path (`session log
 <file>`) is recognised by `session_detection.detect_transcript_file`, which asks each
 reader's `transcript_file_facts` (header, own store, session ID in the name, or a refusal
-such as OpenCode's database); `native_witness.Witness` is the
+such as OpenCode's database). The store that holds the file names its harness; a copy outside
+any store takes the harness whose header predicate matched, so those predicates must stay
+disjoint. `native_witness.Witness` is the
 shared freshness type. OpenCode session existence and the complete row read share one read-only
 transaction. A V2 assistant message keeps its parts inline in `content` (older OpenCode)
 or as `session_part` rows with `content` empty (newer); the reader attaches each message's
