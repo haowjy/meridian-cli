@@ -1,6 +1,6 @@
 ---
 name: messaging__meridian
-description: When another running session, in this project or another, needs a short coordination message, or a message arrives from one.
+description: When another running session, in this project or another, needs a short coordination message, a message arrives from one, or a send fails.
 metadata:
   mode: primary
 ---
@@ -10,7 +10,7 @@ metadata:
 Address a session by its chat ID (`c…`). The chat is the session, and it carries the
 work: `meridian spawn show <chat>` prints which agent it is (`Agent:`) and the work
 item it is on now (`Work:`). A spawn ID (`p…`) names one run inside it. Send with
-`meridian message <chat> "..."`; `@name` sends to a person instead of a session.
+`meridian message <chat> "..."`.
 
 When you don't know which session should get it, file it in the machine's inbox:
 `meridian message inbox "..."`. It waits there until a session takes it. `meridian inbox
@@ -26,30 +26,39 @@ text.
 An ID issued before Meridian 0.28 counts per project: for such a session in another repo,
 add `-C <its repo>` after the address (`meridian message <chat> -C <repo> "..."`); if you
 only have a chat ID, ask the human which repo. A newer ID works from anywhere. The human
-usually pastes the peer's address from its capabilities block; use it as given.
+usually pastes the peer's address from its `To message this session` line; use it as
+given.
 
 A session on another machine is `<machine>/<id>`, such as `jimyao-minibox/c2041`:
-`meridian message jimyao-minibox/c2041 "..."` sends there over SSH, and `meridian machine -h`
-lists the saved machines and the commands that reach them.
+`meridian message jimyao-minibox/c2041 "..."` sends there over SSH, and `meridian machine
+list` shows the saved machines.
 
 **When.** Two sessions on connected changes need to agree on an interface, hand over a
 finding, or unblock each other. Keep it short; put long content in a file and send the
-path. The human reads notifications (`notify__meridian`), not messages. Don't message
-your own subagents to hurry them; `spawn wait` returns their results.
+path (another machine can't read your paths: send the content). The human reads
+notifications (`notify__meridian`), not messages. Don't message your own subagents to
+hurry them; `spawn wait` returns their results.
 
 **Reading one.** It opens with `[Meridian] Message from spawn pNN (chat cNN)` and, when
 the sender can take a reply, the exact command to answer with: use that command as
 given. Without one, answer through the channel the human gave you.
 
-**When a send fails,** the error says why and what to do. With `--json`, `error.kind`
-says whether to send again: only `maybe_delivered` may have arrived, and every other kind
-means nothing was sent. Four cases the error alone doesn't tell you how to handle:
+**When a send fails,** the error says why. With `--json`, `error.kind` says whether to
+send again: only `maybe_delivered` may have arrived, and every other kind means nothing
+was sent. When nothing was sent to a session, Meridian saves your text and prints the
+commands that use it. Cases the error alone doesn't tell you how to handle:
+- `not_running`, finished: the spawn ended, often because it reported. The printed
+  command starts paid work: `spawn --continue <id>` resumes that session, and `--from`
+  starts a new one with its context. If you wanted an answer, read its report first
+  (`meridian spawn report show <id>`). Run the command only when that work is yours to
+  start. `--wake` doesn't help: it never reaches a finished session.
+- `not_running` after `/clear`: the session continues in a new chat, and the error names
+  it ("moved to c…"). Send to that chat to reach the running session; the printed
+  `--from` command starts a separate one.
 - `cold`: the session is idle with its prompt cache expired, and waking it re-reads the
-  whole conversation at its cost. Nothing was sent. Weigh `--wake` (deliver anyway) against
-  `--from <session>` (start a new session from its context), or ask your user; don't
-  add `--wake` by reflex.
-- After `/clear`, a session continues in a new chat, and its old chat ID reports "no
-  running session". Use the chat in the sender line of its latest message.
+  whole conversation at its cost. Weigh `--wake` (deliver anyway) against `--from`
+  (start a new session from its context), or ask your user; don't add `--wake` by
+  reflex.
 - On OpenCode, a message sent after the human switched sessions in the TUI, but before
   they typed there, reports delivered to the first session.
 - A Claude session may hold a delivered message until its human accepts it (Claude
