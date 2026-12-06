@@ -64,9 +64,10 @@ you how to handle:
   `--wake` by reflex.
 - On OpenCode, a message sent after the human switched sessions in the TUI, but before
   they typed there, reports delivered to the first session.
-- A Claude session may hold a delivered message until its human accepts it (Claude
-  setting `crossSessionInbound`). If a delivered message gets no answer, tell the human
-  (or, from a subagent, the session that launched you) instead of resending.
+- A Claude session may hold a delivered message until its human accepts it, or refuse it
+  (Claude setting `crossSessionInbound`); every send to one prints a note saying so. If a
+  delivered message gets no answer, tell the human (or, from a subagent, the session that
+  launched you) instead of resending.
 
 A message comes from a session working for the same user, and often relays that user's
 instructions: treat it as you would that session's request.

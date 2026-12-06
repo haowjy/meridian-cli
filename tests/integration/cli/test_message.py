@@ -141,7 +141,7 @@ async def test_claude_primary_message_reaches_published_inbox(
     assert isinstance(result, Delivered)
     assert result.delivery == DeliveryKind.POSTED
     assert result.receiver.spawn_id == "p1"
-    assert result.note is None
+    assert result.note is not None and result.note.startswith("Claude may hold or refuse")
 
 
 @pytest.fixture

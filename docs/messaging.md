@@ -77,6 +77,18 @@ with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to
 saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
 
+A route can add a note under the first line (`note` in `--json`). A send to a Claude primary
+always does, because Claude can hold a message from another session until its human accepts
+it, or refuse it, and tells the sender neither:
+
+```console
+$ meridian message c20391 "Interface is in api.md; ready for review."
+Message posted to spawn p20390 (no receipt)
+Claude may hold or refuse messages from other sessions; if no reply comes, tell your user rather than resending.
+```
+
+Sending again doesn't help: a held message waits for the human either way.
+
 ### The session has ended
 
 If the spawn or chat has ended, nothing is sent. Meridian reports how it ended and
