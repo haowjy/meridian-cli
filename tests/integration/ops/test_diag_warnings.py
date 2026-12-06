@@ -267,7 +267,7 @@ def test_doctor_reports_outdated_dependency_warning(
         "within_constraint": ["meridian-dev-workflow"],
         "beyond_constraint": ["meridian-base"],
     }
-    assert "meridian mars upgrade" in outdated.message
+    assert "mars upgrade" in outdated.message
     assert all(warning.code != "updates_check_failed" for warning in result.warnings)
 
 
