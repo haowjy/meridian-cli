@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.31] - 2026-12-06
+
+### Added
+- A message delivered to a Claude primary prints a note under the result (JSON `note`): Claude may hold or refuse messages from other sessions, so if no reply comes, tell your user rather than resending.
+- When a failed send has a second way to use the saved text, the error prints it under `Or:`, and `--json` gives it as `error.alternative_command`. `error.command` is still the recommended command.
+
+### Changed
+- A message to a chat whose session ran `/clear` now recommends `meridian message <new chat> --prompt-file <saved>`, which reaches the session still running. `meridian spawn --from <old chat>` is printed as the alternative. A session on another machine running an older Meridian still gets `--from` only.
+- A message to a spawn that finished longer ago than its prompt-cache window now recommends `meridian spawn --from` and says the cache has expired. `meridian spawn --continue` is printed as the alternative. Inside the window, `--continue` is still the only command.
+
+### Fixed
+- The `spawn --from` command printed for a session on another machine names the machine once, with `--machine`, instead of also writing it in front of the session ID.
+
 ## [0.33.30] - 2026-12-06
 
 ### Fixed
