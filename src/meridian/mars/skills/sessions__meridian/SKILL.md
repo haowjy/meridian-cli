@@ -52,11 +52,30 @@ window. It adds `--tools` when the hit may sit in an assistant step's tool outpu
 For interrupted or multi-day work, list all related sessions first with
 `meridian work sessions WORK_ID --all`.
 
+A search of one session reads it to the end. A corpus search that prints
+`Searched N/M sources (incomplete: ...)` never looked at the rest, so no match
+there says nothing about them. List the work's sessions and search each by
+reference:
+
+```bash
+meridian work sessions WORK_ID --all
+meridian session search "auth" cNNN
+```
+
+The human's answers are often short ("yes, fix them all") and share no words with
+the topic. Search for the topic, find the hit in the agent's question, and read the
+turns after it without `--tools`, which buries a short reply under tool calls:
+
+```bash
+meridian session log cNNN --segment S --around N
+```
+
 ## Delegate Bulk Reading
 
 For long histories or several sessions, have a session-mining agent find the passages,
-if one is listed: pass a prompt file with the question and scope, then open the passages
-it returns and read them yourself. You know the work and it sees only its brief, so the
+if one is listed: pass a prompt file with the question and the session, spawn or work IDs
+you know, then open the passages it returns and read them yourself. It is read-only: it
+returns quotes in its report, so don't ask it to write files or run scripts. You know the work and it sees only its brief, so the
 judgment of what was chosen stays with you. If you are that agent, search directly
 rather than delegating. Read narrowly first, widen only when the missing context
 requires it.
