@@ -311,7 +311,7 @@ def _other_project_message(
             f"{ref} is in {where}. A fork copies the harness's own session, and harnesses "
             "keep sessions per directory, so run the fork there"
             + (
-                ": " + command_for_reader(f"meridian -C {project_root} ... --fork {ref}")
+                ": " + command_for_reader(f"meridian ... --fork {ref}", project=project_root)
                 if project_root
                 else "."
             )
