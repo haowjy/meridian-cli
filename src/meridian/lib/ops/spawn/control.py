@@ -23,7 +23,7 @@ from meridian.lib.machines.caller import (
     machine_call_caller,
     named_project,
 )
-from meridian.lib.ops.locate import RunTarget, resolve_spawn_target
+from meridian.lib.ops.locate import RunTarget, local_id, resolve_spawn_target
 from meridian.lib.ops.runtime import (
     resolve_runtime_root,
     resolve_runtime_root_and_config,
@@ -174,7 +174,7 @@ def _resolve_signal_spawn(
         named = (spawn_id or "").strip()
         cancel = command_for_reader(
             f"meridian spawn cancel {named or '<id>'}",
-            project=named_project() if not named or claim_root(named) is None else None,
+            project=named_project() if not named or claim_root(local_id(named)) is None else None,
         )
         raise ValueError(
             f"No session context (MERIDIAN_SPAWN_ID and MERIDIAN_CHAT_ID not set): {_SIGNAL_SCOPE} "

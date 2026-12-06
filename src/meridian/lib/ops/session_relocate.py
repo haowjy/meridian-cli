@@ -507,10 +507,13 @@ def _chat_here(project_root: Path, runtime_root: Path | None, ref: str) -> str:
     if runtime_root is not None and same_runtime_root(target.runtime_root, runtime_root):
         return target.chat_id
     named = ref if ref == target.chat_id else f"{ref} (chat {target.chat_id})"
-    where = shlex.quote(target.project_root.as_posix()) if target.project_root else "<path>"
+    command = f"meridian session relocate {target.chat_id}"
+    if target.project_root is None:
+        command += " -C <path>"
+    rerun = command_for_reader(command, project=target.project_root)
     raise ValueError(
         f"{named} belongs to another project, and relocate moves chats within one project. "
-        f"Name that project with -C: `meridian -C {where} session relocate {target.chat_id}`"
+        f"Name that project with -C: `{rerun}`"
     )
 
 
