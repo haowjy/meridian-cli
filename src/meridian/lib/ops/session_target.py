@@ -27,13 +27,17 @@ from meridian.lib.harness.session_detection import (
     infer_harness_from_untracked_session_ref,
 )
 from meridian.lib.harness.transcript import reject_runner_history
-from meridian.lib.ops.locate import ChatHit, SpawnHit, Untracked, locate
+from meridian.lib.ops.locate import ChatHit, Located, SpawnHit, Untracked, locate
 from meridian.lib.ops.run_boundary import spawn_view_label
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.query import read_stored_spawn_row
 from meridian.lib.state import session_identity, session_store, spawn_store
 from meridian.lib.state.history_index import ALIASES, RECORDS, HistoryIndex
-from meridian.lib.state.native_identity import NativeKey, NativeSessionUnavailable
+from meridian.lib.state.native_identity import (
+    NativeIdentityError,
+    NativeKey,
+    NativeSessionUnavailable,
+)
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.retention_archive import (
     archive_locations,
@@ -97,6 +101,15 @@ class TranscriptSource(NamedTuple):
 class SessionLogTarget(NamedTuple):
     source: TranscriptSource
     view_label: str | None = None
+    # Where the session's rows are, which may be another project's; None when Meridian has
+    # no record of it.
+    runtime_root: Path | None = None
+    # The record a reference located; None for a record only the history index has.
+    located: Located | None = None
+
+
+def _found(target: SessionLogTarget, located: Located) -> SessionLogTarget:
+    return target._replace(runtime_root=located.runtime_root, located=located)
 
 
 def _resolve_file_target(file_path: str) -> SessionLogTarget:
@@ -307,7 +320,7 @@ def _indexed_or_untracked(
     if indexed is not None:
         return _indexed_target(
             runtime_root, indexed, ref=session_ref, project_root=project_root, deadline=deadline
-        )
+        )._replace(runtime_root=runtime_root)
     return _untracked_target(project_root=project_root, session_ref=session_ref)
 
 
@@ -342,14 +355,25 @@ def resolve_transcript_source(
     recorded is read untracked.
     """
 
+    root = runtime_root or resolve_runtime_root_for_read(project_root)
     if file_path is not None and file_path.strip():
-        return _resolve_file_target(file_path)
+        target = _resolve_file_target(file_path)
+        # A file Meridian recorded still carries its record.
+        try:
+            located = locate(
+                project_root,
+                target.source.session_id,
+                runtime_root=root,
+                harness=target.source.harness,
+            )
+        except (RefNotFound, NativeIdentityError):
+            return target
+        return target if isinstance(located, Untracked) else _found(target, located)
 
     normalized_ref = ref.strip()
     if not normalized_ref:
         raise ValueError("Session reference is required unless --file is provided")
 
-    root = runtime_root or resolve_runtime_root_for_read(project_root)
     try:
         located = locate(project_root, normalized_ref, runtime_root=root)
     except RefNotFound as miss:
@@ -362,32 +386,36 @@ def resolve_transcript_source(
             raise
         return _indexed_target(
             history_root, indexed, ref=normalized_ref, project_root=project_root, deadline=deadline
-        )
+        )._replace(runtime_root=history_root)
 
     if isinstance(located, SpawnHit):
-        return _spawn_source(located.runtime_root, located.spawn)
+        return _found(_spawn_source(located.runtime_root, located.spawn), located)
+    record: ChatHit | None = None
     if isinstance(located, ChatHit):
         if located.ref.kind == "chat":
-            return _chat_target(located.runtime_root, located.chat)
+            return _found(_chat_target(located.runtime_root, located.chat), located)
         chat = located.chat
         key = chat.native_key()
         # A legacy binding with no native store can't name its file: read it as untracked.
         if key is not None:
             target = _native_target(key, chat)
-            return target._replace(
+            return _found(target, located)._replace(
                 view_label=(
                     "also bound to " + ", ".join(located.also_bound) if located.also_bound else None
                 )
             )
+        record = located
         located = Untracked(located.ref.value)
     if root is None:
-        return _untracked_target(project_root=project_root, session_ref=located.native_id)
-    return _indexed_or_untracked(
-        project_root=project_root,
-        runtime_root=root,
-        session_ref=located.native_id,
-        deadline=deadline,
-    )
+        target = _untracked_target(project_root=project_root, session_ref=located.native_id)
+    else:
+        target = _indexed_or_untracked(
+            project_root=project_root,
+            runtime_root=root,
+            session_ref=located.native_id,
+            deadline=deadline,
+        )
+    return target if record is None else _found(target, record)
 
 
 __all__ = [

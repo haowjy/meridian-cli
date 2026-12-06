@@ -7,15 +7,14 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.context.runtime import RuntimeContext
-from meridian.lib.core.refs import RefNotFound, parse_ref
+from meridian.lib.core.refs import parse_ref
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.transcript import TranscriptMessage
-from meridian.lib.ops.locate import ChatHit, Located, SpawnHit, locate
+from meridian.lib.ops.locate import ChatHit, Located, SpawnHit
 from meridian.lib.ops.session_transcript import read_session_transcript
 from meridian.lib.state import session_identity
 from meridian.lib.state.history_index import indexed_spawn_scan
-from meridian.lib.state.native_identity import NativeIdentityError
 from meridian.lib.state.paths import LaunchPaths
 
 _TOOL_CALL_RE = re.compile(r"^\[tool:\s*(?P<name>[^\]\s]+)(?:\s+(?P<body>.*))?\]$", re.DOTALL)
@@ -195,19 +194,6 @@ def _format_duration(started_at: str | None, stopped_at: str | None) -> str | No
     return f"{remainder}s"
 
 
-def _locate_export_subject(project_root: Path, runtime_root: Path, ref: str) -> Located | None:
-    """What the exported ref names locally; ``None`` for archived, untracked, missing or ambiguous.
-
-    The transcript is already in hand, so a native ID that names two files only costs the
-    metadata and appendices a local record would add.
-    """
-    try:
-        located = locate(project_root, ref, runtime_root=runtime_root)
-    except (RefNotFound, NativeIdentityError):
-        return None
-    return located if isinstance(located, SpawnHit | ChatHit) else None
-
-
 def _session_metadata(subject: Located | None) -> list[str]:
     lines: list[str] = []
     if subject is None:
@@ -316,12 +302,9 @@ def session_export_sync(
         project_root=payload.project_root,
     )
     ref = payload.ref.strip() or transcript.target.source.session_id
-    runtime_root = transcript.runtime_root
-    subject = (
-        _locate_export_subject(transcript.project_root, runtime_root, ref)
-        if runtime_root is not None
-        else None
-    )
+    # The session's own rows, which for a claimed ID may be another project's.
+    runtime_root = transcript.target.runtime_root
+    subject = transcript.target.located
     exact_chat_id, owner_chat_id, parent_id = _session_scope(subject, ref)
     appendices = (
         _spawn_appendices(

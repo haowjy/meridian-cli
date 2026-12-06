@@ -4,7 +4,6 @@ import json
 import time
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Literal, NamedTuple
 from uuid import UUID
 
@@ -66,8 +65,6 @@ class SessionLogRoute(NamedTuple):
 
 
 class ParsedSessionTranscript(NamedTuple):
-    project_root: Path
-    runtime_root: Path | None
     target: SessionLogTarget
     route: SessionLogRoute
     segments: list[list[TranscriptMessage]]
@@ -448,8 +445,6 @@ def read_native_source(
 
 def parse_session_target(
     *,
-    project_root: Path,
-    runtime_root: Path | None,
     target: SessionLogTarget,
     route: SessionLogRoute,
     budget: TranscriptBudget | None = None,
@@ -475,8 +470,6 @@ def parse_session_target(
     all_entries = tuple(entry for segment in segment_entries for entry in segment)
     resolved_interaction_entries = tuple(entry for entry in all_entries if entry.kind != "setup")
     return ParsedSessionTranscript(
-        project_root=project_root,
-        runtime_root=runtime_root,
         target=target,
         route=route,
         segments=parsed.segments,
@@ -500,20 +493,14 @@ def read_session_transcript(
     project_root: str | None,
 ) -> ParsedSessionTranscript:
     authority = resolve_runtime_authority_for_read(project_root)
-    runtime_root = authority.runtime_root
     target = resolve_transcript_source(
         ref=ref,
         file_path=file_path,
         project_root=authority.project_root,
-        runtime_root=runtime_root,
+        runtime_root=authority.runtime_root,
     )
     route = _route_from_request(ref=ref, file_path=file_path, target=target)
-    return parse_session_target(
-        project_root=authority.project_root,
-        runtime_root=runtime_root,
-        target=target,
-        route=route,
-    )
+    return parse_session_target(target=target, route=route)
 
 
 def build_session_log_command(

@@ -267,8 +267,6 @@ class SearchProjection:
             )
             read = read_native_source(target.source, budget=budget)
             transcript = parse_session_target(
-                project_root=self.project_root,
-                runtime_root=self.runtime_root,
                 target=target,
                 route=SessionLogRoute("ref", self.bindings[key][0]),
                 native_read=read,
