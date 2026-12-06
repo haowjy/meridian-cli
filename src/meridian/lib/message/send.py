@@ -528,13 +528,7 @@ async def send_message(
     if not text:
         return Failed("usage", "message is required", receiver)
     try:
-        target = (
-            machine
-            if machine is not None
-            else None
-            if address.startswith("@")
-            else other_machine([address], option_machine=None)
-        )
+        target = machine if machine is not None else other_machine([address], option_machine=None)
         # Only now is it known which machine the address is on: an unknown one names none.
         receiver = dataclasses.replace(
             receiver, machine=target.name if target is not None else local_machine_name()

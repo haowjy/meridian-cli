@@ -8,7 +8,8 @@ description: When another running session, in this project or another, needs a s
 Address a session by its chat ID (`c…`). The chat is the session, and it carries the
 work: `meridian spawn show <chat>` prints which agent it is (`Agent:`) and the work
 item it is on now (`Work:`). A spawn ID (`p…`) names one run inside it. Send with
-`meridian message <chat> "..."`.
+`meridian message <chat> "..."`; `@name` sends to a person instead of a session, through
+the program the user set in `[message] people` (without one it fails `no_route`).
 
 When you don't know which session should get it, file it in the machine's inbox:
 `meridian message inbox "..."`. It waits there until a session takes it. `meridian inbox

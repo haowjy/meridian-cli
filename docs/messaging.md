@@ -50,7 +50,7 @@ earlier message to its model. Send the original again if it still matters.
 | --- | --- |
 | `p20417` or `c20391` | That spawn, or the session running in that chat |
 | `jimyao-minibox/c2041` | A session on a [saved machine](#reach-another-machine) |
-| `@alice` | A [person](#message-a-person) (refused in 0.30.x, [#1199](https://github.com/haowjy/meridian-cli/issues/1199)) |
+| `@alice` | A [person](#message-a-person) |
 | `inbox`, `jimyao-minibox/inbox` | The [machine inbox](#the-machine-inbox) |
 
 `@latest`, `@last-failed` and `@last-completed` are not addresses. A text of `-` reads
@@ -162,9 +162,6 @@ command includes `--machine`.
 
 ## Message a person
 
-**Does not work in 0.30.x.** `meridian message @alice ...` is refused with
-`Unknown reference '@alice'` before the program runs ([#1199](https://github.com/haowjy/meridian-cli/issues/1199)); the `usage` error kind it gives does not mean your address or setup is wrong. The rest of this section is the intended behavior and has not run on 0.30.
-
 `meridian message @alice "PR 412 is ready"` hands the message to a program you name.
 Meridian knows nothing of Slack or any chat service: it runs the program with no shell, the
 address as its last argument and the text on stdin, then reads one line of JSON back.
@@ -186,6 +183,9 @@ after 120 seconds. It answers
 cat > /tmp/last-message.txt          # stdin is the text; "$1" is the address, e.g. @alice
 echo '{"ok": true, "delivery": "posted", "note": "written to /tmp/last-message.txt"}'
 ```
+
+With that program set, `meridian message @alice "PR 412 is ready"` prints
+`Message posted to @alice (no receipt)` followed by the note.
 
 `[message]` is read from `~/.meridian/config.toml` only. In a project's `meridian.toml`,
 `meridian.local.toml` or a file named by `--config` or `MERIDIAN_CONFIG` it is ignored with

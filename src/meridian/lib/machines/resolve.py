@@ -71,13 +71,18 @@ def other_machine(
     The one place that turns a reference into another machine: for the command as a whole,
     for ``message``'s address, for ``inbox offer``'s session and for each ``--from`` source.
     Raises ``MachineError`` for an unknown machine, two machines in one command, and a machine
-    beside a bare ID.
+    beside a bare ID. An ``@`` value counts as a bare ID.
     """
 
     remote = {option_machine.id: option_machine} if option_machine is not None else {}
     bare = False
     own_named = False
     for raw in refs:
+        if raw.startswith("@"):
+            # Names no machine: a selector is this machine's, and ``message``'s ``@person`` is
+            # no session at all. The command's own parser judges the form.
+            bare = True
+            continue
         try:
             parsed = parse_ref(raw)
         except ValueError as exc:
