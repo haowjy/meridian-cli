@@ -147,10 +147,12 @@ def build_server(
         return await run_meridian(command, env=env, cwd=cwd)
 
     spawn_hint = "Pass --bg when you spawn. " if may_spawn else ""
+    # Structured output repeats the text as structuredContent; Codex shows both to the model.
     server.add_tool(
         meridian,
         name="meridian",
         description=f"{_TOOL_DESCRIPTION_PREFIX}{spawn_hint}Returns stdout, stderr and exit code.",
+        structured_output=False,
     )
     return server
 
