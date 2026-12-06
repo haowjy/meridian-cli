@@ -118,7 +118,7 @@ def run_server() -> None:
     try:
         serve_stdio(
             _build_held_server(holds),
-            held_conversations=holds.held_conversations if holds is not None else None,
+            report_targets=holds.memory_report_targets if holds is not None else None,
         )
     finally:
         if holds is not None:
