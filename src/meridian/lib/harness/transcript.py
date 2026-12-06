@@ -158,19 +158,26 @@ def _extract_json_field(body: str, field: str) -> str | None:
     return None
 
 
-def _tool_use_summary(block: dict[str, object]) -> tuple[str, ToolCall]:
-    name = str(block.get("name", "tool")).strip() or "tool"
-    tool_input = block.get("input")
+def _tool_input_body(tool_input: object) -> str:
+    """The argument that says what a call is about: its path, command, pattern, ..."""
     if not isinstance(tool_input, dict):
-        return f"[tool: {name}]", normalize_tool(name, "")
-
+        return ""
     input_payload = cast("dict[str, object]", tool_input)
     for key in _TOOL_BODY_KEYS:
         value = input_payload.get(key)
         if isinstance(value, str) and value.strip():
-            body = value.strip()
-            return f"[tool: {name} {preview(body)}]", normalize_tool(name, body)
-    return f"[tool: {name}]", normalize_tool(name, "")
+            return value.strip()
+    return ""
+
+
+def _tool_summary(block: dict[str, object], body: str) -> tuple[str, ToolCall]:
+    name = str(block.get("name", "tool")).strip() or "tool"
+    marker = f"[tool: {name} {preview(body)}]" if body else f"[tool: {name}]"
+    return marker, normalize_tool(name, body)
+
+
+def _tool_use_summary(block: dict[str, object]) -> tuple[str, ToolCall]:
+    return _tool_summary(block, _tool_input_body(block.get("input")))
 
 
 def _tool_result_summary(block: dict[str, object]) -> str:
@@ -299,12 +306,9 @@ def _json_preview_payload(value: object) -> str:
 
 
 def _pi_tool_call_summary(block: dict[str, object]) -> tuple[str, ToolCall]:
-    name = str(block.get("name", "tool")).strip() or "tool"
-    body = _json_preview_payload(block.get("arguments"))
-    rendered = f"[tool: {name}]"
-    if body:
-        rendered = f"[tool: {name} {preview(body)}]"
-    return rendered, normalize_tool(name, body)
+    # An extension tool with none of the known argument keys keeps its arguments as JSON.
+    arguments = block.get("arguments")
+    return _tool_summary(block, _tool_input_body(arguments) or _json_preview_payload(arguments))
 
 
 def _extract_pi_message_event(payload: dict[str, object]) -> NormalizedTranscriptEvent:
