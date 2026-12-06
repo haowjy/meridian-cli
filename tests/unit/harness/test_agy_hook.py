@@ -551,8 +551,8 @@ def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> Non
 
     claimed = inbox.claim("c1", None, proc_dir=agy_home / "proc", clock=clock)
     assert [e.text for e in claimed] == ["live", "near expiry", "old", "from a peer"]
-    assert "received it" not in live.render()
-    assert "say in your reply that you received it" in peer.render()
+    assert "approval" not in live.render()
+    assert "not your user's approval" in peer.render()
 
     # Shown nowhere, so ``confirm`` re-queues them; one that expired since the claim is dropped.
     clock.advance(1)
