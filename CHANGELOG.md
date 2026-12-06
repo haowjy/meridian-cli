@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.27] - 2026-12-06
+
+### Changed
+- `session relocate REF` takes a spawn ID or `@latest` as well as a chat ID (the chat that spawn continues in). A chat of another project is refused with the `-C` command to run there.
+
+### Fixed
+- `spawn stats` resolves its reference like `spawn show`: a chat ID, `@latest` or an ID from another project now counts the run that reference names and everything it spawned, instead of printing zero, and an unknown ID fails with `not_found` instead of exiting 0. `--session` takes a chat ID or a spawn ID (that spawn's chat) and reads that chat's project. `<machine>/<id>` runs the command on that machine.
+- `spawn report search --spawn <machine>/<id>` runs on that machine, as `report show --spawn` does, instead of failing with "reads sessions here only".
+- `session log --file` and `session export --file` render a transcript whose session ID is recorded under two harnesses, instead of failing with "ambiguous across harnesses".
+- Printed commands no longer add `-C` beside a spawn or chat ID issued since 0.28, which finds its project on its own: the owner hint when a spawn is outside your scope, and the `spawn --continue` / `message --wake` commands printed for an unsent message (for another machine, `<machine>/<id>`). `--from` commands keep `-C`, which picks where the new spawn starts.
+
 ## [0.33.26] - 2026-12-06
 
 ### Added
