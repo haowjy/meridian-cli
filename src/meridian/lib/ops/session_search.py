@@ -153,7 +153,7 @@ class SessionSearchOutput(BaseModel):
             if self.warnings:
                 reasons.append(f"{len(self.warnings)} warnings")
             if self.truncated:
-                reasons.append(f"{len(self.matches)}-hit limit reached (--limit)")
+                reasons.append(f"{len(self.matches)}-hit limit reached; raise it with --limit")
             if not reasons:
                 reasons.extend(errors or ("coverage incomplete",))
             coverage = (

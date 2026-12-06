@@ -281,18 +281,19 @@ answers, and indexes them for the next search. A larger corpus, or a search acro
 (`--workspace`, `--global`), indexes what it can within a few seconds, newest sessions first, and
 reports the rest as pending. Sessions whose transcript is gone come last, so they don't use the
 budget while newer ones wait. When a search stops at its time limit, it prints a line saying so.
-When everything it missed is in one project, the line names the rebuild that indexes it:
+When every pending session is in one project and no runtime root was skipped, the line names the
+rebuild that indexes them:
 
 ```text
-Searched 854/7145 sources (incomplete: 6291 pending; 100-hit limit reached (--limit)).
+Searched 854/7145 sources (incomplete: 6291 pending; 100-hit limit reached; raise it with --limit).
 Stopped at the time limit. Run `meridian session index rebuild` to index the rest, or narrow the search with a REF or --work.
 ```
 
 A rebuild indexes one project, so when the search missed sessions in several roots, the line
-leaves the project to you:
+leaves the project to you. Sessions in a root it never reached are not in the total:
 
 ```text
-Searched 854/7145 sources (incomplete: 6290 pending; 340 runtime roots not searched; 100-hit limit reached (--limit)).
+Searched 854/7145 sources (incomplete: 6291 pending; 340 runtime roots not searched; 100-hit limit reached; raise it with --limit).
 Stopped at the time limit. Narrow the search with a REF or --work, or index a project with `meridian session index rebuild -C <project>`.
 ```
 
