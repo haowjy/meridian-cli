@@ -594,6 +594,7 @@ def _session_restore(
 
 def _session_index_status(
     emit: Emitter,
+    *,
     reset: Annotated[bool, Parameter(name="--reset", show=False)] = False,
     metadata_only: Annotated[bool, Parameter(name="--metadata-only", show=False)] = False,
 ) -> None:
@@ -612,6 +613,7 @@ def _session_index_status(
 
 def _session_index_rebuild(
     emit: Emitter,
+    *,
     reset: Annotated[
         bool,
         Parameter(name="--reset", help="Also repair dirty-source coordination."),

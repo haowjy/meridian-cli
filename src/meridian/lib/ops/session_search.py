@@ -100,7 +100,7 @@ class SessionSearchOutput(BaseModel):
     sources_pending: int = 0
     # Runtime roots the search ran out of time before opening; their sources are not counted.
     roots_not_searched: int = 0
-    # Set when the search ran out of time: the command that indexes what it didn't reach.
+    # Set when the search ran out of time and one project's rebuild indexes all it didn't reach.
     rebuild_command: str | None = None
 
     @computed_field
@@ -165,6 +165,11 @@ class SessionSearchOutput(BaseModel):
             lines.append(
                 f"Stopped at the time limit. Run `{self.rebuild_command}` to index the "
                 "rest, or narrow the search with a REF or --work."
+            )
+        elif self.sources_pending or self.roots_not_searched:
+            lines.append(
+                "Stopped at the time limit. Narrow the search with a REF or --work, or index "
+                "a project with `meridian session index rebuild -C <project>`."
             )
         for match in self.matches:
             lines.append("")
@@ -441,6 +446,8 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
     warnings: list[str] = []
     cold = False
     total = not_searched = pending = 0
+    # Projects whose sources were left pending; None for a runtime root with no known project.
+    pending_projects: set[Path | None] = set()
 
     def query_scope(scope: SessionCorpusScope, projection: SearchProjection, until: float) -> None:
         if time.monotonic() >= until:
@@ -480,7 +487,9 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             projection.refresh(keys, deadline=until)
             total += len(keys)
             not_searched += len(keys) - len(projection.fresh)
-            pending += len(keys.keys() - projection.fresh - projection.errors.keys())
+            if scope_pending := len(keys.keys() - projection.fresh - projection.errors.keys()):
+                pending += scope_pending
+                pending_projects.add(scope.project_root)
             errors.extend(
                 f"{scope.label} {', '.join(keys[key])}: {error}"
                 for key, error in projection.errors.items()
@@ -510,6 +519,12 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
         _render_match(row, scope, projection, query=query, runtime_root=runtime_root)
         for row, scope, projection in candidates[:limit]
     )
+    # One project's rebuild indexes what was missed only if all of it is in that project.
+    rebuild = (
+        next(iter(pending_projects))
+        if len(pending_projects) == 1 and not roots_not_searched
+        else None
+    )
     return SessionSearchOutput(
         matches=tuple(matches),
         truncated=len(candidates) > limit,
@@ -519,8 +534,8 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
         sources_not_searched=not_searched,
         sources_pending=pending,
         roots_not_searched=roots_not_searched,
-        rebuild_command=command_for_reader("meridian session index rebuild", project=project_root)
-        if pending or roots_not_searched
+        rebuild_command=command_for_reader("meridian session index rebuild", project=rebuild)
+        if rebuild is not None
         else None,
     )
 

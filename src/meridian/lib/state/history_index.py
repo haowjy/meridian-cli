@@ -1782,9 +1782,11 @@ class HistoryIndex:
                     historical.append(chat)
                 if (key := NativeKeyFields(harness, store, session_id).complete()) is not None:
                     if key not in chats:
-                        started_ns[key] = (
-                            int(datetime.fromisoformat(started).timestamp() * 1e9) if started else 0
-                        )
+                        # A missing or malformed start time sorts last instead of failing the read.
+                        try:
+                            started_ns[key] = int(datetime.fromisoformat(started).timestamp() * 1e9)
+                        except ValueError:
+                            started_ns[key] = 0
                     chats.setdefault(key, []).append(chat)
         return NativeBindings(
             {key: tuple(aliases) for key, aliases in chats.items()}, tuple(historical), started_ns
