@@ -77,6 +77,11 @@ class TranscriptEventParser(Protocol):
 
     def parse(self, event: dict[str, object]) -> NormalizedTranscriptEvent: ...
 
+    def display(self, text: str) -> str:
+        """A message's text made readable for ``session log`` and ``export``: the harness's
+        own markup rendered or dropped. ``--raw``, JSON and search keep the stored text."""
+        return text
+
 
 class TranscriptProvider(Protocol):
     """Provider that loads structured event dictionaries from transcript files."""

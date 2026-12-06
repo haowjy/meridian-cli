@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from uuid import uuid4
 
 import structlog
@@ -128,6 +128,9 @@ from meridian.lib.state.native_identity import (
 )
 from meridian.lib.state.paths import LAUNCH_FILE_NAMES, LaunchPaths
 from meridian.lib.utils.json_shapes import json_object, loads_json_object
+
+if TYPE_CHECKING:
+    from meridian.lib.harness.transcript import TranscriptEventParser
 
 logger = structlog.get_logger(__name__)
 
@@ -684,6 +687,11 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         state: HarnessPrelaunchState,
     ) -> None:
         _ = runtime_root, spawn_id, chat_id, state
+
+    def transcript_parser(self) -> "TranscriptEventParser":
+        from meridian.lib.harness.claude_transcript import ClaudeTranscriptParser
+
+        return ClaudeTranscriptParser()
 
     def transcript_file_facts(
         self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None

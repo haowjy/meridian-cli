@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -84,14 +85,13 @@ def _render_tool_result(command: str | None, body: str) -> str:
     )
 
 
-def _render_messages(messages: list[TranscriptMessage]) -> list[str]:
+def _render_messages(messages: list[TranscriptMessage], display: Callable[[str], str]) -> list[str]:
     rendered: list[str] = []
     pending_tool: str | None = None
     first_user_message = True
     for message in messages:
         role = message.role.strip().lower()
-        content = message.content.strip()
-        if not content or role == "system":
+        if role == "system":
             continue
 
         if message.tool_call is not None:
@@ -99,9 +99,14 @@ def _render_messages(messages: list[TranscriptMessage]) -> list[str]:
             continue
 
         if message.is_tool_result:
-            body = content.removeprefix(_TOOL_RESULT_PREFIX).strip() or "(no output)"
+            body = display(message.content.strip().removeprefix(_TOOL_RESULT_PREFIX)).strip()
+            body = body or "(no output)"
             rendered.append(_render_tool_result(pending_tool, body))
             pending_tool = None
+            continue
+
+        content = display(message.content).strip()
+        if not content:
             continue
 
         if pending_tool is not None:
@@ -248,6 +253,7 @@ def _render_markdown(
     source: str,
     metadata: list[str],
     messages: list[TranscriptMessage],
+    display: Callable[[str], str],
     appendices: list[str],
 ) -> str:
     parts = [f"# Session {session_id}", ""]
@@ -255,7 +261,7 @@ def _render_markdown(
     if meta:
         parts.extend(meta)
         parts.append("")
-    parts.extend(_render_messages(messages))
+    parts.extend(_render_messages(messages, display))
     if appendices:
         parts.extend(["", "## Spawn Reports", "", *appendices])
     return "\n\n".join(part for part in parts if part != "").rstrip() + "\n"
@@ -291,6 +297,7 @@ def session_export_sync(
         source=transcript.target.source.source_label,
         metadata=_session_metadata(subject),
         messages=_flatten_segments(transcript.segments, transcript.segment_setups),
+        display=transcript.parser.display,
         appendices=appendices,
     )
     if transcript.target.view_label:

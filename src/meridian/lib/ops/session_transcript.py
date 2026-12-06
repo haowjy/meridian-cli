@@ -12,7 +12,9 @@ from meridian.lib.harness.native_witness import Witness, file_witness
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.harness.transcript import (
     INJECTED_ROLE,
+    DefaultTranscriptEventParser,
     ToolCall,
+    TranscriptEventParser,
     TranscriptMessage,
     is_native_snapshot,
     iter_transcript_events,
@@ -74,6 +76,8 @@ class ParsedSessionTranscript(NamedTuple):
     entries: tuple[AbsoluteTranscriptEntry, ...]
     all_entries: tuple[AbsoluteTranscriptEntry, ...]
     segment_entries: tuple[tuple[AbsoluteTranscriptEntry, ...], ...]
+    # The harness parser that read it; its ``display`` makes text readable for the views.
+    parser: TranscriptEventParser
     rendering_reason: str | None = None
     storage_validation: TranscriptValidation | None = None
     view_basis: Literal["reopen-default"] | None = None
@@ -454,9 +458,8 @@ def parse_session_target(
     try:
         harness = target.source.harness
         adapter = get_default_harness_registry().find_reader(harness)
-        parsed = parse_transcript_events_with_prologues(
-            read.events, parser=adapter.transcript_parser() if adapter else None
-        )
+        parser = adapter.transcript_parser() if adapter else DefaultTranscriptEventParser()
+        parsed = parse_transcript_events_with_prologues(read.events, parser=parser)
     finally:
         read.events.close()
 
@@ -479,6 +482,7 @@ def parse_session_target(
         entries=resolved_interaction_entries,
         all_entries=all_entries,
         segment_entries=segment_entries,
+        parser=parser,
         rendering_reason=parsed.rendering_reason,
         storage_validation=read.validation,
         view_basis=read.view_basis,

@@ -16,7 +16,9 @@ status (complete, known-incomplete, unavailable, or unsupported);
 `capture_qualify.py` holds the observers that own dialect tails; each adapter names its
 capture dialect and picks its observer (`capture_dialect`, `capture_observer`), and a harness
 without a dialect is unsupported. Each adapter also supplies the event parser `session log`
-uses (`transcript_parser`); the default is the shape-based shared parser. Only complete observations are sealed into
+uses (`transcript_parser`); the default is the shape-based shared parser. The parser's
+`display` makes message text readable for `session log` and `export` (Claude's tag markup,
+`claude_transcript.py`); `--raw`, JSON output and the search index keep the stored text. Only complete observations are sealed into
 `native-transcript.jsonl`. JSONL capture keeps raw lines; OpenCode keeps versioned
 raw-row envelopes. Unfinished dialect tails refuse publication.
 Resolved native files are distinct from explicit file inputs: their known native
