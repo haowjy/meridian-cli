@@ -253,7 +253,7 @@ class SearchProjection:
                                     e.kind,
                                     e.is_placeholder,
                                 )
-                                for e in transcript.all_entries
+                                for e in transcript.entries
                             ),
                             status="complete" if complete else "partial",
                             reasons=reasons,
@@ -372,7 +372,7 @@ class SearchProjection:
             )
             for key, transcript in self.parsed.items()
             if key in self.fresh
-            for e in transcript.all_entries
+            for e in transcript.entries
             if not e.is_placeholder and query.lower() in search_text(e.content)
         ]
         rows.sort(key=lambda row: (-row.activity, row.segment or 0, row.ordinal))

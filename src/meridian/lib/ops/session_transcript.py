@@ -49,8 +49,9 @@ class AbsoluteTranscriptMessage(NamedTuple):
 
 
 class AbsoluteTranscriptEntry(NamedTuple):
+    # One number per entry across the whole session; each segment opens with its setup entry
+    # (the system prompt slot, then each compaction's summary).
     ordinal: int
-    global_ordinal: int
     segment_index: int
     start_segment_message_index: int
     end_segment_message_index: int
@@ -70,12 +71,10 @@ class ParsedSessionTranscript(NamedTuple):
     target: SessionLogTarget
     route: SessionLogRoute
     segments: list[list[TranscriptMessage]]
-    total_compactions: int
     segment_setups: tuple[str | None, ...]
-    messages: tuple[AbsoluteTranscriptMessage, ...]
     entries: tuple[AbsoluteTranscriptEntry, ...]
-    all_entries: tuple[AbsoluteTranscriptEntry, ...]
-    segment_entries: tuple[tuple[AbsoluteTranscriptEntry, ...], ...]
+    # The ordinal of each segment's setup entry; segment s runs to the next segment's start.
+    segment_starts: tuple[int, ...]
     # The harness parser that read it; its ``display`` makes text readable for the views.
     parser: TranscriptEventParser
     rendering_reason: str | None = None
@@ -185,17 +184,13 @@ def group_transcript_entries(
             current = []
 
     entries: list[AbsoluteTranscriptEntry] = []
-    local_ordinals: dict[int, int] = {}
     for chunk in chunks:
         first = chunk[0]
         last = chunk[-1]
         role = _entry_role(first)
-        segment_local_ordinal = local_ordinals.get(first.segment_index, 1)
-        local_ordinals[first.segment_index] = segment_local_ordinal + 1
         entries.append(
             AbsoluteTranscriptEntry(
-                ordinal=segment_local_ordinal,
-                global_ordinal=-1,
+                ordinal=-1,  # numbered by ``number_session_entries``
                 segment_index=first.segment_index,
                 start_segment_message_index=first.segment_message_index,
                 end_segment_message_index=last.segment_message_index,
@@ -209,13 +204,17 @@ def group_transcript_entries(
     return tuple(entries)
 
 
-def entry_in_view(entry: AbsoluteTranscriptEntry, *, tools: bool) -> AbsoluteTranscriptEntry | None:
+def entry_in_view(
+    entry: AbsoluteTranscriptEntry, *, tools: bool, user: bool = False
+) -> AbsoluteTranscriptEntry | None:
     """The entry as a view shows it, or ``None`` when the view has nothing of it to show.
 
     The conversation view is the user's text and the assistant's text; ``tools`` adds tool
     calls and their output, and messages a plugin, hook or the harness injected. Setup and
-    annotation entries show in every view.
+    annotation entries show in both. ``user`` shows only the user's own text.
     """
+    if user:
+        return entry if entry.kind == "interaction" and entry.role == "user" else None
     if tools or entry.kind != "interaction":
         return entry
     shown = tuple(
@@ -245,57 +244,42 @@ def _setup_content_for_segment(
     )
 
 
-def build_segment_entries(
+def number_session_entries(
     *,
     segments: list[list[TranscriptMessage]],
     segment_setups: tuple[str | None, ...],
     interaction_entries: tuple[AbsoluteTranscriptEntry, ...],
-) -> tuple[tuple[AbsoluteTranscriptEntry, ...], ...]:
+) -> tuple[tuple[AbsoluteTranscriptEntry, ...], tuple[int, ...]]:
+    """Every entry numbered once across the session, and the ordinal each segment starts at."""
     entries_by_segment: dict[int, list[AbsoluteTranscriptEntry]] = {}
     for entry in interaction_entries:
         entries_by_segment.setdefault(entry.segment_index, []).append(entry)
 
-    segment_entries: list[tuple[AbsoluteTranscriptEntry, ...]] = []
-    global_ordinal = 0
-    for segment_index, _segment_messages in enumerate(segments):
+    numbered: list[AbsoluteTranscriptEntry] = []
+    starts: list[int] = []
+    for segment_index in range(len(segments)):
         setup_content, is_placeholder = _setup_content_for_segment(
             segment_index=segment_index,
             segment_setups=segment_setups,
         )
-        setup_entry = AbsoluteTranscriptEntry(
-            ordinal=0,
-            global_ordinal=global_ordinal,
-            segment_index=segment_index,
-            start_segment_message_index=0,
-            end_segment_message_index=0,
-            role="system",
-            content=setup_content,
-            messages=(),
-            kind="setup",
-            is_placeholder=is_placeholder,
-        )
-        global_ordinal += 1
-
-        interaction_entries_for_segment: list[AbsoluteTranscriptEntry] = []
-        for interaction in entries_by_segment.get(segment_index, []):
-            interaction_entries_for_segment.append(
-                AbsoluteTranscriptEntry(
-                    ordinal=interaction.ordinal,
-                    global_ordinal=global_ordinal,
-                    segment_index=interaction.segment_index,
-                    start_segment_message_index=interaction.start_segment_message_index,
-                    end_segment_message_index=interaction.end_segment_message_index,
-                    role=interaction.role,
-                    content=interaction.content,
-                    messages=interaction.messages,
-                    kind=interaction.kind,
-                    is_placeholder=False,
-                )
+        starts.append(len(numbered))
+        numbered.append(
+            AbsoluteTranscriptEntry(
+                ordinal=len(numbered),
+                segment_index=segment_index,
+                start_segment_message_index=0,
+                end_segment_message_index=0,
+                role="system",
+                content=setup_content,
+                messages=(),
+                kind="setup",
+                is_placeholder=is_placeholder,
             )
-            global_ordinal += 1
-        segment_entries.append((setup_entry, *tuple(interaction_entries_for_segment)))
+        )
+        for interaction in entries_by_segment.get(segment_index, []):
+            numbered.append(interaction._replace(ordinal=len(numbered)))
 
-    return tuple(segment_entries)
+    return tuple(numbered), tuple(starts)
 
 
 def _route_from_request(
@@ -463,25 +447,18 @@ def parse_session_target(
     finally:
         read.events.close()
 
-    flattened = flatten_transcript_segments(parsed.segments)
-    interaction_entries = group_transcript_entries(flattened)
-    segment_entries = build_segment_entries(
+    entries, segment_starts = number_session_entries(
         segments=parsed.segments,
         segment_setups=parsed.segment_setups,
-        interaction_entries=interaction_entries,
+        interaction_entries=group_transcript_entries(flatten_transcript_segments(parsed.segments)),
     )
-    all_entries = tuple(entry for segment in segment_entries for entry in segment)
-    resolved_interaction_entries = tuple(entry for entry in all_entries if entry.kind != "setup")
     return ParsedSessionTranscript(
         target=target,
         route=route,
         segments=parsed.segments,
-        total_compactions=parsed.total_compactions,
         segment_setups=parsed.segment_setups,
-        messages=flattened,
-        entries=resolved_interaction_entries,
-        all_entries=all_entries,
-        segment_entries=segment_entries,
+        entries=entries,
+        segment_starts=segment_starts,
         parser=parser,
         rendering_reason=parsed.rendering_reason,
         storage_validation=read.validation,
@@ -510,47 +487,37 @@ def read_session_transcript(
 def build_session_log_command(
     route: SessionLogRoute,
     *,
-    segment_index: int | None = None,
-    global_scope: bool = False,
+    user: bool = False,
+    tools: bool = False,
+    raw: bool = False,
+    segment: int | None = None,
     from_ordinal: int | None = None,
     before_ordinal: int | None = None,
-    limit: int | None = None,
     around_ordinal: int | None = None,
-    context: int | None = None,
-    tools: bool = False,
+    limit: int | None = None,
+    full: bool = False,
+    no_truncate: bool = False,
 ) -> str:
     command: list[str] = ["meridian", "session", "log"]
     if route.mode == "file":
         command.extend(["--file", route.value])
     else:
         command.append(route.value)
-    if tools:
-        command.append("--tools")
-    if global_scope:
-        if segment_index is not None:
-            raise ValueError("--global cannot be combined with --segment.")
-        command.append("--global")
-    if segment_index is not None:
-        command.extend(["--segment", str(segment_index)])
-
-    if from_ordinal is not None:
-        if limit is None:
-            raise ValueError("--from requires --limit.")
-        command.extend(["--from", str(from_ordinal), "--limit", str(limit)])
-        return format_command_for_display(command)
-
-    if before_ordinal is not None:
-        if limit is None:
-            raise ValueError("--before requires --limit.")
-        command.extend(["--before", str(before_ordinal), "--limit", str(limit)])
-        return format_command_for_display(command)
-
-    if around_ordinal is not None:
-        if context is None:
-            raise ValueError("--around requires --context.")
-        command.extend(["--around", str(around_ordinal), "--context", str(context)])
-        return format_command_for_display(command)
-
+    for flag, on in (("--user", user), ("--raw", raw), ("--tools", tools and not raw)):
+        if on:
+            command.append(flag)
+    for flag, value in (
+        ("--segment", segment),
+        ("--from", from_ordinal),
+        ("--before", before_ordinal),
+        ("--around", around_ordinal),
+        ("--limit", limit),
+    ):
+        if value is not None:
+            command.extend([flag, str(value)])
+    for flag, on in (("--full", full), ("--no-truncate", no_truncate)):
+        if on:
+            command.append(flag)
     return format_command_for_display(command)
 
 
@@ -559,11 +526,11 @@ __all__ = [
     "AbsoluteTranscriptMessage",
     "ParsedSessionTranscript",
     "SessionLogRoute",
-    "build_segment_entries",
     "build_session_log_command",
     "entry_in_view",
     "flatten_transcript_segments",
     "group_transcript_entries",
+    "number_session_entries",
     "parse_session_target",
     "read_session_transcript",
 ]

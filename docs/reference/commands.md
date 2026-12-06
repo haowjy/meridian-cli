@@ -170,7 +170,7 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 | Command | Does |
 | --- | --- |
 | `meridian session browse [--status active\|archived] [--sort updated\|created]` | Browse sessions (Space opens a transcript, `l` the fork and `--from` lineage, Tab the Status and Sort filters); `/` searches the bound native transcripts of the rows the Status view shows, never ZIP contents |
-| `meridian session log REF` | Read a chat, spawn, harness session or ZIP-backed history UUID; `--tools`, `--full`, `--segment`, `--from`, `--limit`, `--tail` (aliases: `--last`, `-n`), `--global`, `--no-truncate` |
+| `meridian session log REF` | Read a chat, spawn, harness session or ZIP-backed history UUID, about 8 KB a page; `--tail`, `--around`, `--from`, `--before`, `--limit`, `--segment`, `--user`, `--tools`, `--no-truncate`, `--full`, `--raw`, `--file` ([Read a transcript](../spawning.md#read-a-transcript)) |
 | `meridian session search "query" [REF]` | Search one session or a corpus (`--workspace`, `--global`, `--work`); includes bound archived chats, never runner history |
 | `meridian session export REF` | A full transcript as clean markdown |
 | `meridian session index status` | Metadata and native-search coverage, without rebuilding or indexing; native-search coverage is left out while the history index isn't `current` |

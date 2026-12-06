@@ -1,15 +1,29 @@
+"""The ``session log`` text page: each entry's text, sized to a byte budget.
+
+The page holds about ``PAGE_BUDGET`` bytes of entry text. The focus entry (the one the reader
+asked for) gets most of it; every other entry is a preview. A cut entry ends with the command
+that opens it. The budget is what an MCP reader can take in one tool result: agy cuts a result
+off at about 10 KB, and the labels and footer need the rest.
+"""
+
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from meridian.lib.harness.transcript import INJECTED_ROLE, ToolCall
 
-_CONTENT_PREVIEW_MAX_LINES = 80
-_CONTENT_PREVIEW_MAX_CHARS = 8000
+PAGE_BUDGET = 8000
+PREVIEW_BYTES = 600
+PREVIEW_SHARE = 6000  # what previews share on a page of more than 11 entries
+PREVIEW_FLOOR = 120
+FOCUS_FLOOR = 2000
+# A cut at a line end is kept when it keeps at least this share of the limit.
+_LINE_CUT_SHARE = 0.6
+_TOOL_LINE_MAX_CHARS = 200
 _TOOL_RESULT_PREVIEW_MAX_CHARS = 240
-_TOOL_RESULT_HINT = "Use --no-truncate to expand tool outputs"
 _TOOL_RESULT_PREFIX = "[tool_result]"  # Text marker prefix for tool results
 _TASK_STATE_RE = re.compile(r"<task\b[^>]*\bstate=[\"'](?P<state>[^\"']+)[\"']", re.IGNORECASE)
 _TASK_RESULT_RE = re.compile(r"<task_result>(?P<body>.*?)</task_result>", re.DOTALL | re.IGNORECASE)
@@ -49,6 +63,9 @@ class SessionLogRenderableEntry(Protocol):
     def role(self) -> str: ...
 
     @property
+    def kind(self) -> str: ...
+
+    @property
     def content(self) -> str: ...
 
     @property
@@ -56,6 +73,25 @@ class SessionLogRenderableEntry(Protocol):
 
 
 type Readable = Callable[[str], str]
+
+
+@dataclass(frozen=True)
+class LogPage:
+    """Everything the text page shows, with the commands already built."""
+
+    title: str
+    summary: str | None
+    compactions: tuple[tuple[int, int], ...]  # (ordinal of the summary, segment it starts)
+    note: str | None
+    entries: Sequence[SessionLogRenderableEntry]
+    focus: int | None
+    # The command that opens an entry: as the focus of its own page, or printed whole.
+    open_command: Callable[[int, bool], str]
+    footer: tuple[str, ...]
+    hints: tuple[str, ...]
+    truncate: bool
+    raw: bool
+    display: Readable
 
 
 def readable_text(display: Readable) -> Readable:
@@ -67,31 +103,34 @@ def readable_text(display: Readable) -> Readable:
     return readable
 
 
-def _truncate_preview(content: str) -> str:
-    if not content:
-        return content
+def cut_text(text: str, limit: int) -> tuple[str, int]:
+    """``text`` cut to ``limit`` UTF-8 bytes, and the number of characters it left out.
 
-    line_parts = content.splitlines(keepends=True)
-    limited_by_lines = len(line_parts) > _CONTENT_PREVIEW_MAX_LINES
-    preview = "".join(line_parts[:_CONTENT_PREVIEW_MAX_LINES]) if limited_by_lines else content
-    if len(preview) > _CONTENT_PREVIEW_MAX_CHARS:
-        preview = preview[:_CONTENT_PREVIEW_MAX_CHARS]
+    The cut falls at the last line end inside the limit when that keeps most of it, and
+    never inside a character.
+    """
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text, 0
+    shown = encoded[:limit].decode("utf-8", errors="ignore")
+    line_end = shown.rfind("\n")
+    if line_end >= 0 and len(shown[:line_end].encode("utf-8")) >= limit * _LINE_CUT_SHARE:
+        shown = shown[:line_end]
+    shown = shown.rstrip()
+    return shown, len(text) - len(shown)
 
-    omitted_chars = len(content) - len(preview)
-    if omitted_chars <= 0:
-        return content
 
-    omitted_lines = len(line_parts) - _CONTENT_PREVIEW_MAX_LINES if limited_by_lines else 0
-    line_label = "line" if omitted_lines == 1 else "lines"
-    char_label = "char" if omitted_chars == 1 else "chars"
-    marker = (
-        f"...[truncated: omitted {omitted_lines} {line_label}, "
-        f"{omitted_chars} {char_label}; rerun with --no-truncate]"
-    )
-    if not preview:
-        return marker
-    separator = "" if preview.endswith("\n") else "\n"
-    return f"{preview}{separator}{marker}"
+def entry_limits(sizes: Sequence[int], focus: int | None) -> list[int]:
+    """Each entry's byte limit on a page; ``focus`` is the focus entry's position in ``sizes``."""
+    count = len(sizes)
+    preview = PREVIEW_BYTES if count <= 11 else max(PREVIEW_SHARE // (count - 1), PREVIEW_FLOOR)
+    limits = [preview] * count
+    if focus is not None:
+        previews_used = sum(
+            min(size, preview) for position, size in enumerate(sizes) if position != focus
+        )
+        limits[focus] = max(PAGE_BUDGET - previews_used, FOCUS_FLOOR)
+    return limits
 
 
 def _tool_result_body(content: str) -> str | None:
@@ -101,62 +140,13 @@ def _tool_result_body(content: str) -> str | None:
     return stripped[len(_TOOL_RESULT_PREFIX) :].strip()
 
 
-def _role_label(role: str) -> str:
-    normalized = role.strip().lower()
-    if normalized == "user":
-        return "User"
-    if normalized == "assistant":
-        return "Assistant"
-    if normalized == "system":
-        return "System"
+def _entry_label(entry: SessionLogRenderableEntry) -> str:
+    if entry.kind == "setup":
+        return "Compaction summary" if entry.segment > 0 else "System prompt"
+    normalized = entry.role.strip().lower()
     if normalized == INJECTED_ROLE:
         return "Injected"
     return normalized.title() or "Message"
-
-
-def _session_label(*, session_id: str, requested_ref: str | None) -> str:
-    requested = (requested_ref or "").strip()
-    if requested:
-        return requested
-    return session_id
-
-
-def _render_raw_header(
-    *,
-    session_id: str,
-    requested_ref: str | None,
-    source: str | None,
-    showing: str,
-    total_entries: int,
-) -> str:
-    resolved_source = source or ""
-    normalized_requested_ref = (requested_ref or "").strip()
-    if normalized_requested_ref and normalized_requested_ref != session_id:
-        session_label = (
-            f"{normalized_requested_ref} ({resolved_source}: {session_id})"
-            if resolved_source
-            else f"{normalized_requested_ref} ({session_id})"
-        )
-    else:
-        session_label = f"{session_id} ({resolved_source})" if resolved_source else session_id
-    entry_label = "entry" if total_entries == 1 else "entries"
-    return f"Session {session_label} — showing {showing} of {total_entries} {entry_label}"
-
-
-def _render_clean_header(
-    *,
-    session_id: str,
-    requested_ref: str | None,
-    total_entries: int,
-    segment_label: str | None,
-    showing: str,
-) -> tuple[str, str]:
-    entry_label = "entry" if total_entries == 1 else "entries"
-    segment_summary = segment_label or "all segments"
-    return (
-        f"# Session {_session_label(session_id=session_id, requested_ref=requested_ref)}",
-        f"{total_entries} {entry_label}, {segment_summary} · showing {showing}",
-    )
 
 
 def _indent_block(content: str, *, prefix: str = "  ") -> list[str]:
@@ -165,9 +155,11 @@ def _indent_block(content: str, *, prefix: str = "  ") -> list[str]:
     return [f"{prefix}{line}" if line else prefix.rstrip() for line in content.splitlines()]
 
 
-def _tool_line(tool_call: ToolCall) -> str:
+def _tool_line(tool_call: ToolCall, *, whole: bool) -> str:
     name = tool_call.name
     detail = " ".join(tool_call.body.split())
+    if not whole and len(detail) > _TOOL_LINE_MAX_CHARS:
+        detail = f"{detail[: _TOOL_LINE_MAX_CHARS - 3].rstrip()}..."
 
     if name == "bash":
         return f"  $ {detail or 'bash'}"
@@ -228,88 +220,56 @@ def _task_result_summary(result_body: str, readable: Readable) -> str | None:
     return None
 
 
-def _render_collapsed_tools(
-    messages: Sequence[SessionLogRenderableMessage], readable: Readable
-) -> tuple[list[str], bool]:
+def _collapsed_tool_result(tool_call: ToolCall, result_body: str, readable: Readable) -> list[str]:
+    if tool_call.name == "bash":
+        failure = _tool_failed_reason(result_body, readable)
+        if failure is None:
+            return []
+        return [f"  (failed: {failure})" if failure.startswith("exit") else "  (failed)"]
+    if tool_call.name == "task":
+        summary = _task_result_summary(result_body, readable)
+        return [f"  {summary}"] if summary is not None else []
+    return []
+
+
+def _message_lines(
+    messages: Sequence[SessionLogRenderableMessage], readable: Readable, *, expand: bool
+) -> list[str]:
+    """An entry's messages; tool output collapses to a line unless ``expand``."""
     rendered: list[str] = []
-    collapsed = False
     index = 0
     while index < len(messages):
         message = messages[index]
 
         if message.tool_call is not None:
-            tc = message.tool_call
-            result_body: str | None = None
-            if index + 1 < len(messages) and messages[index + 1].is_tool_result:
-                result_body = _tool_result_body(messages[index + 1].content)
-            rendered.append(_tool_line(tc))
-            collapsed = True
-            if result_body is not None and tc.name == "bash":
-                failure = _tool_failed_reason(result_body, readable)
-                if failure is not None:
-                    if failure.startswith("exit"):
-                        rendered.append(f"  (failed: {failure})")
-                    else:
-                        rendered.append("  (failed)")
-                index += 2
-                continue
-            if result_body is not None and tc.name == "task":
-                summary = _task_result_summary(result_body, readable)
-                if summary is not None:
-                    rendered.append(f"  {summary}")
-                index += 2
-                continue
+            tool_call = message.tool_call
+            rendered.append(_tool_line(tool_call, whole=expand))
+            following = messages[index + 1] if index + 1 < len(messages) else None
+            result_body = (
+                _tool_result_body(following.content)
+                if following is not None and following.is_tool_result
+                else None
+            )
             if result_body is not None:
+                rendered.extend(
+                    _indent_block(readable(result_body))
+                    if expand
+                    else _collapsed_tool_result(tool_call, result_body, readable)
+                )
                 index += 2
                 continue
             index += 1
             continue
 
         if message.is_tool_result:
-            collapsed = True
             result_body = _tool_result_body(message.content)
-            if result_body is not None:
-                summary = readable(result_body).splitlines()
-                first_line = summary[0].strip() if summary else ""
-                rendered.append(f"  (tool output): {first_line or '(no output)'}")
-            else:
-                rendered.append("  (tool output): (no output)")
-            index += 1
-            continue
-
-        cleaned = readable(message.content)
-        if cleaned:
-            # The user's own text is short and the part a reader is looking for: never cut it.
-            rendered.append(cleaned if message.role == "user" else _truncate_preview(cleaned))
-        index += 1
-
-    return rendered, collapsed
-
-
-def _render_expanded_tools(
-    messages: Sequence[SessionLogRenderableMessage], readable: Readable
-) -> list[str]:
-    rendered: list[str] = []
-    index = 0
-    while index < len(messages):
-        message = messages[index]
-
-        if message.tool_call is not None:
-            rendered.append(_tool_line(message.tool_call))
-            if index + 1 < len(messages) and messages[index + 1].is_tool_result:
-                result_body = _tool_result_body(messages[index + 1].content)
+            if expand:
+                rendered.append("  (tool output)")
                 if result_body is not None:
                     rendered.extend(_indent_block(readable(result_body)))
-                    index += 2
-                    continue
-            index += 1
-            continue
-
-        if message.is_tool_result:
-            result_body = _tool_result_body(message.content)
-            rendered.append("  (tool output)")
-            if result_body is not None:
-                rendered.extend(_indent_block(readable(result_body)))
+            else:
+                first = readable(result_body).splitlines() if result_body is not None else []
+                rendered.append(f"  (tool output): {first[0].strip() if first else '(no output)'}")
             index += 1
             continue
 
@@ -321,131 +281,77 @@ def _render_expanded_tools(
     return rendered
 
 
-def render_entry(
-    entry: SessionLogRenderableEntry,
-    *,
-    clean: bool,
-    truncate: bool,
-    readable: Readable,
-) -> tuple[list[str], bool]:
-    if not clean:
-        lines = [
+def _raw_body(entry: SessionLogRenderableEntry) -> str:
+    if len(entry.messages) <= 1:
+        return entry.messages[0].content if entry.messages else entry.content
+    return "\n\n".join(
+        f"[message {message.segment_message} · {message.role}]\n{message.content}"
+        for message in entry.messages
+    )
+
+
+def _entry_body(entry: SessionLogRenderableEntry, page: LogPage, readable: Readable) -> str:
+    if page.raw:
+        return _raw_body(entry)
+    if not entry.messages:
+        return readable(entry.content)
+    return "\n".join(
+        line for line in _message_lines(entry.messages, readable, expand=not page.truncate) if line
+    )
+
+
+def _entry_heading(entry: SessionLogRenderableEntry, *, raw: bool) -> str:
+    if raw:
+        return (
             f"--- {entry.index} [segment {entry.segment} · "
             f"messages {entry.segment_start_message}-{entry.segment_end_message}] "
             f"[{entry.role}] ---"
-        ]
-        if not entry.messages:
-            content = _truncate_preview(entry.content) if truncate else entry.content
-            lines.append(content)
-            return lines, False
-        if len(entry.messages) == 1:
-            content = entry.messages[0].content
-            lines.append(_truncate_preview(content) if truncate else content)
-            return lines, False
-
-        for message in entry.messages:
-            lines.append("")
-            lines.append(f"[message {message.segment_message} · {message.role}]")
-            content = _truncate_preview(message.content) if truncate else message.content
-            lines.append(content)
-        return lines, False
-
-    lines = ["---", "", f"**{_role_label(entry.role)}** [{entry.index}]", ""]
-    if not entry.messages:
-        content = readable(entry.content)
-        if truncate:
-            content = _truncate_preview(content)
-        if content:
-            lines.append(content)
-        return lines, False
-
-    collapsed = False
-    if truncate:
-        body_lines, collapsed = _render_collapsed_tools(entry.messages, readable)
-    else:
-        body_lines = _render_expanded_tools(entry.messages, readable)
-
-    for body_line in body_lines:
-        if body_line:
-            lines.append(body_line)
-    return lines, collapsed
-
-
-def render_session_log(
-    *,
-    session_id: str,
-    requested_ref: str | None,
-    source: str | None,
-    total_entries: int,
-    segment_entries: int | None,
-    segment_label: str | None,
-    showing: str,
-    entries: Sequence[SessionLogRenderableEntry],
-    previous_command: str | None,
-    next_command: str | None,
-    previous_segment_command: str | None,
-    next_segment_command: str | None,
-    hints: Sequence[str],
-    truncate: bool,
-    verbosity: int,
-    display: Readable,
-) -> str:
-    clean = verbosity <= 0
-    readable = readable_text(display)
-    lines: list[str] = []
-
-    if clean:
-        title, subtitle = _render_clean_header(
-            session_id=session_id,
-            requested_ref=requested_ref,
-            total_entries=total_entries,
-            segment_label=segment_label,
-            showing=showing,
         )
-        lines.extend([title, "", subtitle])
-    else:
+    return f"**{_entry_label(entry)}** [{entry.index}]"
+
+
+def render_session_log(page: LogPage) -> str:
+    readable = readable_text(page.display)
+    lines = [page.title] + ([page.summary] if page.summary else [])
+    if page.compactions:
         lines.append(
-            _render_raw_header(
-                session_id=session_id,
-                requested_ref=requested_ref,
-                source=source,
-                showing=showing,
-                total_entries=total_entries,
+            "Compactions: "
+            + " · ".join(
+                f"[{ordinal}] starts segment {segment}" for ordinal, segment in page.compactions
             )
         )
-        if segment_label is not None and segment_entries is not None:
-            lines.append(f"{segment_label}; {segment_entries} entries in segment")
+    if page.note:
+        lines.append(page.note)
 
-    collapsed_tool_output = False
-    for entry in entries:
+    bodies = [_entry_body(entry, page, readable) for entry in page.entries]
+    focus_position = next(
+        (position for position, entry in enumerate(page.entries) if entry.index == page.focus),
+        None,
+    )
+    limits = (
+        entry_limits([len(body.encode("utf-8")) for body in bodies], focus_position)
+        if page.truncate
+        else None
+    )
+    for position, (entry, body) in enumerate(zip(page.entries, bodies, strict=True)):
+        lines.extend(["", _entry_heading(entry, raw=page.raw)])
+        if limits is None:
+            shown, omitted = body, 0
+        else:
+            shown, omitted = cut_text(body, limits[position])
+        if shown:
+            lines.append(shown)
+        if omitted:
+            command = page.open_command(entry.index, position == focus_position)
+            lines.append(f"[+{omitted:,} chars: {command}]")
+
+    if page.footer:
         lines.append("")
-        entry_lines, entry_collapsed = render_entry(
-            entry, clean=clean, truncate=truncate, readable=readable
-        )
-        collapsed_tool_output = collapsed_tool_output or entry_collapsed
-        lines.extend(entry_lines)
-
-    nav_lines: list[str] = []
-    if previous_command is not None:
-        nav_lines.append(f"Previous: {previous_command}")
-    if next_command is not None:
-        nav_lines.append(f"Next: {next_command}")
-    if previous_segment_command is not None:
-        nav_lines.append(f"Previous segment: {previous_segment_command}")
-    if next_segment_command is not None:
-        nav_lines.append(f"Next segment: {next_segment_command}")
-    if nav_lines:
+        lines.extend(page.footer)
+    if page.hints:
         lines.append("")
-        lines.extend(nav_lines)
-
-    rendered_hints = list(hints)
-    if clean and truncate and collapsed_tool_output and _TOOL_RESULT_HINT not in rendered_hints:
-        rendered_hints.append(_TOOL_RESULT_HINT)
-    if rendered_hints:
-        lines.append("")
-        lines.extend(rendered_hints)
-
+        lines.extend(page.hints)
     return "\n".join(lines)
 
 
-__all__ = ["render_entry", "render_session_log"]
+__all__ = ["LogPage", "cut_text", "entry_limits", "readable_text", "render_session_log"]

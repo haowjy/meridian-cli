@@ -19,8 +19,8 @@ from meridian.cli.params import CHAT_REF_FORMS, Target
 from meridian.cli.utils import cli_project_root_posix
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.depth import is_managed_meridian_session
-from meridian.lib.core.util import FormatContext
 from meridian.lib.extensions.registry import get_command_registry
+from meridian.lib.ops.session_render import DEFAULT_AROUND_ENTRIES, DEFAULT_PAGE_ENTRIES
 from meridian.lib.platform.python_module import module_argv
 
 if TYPE_CHECKING:
@@ -182,6 +182,10 @@ def _session_browse(
         )
 
 
+def _deprecated(flag: str, use: str) -> None:
+    print(f"meridian: {flag} is deprecated: {use}.", file=sys.stderr)
+
+
 def _session_log(
     emit: Emitter,
     ref: Annotated[
@@ -194,32 +198,59 @@ def _session_log(
             )
         ),
     ] = "",
+    tail: Annotated[
+        int | None,
+        Parameter(
+            name="--tail",
+            help=f"The last N entries (bare --tail: {DEFAULT_PAGE_ENTRIES}). The default page.",
+        ),
+    ] = None,
+    from_ordinal: Annotated[
+        int | None,
+        Parameter(
+            name="--from",
+            help=(
+                "Entries from N on; the page is about entry N. With --before B, the range N to B-1."
+            ),
+        ),
+    ] = None,
+    before_ordinal: Annotated[
+        int | None,
+        Parameter(name="--before", help="Entries ending just before N (what Earlier: prints)."),
+    ] = None,
+    around_ordinal: Annotated[
+        int | None,
+        Parameter(
+            name="--around",
+            help=f"Entry N with its neighbours ({DEFAULT_AROUND_ENTRIES} entries unless --limit).",
+        ),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        Parameter(
+            name="--limit",
+            help=(
+                f"How many entries the window holds (default {DEFAULT_PAGE_ENTRIES}); "
+                "alone, the last N."
+            ),
+        ),
+    ] = None,
     segment: Annotated[
         str | None,
         Parameter(
             name="--segment",
             help=(
-                "Segment selector: current | previous | N. "
-                "Numeric N is absolute from transcript start (segment 0 is initial)."
+                "Jump to a segment's start: a number (0 is the start of the session, each "
+                "compaction starts the next), previous or current. With --tail or --full, "
+                "only that segment."
             ),
         ),
     ] = None,
-    global_scope: Annotated[
+    user: Annotated[
         bool,
         Parameter(
-            name="--global",
-            help=(
-                "Use one global stream across all segment entries "
-                "for --from/--before/--around. "
-                "Conflicts with --segment."
-            ),
-        ),
-    ] = False,
-    full: Annotated[
-        bool,
-        Parameter(
-            name="--full",
-            help="Show full selected segment instead of the default recent-entry window.",
+            name="--user",
+            help="Only the user's messages, with the same entry numbers.",
         ),
     ] = False,
     tools: Annotated[
@@ -228,9 +259,7 @@ def _session_log(
             name="--tools",
             help=(
                 "Also show tool calls, their output and messages a plugin, hook, peer, Meridian "
-                "or the harness injected (labelled Injected). The default view is the "
-                "conversation: the "
-                "user's messages and the assistant's replies."
+                "or the harness injected (labelled Injected)."
             ),
         ),
     ] = False,
@@ -238,10 +267,14 @@ def _session_log(
         bool,
         Parameter(
             name="--no-truncate",
-            help=(
-                "Show full assistant replies and tool output "
-                "(default truncates oversized content; user messages are never truncated)."
-            ),
+            help="Print every entry on the page whole, with tool output: no page budget.",
+        ),
+    ] = False,
+    full: Annotated[
+        bool,
+        Parameter(
+            name="--full",
+            help="The whole session (or --segment), every entry whole: for a file or a pipe.",
         ),
     ] = False,
     raw: Annotated[
@@ -254,46 +287,6 @@ def _session_log(
             ),
         ),
     ] = False,
-    tail: Annotated[
-        list[int] | None,
-        Parameter(
-            name=["--tail", "--last", "-n"],
-            consume_multiple=True,
-            help=(
-                "Tail view over entries/chunks. Use `--tail` for last 5 entries, "
-                "or `--tail N`, `--last N`, or `-n N` for last N entries."
-            ),
-        ),
-    ] = None,
-    from_ordinal: Annotated[
-        int | None,
-        Parameter(
-            name="--from",
-            help="Window start (segment-local by default; use --global for global ordinals).",
-        ),
-    ] = None,
-    before_ordinal: Annotated[
-        int | None,
-        Parameter(
-            name="--before",
-            help="Window ends before this ordinal (segment-local by default).",
-        ),
-    ] = None,
-    around_ordinal: Annotated[
-        int | None,
-        Parameter(
-            name="--around",
-            help="Window centered on this ordinal (segment-local by default).",
-        ),
-    ] = None,
-    limit: Annotated[
-        int | None,
-        Parameter(name="--limit", help="Window size for --from/--before (entries)."),
-    ] = None,
-    context: Annotated[
-        int | None,
-        Parameter(name="--context", help="Entries on each side for --around."),
-    ] = None,
     file_path: Annotated[
         str | None,
         Parameter(
@@ -301,36 +294,54 @@ def _session_log(
             help="Read this session JSONL file directly instead of resolving REF.",
         ),
     ] = None,
+    last: Annotated[int | None, Parameter(name=["--last", "-n"], show=False)] = None,
+    context: Annotated[int | None, Parameter(name="--context", show=False)] = None,
+    global_scope: Annotated[bool, Parameter(name="--global", show=False)] = False,
 ) -> None:
     from meridian.lib.ops.session_log import SessionLogInput, session_log_sync
 
-    resolved_tail: int | None = None
-    if tail is not None:
-        if len(tail) > 1:
-            raise ValueError("--tail accepts at most one value.")
-        resolved_tail = 5 if len(tail) == 0 else tail[0]
+    if last is not None:
+        _deprecated("--last N (and -n N)", "use --tail N")
+        if tail is not None:
+            raise ValueError("Use --tail N alone.")
+        tail = last
+    if context is not None:
+        _deprecated("--context K", "use --around N --limit M, where M is 2K+1")
+        if around_ordinal is None:
+            raise ValueError("--context requires --around.")
+        if limit is not None:
+            raise ValueError("--context and --limit both size the window; use --limit.")
+        limit = context * 2 + 1
+    if global_scope:
+        _deprecated("--global", "entry numbers are session-wide; drop it")
+        if segment is not None:
+            raise ValueError("--global cannot be combined with --segment.")
+    if segment is not None and any(
+        position is not None for position in (from_ordinal, before_ordinal, around_ordinal)
+    ):
+        _deprecated(
+            "a position with --segment",
+            "entry numbers are session-wide, so pass the number a page prints, without --segment",
+        )
     with _hint_gone_directory(file_path):
         output = session_log_sync(
             SessionLogInput(
                 ref=ref,
                 segment=segment,
-                global_scope=global_scope,
                 full=full,
-                tools=tools or raw,
+                tools=tools,
+                user=user,
+                raw=raw,
                 truncate=not no_truncate,
-                tail=resolved_tail,
+                tail=tail,
                 from_ordinal=from_ordinal,
                 before_ordinal=before_ordinal,
                 around_ordinal=around_ordinal,
                 limit=limit,
-                context=context,
                 file_path=file_path,
                 project_root=_session_project_root(file_path),
             )
         )
-    if raw:
-        emit(output, format_ctx=FormatContext(verbosity=1))
-        return
     emit(output)
 
 
@@ -672,10 +683,14 @@ def register_session_commands(app: App) -> None:
         command_help_epilogues={
             "meridian.session.log": (
                 "Examples:\n\n"
-                "  meridian session log c123\n\n"
-                "  meridian session log c123 --tail 20\n\n"
-                "  meridian session log c123 --around 240 --context 8\n\n"
-                "  meridian session log c123 --segment previous\n"
+                f"  meridian session log c123                 the last {DEFAULT_PAGE_ENTRIES} "
+                "entries, in about 8 KB\n\n"
+                "  meridian session log c123 --around 240    entry 240 and its neighbours\n\n"
+                "  meridian session log c123 --user          only what the user said\n\n"
+                "Entries are numbered once across the session. The entry a page is about gets\n"
+                "most of it; the others are previews, and each cut entry prints the command that\n"
+                "opens it. A spawn's report: meridian spawn report show p123. To find a term:\n"
+                "meridian session search TEXT c123.\n"
             ),
             "meridian.session.export": (
                 "Examples:\n\n"

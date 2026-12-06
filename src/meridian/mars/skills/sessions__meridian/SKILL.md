@@ -28,16 +28,23 @@ meridian session log cNNN --tail 20
 `session log` shows the conversation: the user's messages and the assistant's
 replies. Add `--tools` for tool calls and their output and for messages a plugin,
 hook, task notification, peer or Meridian itself injected (labelled Injected, so a
-keepwarm ping, a peer message or an idle nudge never reads as the user); `--tail N` counts
-conversation entries. Entry numbers skip hidden entries and mean the same in either
-view, so a number from one opens in the other.
+keepwarm ping, a peer message or an idle nudge never reads as the user). The default
+page is about 8 KB: the newest entry, or the one `--around N` names, gets most of it,
+and the others are previews. A cut preview ends in the command that opens it. Run that
+command rather than piping the page through `grep`, `tail` or `cut`.
 
-Long sessions are split into segments at each compaction; `meridian session log -h`
-covers windows, segments, and full content. Keep the `--segment N` that `Open:` and
-`Next:` lines print: a position without it counts inside the current segment, which
-changes at each compaction. Use `--global` only for one flat read across
-segments. A segment starts with its setup slot (entry 0), then the opening brief or
-compaction summary; read both with `--segment N --from 0 --limit 2`.
+To see what the human decided, list their messages, then read one beside the reply
+it answered:
+
+```bash
+meridian session log cNNN --user --tail 40
+meridian session log cNNN --around 649
+```
+
+Entries are numbered once across the whole session, and hidden entries leave gaps,
+so a number means the same entry in every view and after every compaction. The
+header lists where each compaction starts; `--segment N` jumps to the start of
+segment N, and the footer prints the previous and next segment's command.
 
 Search when you know the term or decision:
 
@@ -47,8 +54,8 @@ meridian session search "auth" --work WORK_ID
 meridian session search "shape" --workspace
 ```
 
-Run the deterministic `Open:` command printed for a hit instead of rebuilding a
-window. It adds `--tools` when the hit may sit in an assistant step's tool output.
+Run the `Open:` command printed for a hit instead of rebuilding a window. It adds
+`--tools` when the hit may sit in an assistant step's tool output.
 For interrupted or multi-day work, list all related sessions first with
 `meridian work sessions WORK_ID --all`.
 
@@ -76,7 +83,7 @@ the topic. Search for the topic, find the hit in the agent's question, and read 
 turns after it without `--tools`, which buries a short reply under tool calls:
 
 ```bash
-meridian session log cNNN --segment S --around N
+meridian session log cNNN --around N
 ```
 
 ## Delegate Bulk Reading

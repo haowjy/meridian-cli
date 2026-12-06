@@ -32,8 +32,9 @@ agent's question beside it.
 Report the passages grouped by topic, in conversation order. For each, quote
 verbatim the human's sentences that bear on the question, with the agent's
 lines they answer when the quote needs them, and a `meridian session log …`
-command that opens the passage as written, with its `--segment`. Leave out
-`--tools` unless the quote is tool output or an injected message.
+command that opens the passage as written: `--around N`, with the number the
+page or search printed. Leave out `--tools` unless the quote is tool output or
+an injected message.
 
 Then list what you searched for and found nothing. A search that reports
 itself incomplete did not search the rest: list those sessions as unsearched,
