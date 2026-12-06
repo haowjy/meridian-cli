@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.29] - 2026-12-06
+
+### Fixed
+- `session log`, `export` and `search` read assistant text, reasoning and tool calls from newer OpenCode sessions, which store them in `session_part`; they had shown only the user's turns.
+- A Codex compaction starts a new transcript segment, as other harnesses' compactions do.
+- `session log --file` (and `export`/`search --file`) accepts an `agy` `transcript_full.jsonl`, including one copied out of the agy store.
+- `session log --tools` shows a Pi tool call's command or path instead of its JSON arguments.
+- An `agy` spawn's Meridian instructions are the session's setup entry, not `User [1]`, so the default view shows the task brief.
+- `session export` renders Claude's command, shell and error markup the way `session log` does.
+
 ## [0.33.28] - 2026-12-06
 
 ### Changed
