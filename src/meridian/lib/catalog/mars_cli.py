@@ -31,7 +31,7 @@ from meridian.lib.platform import get_home_path
 # ``agents list/show --json`` report routes and carry their warnings in ``warnings``; 0.42.1
 # is the first whose ``agents show`` keeps them on a not-found error. 0.46.0 is the first
 # whose ``build launch-bundle``, ``agents list`` and ``agents show`` accept
-# ``--spawner-model`` and report ``fell_back_reason`` / ``cross``.
+# ``--spawner-model`` and report ``fell_back_reason`` / ``cross-family``.
 MARS_MIN_VERSION = "0.46.0"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "

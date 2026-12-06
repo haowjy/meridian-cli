@@ -1636,7 +1636,7 @@ class SpawnSubagentOutput(BaseModel):
     # A primary is started with `meridian -a`, or spawned when nobody will steer it.
     mode: Literal["primary", "subagent"] = "subagent"
     # Categories in which a spawn avoids matching the spawner's model (e.g. `("lab",)`).
-    cross: tuple[str, ...] = ()
+    cross_family: tuple[str, ...] = ()
     # For a primary agent, what a spawn from this session would select (text-only note).
     spawn_selected: MarsRoute | None = Field(default=None, exclude=True)
     # Whether Meridian knew the calling session's model when querying Mars.
@@ -1680,7 +1680,7 @@ class SpawnSubagentOutput(BaseModel):
             first = f"{self.name} runs on {model} · {selected.harness}{effort}"
             if selected.fell_back_from:
                 first += f", in place of its default {selected.fell_back_from}"
-                if selected.fell_back_reason == "cross_lab":
+                if selected.fell_back_reason == "cross_family_lab":
                     first += " (same lab as your model)"
         if path := _decided_by(selected):
             first += f"   [{path}]"
@@ -1694,7 +1694,7 @@ class SpawnSubagentOutput(BaseModel):
                 )
             if (
                 self.spawn_selected is not None
-                and self.spawn_selected.fell_back_reason == "cross_lab"
+                and self.spawn_selected.fell_back_reason == "cross_family_lab"
                 and self.spawn_selected.harness is not None
             ):
                 spawn_model = _route_model_label(self.spawn_selected)
@@ -1703,10 +1703,10 @@ class SpawnSubagentOutput(BaseModel):
                     f"A spawn of it from this session runs on {spawn_model}: "
                     f"{default_name} is from the same lab as your model."
                 )
-        if self.cross and not self.spawner_model_known and selected.harness is not None:
-            categories = ", ".join(self.cross)
+        if self.cross_family and not self.spawner_model_known and selected.harness is not None:
+            categories = ", ".join(self.cross_family)
             lines.append(
-                f"cross ({categories}) is on, but this session's model is "
+                f"cross-family ({categories}) is on, but this session's model is "
                 "unknown, so the default runs."
             )
         if self.models:
