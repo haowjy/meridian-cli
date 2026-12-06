@@ -9,9 +9,11 @@ One section per Meridian release, newest first. Each topic under a release says 
 No action is needed to read sessions. Scripts that parse `session log --format json` or
 `session search --format json`, and commands written down with positions, may need a change.
 
-- **A page is about 8 KB.** The default is the last 8 entries (5 before). The entry the page is
-  about gets most of the room and the others are previews of about 600 bytes, user messages
-  included; each cut entry prints the command that opens it. `--no-truncate` and `--full` still
+- **The default page is about 8 KB.** It holds the last 8 entries (5 before); a larger window
+  such as `--tail 40` can pass 10 KB. The entry the page is about gets most of the room and the
+  others are previews, user messages included: up to 600 bytes each on a page of up to 11
+  entries, less on a larger page, down to 120 bytes. Each cut preview prints the command that
+  opens it. `--no-truncate` and `--full` still
   print entries whole, and `--full` now implies `--no-truncate`. JSON `content` stays whole.
 - **Entry numbers run across the whole session.** Before, a number counted from the start of
   its segment, and a compaction started a new segment. Now entry 640 is entry 640 on every page.

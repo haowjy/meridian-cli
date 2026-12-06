@@ -28,10 +28,10 @@ meridian session log cNNN --tail 20
 `session log` shows the conversation: the user's messages and the assistant's
 replies. Add `--tools` for tool calls and their output and for messages a plugin,
 hook, task notification, peer or Meridian itself injected (labelled Injected, so a
-keepwarm ping, a peer message or an idle nudge never reads as the user). A page is
-about 8 KB: the newest entry, or the one `--around N` names, gets most of it, and the
-others are previews ending in the command that opens them. Run that command rather
-than piping the page through `grep`, `tail` or `cut`.
+keepwarm ping, a peer message or an idle nudge never reads as the user). The default
+page is about 8 KB: the newest entry, or the one `--around N` names, gets most of it,
+and the others are previews. A cut preview ends in the command that opens it. Run that
+command rather than piping the page through `grep`, `tail` or `cut`.
 
 To see what the human decided, list their messages, then read one beside the reply
 it answered:

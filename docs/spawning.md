@@ -117,10 +117,12 @@ meridian session log c30 --around 240    # entry 240 and its neighbours
 meridian session log c30 --user          # only what the user said
 ```
 
-A page holds about 8 KB, whatever is in the session, so it fits in one read, including a tool
-result through the Meridian MCP tool. The entry the page is about gets most of that room: the
-newest entry by default, or the one `--around N` or `--from N` names. The others are previews
-of about 600 bytes. Each cut entry ends with the command that opens it:
+The default page holds about 8 KB, so it fits in one read, including a tool result through the
+Meridian MCP tool. A larger window, such as `--tail 40`, can pass 10 KB; to read a lot at once,
+write `--full` to a file. The entry the page is about gets most of the room: the newest entry by
+default, or the one `--around N` or `--from N` names. The others are previews of up to 600
+bytes on a page of up to 11 entries; on a larger page they share less room, down to 120 bytes
+each. Only a cut preview ends with the command that opens it:
 
 ```text
 **Assistant** [636]
@@ -143,7 +145,7 @@ Compactions: [405] starts segment 1 · [626] starts segment 2
 ```
 
 `--segment N` jumps to the start of segment N (0 is the start of the session), and the footer
-prints the commands for the previous and next segment. `--segment N --tail 5` and
+prints the commands for the previous and next segment when there is one. `--segment N --tail 5` and
 `--segment N --full` read only that segment.
 
 | Flag | Gives |
