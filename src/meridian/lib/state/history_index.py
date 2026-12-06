@@ -55,6 +55,7 @@ from meridian.lib.state.history_changes import (
 )
 from meridian.lib.state.history_codec import canonical_time, last_activity
 from meridian.lib.state.jsonl import iter_jsonl_file
+from meridian.lib.state.native_identity import NativeKey, NativeKeyFields
 from meridian.lib.state.session_fold import (
     SessionHistoricalEvent,
     SessionRecord,
@@ -261,6 +262,12 @@ def _metadata_match(
         func.instr(func.lower(MODEL_OBSERVATIONS.c.model), needle) > 0,
     )
     return or_(func.instr(haystack, needle) > 0, observed)
+
+
+class NativeBindings(NamedTuple):
+    chats: dict[NativeKey, tuple[str, ...]]
+    # Restored chats: their retained snapshots are read only by explicit ref.
+    historical: tuple[str, ...]
 
 
 class BrowsePage(NamedTuple):
@@ -1729,6 +1736,31 @@ class HistoryIndex:
             stmt = stmt.limit(limit)
         with self.query() as db:
             return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
+
+    def native_bindings(self, *, deadline: float | None = None) -> NativeBindings:
+        """Each native session's chats, newest first, read without parsing whole records."""
+
+        def field(name: str) -> ColumnElement[str]:
+            return func.json_extract(SESSION_CHATS.c.record_json, f"$.{name}")
+
+        stmt = select(
+            SESSION_CHATS.c.chat,
+            field("harness"),
+            field("native_store"),
+            field("harness_session_id"),
+            field("record_mode"),
+        ).order_by(field("started_at").desc(), SESSION_CHATS.c.ordinal.desc())
+        chats: dict[NativeKey, list[str]] = {}
+        historical: list[str] = []
+        with self.query(deadline=deadline) as db:
+            for chat, harness, store, session_id, mode in db.execute(stmt):
+                if mode == "historical":
+                    historical.append(chat)
+                if (key := NativeKeyFields(harness, store, session_id).complete()) is not None:
+                    chats.setdefault(key, []).append(chat)
+        return NativeBindings(
+            {key: tuple(aliases) for key, aliases in chats.items()}, tuple(historical)
+        )
 
 
 def indexed_spawn_scan(

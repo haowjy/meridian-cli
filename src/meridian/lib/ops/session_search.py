@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import sqlite3
 import time
 from collections import Counter
@@ -184,7 +183,7 @@ def iter_session_subset_search(
             )
             for chat in keys[row.key]
         }
-    except (ValueError, OSError, sqlite3.Error, TimeoutError) as exc:
+    except (ValueError, OSError, sqlite3.Error, TimeoutError, HistoryIndexIncomplete) as exc:
         for chat_id in chat_ids:
             yield SubsetSearchStep(chat_id, False, str(exc))
         return
@@ -321,35 +320,16 @@ def _search_single_target(payload: SessionSearchInput, *, query: str) -> Session
     )
 
 
-def _collect_scope(
-    payload: SessionSearchInput,
-    scope: SessionCorpusScope,
-    *,
-    cold: bool,
-    deadline: float,
-    cold_deadline: float,
-) -> tuple[SessionCorpusScope, SearchProjection, bool, float]:
-    """Read the scope's sources; return when its query must finish by."""
+def _open_scope(
+    payload: SessionSearchInput, scope: SessionCorpusScope, *, init_deadline: float
+) -> tuple[SessionCorpusScope, SearchProjection]:
+    projection = SearchProjection.open(
+        scope.runtime_root, scope.project_root or scope.runtime_root, init_deadline=init_deadline
+    )
     if work_id := (payload.work_id or "").strip():
-        # Before opening the projection: listing every record can outlast the query deadline.
-        metadata = HistoryIndex(scope.runtime_root)
-        if metadata.classify(deadline=cold_deadline).baseline == "absent":
-            cold = True
-            metadata.initialize(deadline=cold_deadline)
-        scope = scope._replace(
-            chat_filter=frozenset(
-                metadata.work_chat_ids(work_id, deadline=cold_deadline if cold else deadline)
-            )
-        )
-    projection = SearchProjection.open(scope.runtime_root, scope.project_root or scope.runtime_root)
-    cold = cold or projection.cold
-    keys = projection.scope(scope.chat_filter)
-    until = source_deadline(keys, cold_deadline if cold else deadline)
-    projection.inspect(keys, deadline=until)
-    projection.refresh(keys, deadline=until)
-    if until == math.inf:
-        until = time.monotonic() + QUERY_TIMEOUT
-    return scope, projection, cold, until
+        work_chats = HistoryIndex(scope.runtime_root).work_chat_ids(work_id)
+        scope = scope._replace(chat_filter=frozenset(work_chats))
+    return scope, projection
 
 
 def _render_match(
@@ -446,10 +426,15 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             )
             break
         try:
-            scope, projection, cold, query_deadline = _collect_scope(
-                payload, scope, cold=cold, deadline=deadline, cold_deadline=cold_deadline
-            )
+            opened = time.monotonic()
+            scope, projection = _open_scope(payload, scope, init_deadline=cold_deadline)
+            # The budget is for reading sources; opening a root does not spend it.
+            deadline += time.monotonic() - opened
+            cold = cold or projection.cold
             keys = projection.scope(scope.chat_filter)
+            until = source_deadline(keys, cold_deadline if cold else deadline)
+            projection.inspect(keys, deadline=until)
+            projection.refresh(keys, deadline=until)
             total += len(keys)
             not_searched += len(keys) - len(projection.fresh)
             pending += len(keys.keys() - projection.fresh - projection.errors.keys())
@@ -470,16 +455,13 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
                     f"{scope.label} {', '.join(retained)}: historical snapshots are not "
                     "in corpus search; search one by ref"
                 )
-            if cold:
-                projections.append((scope, projection))
-            else:
-                query_scope(scope, projection, query_deadline)
+            projections.append((scope, projection))
         except (ValueError, OSError, HistoryIndexIncomplete, sqlite3.Error) as exc:
             errors.append(f"{scope.label}: {exc}")
-    if cold:
-        deadline = time.monotonic() + QUERY_TIMEOUT
-        for scope, projection in projections:
-            query_scope(scope, projection, deadline)
+    # Reading sources may spend the whole budget; querying what is indexed gets its own.
+    deadline = time.monotonic() + QUERY_TIMEOUT
+    for scope, projection in projections:
+        query_scope(scope, projection, deadline)
     candidates.sort(key=lambda item: (-item[0].activity, item[0].segment or 0, item[0].ordinal))
     matches = tuple(
         _render_match(row, scope, projection, query=query, runtime_root=runtime_root)

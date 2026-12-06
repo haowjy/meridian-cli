@@ -59,8 +59,11 @@ def session_index_sync(payload: SessionIndexInput) -> SessionIndexOutput:
         _, pending = HistoryChanges(roots.runtime_root).inspect(
             timeout=max(0.0, deadline - time.monotonic())
         )
-        search = SearchProjection.read_status(
-            roots.runtime_root, roots.project_root, deadline=deadline
+        # Native search binds chats through the history index; a status read never builds it.
+        search: SearchStatus = (
+            SearchProjection.read_status(roots.runtime_root, roots.project_root, deadline=deadline)
+            if status.baseline == "current"
+            else {}
         )
         return SessionIndexOutput(
             **search,

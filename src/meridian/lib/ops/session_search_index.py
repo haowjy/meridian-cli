@@ -4,7 +4,6 @@ import math
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Iterable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +22,7 @@ from meridian.lib.ops.session_transcript import (
     parse_session_target,
     read_native_source,
 )
+from meridian.lib.state.history_index import HistoryIndex
 from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.native_search_index import (
     PARSER_VERSION,
@@ -35,8 +35,6 @@ from meridian.lib.state.native_search_index import (
     native_search_index_path,
     search_text,
 )
-from meridian.lib.state.session_fold import by_native_key
-from meridian.lib.state.session_store import SessionRecord, list_all_session_records
 
 LAZY_SOURCE_BYTES = 64 * 1024 * 1024
 # Reading a session to index it takes about 0.02 s (0.2 s for a 10 MB transcript), so a scope
@@ -47,21 +45,6 @@ DIRECT_READ_SESSIONS = 100
 def source_deadline(keys: dict[NativeKey, tuple[str, ...]], deadline: float) -> float:
     """When reading a scope's sources stops: never for a few sessions, as a one-ref search."""
     return math.inf if len(keys) <= DIRECT_READ_SESSIONS else deadline
-
-
-def native_bindings(
-    runtime_root: Path, records: Iterable[SessionRecord] | None = None
-) -> dict[NativeKey, tuple[str, ...]]:
-    """Invert authoritative bindings, preserving newest-first chat aliases."""
-    records = sorted(
-        list_all_session_records(runtime_root) if records is None else records,
-        key=lambda record: record.started_at,
-        reverse=True,
-    )
-    return {
-        key: tuple(record.chat_id for record in aliases)
-        for key, aliases in by_native_key({record.chat_id: record for record in records}).items()
-    }
 
 
 @dataclass(frozen=True)
@@ -101,10 +84,14 @@ class SearchProjection:
     )
 
     @classmethod
-    def open(cls, runtime_root: Path, project_root: Path) -> SearchProjection:
-        records = list_all_session_records(runtime_root)
-        bindings = native_bindings(runtime_root, records)
-        retained = tuple(r.chat_id for r in records if r.record_mode == "historical")
+    def open(
+        cls, runtime_root: Path, project_root: Path, *, init_deadline: float | None = None
+    ) -> SearchProjection:
+        """Bind chats to native sessions from the history index, building it when absent."""
+        history = HistoryIndex(runtime_root)
+        if init_deadline is not None and not history.path.exists():
+            history.initialize(deadline=init_deadline)
+        bindings, retained = history.native_bindings()
         path = native_search_index_path(runtime_root)
         cold = not path.exists()
         try:
@@ -182,8 +169,12 @@ class SearchProjection:
         with self.index.write_batch() if self.index else nullcontext():
             if self.index:
                 self.index.timeout = min(2, max(0, deadline - time.monotonic()))
-                removed = self.stored.keys() - self.bindings.keys()
-                removed |= {key for key, error in self.errors.items() if error == "missing"}
+                # Each removal commits: touch only rows the index holds.
+                removed = [
+                    key
+                    for key in self.stored
+                    if key not in self.bindings or self.errors.get(key) == "missing"
+                ]
                 for key in removed:
                     if time.monotonic() >= deadline:
                         break
@@ -210,7 +201,7 @@ class SearchProjection:
                         )
                         if locator is None:
                             self.errors[key] = "missing"
-                            if self.index:
+                            if self.index and key in self.stored:
                                 self.index.remove_source(key)
                             continue
                         source = NativeSource(locator, file_witness(locator))
@@ -314,7 +305,10 @@ class SearchProjection:
         cls, runtime_root: Path, project_root: Path, *, deadline: float
     ) -> SearchStatus:
         if not native_search_index_path(runtime_root).exists():
-            return SearchStatus(search_fresh=0, search_unindexed=len(native_bindings(runtime_root)))
+            return SearchStatus(
+                search_fresh=0,
+                search_unindexed=len(HistoryIndex(runtime_root).native_bindings().chats),
+            )
         projection = cls.open(runtime_root, project_root)
         projection.inspect(projection.bindings, deadline=deadline)
         return projection.status()
