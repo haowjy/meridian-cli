@@ -72,7 +72,8 @@ another machine's session, `resolve_context_ref` asks that machine what `--from`
 `locate()` in `lib/ops/locate.py`, the one place the runtime root is chosen. For a spawn or chat
 ID it asks the claim first. When the claim points at another project, it reads the row there
 and takes that project's directory from the row. `locate_run` and `resolve_spawn_target` return
-a `RunTarget` with the ID, runtime root and project root.
+a `RunTarget` with the ID, runtime root and project root; `locate_chat` returns a `ChatTarget`, the
+chat a command acts on (a spawn reference names the chat it continues in).
 
 - Kind: module
 - Paths: `src/meridian/lib/ops/locate.py`
