@@ -504,28 +504,21 @@ def iter_v2_session_events(
         "data": _raw_row(session),
     }
     # Newer OpenCode keeps an assistant message's text, reasoning and tool calls in
-    # `session_part` and leaves `content` empty. Traverse the session's parts once, in
-    # message order, rather than querying per message.
-    parts: Iterator[sqlite3.Row] = iter(())
-    if "session_part" in _table_names(connection):
-        parts = connection.execute(
-            "SELECT p.message_id,p.data FROM session_part p CROSS JOIN session_message m "
-            "WHERE p.session_id=? AND m.id=p.message_id AND m.session_id=p.session_id "
-            "ORDER BY m.seq,m.time_created,m.id,p.ordinal",
-            (normalized_session_id,),
-        )
-    groups = groupby(parts, key=lambda part: part["message_id"])
-    pending = next(groups, None)
-    for message in connection.execute(
-        "SELECT id,type,seq,data FROM session_message WHERE session_id=? "
-        "ORDER BY seq,time_created,id",
-        (normalized_session_id,),
-    ):
-        message_parts: list[str] = []
-        if pending is not None and pending[0] == message["id"]:
-            message_parts = [str(part["data"]) for part in pending[1]]
-            pending = next(groups, None)
-        yield v2_message_event(message, normalized_session_id, message_parts)
+    # `session_part` and leaves `content` empty. Joining from the message side walks both
+    # tables' (session_id, ...) indexes in order, so rows stream without a sort buffer.
+    query = (
+        "SELECT m.id,m.type,m.seq,m.data,p.data AS part FROM session_message m "
+        "LEFT JOIN session_part p ON p.session_id=m.session_id AND p.message_id=m.id "
+        "WHERE m.session_id=? ORDER BY m.seq,m.time_created,m.id,p.ordinal"
+        if "session_part" in _table_names(connection)
+        else "SELECT id,type,seq,data,NULL AS part FROM session_message WHERE session_id=? "
+        "ORDER BY seq,time_created,id"
+    )
+    rows = connection.execute(query, (normalized_session_id,))
+    for _, group in groupby(rows, key=lambda row: row["id"]):
+        message_rows = list(group)
+        parts = [str(row["part"]) for row in message_rows if row["part"] is not None]
+        yield v2_message_event(message_rows[0], normalized_session_id, parts)
 
 
 def v2_message_parts(connection: sqlite3.Connection, session_id: str, message_id: str) -> list[str]:
