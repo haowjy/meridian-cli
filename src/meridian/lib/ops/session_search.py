@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from shlex import quote
 from typing import NamedTuple
@@ -19,7 +19,10 @@ from meridian.lib.ops.runtime import (
     resolve_runtime_authority_for_read,
 )
 from meridian.lib.ops.session_corpus import SessionCorpusScope, resolve_session_search_corpus
-from meridian.lib.ops.session_search_index import SearchProjection, source_deadline
+from meridian.lib.ops.session_search_index import (
+    SearchProjection,
+    source_deadline,
+)
 from meridian.lib.ops.session_target import native_source_label
 from meridian.lib.ops.session_transcript import (
     AbsoluteTranscriptEntry,
@@ -154,7 +157,11 @@ def _normalize_content(value: str) -> str:
 
 
 def iter_session_subset_search(
-    *, project_root: str, chat_ids: Sequence[str], query: str
+    *,
+    project_root: str,
+    chat_ids: Sequence[str],
+    query: str,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> Iterator[SubsetSearchStep]:
 
     normalized_query = query.strip().lower()
@@ -175,7 +182,7 @@ def iter_session_subset_search(
             time.monotonic() + (INITIALIZATION_TIMEOUT if projection.cold else QUERY_TIMEOUT),
         )
         projection.inspect(keys, deadline=deadline)
-        projection.refresh(keys, deadline=deadline)
+        projection.refresh(keys, deadline=deadline, cancelled=cancelled)
         matched = {
             chat
             for row in projection.search(
@@ -420,7 +427,7 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             errors.append(f"{scope.label}: {exc}")
 
     for position, scope in enumerate(scopes):
-        if time.monotonic() >= (cold_deadline if cold else deadline):
+        if time.monotonic() >= (max(cold_deadline, deadline) if cold else deadline):
             errors.append(
                 f"{len(scopes) - position} runtime roots not searched (deadline exceeded)"
             )
@@ -432,7 +439,11 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             deadline += time.monotonic() - opened
             cold = cold or projection.cold
             keys = projection.scope(scope.chat_filter)
-            until = source_deadline(keys, cold_deadline if cold else deadline)
+            until = max(cold_deadline, deadline) if cold else deadline
+            if len(scopes) == 1:
+                # Only a single-root search reads directly: per root, the direct read would
+                # multiply --global's worst case by the number of roots.
+                until = source_deadline(keys, until)
             projection.inspect(keys, deadline=until)
             projection.refresh(keys, deadline=until)
             total += len(keys)

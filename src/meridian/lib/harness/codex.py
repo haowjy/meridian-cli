@@ -555,6 +555,8 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 raise RuntimeError("Codex threads.rollout_path must be a string.")
 
             source_rollout_path = Path(source_rollout_path_raw).expanduser()
+            # The fork lives in the source's date folder, not under its own ID's date: a uuid4
+            # carries no date, so rollout lookup falls back to scanning the whole tree.
             new_session_id = str(uuid4())
             target_rollout_path = _fork_rollout_path(
                 source_path=source_rollout_path,

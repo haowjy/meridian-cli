@@ -1433,6 +1433,19 @@ class HistoryIndex:
                 db = stack.enter_context(_connect(self.path, timeout=_remaining(deadline)))
             yield db
 
+    @contextmanager
+    def _snapshot(self, deadline: float | None) -> Generator[Connection]:
+        deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
+        with ExitStack() as stack:
+            with self._translate_busy():
+                stack.enter_context(
+                    lock_file(self.database_lock, mode="shared", timeout=_remaining(deadline))
+                )
+                db = stack.enter_context(
+                    _connect(self.path, timeout=_remaining(deadline), readonly=True)
+                )
+            yield db
+
     def snapshots(self, *, destination: Path | None = None) -> tuple[HistorySnapshot, ...]:
         from meridian.lib.state.retention_archive import ArchiveReceipt, archive_display_path
 
@@ -1737,8 +1750,14 @@ class HistoryIndex:
         with self.query() as db:
             return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
 
-    def native_bindings(self, *, deadline: float | None = None) -> NativeBindings:
-        """Each native session's chats, newest first, read without parsing whole records."""
+    def native_bindings(
+        self, *, deadline: float | None = None, catch_up: bool = True
+    ) -> NativeBindings:
+        """Each native session's chats, newest first, read without parsing whole records.
+
+        Without ``catch_up`` this reads the index as it stands and writes nothing, so a status
+        read leaves pending sources pending and never waits on catch-up.
+        """
 
         def field(name: str) -> ColumnElement[str]:
             return func.json_extract(SESSION_CHATS.c.record_json, f"$.{name}")
@@ -1752,7 +1771,7 @@ class HistoryIndex:
         ).order_by(field("started_at").desc(), SESSION_CHATS.c.ordinal.desc())
         chats: dict[NativeKey, list[str]] = {}
         historical: list[str] = []
-        with self.query(deadline=deadline) as db:
+        with self.query(deadline=deadline) if catch_up else self._snapshot(deadline) as db:
             for chat, harness, store, session_id, mode in db.execute(stmt):
                 if mode == "historical":
                     historical.append(chat)

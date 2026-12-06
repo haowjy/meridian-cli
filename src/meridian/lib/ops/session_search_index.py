@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import math
 import sqlite3
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,7 +22,7 @@ from meridian.lib.ops.session_transcript import (
     parse_session_target,
     read_native_source,
 )
-from meridian.lib.state.history_index import HistoryIndex
+from meridian.lib.state.history_index import HistoryIndex, NativeBindings
 from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.native_search_index import (
     PARSER_VERSION,
@@ -37,14 +37,18 @@ from meridian.lib.state.native_search_index import (
 )
 
 LAZY_SOURCE_BYTES = 64 * 1024 * 1024
-# Reading a session to index it takes about 0.02 s (0.2 s for a 10 MB transcript), so a scope
-# this small reads every source it lacks in seconds; nine in ten work items have fewer.
+# Reading a session to index it takes about 0.02 s (0.2 s for a 10 MB transcript, 0.15 s for
+# 3 MB of 3,000 short messages), so a scope this small usually reads every source it lacks within
+# DIRECT_READ_TIMEOUT; nine in ten work items have fewer sessions.
 DIRECT_READ_SESSIONS = 100
+DIRECT_READ_TIMEOUT = 10.0
 
 
 def source_deadline(keys: dict[NativeKey, tuple[str, ...]], deadline: float) -> float:
-    """When reading a scope's sources stops: never for a few sessions, as a one-ref search."""
-    return math.inf if len(keys) <= DIRECT_READ_SESSIONS else deadline
+    """When a single-root search stops reading sources: a small scope gets its own budget."""
+    if len(keys) > DIRECT_READ_SESSIONS:
+        return deadline
+    return max(deadline, time.monotonic() + DIRECT_READ_TIMEOUT)
 
 
 @dataclass(frozen=True)
@@ -91,7 +95,13 @@ class SearchProjection:
         history = HistoryIndex(runtime_root)
         if init_deadline is not None and not history.path.exists():
             history.initialize(deadline=init_deadline)
-        bindings, retained = history.native_bindings()
+        return cls._over(runtime_root, project_root, history.native_bindings())
+
+    @classmethod
+    def _over(
+        cls, runtime_root: Path, project_root: Path, history: NativeBindings
+    ) -> SearchProjection:
+        bindings, retained = history
         path = native_search_index_path(runtime_root)
         cold = not path.exists()
         try:
@@ -164,7 +174,12 @@ class SearchProjection:
                     )
 
     def refresh(
-        self, keys: dict[NativeKey, tuple[str, ...]], *, deadline: float, rebuild: bool = False
+        self,
+        keys: dict[NativeKey, tuple[str, ...]],
+        *,
+        deadline: float,
+        rebuild: bool = False,
+        cancelled: Callable[[], bool] = lambda: False,
     ) -> None:
         with self.index.write_batch() if self.index else nullcontext():
             if self.index:
@@ -190,7 +205,7 @@ class SearchProjection:
                     reverse=True,
                 )
             for key in pending:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline or cancelled():
                     break
                 try:
                     source = self.sources.get(key)
@@ -304,12 +319,12 @@ class SearchProjection:
     def read_status(
         cls, runtime_root: Path, project_root: Path, *, deadline: float
     ) -> SearchStatus:
+        # Status reads the history index as it stands: catching it up would drain the very
+        # pending sources the status reports.
+        history = HistoryIndex(runtime_root).native_bindings(deadline=deadline, catch_up=False)
         if not native_search_index_path(runtime_root).exists():
-            return SearchStatus(
-                search_fresh=0,
-                search_unindexed=len(HistoryIndex(runtime_root).native_bindings().chats),
-            )
-        projection = cls.open(runtime_root, project_root)
+            return SearchStatus(search_fresh=0, search_unindexed=len(history.chats))
+        projection = cls._over(runtime_root, project_root, history)
         projection.inspect(projection.bindings, deadline=deadline)
         return projection.status()
 

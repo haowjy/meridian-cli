@@ -275,13 +275,15 @@ leases and harness continuation identifiers cannot become live. Repeating a rest
 conflicting changed content or session metadata is rejected, not overwritten.
 
 Search returns complete results instead of stopping at a scan budget, though common words can fill
-the 100-hit cap with the newest sessions. A search of one session, of a work item (`--work`), or of
-any scope of up to 100 sessions reads each session the search index lacks before it answers, and
-indexes it for the next search. A larger corpus indexes what it can within a few seconds and
-reports the rest as pending; search one of those sessions by reference, or run
-`meridian session index rebuild`. Corpus `session search` includes bound archived chats
-whose native file is still on disk; ZIP snapshots are left out and reported as a warning (search
-one by reference: `session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable
+the 100-hit cap with the newest sessions. A search of one session reads it directly. A search of
+up to 100 sessions in one runtime root, such as a work item (`--work`) or a small project, reads the
+sessions the search index lacks for up to 10 seconds before it answers, and indexes them for the
+next search. A larger corpus, or a search across runtime roots (`--workspace`, `--global`), indexes
+what it can within a few seconds and reports the rest as pending; search one of those sessions by
+reference, or run `meridian session index rebuild`. Corpus
+`session search` includes bound archived chats whose native file is still on disk; ZIP snapshots
+are left out and reported as a warning (search one by reference:
+`session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable
 sources are reported with the results and never turn confirmed matches into false negatives.
 
 `session browse` reads no transcript while you move through the list. Space opens a detail view
