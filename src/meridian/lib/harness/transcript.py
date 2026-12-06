@@ -68,6 +68,8 @@ class NormalizedTranscriptEvent(NamedTuple):
     boundary: bool = False
     consumed_setup: bool = False
     rendering_reason: str | None = None
+    # Instructions the harness delivered inside this event; the segment's setup when it has none.
+    setup: str | None = None
 
 
 class TranscriptEventParser(Protocol):
@@ -909,9 +911,11 @@ class TranscriptNormalizer:
                 return NormalizedTranscriptEvent([], consumed_setup=True)
 
         if self.setup is None:
-            self.setup = _extract_claude_system_prologue(
-                normalized_event
-            ) or _extract_opencode_db_system_prologue(normalized_event)
+            self.setup = (
+                extracted.setup
+                or _extract_claude_system_prologue(normalized_event)
+                or _extract_opencode_db_system_prologue(normalized_event)
+            )
         return NormalizedTranscriptEvent(messages)
 
 

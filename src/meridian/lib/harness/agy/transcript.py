@@ -9,6 +9,8 @@ keep after exit. ``transcript.jsonl`` beside it has the same steps with long fie
 
 - ``USER_INPUT``: ``<USER_REQUEST>text</USER_REQUEST>`` plus metadata tags. ``source`` is
   ``USER_EXPLICIT`` for what the person typed, ``SYSTEM_SDK`` for a hook's injected step.
+  A spawn's first one opens with Meridian's instructions (``agy/content.py``), which end
+  with the report instruction; they become the segment's setup, not the user's words.
 - ``PLANNER_RESPONSE``: the model's ``content`` (may be null) and ``tool_calls``
   (``{name, args}``); its ``thinking`` is not rendered.
 - ``GENERIC``: the result of a tool call, as ``content`` after ``Created At:`` lines.
@@ -43,6 +45,7 @@ from meridian.lib.harness.transcript import (
     normalize_tool,
     preview,
 )
+from meridian.lib.launch.prompt import build_report_instruction
 
 # Tags on a line of their own: the system preamble mentions <SYSTEM_MESSAGE> inline.
 _USER_REQUEST = re.compile(r"^<USER_REQUEST>\s*(.*)\s*^</USER_REQUEST>", re.DOTALL | re.MULTILINE)
@@ -59,6 +62,9 @@ _TOOL_KINDS = {
     "edit_file": "edit",
 }
 _UNRECOGNISED = "Unrecognised Antigravity transcript entry; rendering is incomplete."
+# The last block of the instructions a spawn's first message carries. Matching the text
+# means a reworded instruction stops splitting the transcripts that older builds wrote.
+_INSTRUCTIONS_END = build_report_instruction()
 
 
 def _text(value: object) -> str:
@@ -98,6 +104,11 @@ class AgyTranscriptParser(TranscriptEventParser):
         if kind == "USER_INPUT":
             role = "user" if event.get("source") == "USER_EXPLICIT" else INJECTED_ROLE
             text = _tagged(_USER_REQUEST, content)
+            instructions, found, task = text.partition(_INSTRUCTIONS_END)
+            if role == "user" and found:
+                setup, text = f"{instructions}{found}".strip(), task.strip()
+                messages = [TranscriptMessage(role, text)] if text else []
+                return NormalizedTranscriptEvent(messages, setup=setup)
             return NormalizedTranscriptEvent([TranscriptMessage(role, text)] if text else [])
         if kind == "SYSTEM_MESSAGE":
             text = _tagged(_SYSTEM_MESSAGE, content)
