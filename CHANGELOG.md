@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.28] - 2026-12-06
+
+### Changed
+- The `messaging__meridian` skill is listed for subagents as well as primaries. It covers messages to finished sessions and failed sends, and treats a message as a request from a session working for the same user.
+
+### Fixed
+- `meridian message @person` reaches the program set in `[message] people` again, instead of failing with `Unknown reference '@alice'` ([#1199](https://github.com/haowjy/meridian-cli/issues/1199)).
+- When a Pi primary refuses a message during a manual `/compact`, `--json` now reports kind `refused`: nothing was sent, so send it again once compaction ends. It reported `maybe_delivered` before, which tells a script the message may have arrived and must not be resent blindly.
+- A session still listed as running whose control socket refuses the message now gets the same treatment as one that has ended: Meridian saves the text and prints a `spawn --from` command to use it. Before, the text was lost.
+- A message sent from a spawn whose row is in another project, run without `MERIDIAN_PROJECT_DIR`, now tells the receiver how to answer, instead of saying it "has no reply route here".
+- `docs/messaging.md` describes the `queued` delivery (agy primaries) and how a Pi primary's delivery differs from a spawned Pi's. Its lead-and-reviewer example now shows the output `meridian message` prints, and the `--json` success line has the fields it really has.
+
 ## [0.33.27] - 2026-12-06
 
 ### Changed
