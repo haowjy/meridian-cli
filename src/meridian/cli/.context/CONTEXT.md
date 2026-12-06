@@ -111,8 +111,11 @@ the program in `[message] people` of the user's `config.toml`, read from no othe
 file: the command runs outside the sandbox, and a repository file is content a
 sandboxed session can write.
 
-Only a known ended session or a cold refusal saves the unsent text; a missing
-route alone is not evidence the session ended. The sending side keeps the text
+An ended session, a cold refusal, and a session whose socket refuses the
+connection or answers `not_running` save the unsent text, even while its row still
+says running; a missing route (no socket after discovery) is not evidence the session
+ended and saves nothing. A row that still says running is offered `--from`, never
+`--continue`, which refuses a running spawn. The sending side keeps the text
 and renders the command. A remote receiver only describes the retry. The
 session-address handler buffers that JSON answer before printing it; inbox and
 person addresses still use ordinary forwarding. A chat whose owner moved to

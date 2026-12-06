@@ -89,6 +89,10 @@ Run the printed command if you want to start work. It continues the same spawn
 when its native session is available. Otherwise it starts a new spawn with
 `--from`, which carries a reference to the previous work without resuming its
 conversation. Neither happens automatically, even when the spawn was cancelled.
+A session that stopped moments ago can still be listed as running while it no longer
+takes messages (`connection refused: spawn p20417 is not running`). Its text is saved the
+same way, and the command uses `--from`, because a spawn listed as running can't be
+continued.
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
 finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command

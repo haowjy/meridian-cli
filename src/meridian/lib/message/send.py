@@ -305,7 +305,8 @@ async def _send_to_session(
     except PermissionError:
         return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
     except (ConnectionRefusedError, FileNotFoundError) as exc:
-        if (failure := ended(read_derived(runtime_root, spawn_id))) is not None:
+        record = read_derived(runtime_root, spawn_id)
+        if (failure := ended(record)) is not None:
             return failure
         if sandbox is True:
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
@@ -316,7 +317,8 @@ async def _send_to_session(
         )
         if sandbox is None:
             text_ += f"; {SANDBOX_BLOCKED_SENTENCE}"
-        return Failed("not_running", text_, receiver)
+        # Its row still says running, but nothing was sent: keep the text all the same.
+        return plan_retry(Failed("not_running", text_, receiver), target, record)
 
     def may_have_arrived(why: str) -> Failed:
         return Failed(
@@ -360,12 +362,11 @@ async def _send_to_session(
         # Includes a reply over asyncio's 64 KiB line limit and one that isn't JSON.
         return may_have_arrived(f"no usable answer from spawn {spawn_id} ({exc})")
 
-    if (
-        kind == "not_running"
-        and (failure := ended(read_derived(runtime_root, spawn_id))) is not None
-    ):
-        return failure
-    return Failed(kind, error_text or "unknown error", receiver)
+    failure = Failed(kind, error_text or "unknown error", receiver)
+    if kind == "not_running":
+        record = read_derived(runtime_root, spawn_id)
+        return ended(record) or plan_retry(failure, target, record)
+    return failure
 
 
 def _delivered_or_failed(
