@@ -412,7 +412,9 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def run_prompt_policy(self) -> RunPromptPolicy:
         return RunPromptPolicy(
-            meridian_tool_name="meridian",
+            # The exec runtime calls tools.mcp__meridian__meridian; a direct call names
+            # `meridian` in the `mcp__meridian__` namespace. The joined name fits both.
+            meridian_tool_name="mcp__meridian__meridian",
             meridian_wait_in_shell=False,
         )
 
