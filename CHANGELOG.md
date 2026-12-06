@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.26] - 2026-12-06
+
+### Added
+- `meridian standing REF` shows another session's standing orders and work item: pass a spawn ID, chat ID, `@latest`-style selector or `<machine>/<id>`. The answer comes from that session's project, agent and chat, wherever it lives, never from your environment. The first line names the session (`Standing for p123 (c45): …`), and a damaged or newer-build record for the named session is an error. `--json` gains `spawn_id` and `chat_id`, also filled with no reference. See [Another session's standing orders](https://github.com/haowjy/meridian-cli/blob/main/docs/work.md#another-sessions-standing-orders).
+
+### Fixed
+- `meridian session export --include-spawns` of a session in another project lists that session's child reports; before, it searched the current project and found none. Exported from a directory with no Meridian state, such a session keeps its date, model and harness lines.
+- `session export --file` of a transcript Meridian recorded keeps its metadata and child reports. A transcript whose session ID looks like a Meridian reference (`inbox`, `p1`, `c1`) is read as a file and never takes another session's record.
+- Reading an archived snapshot of a spawn from another project uses that project's `history.archive.destination`, not the current project's.
+- A command Meridian prints for you to run about another project, or about the project you named with `-C`, carries `-C` with that project, so it works from wherever your shell is. Message recovery hints no longer print `-C` twice.
+
 ## [0.33.25] - 2026-12-05
 
 ### Added
