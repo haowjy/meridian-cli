@@ -40,7 +40,9 @@ events and capture ends `known-incomplete`, where `open_session_snapshot` raises
 reader's `transcript_file_facts` (header, own store, session ID in the name, or a refusal
 such as OpenCode's database); `native_witness.Witness` is the
 shared freshness type. OpenCode session existence and the complete row read share one read-only
-transaction. Missing sources and database errors must not become empty iteration;
+transaction. A V2 assistant message keeps its parts inline in `content` (older OpenCode)
+or as `session_part` rows with `content` empty (newer); the reader attaches each message's
+rows, in `ordinal` order, to its event as `parts`. Missing sources and database errors must not become empty iteration;
 a present DB session wins over legacy JSON even when empty.
 
 Only the shared normalizer translates these records. It preserves initial-user
