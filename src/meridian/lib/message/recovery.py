@@ -111,7 +111,8 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
 
     def command(argv: list[str], ref: str | None = None) -> str:
         # A machine-wide ID names its own project, and with its machine in front, its machine.
-        # `--from` keeps -C: there it picks the project the new spawn starts in.
+        # `--from` keeps --machine and -C: they start the new spawn in the source's project,
+        # where its bare ID resolves.
         if ref is not None and ref in retry.claimed:
             named = f"{machine}/{ref}" if machine is not None else ref
             return command_for_reader(shlex.join([named if a == ref else a for a in argv]))
@@ -121,10 +122,7 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     prompt = prompt_file or ["--prompt", "<message>"]
     text = prompt_file or ["<message>"]
     saved = str(path) if path is not None else None
-    route = []
-    if retry.source:
-        source = f"{machine}/{retry.source}" if machine is not None else retry.source
-        route = ["--from", source]
+    route = ["--from", retry.source] if retry.source else []
     if machine is not None:
         route += ["--task-dir", "."]
     fresh = command(["meridian", "spawn", *route, *prompt])

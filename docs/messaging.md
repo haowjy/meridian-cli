@@ -129,7 +129,9 @@ continued.
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
 finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command
-keeps `--machine` and `-C` either way: they choose where the new spawn starts.
+names the machine with `--machine` and `-C` either way, and the session by its bare ID
+(`meridian spawn --from c20417 ... --machine mini -C ...`): the new spawn starts in that
+session's project on that machine.
 Meridian reads the saved file here and sends its text with the command.
 
 Meridian saves the text in the sending launch's state, or in the sending
