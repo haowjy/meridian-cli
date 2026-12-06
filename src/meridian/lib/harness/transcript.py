@@ -555,6 +555,18 @@ class DefaultTranscriptEventParser(TranscriptEventParser):
             extracted = _extract_codex_response_item(event)
             return NormalizedTranscriptEvent(extracted, is_boundary)
 
+        if event_type == "compacted":
+            # Codex: `message` is the summary; a remote compaction leaves it empty and
+            # keeps the summary encrypted in `replacement_history`.
+            raw_payload = event.get("payload")
+            summary = (
+                text_from_value(cast("dict[str, object]", raw_payload).get("message"))
+                if isinstance(raw_payload, dict)
+                else ""
+            )
+            handoff = [TranscriptMessage(role="assistant", content=summary)] if summary else []
+            return NormalizedTranscriptEvent(handoff, boundary=True)
+
         if event_type == "item.completed":
             item = event.get("item")
             if isinstance(item, dict):
