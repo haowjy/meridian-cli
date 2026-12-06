@@ -6,6 +6,21 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.32] - 2026-12-06
+
+### Added
+- `meridian session search --limit N` sets how many matches a search prints. The defaults stay: 100 across sessions, every match in one session.
+
+### Changed
+- When `meridian session search` stops at its time limit, it adds a line saying what to do next. When every pending source is in one project and no runtime root was skipped, the line names that project's `meridian session index rebuild` (JSON `rebuild_command`); otherwise it suggests a REF or `--work` to narrow the search, or `meridian session index rebuild -C <project>`. Runtime roots it never reached are counted in the coverage line ("340 runtime roots not searched") and in JSON as `roots_not_searched`; the sessions in those roots are not in the coverage total. The hit-limit reason now reads "100-hit limit reached; raise it with --limit".
+- `meridian session search` indexes the newest sessions first. Sessions whose transcript file is gone come last, so they no longer use most of each search's time budget.
+- `meridian session index` is now a group: `session index status` and `session index rebuild`. Bare `session index` still runs status.
+- The Meridian MCP tool now runs `session index status`, `session browse --plain`, `mars models prompting`, `mars agents list` and `mars agents show`. `session index rebuild`, the interactive `session browse` and `mars agents set` stay refused.
+
+### Deprecated
+- `meridian session index --reset` and `--metadata-only` without `rebuild` still do nothing and now print a stderr line saying they apply only to `session index rebuild`. From 0.35.0 they fail as unknown options.
+- In `meridian session search` JSON, the "N runtime roots not searched (deadline exceeded)" entry in `errors` is deprecated; read `roots_not_searched`. It leaves `errors` in 0.35.0.
+
 ## [0.33.31] - 2026-12-06
 
 ### Added
