@@ -683,7 +683,7 @@ def spawn_subagents_sync(
                 "mode": row.get("mode", "subagent"),
                 "selected": row["selected"],
                 "models": row["models"],
-                "differ_from_spawner": row.get("differ_from_spawner", ()),
+                "differ_from_spawner": row.get("differ-from-spawner", ()),
                 "spawn_selected": view.spawn_selected,
                 "spawner_model_known": spawner_model is not None,
                 "skipped_harnesses": excluded,

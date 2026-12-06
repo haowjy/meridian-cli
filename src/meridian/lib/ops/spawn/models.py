@@ -1680,7 +1680,7 @@ class SpawnSubagentOutput(BaseModel):
             first = f"{self.name} runs on {model} · {selected.harness}{effort}"
             if selected.fell_back_from:
                 first += f", in place of its default {selected.fell_back_from}"
-                if selected.fell_back_reason == "spawner_family":
+                if selected.fell_back_reason == "spawner_lab":
                     first += " (same lab as your model)"
         if path := _decided_by(selected):
             first += f"   [{path}]"
@@ -1694,7 +1694,7 @@ class SpawnSubagentOutput(BaseModel):
                 )
             if (
                 self.spawn_selected is not None
-                and self.spawn_selected.fell_back_reason == "spawner_family"
+                and self.spawn_selected.fell_back_reason == "spawner_lab"
                 and self.spawn_selected.harness is not None
             ):
                 spawn_model = _route_model_label(self.spawn_selected)
