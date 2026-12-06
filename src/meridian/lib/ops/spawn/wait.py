@@ -96,7 +96,7 @@ def _build_wait_timeout_message(pending_spawn_ids: set[str], elapsed_secs: float
         "Check progress:",
     ]
     for spawn_id in sorted_ids[:3]:
-        lines.append(f"  {command_for_reader(f'meridian session log {spawn_id} --tail')}")
+        lines.append(f"  {command_for_reader(f'meridian session log {spawn_id}')}")
     if len(sorted_ids) > 3:
         lines.append(f"  ... (+{len(sorted_ids) - 3} more)")
 

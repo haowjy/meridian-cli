@@ -7,52 +7,44 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.transcript import DefaultTranscriptEventParser, ToolCall
-from meridian.lib.ops.session_log_render import render_session_log
+from meridian.lib.harness.transcript import ToolCall
+from meridian.lib.ops.session_log_render import LogPage, render_session_log
 from meridian.lib.ops.session_render import (
-    SessionWindow,
+    DEFAULT_PAGE_ENTRIES,
+    WindowRequest,
+    select_window,
     showing_window,
-    window_from_around_context,
-    window_from_before_limit,
-    window_from_from_limit,
-    window_from_tail,
 )
 from meridian.lib.ops.session_transcript import (
     AbsoluteTranscriptEntry,
     AbsoluteTranscriptMessage,
     ParsedSessionTranscript,
-    SessionLogRoute,
     build_session_log_command,
     entry_in_view,
     read_session_transcript,
 )
+from meridian.lib.state.paths import LaunchPaths
+from meridian.lib.state.spawn.model import SpawnRecord
 
 
 class SessionLogInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     ref: str = ""
+    # A segment to open at its start; positions passed with it count from that start.
     segment: str | None = None
-    global_scope: bool = False
     full: bool = False
     tools: bool = False
+    user: bool = False
+    raw: bool = False
     truncate: bool = True
     tail: int | None = None
     from_ordinal: int | None = None
     before_ordinal: int | None = None
     around_ordinal: int | None = None
     limit: int | None = None
-    context: int | None = None
     file_path: str | None = None
     project_root: str | None = None
-
-    @property
-    def uses_window_selectors(self) -> bool:
-        """An absolute window (``--from``/``--before``/``--around``) rather than a segment."""
-        return any(
-            ordinal is not None
-            for ordinal in (self.from_ordinal, self.before_ordinal, self.around_ordinal)
-        )
 
 
 class SessionLogEntryMessage(BaseModel):
@@ -78,6 +70,16 @@ class SessionLogEntry(BaseModel):
     kind: Literal["setup", "interaction", "annotation"] = "interaction"
 
 
+class _PageText(NamedTuple):
+    """What only the text page needs: built with the output, never serialized."""
+
+    note: str | None
+    also: tuple[str, ...]
+    open_command: Callable[[int, bool], str]
+    display: Callable[[str], str]
+    raw: bool
+
+
 class SessionLogOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -85,24 +87,29 @@ class SessionLogOutput(BaseModel):
     requested_ref: str | None = None
     source: str | None = None
     view_label: str | None = None
+    spawn_agent: str | None = None
+    spawn_status: str | None = None
     total_entries: int
     total_segments: int
+    # The entries that start each segment after the first: each compaction's summary.
+    compactions: tuple[int, ...] = ()
     segment_index: int | None = None
     segment_entries: int | None = None
     segment_label: str | None = None
     showing: str
+    focus_index: int | None = None
     entries: tuple[SessionLogEntry, ...]
     previous_command: str | None = None
     next_command: str | None = None
     previous_segment_command: str | None = None
     next_segment_command: str | None = None
+    report_command: str | None = None
     hints: tuple[str, ...] = ()
     truncate: bool = True
-    # The reading harness's ``display``; text output only, so JSON keeps the stored text.
-    _display: Callable[[str], str] | None = PrivateAttr(default=None)
+    _text: _PageText | None = PrivateAttr(default=None)
 
-    def displayed_with(self, display: Callable[[str], str]) -> SessionLogOutput:
-        self._display = display
+    def with_page_text(self, text: _PageText) -> SessionLogOutput:
+        self._text = text
         return self
 
     @property
@@ -111,56 +118,114 @@ class SessionLogOutput(BaseModel):
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         resolved_ctx = ctx or FormatContext()
-        text = render_session_log(
-            session_id=self.session_id,
-            requested_ref=self.requested_ref,
-            source=self.source,
-            total_entries=self.total_entries,
-            segment_entries=self.segment_entries,
-            segment_label=self.segment_label,
-            showing=self.showing,
-            entries=self.entries,
-            previous_command=self.previous_command,
-            next_command=self.next_command,
-            previous_segment_command=self.previous_segment_command,
-            next_segment_command=self.next_segment_command,
-            hints=self.hints,
-            truncate=self.truncate,
-            verbosity=resolved_ctx.verbosity,
-            display=self._display or DefaultTranscriptEventParser().display,
+        text = self._text
+        if text is None:
+            raise RuntimeError("Only select_session_log_window builds a text page.")
+        raw = text.raw or resolved_ctx.verbosity > 0
+        label = self.requested_ref or self.session_id
+        scope = f" · {self.segment_label}" if self.segment_label else ""
+        if raw:
+            source = f" ({self.source}: {self.session_id})" if self.source else ""
+            title = (
+                f"Session {label}{source} — showing {self.showing} of "
+                f"{_count(self.total_entries, 'entry', 'entries')}{scope}"
+            )
+            summary = None
+        else:
+            title = " · ".join(
+                part for part in (f"# Session {label}", self.spawn_agent, self.spawn_status) if part
+            )
+            showing = f"showing {self.showing}" if self.entries else "nothing to show"
+            summary = f"{_count(self.total_entries, 'entry', 'entries')}{scope} · {showing}"
+        footer = tuple(
+            f"{name}: {command}"
+            for name, command in (
+                ("Earlier", self.previous_command),
+                ("Later", self.next_command),
+                ("Previous segment", self.previous_segment_command),
+                ("Next segment", self.next_segment_command),
+                ("Report", self.report_command),
+            )
+            if command is not None
+        ) + ((f"Also: {' · '.join(text.also)}",) if text.also else ())
+        page = render_session_log(
+            LogPage(
+                title=title,
+                summary=summary,
+                compactions=tuple(
+                    (ordinal, segment) for segment, ordinal in enumerate(self.compactions, 1)
+                ),
+                note=text.note,
+                entries=self.entries,
+                focus=self.focus_index,
+                open_command=text.open_command,
+                footer=footer,
+                hints=self.hints,
+                truncate=self.truncate,
+                raw=raw,
+                display=text.display,
+            )
         )
-        return f"{self.view_label}\n{text}" if self.view_label else text
+        return f"{self.view_label}\n{page}" if self.view_label else page
 
 
-def _window_hints(
-    payload: SessionLogInput, *, uses_absolute_window: bool, tools_hidden: bool
-) -> tuple[str, ...]:
-    hints: list[str] = []
-    if not (uses_absolute_window or payload.full) and payload.tail is None:
-        hints.append("Use --full to show the entire selected segment.")
-    if tools_hidden:
-        hints.append(
-            "Tool calls, output and injected messages (plugin, hook, peer, Meridian) are hidden "
-            "(entry numbers skip them, the entry count includes them); add --tools."
+def _count(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def _validate_window(payload: SessionLogInput) -> None:
+    """Usage errors, each naming the fix; checked before the transcript is read."""
+    if payload.user and (payload.tools or payload.raw):
+        raise ValueError("--user shows only the user's messages; drop --tools and --raw.")
+    for flag, value in (("--tail", payload.tail), ("--limit", payload.limit)):
+        if value is not None and value < 1:
+            raise ValueError(f"{flag} must be at least 1.")
+    for flag, value in (
+        ("--from", payload.from_ordinal),
+        ("--before", payload.before_ordinal),
+        ("--around", payload.around_ordinal),
+    ):
+        if value is not None and value < 0:
+            raise ValueError(f"{flag} takes an entry number, 0 or more.")
+    positioned = any(
+        value is not None
+        for value in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
+    )
+    if payload.full and (positioned or payload.tail is not None or payload.limit is not None):
+        raise ValueError(
+            "--full prints every entry; drop --tail, --limit, --from, --before and --around."
         )
-    return tuple(hints)
+    if payload.tail is not None and payload.limit is not None:
+        raise ValueError("--tail N already sets the size; use --tail N or --limit N, not both.")
+    if payload.tail is not None and positioned:
+        raise ValueError(
+            "--tail reads the end of the session; drop it to use --from, --before or --around."
+        )
+    if payload.around_ordinal is not None and (
+        payload.from_ordinal is not None or payload.before_ordinal is not None
+    ):
+        raise ValueError(
+            "Use --around N alone, or --from and --before; --limit sets how many entries."
+        )
+    if payload.from_ordinal is not None and payload.before_ordinal is not None:
+        if payload.limit is not None:
+            raise ValueError("--from A --before B is already a range; drop --limit.")
+        if payload.from_ordinal >= payload.before_ordinal:
+            raise ValueError("--from A --before B needs A less than B.")
 
 
-def _resolve_segment_index(*, total_segments: int, segment: str | None) -> int:
-    if total_segments <= 0:
-        return 0
-
-    normalized = (segment or "current").strip().lower()
+def _resolve_segment_index(*, total_segments: int, segment: str) -> int:
+    if total_segments == 0:
+        raise ValueError("--segment: this session has no entries.")
+    normalized = segment.strip().lower()
     if normalized == "current":
         return total_segments - 1
     if normalized == "previous":
         if total_segments < 2:
-            raise ValueError("No previous segment is available.")
+            raise ValueError("No previous segment: this session has no compaction.")
         return total_segments - 2
-
     if not normalized.isdigit():
-        raise ValueError("segment must be 'current', 'previous', or a non-negative integer.")
-
+        raise ValueError("--segment takes current, previous or a segment number.")
     segment_index = int(normalized)
     if segment_index >= total_segments:
         raise ValueError(
@@ -169,162 +234,44 @@ def _resolve_segment_index(*, total_segments: int, segment: str | None) -> int:
     return segment_index
 
 
-def _segment_label(*, selected_index: int, total_segments: int) -> str:
-    if total_segments <= 0:
-        return "segment 0"
-    if selected_index == total_segments - 1:
-        return f"segment {selected_index} (current)"
-    if total_segments >= 2 and selected_index == total_segments - 2:
-        return f"segment {selected_index} (previous)"
-    return f"segment {selected_index}"
+def _entry_row(entry: AbsoluteTranscriptEntry) -> SessionLogEntry:
+    def message_row(message: AbsoluteTranscriptMessage) -> SessionLogEntryMessage:
+        return SessionLogEntryMessage(
+            segment_message=message.segment_message_index,
+            role=message.role,
+            content=message.content,
+            tool_call=message.tool_call,
+            is_tool_result=message.is_tool_result,
+        )
 
-
-def _entry_message_row(message: AbsoluteTranscriptMessage) -> SessionLogEntryMessage:
-    return SessionLogEntryMessage(
-        segment_message=message.segment_message_index,
-        role=message.role,
-        content=message.content,
-        tool_call=message.tool_call,
-        is_tool_result=message.is_tool_result,
-    )
-
-
-def _entry_row_with_index(
-    entry: AbsoluteTranscriptEntry,
-    *,
-    index: int,
-) -> SessionLogEntry:
     return SessionLogEntry(
-        index=index,
+        index=entry.ordinal,
         segment=entry.segment_index,
         segment_start_message=entry.start_segment_message_index,
         segment_end_message=entry.end_segment_message_index,
         role=entry.role,
         kind=entry.kind,
         content=entry.content,
-        messages=tuple(_entry_message_row(message) for message in entry.messages),
+        messages=tuple(message_row(message) for message in entry.messages),
     )
 
 
-class _NavigationAddressSpace(NamedTuple):
-    mode: Literal["segment", "global"]
-    entries: tuple[AbsoluteTranscriptEntry, ...]
-    ordinal_getter: Callable[[AbsoluteTranscriptEntry], int]
-    first_ordinal: int
-    segment_index: int | None
-    segment_label: str | None
-    segment_entries: int | None
+def _hidden_note(
+    parsed: ParsedSessionTranscript, payload: SessionLogInput, *, asked: int, shown: int
+) -> str:
+    if payload.user:
+        return f"Entry {asked} isn't the user's; showing {shown}. Drop --user to see it."
+    entry = parsed.entries[asked]
+    hidden = "injected messages" if entry.role != "assistant" else "tool calls"
+    return f"Entry {asked} is {hidden} only; showing {shown}. Add --tools."
 
 
-def _entry_local_ordinal(entry: AbsoluteTranscriptEntry) -> int:
-    return entry.ordinal
-
-
-def _entry_global_ordinal(entry: AbsoluteTranscriptEntry) -> int:
-    return entry.global_ordinal
-
-
-def _window_navigation_size(payload: SessionLogInput) -> int:
-    if payload.limit is not None:
-        return payload.limit
-    if payload.context is not None:
-        return payload.context * 2 + 1
-    if payload.tail is not None:
-        return payload.tail
-    return 5
-
-
-def _segment_boundary_commands(
-    *,
-    parsed_route: SessionLogRoute,
-    payload: SessionLogInput,
-    page: SessionWindow,
-    address_space: _NavigationAddressSpace,
-    total_segments: int,
-    segment_entries_by_index: tuple[tuple[AbsoluteTranscriptEntry, ...], ...],
-) -> tuple[str | None, str | None]:
-    if address_space.mode != "segment" or address_space.segment_index is None:
-        return (None, None)
-    if not page.entries:
-        return (None, None)
-
-    segment_index = address_space.segment_index
-    # `page.has_previous` is relative to what this view can reach: a segment's setup entry
-    # (hidden from a default `--tail`) or an injected first message is not "above" the page.
-    touches_top = not page.has_previous
-    touches_bottom = not page.has_next
-    window_size = _window_navigation_size(payload)
-
-    previous_segment_command: str | None = None
-    if touches_top and segment_index > 0:
-        previous_segment_index = segment_index - 1
-        # Count the entries this view shows, as `_window_at` does for `previous_from`.
-        shown = [
-            entry
-            for entry in segment_entries_by_index[previous_segment_index]
-            if entry_in_view(entry, tools=payload.tools) is not None
-        ]
-        previous_start = (
-            _entry_local_ordinal(shown[max(len(shown) - window_size, 0)]) if shown else 0
-        )
-        previous_segment_command = build_session_log_command(
-            parsed_route,
-            segment_index=previous_segment_index,
-            from_ordinal=previous_start,
-            limit=window_size,
-            tools=payload.tools,
-        )
-
-    next_segment_command: str | None = None
-    if touches_bottom and segment_index < total_segments - 1:
-        next_segment_command = build_session_log_command(
-            parsed_route,
-            segment_index=segment_index + 1,
-            from_ordinal=0,
-            limit=window_size,
-            tools=payload.tools,
-        )
-
-    return (previous_segment_command, next_segment_command)
-
-
-def _validate_window(payload: SessionLogInput) -> None:
-    if payload.tail is not None and payload.tail < 0:
-        raise ValueError("--tail must be >= 0.")
-
-    absolute_selectors = [
-        payload.from_ordinal is not None,
-        payload.before_ordinal is not None,
-        payload.around_ordinal is not None,
-    ]
-    if sum(absolute_selectors) > 1:
-        raise ValueError("Use only one of --from, --before, or --around.")
-
-    uses_window_selectors = payload.uses_window_selectors
-    if payload.global_scope and payload.segment is not None:
-        raise ValueError("--global cannot be combined with --segment.")
-    if payload.global_scope and not uses_window_selectors:
-        raise ValueError("--global requires --from, --before, or --around.")
-    if uses_window_selectors:
-        if payload.tail is not None:
-            raise ValueError("--tail cannot be combined with --from/--before/--around.")
-        if payload.full:
-            raise ValueError("--full cannot be combined with --from/--before/--around.")
-    elif payload.full and payload.tail is not None:
-        raise ValueError("--full cannot be combined with --tail.")
-
-    if payload.context is not None and payload.around_ordinal is None:
-        raise ValueError("--context requires --around.")
-    if payload.limit is not None and (
-        payload.from_ordinal is None and payload.before_ordinal is None
-    ):
-        raise ValueError("--limit requires --from or --before.")
-    if payload.from_ordinal is not None and payload.limit is None:
-        raise ValueError("--from requires --limit.")
-    if payload.before_ordinal is not None and payload.limit is None:
-        raise ValueError("--before requires --limit.")
-    if payload.around_ordinal is not None and payload.context is None:
-        raise ValueError("--around requires --context.")
+def _spawn_status(spawn: SpawnRecord | None) -> str | None:
+    if spawn is None:
+        return None
+    if spawn.status == "failed" and spawn.terminal is not None:
+        return f"failed (exit {spawn.terminal.exit_code})"
+    return spawn.status
 
 
 def select_session_log_window(
@@ -332,174 +279,150 @@ def select_session_log_window(
     payload: SessionLogInput,
 ) -> SessionLogOutput:
     """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
-    uses_window_selectors = payload.uses_window_selectors
+    starts = parsed.segment_starts
+    segment_index: int | None = None
+    scope = parsed.entries
+    offset = 0
+    if payload.segment is not None:
+        segment_index = _resolve_segment_index(total_segments=len(starts), segment=payload.segment)
+        offset = starts[segment_index]
+        end = starts[segment_index + 1] if segment_index + 1 < len(starts) else len(parsed.entries)
+        scope = parsed.entries[offset:end]
 
-    address_space: _NavigationAddressSpace
+    def absolute(position: int | None) -> int | None:
+        return None if position is None else position + offset
 
-    if payload.global_scope:
-        address_space = _NavigationAddressSpace(
-            mode="global",
-            entries=parsed.all_entries,
-            ordinal_getter=_entry_global_ordinal,
-            first_ordinal=0,
-            segment_index=None,
-            segment_label=None,
-            segment_entries=None,
-        )
-    else:
-        selected_segment_index = _resolve_segment_index(
-            total_segments=len(parsed.segments),
-            segment=payload.segment,
-        )
-        selected_segment_label = _segment_label(
-            selected_index=selected_segment_index,
-            total_segments=len(parsed.segments),
-        )
-        selected_segment_entries = len(parsed.segment_entries[selected_segment_index])
-        address_space = _NavigationAddressSpace(
-            mode="segment",
-            entries=parsed.segment_entries[selected_segment_index],
-            ordinal_getter=_entry_local_ordinal,
-            first_ordinal=0,
-            segment_index=selected_segment_index,
-            segment_label=selected_segment_label,
-            segment_entries=selected_segment_entries,
-        )
-
-    in_view = [entry_in_view(entry, tools=payload.tools) for entry in address_space.entries]
-    view_entries = tuple(entry for entry in in_view if entry is not None)
-    tools_hidden = any(
-        shown is not entry for shown, entry in zip(in_view, address_space.entries, strict=True)
+    request = WindowRequest(
+        full=payload.full,
+        tail=payload.tail,
+        from_ordinal=absolute(payload.from_ordinal),
+        before_ordinal=absolute(payload.before_ordinal),
+        around_ordinal=absolute(payload.around_ordinal),
+        limit=payload.limit,
     )
-    ordinal_getter = address_space.ordinal_getter
-    first_ordinal = address_space.first_ordinal
+    if segment_index is not None and not (request.full or request.tail or request.positioned):
+        # A segment opens at its start: its compaction summary, or the session's beginning.
+        request = request._replace(from_ordinal=offset)
+    last = scope[-1].ordinal if scope else offset - 1
+    for flag, position in (("--from", request.from_ordinal), ("--around", request.around_ordinal)):
+        if position is not None and position > last:
+            raise ValueError(f"{flag} {position - offset} is past the last entry, {last - offset}.")
 
-    resolved_tail: int | None = None
-    if not uses_window_selectors:
-        resolved_tail = None if payload.full else (payload.tail if payload.tail is not None else 5)
-        page = window_from_tail(
-            view_entries
-            if payload.full
-            else tuple(entry for entry in view_entries if entry.kind != "setup"),
-            tail=resolved_tail,
-            ordinal_getter=ordinal_getter,
-        )
-    elif payload.from_ordinal is not None:
-        page = window_from_from_limit(
-            view_entries,
-            start_ordinal=payload.from_ordinal,
-            limit=payload.limit if payload.limit is not None else 0,
-            first_ordinal=first_ordinal,
-            ordinal_getter=ordinal_getter,
-        )
-    elif payload.before_ordinal is not None:
-        page = window_from_before_limit(
-            view_entries,
-            before_ordinal=payload.before_ordinal,
-            limit=payload.limit if payload.limit is not None else 0,
-            first_ordinal=first_ordinal,
-            ordinal_getter=ordinal_getter,
-        )
-    else:
-        page = window_from_around_context(
-            view_entries,
-            around_ordinal=(
-                payload.around_ordinal if payload.around_ordinal is not None else first_ordinal
-            ),
-            context=payload.context if payload.context is not None else 0,
-            first_ordinal=first_ordinal,
-            last_ordinal=(
-                ordinal_getter(address_space.entries[-1])
-                if address_space.entries
-                else first_ordinal - 1
-            ),
-            ordinal_getter=ordinal_getter,
-        )
+    shown = tuple(
+        entry
+        for entry in (entry_in_view(item, tools=payload.tools, user=payload.user) for item in scope)
+        if entry is not None
+    )
+    page = select_window(shown, request)
 
-    previous_command: str | None = None
-    next_command: str | None = None
-    if uses_window_selectors:
-        nav_limit = (
-            payload.limit
-            if payload.limit is not None
-            else (payload.context if payload.context is not None else 5) * 2 + 1
+    asked = request.around_ordinal if request.around_ordinal is not None else request.from_ordinal
+    note = (
+        _hidden_note(parsed, payload, asked=asked, shown=page.focus)
+        if asked is not None and page.focus is not None and page.focus != asked
+        else None
+    )
+
+    route = parsed.route
+    view = {"user": payload.user, "tools": payload.tools, "raw": payload.raw}
+    size = request.size
+    nav_limit = size if size != DEFAULT_PAGE_ENTRIES else None
+    previous_command = (
+        build_session_log_command(
+            route, **view, before_ordinal=page.entries[0].ordinal, limit=nav_limit
         )
-        if page.previous_from is not None:
-            previous_command = build_session_log_command(
-                parsed.route,
-                segment_index=address_space.segment_index,
-                global_scope=payload.global_scope,
-                from_ordinal=page.previous_from,
-                limit=nav_limit,
-                tools=payload.tools,
+        if page.has_previous
+        else None
+    )
+    next_command = (
+        build_session_log_command(
+            route, **view, from_ordinal=page.entries[-1].ordinal + 1, limit=nav_limit
+        )
+        if page.has_next
+        else None
+    )
+
+    # Jumping between compactions: from the segment this page is about.
+    previous_segment_command: str | None = None
+    next_segment_command: str | None = None
+    focus_entry = next((entry for entry in page.entries if entry.ordinal == page.focus), None)
+    about = (
+        segment_index
+        if segment_index is not None
+        else focus_entry.segment_index
+        if focus_entry is not None
+        else None
+    )
+    if about is not None and len(starts) > 1:
+        full = payload.full and segment_index is not None
+        if about > 0:
+            previous_segment_command = build_session_log_command(
+                route, **view, segment=about - 1, full=full
             )
-        if page.next_from is not None:
-            next_command = build_session_log_command(
-                parsed.route,
-                segment_index=address_space.segment_index,
-                global_scope=payload.global_scope,
-                from_ordinal=page.next_from,
-                limit=nav_limit,
-                tools=payload.tools,
-            )
-    elif page.has_previous:
-        nav_limit = resolved_tail if resolved_tail is not None else 5
-        if page.previous_from is not None:
-            previous_command = build_session_log_command(
-                parsed.route,
-                segment_index=address_space.segment_index,
-                from_ordinal=page.previous_from,
-                limit=nav_limit,
-                tools=payload.tools,
+        if about + 1 < len(starts):
+            next_segment_command = build_session_log_command(
+                route, **view, segment=about + 1, full=full
             )
 
-    previous_segment_command, next_segment_command = _segment_boundary_commands(
-        parsed_route=parsed.route,
-        payload=payload,
-        page=page,
-        address_space=address_space,
-        total_segments=len(parsed.segments),
-        segment_entries_by_index=parsed.segment_entries,
-    )
+    def open_command(ordinal: int, whole: bool) -> str:
+        if whole:
+            return build_session_log_command(
+                route, **view, from_ordinal=ordinal, limit=1, no_truncate=True
+            )
+        return build_session_log_command(route, **view, around_ordinal=ordinal)
 
-    output_entries = tuple(
-        _entry_row_with_index(
-            item,
-            index=address_space.ordinal_getter(item),
+    search_target = f"--file {route.value}" if route.mode == "file" else route.value
+    also = tuple(
+        option
+        for option, in_use in (
+            ("--user (only the user's messages)", payload.user),
+            ("--tools (tool calls, injected messages)", payload.tools or payload.raw),
+            (f"meridian session search TEXT {search_target}", False),
         )
-        for item in page.entries
+        if not in_use
     )
 
-    total_entries = (
-        address_space.segment_entries
-        if address_space.segment_entries is not None
-        else len(parsed.all_entries)
-    )
+    spawn = parsed.target.spawn
+    report_command: str | None = None
+    runtime_root = parsed.target.runtime_root
+    if (
+        spawn is not None
+        and runtime_root is not None
+        and LaunchPaths.for_row(runtime_root, spawn).report.is_file()
+    ):
+        report_command = f"meridian spawn report show {spawn.id}"
 
     return SessionLogOutput(
         session_id=parsed.target.source.session_id,
         requested_ref=payload.ref.strip() or None,
         source=parsed.target.source.source_label,
         view_label=parsed.target.view_label,
-        total_entries=total_entries,
-        total_segments=len(parsed.segments),
-        segment_index=address_space.segment_index,
-        segment_entries=address_space.segment_entries,
-        segment_label=address_space.segment_label,
-        showing=showing_window(page.start_ordinal, page.end_ordinal),
-        entries=output_entries,
+        spawn_agent=spawn.agent if spawn is not None else None,
+        spawn_status=_spawn_status(spawn),
+        total_entries=len(parsed.entries),
+        total_segments=len(starts),
+        compactions=starts[1:],
+        segment_index=segment_index,
+        segment_entries=len(scope) if segment_index is not None else None,
+        segment_label=f"segment {segment_index}" if segment_index is not None else None,
+        showing=showing_window(page.entries),
+        focus_index=page.focus,
+        entries=tuple(_entry_row(entry) for entry in page.entries),
         previous_command=previous_command,
         next_command=next_command,
         previous_segment_command=previous_segment_command,
         next_segment_command=next_segment_command,
-        hints=(
-            _window_hints(
-                payload, uses_absolute_window=uses_window_selectors, tools_hidden=tools_hidden
-            )
-            + parsed.read_reasons
-        ),
-        truncate=payload.truncate,
-    ).displayed_with(parsed.parser.display)
+        report_command=report_command,
+        hints=parsed.read_reasons,
+        truncate=payload.truncate and not payload.full,
+    ).with_page_text(
+        _PageText(
+            note=note,
+            also=also,
+            open_command=open_command,
+            display=parsed.parser.display,
+            raw=payload.raw,
+        )
+    )
 
 
 def session_log_sync(

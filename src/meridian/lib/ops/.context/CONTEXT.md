@@ -53,12 +53,18 @@ context; OpenCode `synthetic` text parts). Text Meridian injects itself (peer me
 idle nudges) carries the `[Meridian]` marker from `harness/injected_marker.py`, which every
 producer builds with and the shared normalizer reads for every harness; the module also
 lists the opening of the pre-marker nudges so older transcripts classify. A new producer of
-user-turn text must use it. Claude's `isCompactSummary` message is the segment's entry-0
-handoff, not a user entry. Tool traffic is a message with a call or a result, whatever role the harness
+user-turn text must use it. Claude's `isCompactSummary` message is the setup entry that opens
+its segment, not a user entry. Tool traffic is a message with a call or a result, whatever role the harness
 stored it under; each adapter sets that where it parses (`harness/transcript.py`), the
 renderer never sniffs text. Views choose parts: the default shows user and assistant
-text, `--tools` adds tool traffic and injected messages. Entry ordinals come from the full transcript and
-hidden entries leave gaps, so a printed position opens in any view, and window
-selection (`session_render.py`) works on the shown entries by ordinal. Changing
-grouping or what the parsers emit means bumping `PARSER_VERSION` in
-`state/native_search_index.py`.
+text, `--tools` adds tool traffic and injected messages, `--user` keeps only the user's text.
+Entries are numbered once across the session (segment 0's system prompt slot is 0, and each
+compaction's summary is the entry that starts its segment); hidden entries leave gaps, so a
+printed position opens in any view, and window selection (`session_render.py`) works on the
+shown entries by ordinal. `--segment S` is only an offset and a scope over that numbering
+(`ParsedSessionTranscript.segment_starts`), never a second numbering. Each page has a focus entry
+(the newest, or the one `--around`/`--from` names); `session_log_render.py` gives it most of an
+8 KB budget and previews the rest. The budget is agy's tool-result cut-off (about 10 KB) minus
+room for labels and footer: raise it and agy readers lose the footer's commands. The search
+index stores the same ordinals, so changing grouping, numbering or what the parsers emit means
+bumping `PARSER_VERSION` in `state/native_search_index.py`.

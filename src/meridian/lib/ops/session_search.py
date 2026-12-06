@@ -22,7 +22,6 @@ from meridian.lib.ops.session_corpus import SessionCorpusScope, resolve_session_
 from meridian.lib.ops.session_search_index import SearchProjection
 from meridian.lib.ops.session_target import native_source_label
 from meridian.lib.ops.session_transcript import (
-    AbsoluteTranscriptEntry,
     ParsedSessionTranscript,
     SessionLogRoute,
     build_session_log_command,
@@ -39,7 +38,6 @@ from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.native_search_index import SearchRow, discard_native_search_index
 
 _PREVIEW_LIMIT = 200
-_OPEN_CONTEXT = 5
 
 
 class SubsetSearchStep(NamedTuple):
@@ -245,7 +243,7 @@ def _matches_for_transcript(
     matches: list[SessionSearchMatch] = []
     if not transcript.search_ready:
         return matches
-    for entry in transcript.all_entries:
+    for entry in transcript.entries:
         if entry.kind == "setup" and entry.is_placeholder:
             continue
         normalized_content = _normalize_content(entry.content)
@@ -265,30 +263,20 @@ def _matches_for_transcript(
                 entry_ordinal=entry.ordinal,
                 role=entry.role,
                 content_preview=_build_preview(normalized_content, query=query),
-                open_command=_build_open_command_for_match(entry=entry, transcript=transcript),
+                open_command=_open_command(
+                    transcript.route, ordinal=entry.ordinal, kind=entry.kind, role=entry.role
+                ),
             )
         )
     return matches
 
 
-def _build_open_command_for_match(
-    *,
-    entry: AbsoluteTranscriptEntry,
-    transcript: ParsedSessionTranscript,
+def _open_command(
+    route: SessionLogRoute, *, ordinal: int, kind: str | None, role: str | None
 ) -> str:
-    if entry.kind == "setup":
-        return build_session_log_command(
-            transcript.route,
-            segment_index=entry.segment_index,
-            from_ordinal=0,
-            limit=1,
-        )
+    """A match's entry as the focus of its page; tool traffic needs ``--tools`` to show."""
     return build_session_log_command(
-        transcript.route,
-        segment_index=entry.segment_index,
-        around_ordinal=entry.ordinal,
-        context=_OPEN_CONTEXT,
-        tools=entry.role != "user",
+        route, around_ordinal=ordinal, tools=kind == "interaction" and role != "user"
     )
 
 
@@ -353,14 +341,8 @@ def _render_match(
     runtime_root: Path | None,
 ) -> SessionSearchMatch:
     chats = projection.scope(scope.chat_filter)[row.key]
-    command = build_session_log_command(
-        SessionLogRoute("ref", chats[0]),
-        segment_index=row.segment,
-        from_ordinal=0 if row.kind == "setup" else None,
-        limit=1 if row.kind == "setup" else None,
-        around_ordinal=row.ordinal if row.kind != "setup" else None,
-        context=_OPEN_CONTEXT if row.kind != "setup" else None,
-        tools=row.role != "user",
+    command = _open_command(
+        SessionLogRoute("ref", chats[0]), ordinal=row.ordinal, kind=row.kind, role=row.role
     )
     claimed = claim_root(chats[0])
     names_itself = claimed is not None and same_runtime_root(claimed, scope.runtime_root)

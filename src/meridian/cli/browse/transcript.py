@@ -22,7 +22,7 @@ class TranscriptWindow:
     def __init__(self, parsed: ParsedSessionTranscript, ref: str) -> None:
         self._parsed = parsed
         self._ref = ref
-        self.total = len(parsed.all_entries)
+        self.total = len(parsed.entries)
         self.lo = self.hi = self.total
         self.entries: list[SessionLogEntry] = []
         self.jump_bottom()
@@ -44,7 +44,6 @@ class TranscriptWindow:
             self._parsed,
             SessionLogInput(
                 ref=self._ref,
-                global_scope=True,
                 tools=True,
                 limit=PAGE,
                 before_ordinal=before,

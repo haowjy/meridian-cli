@@ -113,6 +113,8 @@ class SessionLogTarget(NamedTuple):
     runtime_root: Path | None = None
     # The record a reference located; None for a record only the history index has.
     located: Located | None = None
+    # The spawn a spawn reference named, live or indexed; None for a chat, a native ID or a file.
+    spawn: SpawnRecord | None = None
 
 
 def _found(target: SessionLogTarget, located: Located) -> SessionLogTarget:
@@ -261,12 +263,14 @@ def _indexed_target(
         or row.history_id is None
         or not reclaimed_locally(read_receipts(runtime_root), row.history_id)
     ):
-        return _archived_target(
+        target = _archived_target(
             runtime_root, row, ref=ref, project_root=project_root, deadline=deadline
         )
-    if row.record_mode == "historical":
-        return _restored_target(runtime_root, row, ref=ref)
-    return _spawn_target(row=row, record_for=_stored_record(runtime_root))
+    elif row.record_mode == "historical":
+        target = _restored_target(runtime_root, row, ref=ref)
+    else:
+        target = _spawn_target(row=row, record_for=_stored_record(runtime_root))
+    return target._replace(spawn=row)
 
 
 def _spawn_target(
@@ -323,8 +327,8 @@ def resolve_capture_source(
 
 def _spawn_source(runtime_root: Path, row: SpawnRecord) -> SessionLogTarget:
     if row.record_mode == "historical":
-        return _restored_target(runtime_root, row, ref=row.id)
-    return _spawn_target(row=row, record_for=_stored_record(runtime_root))
+        return _restored_target(runtime_root, row, ref=row.id)._replace(spawn=row)
+    return _spawn_target(row=row, record_for=_stored_record(runtime_root))._replace(spawn=row)
 
 
 def _indexed_or_untracked(
