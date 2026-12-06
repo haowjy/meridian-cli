@@ -44,6 +44,7 @@ You summarize documents. Be concise. Return only the summary.
 | `name` | str | filename stem | Profile identifier used with `-a NAME` |
 | `description` | str | `""` | One-line description shown in `mars list` and `spawn subagents` |
 | `models` | list | none | The models the agent runs on: the first is the default, later entries are backups, and an entry with `no-fallback: true` runs only when a caller asks with `-m`. See [`models`](#models) |
+| `differ-from-spawner` | list[str] | `[]` | Categories in which a fresh spawn avoids matching its spawner's model. Today's category is `lab`: skip a same-lab default for the first backup from another lab. See [`differ-from-spawner`](#differ-from-spawner) |
 | `model` | str | none | The older spelling of the first entry of `models`: an alias or concrete ID. A profile that sets `models` sets no `model` |
 | `model-policies` | list | `[]` | Per-model override rules. With `models`, only glob rules belong here. See [`model-policies`](#model-policies) |
 | `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (agy supports headless spawns and plugin-held interactive sessions) |
@@ -146,6 +147,30 @@ A profile on a machine with only Codex installed therefore runs a `[sonnet, code
 `codex`. `meridian spawn subagents NAME` shows the result before you spawn: `neon → terra` in the
 list view means the default `neon` can't run and `terra` replaces it. A model you name with `-m`
 is the one that runs; it is not replaced by a backup.
+
+### `differ-from-spawner`
+
+```yaml
+# agents/reviewer.md
+models: [opus, neon, astra, sol]
+differ-from-spawner: [lab]
+```
+
+Use `differ-from-spawner: [lab]` on roles like reviewers that should not run on the same lab's
+model as the session that spawned them. When a fresh spawn starts that agent without `-m` and its
+default model comes from the same lab as the spawner's launch model, Mars picks the first eligible
+backup from another lab instead.
+
+- Entries with `no-fallback: true` are never picked.
+- If no backup from another lab can run, the default runs.
+- `-m` always runs the model you name.
+- `--continue`, `--fork`, primary launches (`meridian -a`), and sessions whose launch model
+  Meridian does not know keep the default.
+- Turn it off for one agent in `mars.toml`, `mars.local.toml` or `~/.mars/config.toml` with
+  `differ-from-spawner = []` under `[agents.NAME]`.
+
+`meridian spawn subagents NAME` shows what a spawn from the current session will run and why a
+same-lab default was passed over.
 
 ## Compaction by harness
 
@@ -651,7 +676,7 @@ match = { model-glob = "gpt*" }
 override = { effort = "medium", sandbox = "workspace-write" }
 ```
 
-**Supported fields.** `model`, `models`, `harness`, `effort`, `approval` (`default`, `confirm`,
+**Supported fields.** `model`, `models`, `differ-from-spawner`, `harness`, `effort`, `approval` (`default`, `confirm`,
 `auto`, `never`), `sandbox` (`default`, `read-only`, `workspace-write`, `danger-full-access`),
 `network` (`allow`, `deny`, `allowlist`) and `tools`. Mars checks these when it loads
 `mars.toml`, so a bad value (for example `approval = "yolo"`) fails every `meridian mars` command

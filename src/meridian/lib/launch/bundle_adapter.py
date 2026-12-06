@@ -16,7 +16,6 @@ stay there; provenance keys without launch semantics remain diagnostic.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -31,6 +30,7 @@ from meridian.lib.catalog.mars_cli import (
     MarsLocation,
     mars_content_args,
     mars_location,
+    mars_unknown_flag,
 )
 from meridian.lib.core.domain import AvailableSkillEntry, SkillDeliveryMode
 from meridian.lib.core.permission_policy import (
@@ -74,6 +74,7 @@ class BundleRequest:
     agent: str | None
     project_root: Path
     model_override: str | None = None
+    spawner_model: str | None = None
     literal_model: bool = False
     harness_override: str | None = None
     excluded_harnesses: tuple[HarnessId, ...] = ()
@@ -373,6 +374,8 @@ def _build_bundle_command(request: BundleRequest, location: MarsLocation) -> lis
         command.extend(["--agent", request.agent])
     if request.model_override is not None:
         command.extend(["--model", request.model_override])
+    if request.spawner_model:
+        command.extend(["--spawner-model", request.spawner_model])
     if request.literal_model:
         command.append("--literal-model")
     if request.harness_override:
@@ -644,11 +647,10 @@ def _raise_bundle_error(
             "Mars launch-bundle command is unavailable. Meridian requires mars >= "
             f"{MARS_MIN_VERSION}. Error: {message}"
         )
-    # clap's wording for a flag this Mars predates: "unexpected argument '--agent-file' found".
-    unknown_flag = re.search(r"unexpected argument '(--[a-z-]+)'", message)
+    unknown_flag = mars_unknown_flag(message)
     if unknown_flag is not None:
         raise MarsTooOldError(
-            f"The installed Mars does not accept {unknown_flag.group(1)}. Meridian requires "
+            f"The installed Mars does not accept {unknown_flag}. Meridian requires "
             f"mars >= {MARS_MIN_VERSION}. Error: {message}"
         )
     prefix = "Mars launch-bundle failed"

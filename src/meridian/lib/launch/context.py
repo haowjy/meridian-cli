@@ -954,6 +954,13 @@ def compile_prepared_policy_surface(
             network_overrides=request.network_overrides,
             policy_snapshot=request.launch_policy_snapshot,
             continuation=request.session if is_exact_continue_session(request.session) else None,
+            spawner_model=(
+                request.spawner_model
+                if runtime.composition_surface == LaunchCompositionSurface.SPAWN_PREPARE
+                and not is_exact_continue_session(request.session)
+                and not request.session.continue_fork
+                else None
+            ),
             agent_opt_out=request.agent_opt_out,
         )
     )

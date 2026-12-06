@@ -73,6 +73,11 @@ overlay to pick a cheaper model for just that agent:
 model = "haiku"
 ```
 
+An agent whose profile sets [`differ-from-spawner: [lab]`](reference/agent-profile.md#differ-from-spawner)
+avoids running on the same lab's model as your session: when its default shares your lab, a fresh
+spawn takes the first backup from another lab instead, and `meridian spawn subagents NAME` shows
+that substitution before you launch. Pass `-m MODEL` to override it for one spawn.
+
 [Agents](agents.md) covers choosing and changing models. See [spawn capability](reference/agent-profile.md#platform-rules)
 for which launches may delegate.
 

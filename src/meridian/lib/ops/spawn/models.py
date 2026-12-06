@@ -1616,8 +1616,8 @@ class SpawnSubagentsOutput(BaseModel):
             if self.source is not None:
                 more += f", {self._all_command()} (every installed agent)"
             lines.append(
-                "In brackets: the model a spawn runs on now (after an arrow, the default "
-                "before it can't run), then its backups in the order tried (cached, not "
+                "In brackets: the model a spawn runs on now (after an arrow, in place of "
+                "the default before it), then its backups in the order tried (cached, not "
                 "checked). -m MODEL runs one spawn on another model, listed here or not."
             )
             lines.append(more + ".")
@@ -1635,6 +1635,12 @@ class SpawnSubagentOutput(BaseModel):
     models: tuple[MarsModelRow, ...] = ()
     # A primary is started with `meridian -a`, or spawned when nobody will steer it.
     mode: Literal["primary", "subagent"] = "subagent"
+    # Categories in which a spawn avoids matching the spawner's model (e.g. `("lab",)`).
+    differ_from_spawner: tuple[str, ...] = ()
+    # For a primary agent, what a spawn from this session would select (text-only note).
+    spawn_selected: MarsRoute | None = Field(default=None, exclude=True)
+    # Whether Meridian knew the calling session's model when querying Mars.
+    spawner_model_known: bool = Field(default=False, exclude=True)
     # `[spawn] deny_headless_harnesses`: what a spawn skips and `meridian -a` does not.
     skipped_harnesses: tuple[str, ...] = Field(default=(), exclude=True)
     # The project listed, for the commands a reader on another machine runs.
@@ -1669,13 +1675,13 @@ class SpawnSubagentOutput(BaseModel):
         if selected.harness is None:
             first = f"{self.name} can't run: {self._cant_run()}"
         else:
-            model = selected.model or "(harness default)"
-            if selected.model_id and selected.model_id != model:
-                model = f"{model} ({selected.model_id})"
+            model = _route_model_label(selected)
             effort = f" · {selected.effort}" if selected.effort else ""
             first = f"{self.name} runs on {model} · {selected.harness}{effort}"
             if selected.fell_back_from:
                 first += f", in place of its default {selected.fell_back_from}"
+                if selected.fell_back_reason == "spawner_family":
+                    first += " (same lab as your model)"
         if path := _decided_by(selected):
             first += f"   [{path}]"
         lines = [first]
@@ -1686,6 +1692,27 @@ class SpawnSubagentOutput(BaseModel):
                     f"A spawn of it skips {', '.join(self.skipped_harnesses)} "
                     "([spawn] deny_headless_harnesses) and may run another model."
                 )
+            if (
+                self.spawn_selected is not None
+                and self.spawn_selected.fell_back_reason == "spawner_family"
+                and self.spawn_selected.harness is not None
+            ):
+                spawn_model = _route_model_label(self.spawn_selected)
+                default_name = self.spawn_selected.fell_back_from or selected.model or "its default"
+                lines.append(
+                    f"A spawn of it from this session runs on {spawn_model}: "
+                    f"{default_name} is from the same lab as your model."
+                )
+        if (
+            self.differ_from_spawner
+            and not self.spawner_model_known
+            and selected.harness is not None
+        ):
+            categories = ", ".join(self.differ_from_spawner)
+            lines.append(
+                f"differ-from-spawner ({categories}) is on, but this session's model is "
+                "unknown, so the default runs."
+            )
         if self.models:
             lines.append(
                 "Change it for one launch with -m:"
@@ -1714,6 +1741,13 @@ class SpawnSubagentOutput(BaseModel):
             "hidden ones)."
         )
         return "\n".join(lines)
+
+
+def _route_model_label(route: MarsRoute) -> str:
+    model = route.model or "(harness default)"
+    if route.model_id and route.model_id != model:
+        return f"{model} ({route.model_id})"
+    return model
 
 
 def _role_label(row: MarsModelRow) -> str:

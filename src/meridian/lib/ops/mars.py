@@ -12,11 +12,13 @@ from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.catalog.mars_cli import (
     MARS_AGENT_NOT_FOUND_CODES,
+    MARS_UPGRADE_HINT,
     MarsAgentNotFoundError,
     MarsLocation,
     MarsRoot,
     mars_content_args,
     mars_location,
+    mars_unknown_flag,
     parse_mars_root,
 )
 from meridian.lib.machines.caller import command_for_reader
@@ -54,8 +56,10 @@ class MarsRoute(BaseModel):
     # The alias's guide to briefing the model, and its note.
     prompting: str | None = None
     note: str | None = None
-    # Only when the list's default had no eligible route: the default `model` replaces.
+    # Only when the list's default was replaced: the default `model` replaces.
     fell_back_from: str | None = None
+    # Why the default was replaced: "no_route" or "spawner_family".
+    fell_back_reason: str | None = None
     # Only when no route exists (`harness` is then None): Mars's words for why.
     error: str | None = None
 
@@ -207,6 +211,8 @@ def _mars_agent_row(
     project_root: Path,
     name: str,
     exclude_harnesses: Sequence[str] = (),
+    *,
+    spawner_model: str | None = None,
 ) -> tuple[dict[str, object], tuple[str, ...]]:
     """``mars agents show NAME --json`` for the profile Mars resolves, with Mars's warnings.
 
@@ -219,7 +225,13 @@ def _mars_agent_row(
         raise ValueError("mars agents show failed: mars is not installed")
     location = mars_location(project_root)
     try:
-        result = _run_agents_command(executable, location, ("show", name), exclude_harnesses)
+        result = _run_agents_command(
+            executable,
+            location,
+            ("show", name),
+            exclude_harnesses,
+            spawner_model=spawner_model,
+        )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"mars agents show failed: {exc}") from exc
     try:
@@ -240,6 +252,10 @@ def _mars_agent_row(
     source_path = row.get("source_path")
     if result.returncode != 0 or not isinstance(source_path, str) or not source_path.strip():
         detail = (result.stderr or "").strip() or f"exit code {result.returncode}"
+        if (unknown_flag := mars_unknown_flag(detail)) is not None:
+            raise ValueError(
+                f"The installed Mars does not accept {unknown_flag}. {MARS_UPGRADE_HINT}"
+            )
         raise ValueError(f"mars agents show failed: {detail}")
     return row, _json_warnings(row)
 
@@ -249,13 +265,16 @@ def _run_agents_command(
     location: MarsLocation,
     subcommand: tuple[str, ...],
     exclude_harnesses: Sequence[str],
+    *,
+    spawner_model: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``mars agents <subcommand> --json`` with *exclude_harnesses* ruled out of its routes."""
+    """Run ``mars agents <subcommand> --json`` with *exclude_harnesses* and *spawner_model*."""
 
     exclude = [arg for harness in exclude_harnesses for arg in ("--exclude-harness", harness)]
+    spawner = ("--spawner-model", spawner_model) if spawner_model else ()
     return subprocess.run(
         location.command(
-            executable, "agents", *subcommand, "--json", *exclude, *mars_content_args()
+            executable, "agents", *subcommand, "--json", *exclude, *spawner, *mars_content_args()
         ),
         cwd=location.cwd,
         check=False,
@@ -281,22 +300,41 @@ def mars_resolve_agent(project_root: Path, name: str) -> Path:
     return Path(cast("str", _mars_agent_row(project_root, name)[0]["source_path"]))
 
 
+@dataclass(frozen=True)
+class MarsAgentView:
+    """``mars agents show NAME``'s row, Mars's warnings, and (for a primary agent queried
+    with spawn options) what a spawn from this session would select."""
+
+    row: dict[str, object]
+    warnings: tuple[str, ...] = ()
+    spawn_selected: MarsRoute | None = None
+
+
 def mars_agent_view(
     project_root: Path,
     name: str,
     exclude_harnesses: Sequence[str] = (),
-) -> tuple[dict[str, object], tuple[str, ...]]:
+    *,
+    spawner_model: str | None = None,
+) -> MarsAgentView:
     """``mars agents show NAME``'s row, what agent *name* runs on and what else it could,
     evaluated as a launch would, with Mars's warnings.
 
     Raises what ``mars_resolve_agent`` raises.
     """
 
-    row, warnings = _mars_agent_row(project_root, name, exclude_harnesses)
-    if exclude_harnesses and row.get("mode") == "primary":
-        # `meridian -a` runs a primary without a spawn's exclusions.
+    row, warnings = _mars_agent_row(
+        project_root, name, exclude_harnesses, spawner_model=spawner_model
+    )
+    spawn_selected: MarsRoute | None = None
+    if (exclude_harnesses or spawner_model) and row.get("mode") == "primary":
+        # `meridian -a` runs a primary without a spawn's exclusions or spawner model; keep the
+        # first query's selection so the view can say when a spawn from this session differs.
+        selected_raw = row.get("selected")
+        if isinstance(selected_raw, dict):
+            spawn_selected = MarsRoute.model_validate(selected_raw)
         row, warnings = _mars_agent_row(project_root, name)
-    return row, warnings
+    return MarsAgentView(row=row, warnings=warnings, spawn_selected=spawn_selected)
 
 
 class MarsAgentInventory(BaseModel):
@@ -319,11 +357,19 @@ def _list_payload(
     executable: str,
     location: MarsLocation,
     exclude_harnesses: Sequence[str],
+    *,
+    spawner_model: str | None = None,
 ) -> tuple[dict[str, object], tuple[str, ...]]:
     """``mars agents list --json``'s object and Mars's warnings; ``ValueError`` when it fails."""
 
     try:
-        result = _run_agents_command(executable, location, ("list",), exclude_harnesses)
+        result = _run_agents_command(
+            executable,
+            location,
+            ("list",),
+            exclude_harnesses,
+            spawner_model=spawner_model,
+        )
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"mars agents list failed: {exc}") from exc
     try:
@@ -345,6 +391,10 @@ def _list_payload(
             if isinstance(message, str) and message.strip()
             else (result.stderr or "").strip() or f"exit code {result.returncode}"
         )
+        if (unknown_flag := mars_unknown_flag(detail)) is not None:
+            raise ValueError(
+                f"The installed Mars does not accept {unknown_flag}. {MARS_UPGRADE_HINT}"
+            )
         raise ValueError(f"mars agents list failed: {detail}")
     if not isinstance(payload, dict) or not isinstance(
         cast("dict[str, object]", payload).get("agents"), list
@@ -356,11 +406,14 @@ def _list_payload(
 def mars_agent_inventory(
     project_root: Path | None,
     exclude_harnesses: Sequence[str] = (),
+    *,
+    spawner_model: str | None = None,
 ) -> MarsAgentInventory:
     """List every agent profile via ``mars agents list``, each with the route a launch
-    would pick (``default``) with *exclude_harnesses* ruled out.
+    would pick (``default``) with *exclude_harnesses* ruled out and *spawner_model* applied.
 
-    A primary agent keeps the route it has without the exclusions: ``meridian -a`` applies none.
+    A primary agent keeps the route it has without the exclusions or spawner model:
+    ``meridian -a`` applies neither.
 
     Raises ``ValueError`` when Mars cannot answer: the listing is the caller's whole
     result, so an empty answer would be a wrong one.
@@ -370,15 +423,17 @@ def mars_agent_inventory(
     if executable is None:
         raise ValueError("mars agents list failed: mars is not installed")
     location = mars_location(project_root)
-    payload, warnings = _list_payload(executable, location, exclude_harnesses)
-    # A primary's whole row from the listing without exclusions, so its `default` and
-    # `models` come from one walk.
+    payload, warnings = _list_payload(
+        executable, location, exclude_harnesses, spawner_model=spawner_model
+    )
+    # A primary's whole row from the listing without exclusions or spawner model, so its
+    # `default` and `models` come from one walk.
     primary_rows: dict[str, dict[str, object]] = {}
     has_primary = any(
         isinstance(row, dict) and cast("dict[str, object]", row).get("mode") == "primary"
         for row in cast("list[object]", payload["agents"])
     )
-    if exclude_harnesses and has_primary:
+    if (exclude_harnesses or spawner_model) and has_primary:
         unrestricted, _ = _list_payload(executable, location, ())
         for row_obj in cast("list[object]", unrestricted["agents"]):
             if isinstance(row_obj, dict):
@@ -509,6 +564,7 @@ def format_upgrade_availability(
 __all__ = [
     "MarsAgentEntry",
     "MarsAgentInventory",
+    "MarsAgentView",
     "MarsModelRow",
     "MarsReason",
     "MarsRootReport",

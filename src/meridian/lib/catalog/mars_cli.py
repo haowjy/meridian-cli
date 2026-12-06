@@ -9,6 +9,7 @@ prints says which root it used (``MarsRoot``).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,12 +29,21 @@ from meridian.lib.platform import get_home_path
 # honours ``MERIDIAN_DELIVERS_AGENTS``; an older one ignores it, so a sync with agy's custom
 # agent off still writes ``.agy/agents/`` and no error says why. 0.42.0 is the first whose
 # ``agents list/show --json`` report routes and carry their warnings in ``warnings``; 0.42.1
-# is the first whose ``agents show`` keeps them on a not-found error.
-MARS_MIN_VERSION = "0.42.1"
+# is the first whose ``agents show`` keeps them on a not-found error. 0.46.0 is the first
+# whose ``build launch-bundle``, ``agents list`` and ``agents show`` accept
+# ``--spawner-model`` and report ``fell_back_reason`` / ``differ-from-spawner``.
+MARS_MIN_VERSION = "0.46.0"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
 )
+
+
+def mars_unknown_flag(message: str) -> str | None:
+    """Return the CLI flag name if *message* is clap's unknown-argument error from an older Mars."""
+
+    match = re.search(r"unexpected argument '(--[a-z-]+)'", message)
+    return match.group(1) if match is not None else None
 
 
 @dataclass(frozen=True)
@@ -177,6 +187,7 @@ __all__ = [
     "is_project_not_found",
     "mars_content_args",
     "mars_location",
+    "mars_unknown_flag",
     "parse_mars_root",
     "provided_dir",
     "provided_sync_args",
