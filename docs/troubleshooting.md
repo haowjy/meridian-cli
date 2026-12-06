@@ -249,8 +249,8 @@ meridian session relocate c419 --dry-run                              # print th
 meridian session relocate p107                                        # the chat spawn p107 continues in
 ```
 
-The one-chat form takes a chat ID, or a spawn ID or `@latest` when you know the spawn rather
-than its chat. The chat must belong to the project you run from: relocate rewrites one project's
+The one-chat form takes a chat ID, or a spawn ID or a selector such as `@latest` when you know the spawn
+rather than its chat. The chat must belong to the project you run from: relocate rewrites one project's
 records, so for a chat of another project it stops and prints the command with `-C` naming that
 project.
 

@@ -48,7 +48,10 @@ RUNNING_REF_FORMS: Final = (
 INSPECT_REF_FORMS: Final = f"{RUNNING_REF_FORMS}, or @latest / @last-failed / @last-completed"
 SELECTORS_NOTE: Final = "@-selectors also resolve but name finished spawns"
 # For a command that acts on a chat (`locate_chat`), not on a run.
-CHAT_REF_FORMS: Final = "chat ID, or spawn ID or @latest (the chat that spawn continues in)"
+CHAT_REF_FORMS: Final = (
+    "chat ID, or spawn ID or @latest / @last-failed / @last-completed "
+    "(the chat that spawn continues in)"
+)
 
 
 @dataclass(frozen=True)
