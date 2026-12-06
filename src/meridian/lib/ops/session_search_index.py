@@ -74,6 +74,7 @@ class SearchProjection:
     runtime_root: Path
     project_root: Path
     bindings: dict[NativeKey, tuple[str, ...]]
+    started_ns: dict[NativeKey, int]
     index: NativeSearchIndex | None
     stored: dict[NativeKey, SourceRecord]
     cold: bool = False
@@ -101,7 +102,7 @@ class SearchProjection:
     def _over(
         cls, runtime_root: Path, project_root: Path, history: NativeBindings
     ) -> SearchProjection:
-        bindings, retained = history
+        bindings, retained, started_ns = history
         path = native_search_index_path(runtime_root)
         cold = not path.exists()
         try:
@@ -123,7 +124,14 @@ class SearchProjection:
         except NativeSearchUnavailable:
             index, stored, cold = None, {}, False
         return cls(
-            runtime_root, project_root, bindings, index, stored, cold=cold, retained=retained
+            runtime_root,
+            project_root,
+            bindings,
+            started_ns,
+            index,
+            stored,
+            cold=cold,
+            retained=retained,
         )
 
     def scope(self, chat_filter: frozenset[str] | None) -> dict[NativeKey, tuple[str, ...]]:
@@ -195,15 +203,15 @@ class SearchProjection:
                         break
                     self.index.remove_source(key)
             pending = [key for key in keys if key not in self.fresh and key not in self.errors]
-            # Until a locator exists, the authoritative chat order is the only
-            # available recency signal. Warm refresh uses exact native activity.
-            if not self.cold:
-                pending.sort(
-                    key=lambda key: (
-                        self.sources[key].activity if key in self.sources else 2**63 - 1
-                    ),
-                    reverse=True,
-                )
+            # Newest first. A session without a located transcript is new or its file is gone,
+            # which only resolving it tells; its chat's start ranks it, so the thousands of old
+            # sessions whose files are gone come last instead of spending every search's budget.
+            pending.sort(
+                key=lambda key: (
+                    self.sources[key].activity if key in self.sources else self.started_ns[key]
+                ),
+                reverse=True,
+            )
             for key in pending:
                 if time.monotonic() >= deadline or cancelled():
                     break

@@ -56,8 +56,9 @@ A search of one session reads it to the end. `--work WORK_ID` on a work item of 
 to 100 sessions reads every session the index lacks, for up to 10 seconds. A corpus
 search that prints
 `Searched N/M sources (incomplete: ...)` never looked at the rest, so no match
-there says nothing about them. List the work's sessions and search each by
-reference:
+there says nothing about them. When it stopped at its time limit, it adds a line
+naming `meridian session index rebuild`, which indexes every session of the project
+in one run. Otherwise list the work's sessions and search each by reference:
 
 ```bash
 meridian work sessions WORK_ID --all

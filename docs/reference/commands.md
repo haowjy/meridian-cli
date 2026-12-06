@@ -278,8 +278,17 @@ Search answers complete when its scope is one session, or up to 100 sessions in 
 such as a work item (`--work`) or a small project. A search of one session reads it directly; a
 search of up to 100 reads the sessions the search index lacks for up to 10 seconds before it
 answers, and indexes them for the next search. A larger corpus, or a search across runtime roots
-(`--workspace`, `--global`), indexes what it can within a few seconds and reports the rest as
-pending; search one of those sessions by reference, or run `meridian session index rebuild`. A
+(`--workspace`, `--global`), indexes what it can within a few seconds, newest sessions first, and
+reports the rest as pending. Sessions whose transcript is gone come last, so they don't use the
+budget while newer ones wait. When a search stops at its time limit, it prints a line saying so:
+
+```text
+Searched 854/7145 sources (incomplete: 6290 pending; 340 runtime roots not searched; 100-hit cap reached).
+Stopped at the time limit. Run `meridian session index rebuild` to index the rest, or narrow the search with a REF or --work.
+```
+
+No match then says nothing about the sessions it didn't reach. Run the rebuild once to index
+every session, or search one session by reference or a work item with `--work`. A
 root whose history index is first being built takes up to 60 seconds. Common words can fill the
 100-hit cap with the newest sessions. Corpus
 `session search` includes bound archived chats whose native file is still on disk; ZIP snapshots

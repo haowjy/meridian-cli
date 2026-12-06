@@ -90,11 +90,20 @@ class SessionSearchOutput(BaseModel):
     sources_total: int = 0
     sources_not_searched: int = 0
     sources_pending: int = 0
+    # Runtime roots the search ran out of time before opening; their sources are not counted.
+    roots_not_searched: int = 0
+    # Set when the search ran out of time: the command that indexes what it didn't reach.
+    rebuild_command: str | None = None
 
     @computed_field
     @property
     def complete(self) -> bool:
-        return not self.truncated and not self.errors and not self.sources_not_searched
+        return (
+            not self.truncated
+            and not self.errors
+            and not self.sources_not_searched
+            and not self.roots_not_searched
+        )
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
@@ -126,6 +135,8 @@ class SessionSearchOutput(BaseModel):
                     )
                 else:
                     reasons.append(f"{unavailable} unavailable")
+            if self.roots_not_searched:
+                reasons.append(f"{self.roots_not_searched} runtime roots not searched")
             if self.warnings:
                 reasons.append(f"{len(self.warnings)} warnings")
             if self.truncated:
@@ -137,6 +148,11 @@ class SessionSearchOutput(BaseModel):
                 f"{'; '.join(reasons)})."
             )
         lines = [headline, coverage]
+        if self.rebuild_command:
+            lines.append(
+                f"Stopped at the time limit. Run `{self.rebuild_command}` to index the "
+                "rest, or narrow the search with a REF or --work."
+            )
         for match in self.matches:
             lines.append("")
             lines.append(
@@ -426,11 +442,10 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
                 discard_native_search_index(scope.runtime_root)
             errors.append(f"{scope.label}: {exc}")
 
+    roots_not_searched = 0
     for position, scope in enumerate(scopes):
         if time.monotonic() >= (max(cold_deadline, deadline) if cold else deadline):
-            errors.append(
-                f"{len(scopes) - position} runtime roots not searched (deadline exceeded)"
-            )
+            roots_not_searched = len(scopes) - position
             break
         try:
             opened = time.monotonic()
@@ -486,6 +501,10 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
         sources_total=total,
         sources_not_searched=not_searched,
         sources_pending=pending,
+        roots_not_searched=roots_not_searched,
+        rebuild_command=command_for_reader("meridian session index rebuild", project=project_root)
+        if pending or roots_not_searched
+        else None,
     )
 
 
