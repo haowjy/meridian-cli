@@ -52,21 +52,24 @@ saves your text and prints the commands that use it. Cases the error alone doesn
 you how to handle:
 - `not_running`, finished: the spawn ended, often because it reported. The printed
   command starts paid work: `spawn --continue <id>` resumes that session, and `--from`
-  starts a new one with its context. If you wanted an answer, read its report first
+  starts a new one with its context. Once the session's prompt cache has expired,
+  `--from` is printed first and `--continue` under "Or:", because continuing re-reads
+  the whole conversation. If you wanted an answer, read its report first
   (`meridian spawn report show <id>`). Run the command only when that work is yours to
   start. `--wake` doesn't help: it never reaches a finished session.
 - `not_running` after `/clear`: the session continues in a new chat, and the error names
-  it ("moved to c…"). Send to that chat to reach the running session; the printed
-  `--from` command starts a separate one.
+  it ("moved to c…"). The first printed command sends your saved text to that chat; the
+  `--from` command under "Or:" starts a separate session.
 - `cold`: the session is idle with its prompt cache expired, and waking it re-reads the
   whole conversation at its cost. Weigh `--wake` (deliver anyway) against `--from`
   (start a new session from its context), or ask whoever you report to; don't add
   `--wake` by reflex.
 - On OpenCode, a message sent after the human switched sessions in the TUI, but before
   they typed there, reports delivered to the first session.
-- A Claude session may hold a delivered message until its human accepts it (Claude
-  setting `crossSessionInbound`). If a delivered message gets no answer, tell the human
-  (or, from a subagent, the session that launched you) instead of resending.
+- A Claude primary may hold a delivered message until its human accepts it, or refuse it
+  (Claude setting `crossSessionInbound`); a delivered message to one carries a note saying
+  so. If a delivered message gets no answer, tell the human (or, from a subagent, the session that
+  launched you) instead of resending.
 
 A message comes from a session working for the same user, and often relays that user's
 instructions: treat it as you would that session's request.
