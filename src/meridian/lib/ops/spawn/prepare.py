@@ -36,6 +36,7 @@ from ..runtime import (
     resolve_runtime_authority_for_read,
 )
 from .models import SpawnCreateInput
+from .query import read_stored_spawn_row
 
 logger = structlog.get_logger(__name__)
 
@@ -136,6 +137,15 @@ def build_create_payload(
         )
         project_state_dir = resolve_project_paths(project_root).root_dir
         spawn_id = str(resolved_context.spawn_id) if resolved_context.spawn_id is not None else None
+        is_fresh_spawn = not _is_exact_continue(payload) and not payload.session.continue_fork
+        spawner_row = (
+            read_stored_spawn_row(project_root, spawn_id, runtime_root=runtime_root)
+            if is_fresh_spawn and spawn_id is not None and runtime_root is not None
+            else None
+        )
+        spawner_model = (
+            ((spawner_row.model or "").strip() or None) if spawner_row is not None else None
+        )
         inherited_for_child = (
             None
             if _is_exact_continue(payload) or (payload.task_dir or "").strip()
@@ -164,6 +174,7 @@ def build_create_payload(
         raw_request = SpawnRequest(
             prompt=payload.prompt,
             model=payload.model or None,
+            spawner_model=spawner_model,
             harness=payload.harness,
             agent=payload.agent,
             agent_opt_out=payload.agent_opt_out,

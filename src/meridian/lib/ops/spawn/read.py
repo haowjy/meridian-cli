@@ -663,31 +663,37 @@ def spawn_subagents_sync(
     if payload.name is None and not payload.all and not launcher_may_spawn():
         return SpawnSubagentsOutput(empty="cannot_spawn", project_root=project_root)
 
+    spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
+    spawner_row = (
+        read_spawn_row(project_root, spawn_id, runtime_root=runtime_root)
+        if spawn_id is not None and runtime_root is not None
+        else None
+    )
+    spawner_model = ((spawner_row.model or "").strip() or None) if spawner_row is not None else None
+
     # The caller's denied harnesses, as a launch passes them: the view agrees with a spawn.
     excluded = load_config(project_root).deny_headless_harnesses
     if payload.name is not None:
-        row, warnings = mars_agent_view(project_root, payload.name, excluded)
-        _warn_all(sink, warnings)
+        view = mars_agent_view(project_root, payload.name, excluded, spawner_model=spawner_model)
+        _warn_all(sink, view.warnings)
+        row = view.row
         return SpawnSubagentOutput.model_validate(
             {
                 "name": row.get("name", payload.name),
                 "mode": row.get("mode", "subagent"),
                 "selected": row["selected"],
                 "models": row["models"],
+                "cross_family": row.get("cross-family", ()),
+                "spawn_selected": view.spawn_selected,
+                "spawner_model_known": spawner_model is not None,
                 "skipped_harnesses": excluded,
                 "project_root": project_root,
             }
         )
-    spawn_id = str(runtime_context(ctx).spawn_id or "").strip() or None
-    row = (
-        read_spawn_row(project_root, spawn_id, runtime_root=runtime_root)
-        if spawn_id is not None and runtime_root is not None
-        else None
-    )
-    agent = ((row.agent or "").strip() or None) if row is not None else None
-    harness = (row.harness or "").strip() if row is not None else ""
+    agent = ((spawner_row.agent or "").strip() or None) if spawner_row is not None else None
+    harness = (spawner_row.harness or "").strip() if spawner_row is not None else ""
 
-    inventory = mars_agent_inventory(project_root, excluded)
+    inventory = mars_agent_inventory(project_root, excluded, spawner_model=spawner_model)
     _warn_all(sink, inventory.warnings)
     catalog = inventory.agents
     by_name = {entry.name: entry for entry in catalog}

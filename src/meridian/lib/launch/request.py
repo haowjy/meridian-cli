@@ -107,6 +107,8 @@ class SpawnRequest(BaseModel):
     prompt: str
     primary_prompt_is_synthetic: bool = False
     model: str | None = None
+    # The spawning session's model ID, for fresh spawns only (sent to Mars as --spawner-model).
+    spawner_model: str | None = None
     harness: str | None = None
     agent: str | None = None
     agent_opt_out: bool = False

@@ -73,6 +73,21 @@ overlay to pick a cheaper model for just that agent:
 model = "haiku"
 ```
 
+An agent whose profile sets [`cross-family: lab`](reference/agent-profile.md#cross-family)
+avoids running on a model from the same lab as the spawning session: when its default shares your
+session's lab, a fresh spawn takes the first eligible backup from another lab instead (in the
+profile's `models` order, skipping `no-fallback` entries and unavailable models). Pass `-m MODEL`
+to override it for one spawn. `meridian spawn subagents NAME` shows the substitution before you
+launch:
+
+```text
+reviewer runs on neon (gemini-4-neon) · agy · medium, in place of its default opus (same lab as your model)   [~/project/.mars/agents/reviewer.md]
+```
+
+From a bare terminal or a session whose launch model Meridian does not know, `cross-family` does
+not apply, the agent keeps its normal model resolution, and `meridian spawn subagents NAME` prints
+`cross-family (lab) did not apply because this session's model is unknown.`.
+
 [Agents](agents.md) covers choosing and changing models. See [spawn capability](reference/agent-profile.md#platform-rules)
 for which launches may delegate.
 

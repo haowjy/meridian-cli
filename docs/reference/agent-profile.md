@@ -44,6 +44,7 @@ You summarize documents. Be concise. Return only the summary.
 | `name` | str | filename stem | Profile identifier used with `-a NAME` |
 | `description` | str | `""` | One-line description shown in `mars list` and `spawn subagents` |
 | `models` | list | none | The models the agent runs on: the first is the default, later entries are backups, and an entry with `no-fallback: true` runs only when a caller asks with `-m`. See [`models`](#models) |
+| `cross-family` | str or list[str] | `[]` | Family categories in which a fresh spawn avoids matching its spawner's model. Today's category is `lab` (`cross-family: lab`, or a list for several categories): skip a same-lab default for the first eligible backup from another lab. Requires Mars `>= 0.46.0`. See [`cross-family`](#cross-family) |
 | `model` | str | none | The older spelling of the first entry of `models`: an alias or concrete ID. A profile that sets `models` sets no `model` |
 | `model-policies` | list | `[]` | Per-model override rules. With `models`, only glob rules belong here. See [`model-policies`](#model-policies) |
 | `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (agy supports headless spawns and plugin-held interactive sessions) |
@@ -146,6 +147,59 @@ A profile on a machine with only Codex installed therefore runs a `[sonnet, code
 `codex`. `meridian spawn subagents NAME` shows the result before you spawn: `neon → terra` in the
 list view means the default `neon` can't run and `terra` replaces it. A model you name with `-m`
 is the one that runs; it is not replaced by a backup.
+
+### `cross-family`
+
+```yaml
+# agents/reviewer.md
+models: [opus, neon, astra, sol]
+cross-family: lab
+```
+
+Use `cross-family: lab` (or a list such as `cross-family: [lab]` when naming several categories)
+on roles like reviewers that should not run on a model from the same family as the session that
+spawned them. Today the only category is `lab`; an unknown category is ignored with a
+`cross-family.unknown` warning from `mars validate`. Mars reads a model's lab from its models.dev
+`canonical_model_id` prefix (such as `anthropic/`, `google/`, or `openai/`), falling back to
+Mars's model-ID rule (such as `claude-*`, `gemini-*`, `gpt-*`) when the model is not in the
+catalog. Requires Mars `>= 0.46.0`; an older Mars fails with upgrade guidance when Meridian passes
+`--spawner-model`.
+
+When a fresh spawn starts the agent without `-m` and its default model is from the same lab as the
+spawner's launch model, Mars walks the agent's `models` list in order with the same eligibility
+rules as [Harness availability fallback](#harness-availability-fallback) (skipping
+`no-fallback: true` entries and any entry whose alias is missing or whose harness is unavailable or
+excluded) and picks the first eligible backup from another lab.
+
+- If no eligible backup from another lab can run, selection falls back to the normal
+  [Harness availability fallback](#harness-availability-fallback) order: the default runs if it
+  can; if it cannot, Mars tries the remaining eligible entries in `models` order and fails with an
+  error naming each model and why it can't run if none qualifies.
+- `-m MODEL` skips cross-family substitution and resolves the model you name through normal alias
+  and harness resolution, without falling back to a backup.
+- A fresh `meridian spawn -a NAME` gets cross-family selection even when the profile sets
+  `mode: primary`. Direct primary launches (`meridian -a NAME`), `--continue`, `--fork` (including
+  `--fork-fresh`), and sessions whose launch model Meridian does not know skip cross-family
+  selection and keep ordinary model resolution.
+- Turn it on or off for one agent in `mars.toml`, `mars.local.toml` or `~/.mars/config.toml` with
+  `cross-family = "lab"` or `cross-family = []` under `[agents.NAME]`.
+
+`meridian spawn subagents NAME` shows what a spawn from the current session will run and why a
+same-lab default was passed over:
+
+```text
+reviewer runs on neon (gemini-4-neon) · agy · medium, in place of its default opus (same lab as your model)   [~/project/.mars/agents/reviewer.md]
+```
+
+For a `mode: primary` profile, the first line stays what `meridian -a NAME` runs, and a line below
+reports when a fresh spawn from this session would substitute another lab's model. When Meridian
+does not know the current session's launch model (for example in a bare terminal), the command
+notes that `cross-family` did not apply:
+
+```text
+reviewer runs on opus (claude-opus-5-5) · claude · medium   [~/.mars/config.toml]
+cross-family (lab) did not apply because this session's model is unknown.
+```
 
 ## Compaction by harness
 
@@ -651,11 +705,11 @@ match = { model-glob = "gpt*" }
 override = { effort = "medium", sandbox = "workspace-write" }
 ```
 
-**Supported fields.** `model`, `models`, `harness`, `effort`, `approval` (`default`, `confirm`,
+**Supported fields.** `model`, `models`, `cross-family` (requires Mars `>= 0.46.0`), `harness`, `effort`, `approval` (`default`, `confirm`,
 `auto`, `never`), `sandbox` (`default`, `read-only`, `workspace-write`, `danger-full-access`),
 `network` (`allow`, `deny`, `allowlist`) and `tools`. Mars checks these when it loads
 `mars.toml`, so a bad value (for example `approval = "yolo"`) fails every `meridian mars` command
-and launch. Compaction is not an overlay field: set `autocompact` and `autocompact_pct` on
+and launch (an unknown `cross-family` category instead warns and is ignored). Compaction is not an overlay field: set `autocompact` and `autocompact_pct` on
 `[models.<alias>]`. A `model-policies` override sets only `effort`, `sandbox`, `approval` and
 `network`. `timeout` is not supported; it resolves through CLI, environment, profile and
 Meridian config.
