@@ -381,15 +381,14 @@ def select_session_log_window(
         return build_session_log_command(route, **view, around_ordinal=ordinal)
 
     search_target = f"--file {route.value}" if route.mode == "file" else route.value
-    also = tuple(
-        option
-        for option, in_use in (
-            ("--user (only the user's messages)", payload.user),
-            ("--tools (tool calls, injected messages)", tools),
-            (f"meridian session search TEXT {search_target}", False),
-        )
-        if not in_use
+    # --user and --tools are other views of the default page and don't combine, so they are
+    # offered only there.
+    other_views = (
+        ()
+        if payload.user or tools
+        else ("--user (only the user's messages)", "--tools (tool calls, injected messages)")
     )
+    also = (*other_views, f"meridian session search TEXT {search_target}")
 
     spawn = parsed.target.spawn
     report_command: str | None = None
