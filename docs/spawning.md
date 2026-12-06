@@ -125,6 +125,14 @@ meridian spawn stats --session p12   # every run in p12's chat
 
 A reference that names nothing fails with a not-found error rather than printing zero runs.
 
+`report search "text" --spawn REF` searches one spawn's reports instead of the project's. Like
+`report show --spawn`, a reference on a saved machine runs the search there, so you can look
+through a remote spawn's reports without opening a shell on it:
+
+```bash
+meridian spawn report search "timeout" --spawn mini/p3
+```
+
 Inside a spawn, printing a terminal report (`show`, `status --full`, `report show`) marks
 its completion notice as read, so it is not delivered again. `--no-observe` reads without
 marking, for when something else is the real recipient.

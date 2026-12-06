@@ -82,7 +82,7 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn rearm --reason "..." [ID]` | Inside a child: stay open; `--long`, `--reason-file PATH` |
 | `meridian spawn stats [REF] [--session REF] [--flat]` | Totals (runs, successes, failures, cost, duration) for a spawn and its descendants, or with no `REF` the whole project; `--session` counts only one chat's runs. Each reference reads its own project; an unknown one is `not_found` |
 | `meridian spawn report show ID` | One spawn's report |
-| `meridian spawn report search "query"` | Search all spawn reports |
+| `meridian spawn report search "query" [--spawn REF]` | Search all spawn reports, or one spawn's; inside a spawn with no `--spawn`, its own. `--spawn <machine>/<id>` runs on that machine |
 | `meridian spawn message ADDRESS --message TEXT` | Deprecated name of `meridian message`; removed in 0.31.0 |
 
 `spawn list` filters: `--view` (`active` default, `recent`, `all`, `running`, `completed`,
