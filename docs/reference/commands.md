@@ -173,7 +173,7 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 | `meridian session log REF` | Read a chat, spawn, harness session or ZIP-backed history UUID; `--tools`, `--full`, `--segment`, `--from`, `--limit`, `--tail` (aliases: `--last`, `-n`), `--global`, `--no-truncate` |
 | `meridian session search "query" [REF]` | Search one session or a corpus (`--workspace`, `--global`, `--work`); includes bound archived chats, never runner history |
 | `meridian session export REF` | A full transcript as clean markdown |
-| `meridian session index status` | Metadata and native-search coverage, without rebuilding |
+| `meridian session index status` | Metadata and native-search coverage, without rebuilding or indexing; native-search coverage is left out while the history index isn't `current` |
 | `meridian session index rebuild [--reset] [--metadata-only]` | Rebuild discovery metadata and native search from authoritative files and available ZIPs; `--reset` repairs dirty-source coordination; `--metadata-only` skips the native-search rebuild |
 | `meridian session archive REF... --destination PATH` | Plan retention of selected histories; `--apply` verifies and reclaims loose copies |
 | `meridian session archive --eligible --destination PATH` | Plan retention by last activity (`--after-days`, default 30; `--apply`) |
@@ -274,13 +274,14 @@ UUID; `browse` labels these rows historical. Restored state is historical: forei
 leases and harness continuation identifiers cannot become live. Repeating a restore is safe;
 conflicting changed content or session metadata is rejected, not overwritten.
 
-Search returns complete results instead of stopping at a scan budget, though common words can fill
-the 100-hit cap with the newest sessions. A search of one session reads it directly. A search of
-up to 100 sessions in one runtime root, such as a work item (`--work`) or a small project, reads the
-sessions the search index lacks for up to 10 seconds before it answers, and indexes them for the
-next search. A larger corpus, or a search across runtime roots (`--workspace`, `--global`), indexes
-what it can within a few seconds and reports the rest as pending; search one of those sessions by
-reference, or run `meridian session index rebuild`. Corpus
+Search answers complete when its scope is one session, or up to 100 sessions in one runtime root
+such as a work item (`--work`) or a small project. A search of one session reads it directly; a
+search of up to 100 reads the sessions the search index lacks for up to 10 seconds before it
+answers, and indexes them for the next search. A larger corpus, or a search across runtime roots
+(`--workspace`, `--global`), indexes what it can within a few seconds and reports the rest as
+pending; search one of those sessions by reference, or run `meridian session index rebuild`. A
+root whose history index is first being built takes up to 60 seconds. Common words can fill the
+100-hit cap with the newest sessions. Corpus
 `session search` includes bound archived chats whose native file is still on disk; ZIP snapshots
 are left out and reported as a warning (search one by reference:
 `session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable

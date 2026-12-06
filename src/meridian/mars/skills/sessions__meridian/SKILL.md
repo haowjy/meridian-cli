@@ -52,7 +52,9 @@ window. It adds `--tools` when the hit may sit in an assistant step's tool outpu
 For interrupted or multi-day work, list all related sessions first with
 `meridian work sessions WORK_ID --all`.
 
-A search of one session reads it to the end. A corpus search that prints
+A search of one session reads it to the end. `--work WORK_ID` on a work item of up
+to 100 sessions reads every session the index lacks, for up to 10 seconds. A corpus
+search that prints
 `Searched N/M sources (incomplete: ...)` never looked at the rest, so no match
 there says nothing about them. List the work's sessions and search each by
 reference:
@@ -75,7 +77,7 @@ meridian session log cNNN --segment S --around N
 For long histories or several sessions, have a session-mining agent find the passages,
 if one is listed: pass a prompt file with the question and the session, spawn or work IDs
 you know, then open the passages it returns and read them yourself. It is read-only: it
-returns quotes in its report, so don't ask it to write files or run scripts. You know the work and it sees only its brief, so the
-judgment of what was chosen stays with you. If you are that agent, search directly
-rather than delegating. Read narrowly first, widen only when the missing context
-requires it.
+returns quotes in its report, so don't ask it to write files or run scripts. You know
+the work and it sees only its brief, so the judgment of what was chosen stays with you.
+If you are that agent, search directly rather than delegating. Read narrowly first,
+widen only when the missing context requires it.

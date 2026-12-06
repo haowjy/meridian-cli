@@ -1,6 +1,6 @@
 ---
 name: session-miner
-description: "Find what the user said in earlier Meridian sessions. Pass the question and any known session, spawn or work IDs. Read-only: returns quotes with cursors in its report and writes no files."
+description: "Find what the user said in earlier Meridian sessions. Pass the question and any known session, spawn or work IDs. Read-only: returns quotes, each with the `meridian session log` command that opens it, and writes no files."
 mode: subagent
 sandbox: read-only
 tools:

@@ -38,7 +38,7 @@ through `LocalJSONLSink`, with the row's spawn ID as owner, and adds a
 names can include prefixes of conversation IDs from other projects.
 
 With no targets, the daemon uses the invoking spawn's runtime root and ID
-if the environment names both. If it has neither a held row nor a complete caller identity,
+if the environment names both. With no targets and no complete caller identity,
 it writes to stderr, outside `telemetry query`. The daemon uses the sinks directly rather
 than changing the process-global router or making shutdown wait for a flush.
 
