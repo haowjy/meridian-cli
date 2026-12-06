@@ -410,6 +410,13 @@ def _session_search(
         bool,
         Parameter(name="--global", help="Search all local Meridian runtime roots."),
     ] = False,
+    limit: Annotated[
+        int | None,
+        Parameter(
+            name="--limit",
+            help="At most N matches (default: 100 across sessions, all in one session).",
+        ),
+    ] = None,
 ) -> None:
     from meridian.lib.ops.session_search import SessionSearchInput, session_search_sync
 
@@ -422,6 +429,7 @@ def _session_search(
                 work_id=work_id,
                 workspace=workspace,
                 global_scope=global_scope,
+                limit=limit,
                 project_root=_session_project_root(file_path),
             )
         )
@@ -644,6 +652,7 @@ def register_session_commands(app: App) -> None:
                 '  meridian session search "auth bug" c123\n\n'
                 '  meridian session search "timeout" --workspace\n\n'
                 '  meridian session search "report" --work feature/api-audit\n\n'
+                '  meridian session search "auth" --global --limit 20\n\n'
                 "Search is case-insensitive. Each match includes an Open command.\n"
             ),
             "meridian.session.repair": (

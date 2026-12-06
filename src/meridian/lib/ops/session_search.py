@@ -8,7 +8,7 @@ from pathlib import Path
 from shlex import quote
 from typing import NamedTuple
 
-from pydantic import BaseModel, ConfigDict, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
@@ -41,6 +41,7 @@ from meridian.lib.state.history_index import (
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.native_search_index import SearchRow, discard_native_search_index
 
+_CORPUS_HIT_LIMIT = 100
 _PREVIEW_LIMIT = 200
 _OPEN_CONTEXT = 5
 
@@ -61,6 +62,8 @@ class SessionSearchInput(BaseModel):
     work_id: str | None = None
     workspace: bool = False
     global_scope: bool = False
+    # None: 100 hits for a corpus, every hit in one session.
+    limit: int | None = Field(default=None, gt=0)
 
 
 class SessionSearchMatch(BaseModel):
@@ -140,7 +143,7 @@ class SessionSearchOutput(BaseModel):
             if self.warnings:
                 reasons.append(f"{len(self.warnings)} warnings")
             if self.truncated:
-                reasons.append("100-hit cap reached")
+                reasons.append(f"{len(self.matches)}-hit limit reached (--limit)")
             if not reasons:
                 reasons.extend(self.errors or ("coverage incomplete",))
             coverage = (
@@ -333,7 +336,8 @@ def _search_single_target(payload: SessionSearchInput, *, query: str) -> Session
         chat_id=payload.ref.strip() or transcript.target.source.session_id,
     )
     return SessionSearchOutput(
-        matches=tuple(matches),
+        matches=tuple(matches[: payload.limit]),
+        truncated=payload.limit is not None and len(matches) > payload.limit,
         errors=() if transcript.search_ready else transcript.read_reasons,
         warnings=("; ".join(transcript.read_reasons),)
         if transcript.search_ready and transcript.read_reasons
@@ -406,6 +410,7 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
         else resolve_project_authority(payload.project_root).project_root
     )
     runtime_root = roots.runtime_root if roots is not None else None
+    limit = payload.limit or _CORPUS_HIT_LIMIT
     started = time.monotonic()
     deadline = started + QUERY_TIMEOUT
     cold_deadline = started + INITIALIZATION_TIMEOUT
@@ -433,7 +438,8 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             return
         try:
             candidates.extend(
-                (row, scope, projection) for row in projection.search(query, deadline=until)
+                (row, scope, projection)
+                for row in projection.search(query, limit=limit + 1, deadline=until)
             )
         except (sqlite3.DatabaseError, TimeoutError) as exc:
             if isinstance(exc, sqlite3.DatabaseError) and not any(
@@ -491,11 +497,11 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
     candidates.sort(key=lambda item: (-item[0].activity, item[0].segment or 0, item[0].ordinal))
     matches = tuple(
         _render_match(row, scope, projection, query=query, runtime_root=runtime_root)
-        for row, scope, projection in candidates[:100]
+        for row, scope, projection in candidates[:limit]
     )
     return SessionSearchOutput(
         matches=tuple(matches),
-        truncated=len(candidates) > 100,
+        truncated=len(candidates) > limit,
         errors=tuple(errors),
         warnings=tuple(warnings),
         sources_total=total,

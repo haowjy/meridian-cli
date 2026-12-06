@@ -58,11 +58,13 @@ search that prints
 `Searched N/M sources (incomplete: ...)` never looked at the rest, so no match
 there says nothing about them. When it stopped at its time limit, it adds a line
 naming `meridian session index rebuild`, which indexes every session of the project
-in one run. Otherwise list the work's sessions and search each by reference:
+in one run. Otherwise list the work's sessions and search each by reference.
+`--limit N` keeps a search to N matches; use it through the Meridian tool, whose
+output you can't pipe to `head`:
 
 ```bash
 meridian work sessions WORK_ID --all
-meridian session search "auth" cNNN
+meridian session search "auth" cNNN --limit 20
 ```
 
 The human's answers are often short ("yes, fix them all") and share no words with

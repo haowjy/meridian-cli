@@ -283,14 +283,15 @@ reports the rest as pending. Sessions whose transcript is gone come last, so the
 budget while newer ones wait. When a search stops at its time limit, it prints a line saying so:
 
 ```text
-Searched 854/7145 sources (incomplete: 6290 pending; 340 runtime roots not searched; 100-hit cap reached).
+Searched 854/7145 sources (incomplete: 6290 pending; 340 runtime roots not searched; 100-hit limit reached (--limit)).
 Stopped at the time limit. Run `meridian session index rebuild` to index the rest, or narrow the search with a REF or --work.
 ```
 
 No match then says nothing about the sessions it didn't reach. Run the rebuild once to index
 every session, or search one session by reference or a work item with `--work`. A
-root whose history index is first being built takes up to 60 seconds. Common words can fill the
-100-hit cap with the newest sessions. Corpus
+root whose history index is first being built takes up to 60 seconds. A corpus search prints the 100
+newest matches and a session search every match; `--limit N` sets the number for either, and
+says when there were more. Common words can fill the 100 with the newest sessions. Corpus
 `session search` includes bound archived chats whose native file is still on disk; ZIP snapshots
 are left out and reported as a warning (search one by reference:
 `session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable
