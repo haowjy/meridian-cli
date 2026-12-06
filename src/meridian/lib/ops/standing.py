@@ -249,6 +249,10 @@ def standing_sync(ref: str | None = None) -> StandingOutput:
         try:
             row = spawn_store.get_spawn(runtime_root, spawn_id)
         except SpawnStateQuarantined:
+            # The caller still gets its orders with no agent; a named session's damaged
+            # or newer-build row is the answer to the question asked.
+            if subject.named:
+                raise
             row = None
     agent = ((row.agent or "").strip() or None) if row is not None else None
     if subject.named and chat_id is None and row is not None:
