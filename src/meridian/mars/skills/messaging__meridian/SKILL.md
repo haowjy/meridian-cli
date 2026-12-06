@@ -47,8 +47,9 @@ human or the session that launched you.
 
 **When a send fails,** the error says why. With `--json`, `error.kind` says whether to
 send again: only `maybe_delivered` may have arrived, and every other kind means nothing
-was sent. When nothing was sent to a session, Meridian saves your text and prints the
-commands that use it. Cases the error alone doesn't tell you how to handle:
+was sent. When the session isn't running (`not_running`) or is cold (`cold`), Meridian
+saves your text and prints the commands that use it. Cases the error alone doesn't tell
+you how to handle:
 - `not_running`, finished: the spawn ended, often because it reported. The printed
   command starts paid work: `spawn --continue <id>` resumes that session, and `--from`
   starts a new one with its context. If you wanted an answer, read its report first

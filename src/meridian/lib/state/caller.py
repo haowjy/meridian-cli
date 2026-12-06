@@ -98,10 +98,11 @@ def find_caller_row(spawn_id: str, own_root: Path | None) -> tuple[Path, "SpawnR
     from meridian.lib.state.machine_ids import claim_root
     from meridian.lib.state.spawn_status import read_derived
 
-    for root in (own_root, claim_root(spawn_id)):
-        row = read_derived(root, spawn_id) if root is not None else None
-        if root is not None and row is not None:
-            return root, row
+    if own_root is not None and (row := read_derived(own_root, spawn_id)) is not None:
+        return own_root, row
+    root = claim_root(spawn_id)
+    if root is not None and (row := read_derived(root, spawn_id)) is not None:
+        return root, row
     return None
 
 
