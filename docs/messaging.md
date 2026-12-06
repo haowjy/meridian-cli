@@ -105,6 +105,23 @@ Run the printed command if you want to start work. It continues the same spawn
 when its native session is available. Otherwise it starts a new spawn with
 `--from`, which carries a reference to the previous work without resuming its
 conversation. Neither happens automatically, even when the spawn was cancelled.
+
+Continuing is cheap only while the session's prompt cache is warm: about 5 minutes after it
+finished for Claude, OpenCode and Pi, 30 for Codex and agy, or the TTL its idle sensor
+recorded. Past that window, `--continue` re-reads the whole conversation at full price, so
+`--from` comes first and `--continue` second:
+
+```console
+$ meridian message p20417 "Rebase and re-run the tests."
+Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation.
+Use the saved text:
+  meridian spawn --from p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+Or:
+  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+```
+
+The window is judged the way a running session is held as [cold](#a-cold-session-is-not-woken),
+counted from when the spawn finished.
 A session that stopped moments ago can still be listed as running while it no longer
 takes messages (`connection refused: spawn p20417 is not running`). Its text is saved the
 same way, and the command uses `--from`, because a spawn listed as running can't be
@@ -179,7 +196,8 @@ option, a missing address) is kind `usage`.
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
 and `error.command` is the suggested command. A saved `cold` message also
 has `error.wake_command`. When there is another way to use the text, `error.alternative_command`
-holds it: the `spawn --from` command after a `/clear`. A command that requires retyping has no
+holds it: the `spawn --from` command after a `/clear`, and `spawn --continue` for a session
+finished past its cache window. A command that requires retyping has no
 `error.saved_path`. For a remote address, the saved path is local and the
 command includes `--machine`.
 

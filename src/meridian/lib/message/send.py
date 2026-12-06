@@ -447,6 +447,8 @@ def _delivered_or_failed(
                 project=caller_path(project) if isinstance(project, str) else None,
                 wake=wake,
                 moved_to=moved_to,
+                # An older build sends none: `--continue` comes first, as it did there.
+                cache_expired=resume is not None and plan.get("cache_expired") is True,
                 claimed=tuple(
                     ref
                     for ref in (resume, wake, moved_to)

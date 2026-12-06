@@ -52,7 +52,9 @@ saves your text and prints the commands that use it. Cases the error alone doesn
 you how to handle:
 - `not_running`, finished: the spawn ended, often because it reported. The printed
   command starts paid work: `spawn --continue <id>` resumes that session, and `--from`
-  starts a new one with its context. If you wanted an answer, read its report first
+  starts a new one with its context. Once the session's prompt cache has expired,
+  `--from` is printed first and `--continue` under "Or:", because continuing re-reads
+  the whole conversation. If you wanted an answer, read its report first
   (`meridian spawn report show <id>`). Run the command only when that work is yours to
   start. `--wake` doesn't help: it never reaches a finished session.
 - `not_running` after `/clear`: the session continues in a new chat, and the error names

@@ -87,9 +87,11 @@ class Retry:
     wake: str | None = None
     moved_to: str | None = None
     """The chat the running session moved to (``/clear``), which a message reaches."""
-    # Of ``resume``, ``wake`` and ``moved_to``, the machine-wide IDs: they find their project from
-    # anywhere on their machine, so their commands carry no ``-C``. Decided where the
-    # session lives; the sender's machine has no claims for it.
+    cache_expired: bool = False
+    """``resume``'s prompt cache has cooled since it finished, so ``--from`` comes first."""
+    # Of ``resume``, ``wake`` and ``moved_to``, the machine-wide IDs: they find their
+    # project from anywhere on their machine, so their commands carry no ``-C``. Decided
+    # where the session lives; the sender's machine has no claims for it.
     claimed: tuple[str, ...] = ()
 
 
@@ -158,6 +160,7 @@ def result_json(result: MessageResult) -> dict[str, object]:
                 "project": result.retry.project,
                 "wake": result.retry.wake,
                 "moved_to": result.retry.moved_to,
+                "cache_expired": result.retry.cache_expired,
                 "claimed": list(result.retry.claimed),
             }
         payload["error"] = error
