@@ -155,6 +155,22 @@ class NativeSessionUnavailable(NativeIdentityError):
         return fields
 
 
+class NativeHarnessAmbiguous(NativeIdentityError):
+    """A native session ID is recorded under more than one harness, and nothing names which."""
+
+    failure_code = "ambiguous_harness"
+
+    def __init__(self, ref: str) -> None:
+        self.ref = ref
+        super().__init__(
+            "Native session reference is ambiguous across harnesses. "
+            "Specify --harness or use a tracked chat/spawn reference."
+        )
+
+    def lifecycle_fields(self) -> dict[str, object]:
+        return {"ref": self.ref}
+
+
 class NativeEntryMismatch(NativeIdentityError):
     """An owned initial identity contradicts the exact launch target."""
 
