@@ -385,7 +385,7 @@ def cmd_inbox_offer(
     only when the command runs where the message is.
     """
 
-    from meridian.cli.message import send_message
+    from meridian.lib.message.send import send_message
 
     options = get_global_options()
 

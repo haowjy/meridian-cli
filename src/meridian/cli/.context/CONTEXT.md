@@ -100,7 +100,8 @@ socket only after Claude publishes its inbox; bare or pre-2.1.224 primaries have
 no reply route. A socket file can remain after its server dies, so its existence
 is not a connection check.
 
-`send_message` returns a result and prints nothing; one printer prints it as text
+`send_message` (`lib/message/send.py`, shared with `inbox offer`) returns a result and
+prints nothing; one printer prints it as text
 or `--json`. Kinds are assigned by phase: before the first byte reaches the socket
 a failure has the kind of its cause, and after it any outcome without a parsed
 answer is `maybe_delivered`, so a script that resends on a plain failure never

@@ -17,10 +17,8 @@ from meridian.lib.inbox.models import Party
 from meridian.lib.inbox.store import InboxError
 from meridian.lib.machines.caller import MachineCaller, is_machine_call, machine_call_caller
 from meridian.lib.message.reply import saved_machine_by_id, way_back
-from meridian.lib.state import spawn_store
-from meridian.lib.state.caller import caller_runtime_root
+from meridian.lib.state.caller import caller_runtime_root, find_caller_row
 from meridian.lib.state.machine_identity import MachineIdentity
-from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.project_identity import ADHOC_PROJECT_ID_PREFIX
 from meridian.lib.state.runtime_root import (
     derive_runtime_root_from_project,
@@ -162,18 +160,18 @@ def resolve_caller(spawn_id: str | None, project_root: Path | None) -> InboxCall
         if project_root is not None
         else caller_runtime_root()
     )
-    for root in (own, claim_root(spawn_id)):
-        record = spawn_store.get_spawn(root, spawn_id) if root is not None else None
-        if record is not None and root is not None:
-            return InboxCaller(
-                spawn_id=spawn_id,
-                chat_id=record.continue_chat_id or spawn_id,
-                kind=record.kind,
-                project=project_of_root(root),
-                # A label only, so a name the inbox can't store is left out, not refused.
-                agent=record.agent if is_safe_field(record.agent or "") else None,
-                runtime_root=root,
-            )
+    found = find_caller_row(spawn_id, own)
+    if found is not None:
+        root, record = found
+        return InboxCaller(
+            spawn_id=spawn_id,
+            chat_id=record.continue_chat_id or spawn_id,
+            kind=record.kind,
+            project=project_of_root(root),
+            # A label only, so a name the inbox can't store is left out, not refused.
+            agent=record.agent if is_safe_field(record.agent or "") else None,
+            runtime_root=root,
+        )
     raise InboxError(
         (
             f"this command runs as session {spawn_id} (MERIDIAN_SPAWN_ID), "

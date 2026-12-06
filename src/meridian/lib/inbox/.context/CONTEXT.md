@@ -75,7 +75,7 @@ record, and the repeat tells it again. The lock is never held across the lookup 
 send: for a session on another machine each is a call there. Finding the session and
 sending are functions the caller passes in. The CLI passes `offer.local_target` (the spawn
 store) or, for `<machine>/<id>`, a lookup that asks that machine, and
-`cli/message.py:send_message`, which refuses a cold or stopped session itself, on this
+`lib/message/send.py:send_message`, which refuses a cold or stopped session itself, on this
 machine or through the other machine's own `message`. `ops/locate.run_is_live` is the one
 rule for whether a chat's run is live; `message` and `list --taken`
 (`offer.taker_running`) both use it.

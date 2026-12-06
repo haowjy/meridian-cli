@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from meridian.cli import message as message_cli
 from meridian.lib.core.delivery import (
     DeliveryKind,
     DeliveryRefused,
@@ -23,6 +22,7 @@ from meridian.lib.core.delivery import (
 from meridian.lib.harness.claude_boundary import claude_boundary_journal_path
 from meridian.lib.harness.claude_inbox import claude_primary_message_route
 from meridian.lib.launch.process.primary_control_socket import primary_control_socket
+from meridian.lib.message import send as message_cli
 from meridian.lib.message.reply import local_sender
 from meridian.lib.message.result import Delivered, Failed
 from meridian.lib.ops import locate as locate_module

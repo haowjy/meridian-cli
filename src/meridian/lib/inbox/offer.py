@@ -1,7 +1,7 @@
 """Offering a waiting message to a running primary session, and whether a session that
 holds a claim still runs.
 
-The send is the caller's: ``meridian message``'s delivery lives in the CLI today. So is
+The send is the caller's (``lib/message/send.py``'s ``send_message``), passed in. So is
 finding a session on another machine, which is a call to that machine.
 """
 
