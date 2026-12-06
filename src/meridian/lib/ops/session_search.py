@@ -83,6 +83,11 @@ class SessionSearchMatch(BaseModel):
     open_command: str
 
 
+def _roots_not_searched_error(count: int) -> str:
+    """JSON ``errors`` copy of ``roots_not_searched``, kept for older readers until 0.35.0."""
+    return f"{count} runtime roots not searched (deadline exceeded)"
+
+
 class SessionSearchOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -129,9 +134,14 @@ class SessionSearchOutput(BaseModel):
             reasons: list[str] = []
             if self.sources_pending:
                 reasons.append(f"{self.sources_pending} pending")
+            errors = [
+                error
+                for error in self.errors
+                if error != _roots_not_searched_error(self.roots_not_searched)
+            ]
             unavailable = max(0, self.sources_not_searched - self.sources_pending)
             if unavailable:
-                reason_counts = Counter(error.partition(": ")[2] or error for error in self.errors)
+                reason_counts = Counter(error.partition(": ")[2] or error for error in errors)
                 if reason_counts:
                     reasons.extend(
                         f"{count} unavailable ({reason})" for reason, count in reason_counts.items()
@@ -145,7 +155,7 @@ class SessionSearchOutput(BaseModel):
             if self.truncated:
                 reasons.append(f"{len(self.matches)}-hit limit reached (--limit)")
             if not reasons:
-                reasons.extend(self.errors or ("coverage incomplete",))
+                reasons.extend(errors or ("coverage incomplete",))
             coverage = (
                 f"Searched {searched}/{self.sources_total} sources (incomplete: "
                 f"{'; '.join(reasons)})."
@@ -452,6 +462,7 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
     for position, scope in enumerate(scopes):
         if time.monotonic() >= (max(cold_deadline, deadline) if cold else deadline):
             roots_not_searched = len(scopes) - position
+            errors.append(_roots_not_searched_error(roots_not_searched))
             break
         try:
             opened = time.monotonic()

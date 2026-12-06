@@ -592,9 +592,21 @@ def _session_restore(
     )
 
 
-def _session_index_status(emit: Emitter) -> None:
+def _session_index_status(
+    emit: Emitter,
+    reset: Annotated[bool, Parameter(name="--reset", show=False)] = False,
+    metadata_only: Annotated[bool, Parameter(name="--metadata-only", show=False)] = False,
+) -> None:
     from meridian.lib.ops.session_index import SessionIndexStatusInput, session_index_status_sync
 
+    # Status accepted the rebuild flags before `index` became a group; removed in 0.35.0.
+    for flag, given in (("--reset", reset), ("--metadata-only", metadata_only)):
+        if given:
+            print(
+                f"meridian: {flag} only applies to `session index rebuild`; ignored. "
+                "Accepting it here is deprecated and ends in 0.35.0.",
+                file=sys.stderr,
+            )
     emit(session_index_status_sync(SessionIndexStatusInput(project_root=cli_project_root_posix())))
 
 
