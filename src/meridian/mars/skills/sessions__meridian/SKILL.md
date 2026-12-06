@@ -58,7 +58,9 @@ search that prints
 `Searched N/M sources (incomplete: ...)` never looked at the rest, so no match
 there says nothing about them. When it stopped at its time limit, it adds a line
 naming `meridian session index rebuild`, which indexes every session of the project
-in one run. Otherwise list the work's sessions and search each by reference.
+in one run; `meridian session index status` counts what is indexed. The Meridian tool
+runs status but refuses rebuild, so from Codex or agy ask the person to run it, or
+narrow instead. To narrow, list the work's sessions and search each by reference.
 `--limit N` keeps a search to N matches; use it through the Meridian tool, whose
 output you can't pipe to `head`:
 
