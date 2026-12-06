@@ -184,7 +184,7 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 | `meridian session repair REF` | Read-only. For an unbound chat (`c123`, its spawn `p123`, a raw harness session ID, or a symbolic reference), lists candidate native session files with evidence and the exact bind command; for a bound chat, shows its binding |
 | `meridian session repair REF --native PATH [--force]` | Bind an unbound chat to that native session file after validation; `--force` accepts a cwd mismatch or a start outside the chat's time window |
 | `meridian session relocate --from OLD --to NEW [--dry-run]` | After a project directory moved (`OLD` no longer exists): rewrite every chat's recorded paths under `OLD` to `NEW`, plus spawn rows, work items and `task` links, and update each harness's own record of the directory. Refused while `OLD` exists |
-| `meridian session relocate CHAT [--from OLD] [--to DIR] [--native PATH] [--dry-run]` | Move one chat (and chats sharing its native session) to `DIR`, default the current project; works while `OLD` still exists. `--native` (Claude only) picks the transcript file to link |
+| `meridian session relocate REF [--from OLD] [--to DIR] [--native PATH] [--dry-run]` | Move one chat (and chats sharing its native session) to `DIR`, default the current project; works while `OLD` still exists. `REF` is a chat ID, or a spawn ID or selector for the chat that spawn continues in; a chat of another project is refused with the `-C` command to run. `--native` (Claude only) picks the transcript file to link |
 
 `session repair` never rebinds a bound chat: only `session relocate` changes recorded paths.
 `repair --native` refuses a bound chat, a file that is not a valid native session for the chat's
