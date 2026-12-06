@@ -3,11 +3,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.transcript import ToolCall
+from meridian.lib.harness.transcript import DefaultTranscriptEventParser, ToolCall
 from meridian.lib.ops.session_log_render import render_session_log
 from meridian.lib.ops.session_render import (
     SessionWindow,
@@ -98,6 +98,12 @@ class SessionLogOutput(BaseModel):
     next_segment_command: str | None = None
     hints: tuple[str, ...] = ()
     truncate: bool = True
+    # The reading harness's ``display``; text output only, so JSON keeps the stored text.
+    _display: Callable[[str], str] | None = PrivateAttr(default=None)
+
+    def displayed_with(self, display: Callable[[str], str]) -> SessionLogOutput:
+        self._display = display
+        return self
 
     @property
     def messages(self) -> tuple[SessionLogEntryMessage, ...]:
@@ -121,6 +127,7 @@ class SessionLogOutput(BaseModel):
             hints=self.hints,
             truncate=self.truncate,
             verbosity=resolved_ctx.verbosity,
+            display=self._display or DefaultTranscriptEventParser().display,
         )
         return f"{self.view_label}\n{text}" if self.view_label else text
 
@@ -492,7 +499,7 @@ def select_session_log_window(
             + parsed.read_reasons
         ),
         truncate=payload.truncate,
-    )
+    ).displayed_with(parsed.parser.display)
 
 
 def session_log_sync(

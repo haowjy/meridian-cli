@@ -16,6 +16,7 @@ from meridian.lib.harness.opencode_transcript import (
     iter_v1_session_events,
     iter_v2_session_events,
     v2_message_event,
+    v2_message_parts,
 )
 from meridian.lib.state.native_identity import NativeKey
 
@@ -153,7 +154,10 @@ def read_opencode_v2_turn(key: NativeKey, turn_ids: tuple[str, ...]) -> str | No
                 (key.session_id, message_id),
             ).fetchone()
             if row is not None:
-                report = extract_last_assistant_report([v2_message_event(row, key.session_id)])
+                parts = v2_message_parts(connection, key.session_id, message_id)
+                report = extract_last_assistant_report(
+                    [v2_message_event(row, key.session_id, parts)]
+                )
                 if report:
                     return report
     return None

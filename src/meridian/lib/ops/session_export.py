@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import re
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -10,14 +10,13 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.refs import parse_ref
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.transcript import TranscriptMessage
+from meridian.lib.harness.transcript import ToolCall, TranscriptMessage, preview
 from meridian.lib.ops.locate import ChatHit, Located, SpawnHit
 from meridian.lib.ops.session_transcript import read_session_transcript
 from meridian.lib.state import session_identity
 from meridian.lib.state.history_index import indexed_spawn_scan
 from meridian.lib.state.paths import LaunchPaths
 
-_TOOL_CALL_RE = re.compile(r"^\[tool:\s*(?P<name>[^\]\s]+)(?:\s+(?P<body>.*))?\]$", re.DOTALL)
 _TOOL_RESULT_PREFIX = "[tool_result]"
 _SHORT_TOOL_RESULT_MAX_LINES = 7
 _LONG_TOOL_RESULT_PREVIEW_LINES = 5
@@ -52,10 +51,8 @@ def _role_label(role: str) -> str:
     return normalized.title() or "Message"
 
 
-def _tool_summary(name: str, body: str) -> str:
-    normalized = body.strip() or name
-    first_line = normalized.splitlines()[0].strip()
-    return first_line or name
+def _tool_summary(tool_call: ToolCall) -> str:
+    return preview(tool_call.body) or tool_call.name
 
 
 def _blockquote(lines: list[str]) -> str:
@@ -77,59 +74,39 @@ def _render_tool_result(command: str | None, body: str) -> str:
             ]
         )
 
-    preview = lines[:_LONG_TOOL_RESULT_PREVIEW_LINES]
-    remaining = len(lines) - len(preview)
+    head = lines[:_LONG_TOOL_RESULT_PREVIEW_LINES]
+    remaining = len(lines) - len(head)
     return _blockquote(
         [
             f"`{command_label}` —",
-            *preview,
+            *head,
             f"... {remaining} more lines",
         ]
     )
 
 
-def _render_message(message: TranscriptMessage) -> str | None:
-    role = message.role.strip().lower()
-    content = message.content.strip()
-    if not content:
-        return None
-    if role == "system":
-        return None
-
-    tool_call = _TOOL_CALL_RE.match(content)
-    if tool_call is not None:
-        name = tool_call.group("name").strip()
-        body = (tool_call.group("body") or "").strip() or name
-        return _blockquote([f"`{_tool_summary(name, body)}`"])
-
-    if content.startswith(_TOOL_RESULT_PREFIX):
-        body = content[len(_TOOL_RESULT_PREFIX) :].strip() or "(no output)"
-        return _render_tool_result(None, body)
-
-    return "\n".join([f"**{_role_label(role)}:**", "", content])
-
-
-def _render_messages(messages: list[TranscriptMessage]) -> list[str]:
+def _render_messages(messages: list[TranscriptMessage], display: Callable[[str], str]) -> list[str]:
     rendered: list[str] = []
     pending_tool: str | None = None
     first_user_message = True
     for message in messages:
         role = message.role.strip().lower()
-        content = message.content.strip()
-        if not content or role == "system":
+        if role == "system":
             continue
 
-        tool_call = _TOOL_CALL_RE.match(content)
-        if tool_call is not None:
-            name = tool_call.group("name").strip()
-            body = (tool_call.group("body") or "").strip() or name
-            pending_tool = _tool_summary(name, body)
+        if message.tool_call is not None:
+            pending_tool = _tool_summary(message.tool_call)
             continue
 
-        if content.startswith(_TOOL_RESULT_PREFIX):
-            body = content[len(_TOOL_RESULT_PREFIX) :].strip() or "(no output)"
+        if message.is_tool_result:
+            body = display(message.content.strip().removeprefix(_TOOL_RESULT_PREFIX)).strip()
+            body = body or "(no output)"
             rendered.append(_render_tool_result(pending_tool, body))
             pending_tool = None
+            continue
+
+        content = display(message.content).strip()
+        if not content:
             continue
 
         if pending_tool is not None:
@@ -140,9 +117,7 @@ def _render_messages(messages: list[TranscriptMessage]) -> list[str]:
             if not first_user_message:
                 rendered.append("---")
             first_user_message = False
-        rendered_message = _render_message(message)
-        if rendered_message:
-            rendered.append(rendered_message)
+        rendered.append("\n".join([f"**{_role_label(role)}:**", "", content]))
 
     if pending_tool is not None:
         rendered.append(_blockquote([f"`{pending_tool}`"]))
@@ -278,6 +253,7 @@ def _render_markdown(
     source: str,
     metadata: list[str],
     messages: list[TranscriptMessage],
+    display: Callable[[str], str],
     appendices: list[str],
 ) -> str:
     parts = [f"# Session {session_id}", ""]
@@ -285,7 +261,7 @@ def _render_markdown(
     if meta:
         parts.extend(meta)
         parts.append("")
-    parts.extend(_render_messages(messages))
+    parts.extend(_render_messages(messages, display))
     if appendices:
         parts.extend(["", "## Spawn Reports", "", *appendices])
     return "\n\n".join(part for part in parts if part != "").rstrip() + "\n"
@@ -321,6 +297,7 @@ def session_export_sync(
         source=transcript.target.source.source_label,
         metadata=_session_metadata(subject),
         messages=_flatten_segments(transcript.segments, transcript.segment_setups),
+        display=transcript.parser.display,
         appendices=appendices,
     )
     if transcript.target.view_label:

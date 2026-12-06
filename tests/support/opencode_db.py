@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from typing import cast
 
 OpenCodeDbMessage = tuple[str, dict[str, object], list[dict[str, object]]]
 OpenCodeV2Message = tuple[str, dict[str, object]]
@@ -19,8 +20,13 @@ def write_opencode_v2_db_session(
     parent_id: str | None = None,
     title: str | None = None,
     idle_outcome: str | None = None,
+    part_rows: bool = False,
 ) -> None:
-    """Write a minimal V2 ``session_v2``/``session_message`` SQLite fixture."""
+    """Write a minimal V2 ``session_v2``/``session_message`` SQLite fixture.
+
+    ``part_rows`` stores each message's ``content`` parts as ``session_part`` rows and
+    leaves ``content`` empty, the way newer OpenCode writes them.
+    """
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path) as connection:
@@ -45,6 +51,16 @@ def write_opencode_v2_db_session(
                 time_updated INTEGER NOT NULL,
                 data TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS session_part (
+                message_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                data TEXT NOT NULL,
+                PRIMARY KEY (message_id, ordinal)
+            );
             """
         )
         now = 1_789_782_212_000
@@ -57,12 +73,29 @@ def write_opencode_v2_db_session(
         )
         for index, (message_type, data) in enumerate(messages or []):
             timestamp = now + (index * 100)
+            message_id = f"{session_id}_msg_{index}"
+            content = data.get("content")
+            if part_rows and isinstance(content, list):
+                data = {**data, "content": []}
+                for ordinal, part in enumerate(cast("list[dict[str, object]]", content)):
+                    connection.execute(
+                        "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            message_id,
+                            session_id,
+                            ordinal,
+                            part.get("type"),
+                            timestamp,
+                            timestamp,
+                            json.dumps(part),
+                        ),
+                    )
             connection.execute(
                 "INSERT INTO session_message "
                 "(id, session_id, type, seq, time_created, time_updated, data) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
-                    f"{session_id}_msg_{index}",
+                    message_id,
                     session_id,
                     message_type,
                     index + 1,
@@ -188,6 +221,7 @@ def write_v2_fixture(
     model: dict[str, object] | None = None,
     parent_id: str | None = None,
     idle_outcome: str | None = None,
+    part_rows: bool = False,
 ) -> Path:
     path = tmp_path / "opencode.db"
     write_opencode_v2_db_session(
@@ -197,5 +231,6 @@ def write_v2_fixture(
         model={"id": "mimo-v2.5-free", "providerID": "opencode"} if model is None else model,
         parent_id=parent_id,
         idle_outcome=idle_outcome,
+        part_rows=part_rows,
     )
     return path

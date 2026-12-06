@@ -503,14 +503,38 @@ def iter_v2_session_events(
         "type": "session",
         "data": _raw_row(session),
     }
-    for message in connection.execute(
-        "SELECT type,seq,data FROM session_message WHERE session_id=? ORDER BY seq,time_created,id",
-        (normalized_session_id,),
-    ):
-        yield v2_message_event(message, normalized_session_id)
+    # Newer OpenCode keeps an assistant message's text, reasoning and tool calls in
+    # `session_part` and leaves `content` empty. Joining from the message side walks both
+    # tables' (session_id, ...) indexes in order, so rows stream without a sort buffer.
+    query = (
+        "SELECT m.id,m.type,m.seq,m.data,p.data AS part FROM session_message m "
+        "LEFT JOIN session_part p ON p.session_id=m.session_id AND p.message_id=m.id "
+        "WHERE m.session_id=? ORDER BY m.seq,m.time_created,m.id,p.ordinal"
+        if "session_part" in _table_names(connection)
+        else "SELECT id,type,seq,data,NULL AS part FROM session_message WHERE session_id=? "
+        "ORDER BY seq,time_created,id"
+    )
+    rows = connection.execute(query, (normalized_session_id,))
+    for _, group in groupby(rows, key=lambda row: row["id"]):
+        message_rows = list(group)
+        parts = [str(row["part"]) for row in message_rows if row["part"] is not None]
+        yield v2_message_event(message_rows[0], normalized_session_id, parts)
 
 
-def v2_message_event(message: sqlite3.Row, session_id: str) -> dict[str, object]:
+def v2_message_parts(connection: sqlite3.Connection, session_id: str, message_id: str) -> list[str]:
+    if "session_part" not in _table_names(connection):
+        return []
+    return [
+        str(row[0])
+        for row in connection.execute(
+            "SELECT data FROM session_part WHERE session_id=? AND message_id=? ORDER BY ordinal",
+            (session_id, message_id),
+        )
+    ]
+
+
+def v2_message_event(message: sqlite3.Row, session_id: str, parts: list[str]) -> dict[str, object]:
+    """One message row with its `session_part` rows (``data`` JSON, in ordinal order)."""
     payload = loads_json_object(str(message["data"]))
     return {
         "record": _V2_RECORD,
@@ -519,6 +543,7 @@ def v2_message_event(message: sqlite3.Row, session_id: str) -> dict[str, object]
         "seq": message["seq"],
         "session_id": session_id,
         "data": payload if payload is not None else {},
+        "parts": [loads_json_object(part) or {} for part in parts],
     }
 
 
@@ -741,7 +766,8 @@ def interpret_opencode_v2_record(
     """Translate one preserved V2 row into display events at the shared boundary.
 
     ``session_message.type`` is the message role: ``user`` carries top-level
-    ``text``; ``assistant`` carries a ``content`` part list. Unknown or malformed
+    ``text``; ``assistant`` carries its parts inline in ``content`` or as
+    ``session_part`` rows in ``parts``. Unknown or malformed
     rows yield no display and a rendering limit, never a successful empty.
     """
 
@@ -766,7 +792,11 @@ def interpret_opencode_v2_record(
         )
         return events, is_user, None
     if message_type == "assistant":
-        parts = _v2_content_parts(data_payload.get("content"))
+        # Inline `content` (older V2) and `session_part` rows (newer) never both hold parts.
+        parts = [
+            *_v2_content_parts(data_payload.get("content")),
+            *_v2_content_parts(event.get("parts")),
+        ]
         material, material_reason = _message_events(role="assistant", parts=parts)
         return list(material), False, material_reason
     return [], False, "Unsupported OpenCode V2 message type; rendering is incomplete."
@@ -815,4 +845,5 @@ __all__ = [
     "read_last_model",
     "resolve_opencode_db_path",
     "v2_message_event",
+    "v2_message_parts",
 ]

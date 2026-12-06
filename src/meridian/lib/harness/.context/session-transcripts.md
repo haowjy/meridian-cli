@@ -16,7 +16,9 @@ status (complete, known-incomplete, unavailable, or unsupported);
 `capture_qualify.py` holds the observers that own dialect tails; each adapter names its
 capture dialect and picks its observer (`capture_dialect`, `capture_observer`), and a harness
 without a dialect is unsupported. Each adapter also supplies the event parser `session log`
-uses (`transcript_parser`); the default is the shape-based shared parser. Only complete observations are sealed into
+uses (`transcript_parser`); the default is the shape-based shared parser. The parser's
+`display` makes message text readable for `session log` and `export` (Claude's tag markup,
+`claude_transcript.py`); `--raw`, JSON output and the search index keep the stored text. Only complete observations are sealed into
 `native-transcript.jsonl`. JSONL capture keeps raw lines; OpenCode keeps versioned
 raw-row envelopes. Unfinished dialect tails refuse publication.
 Resolved native files are distinct from explicit file inputs: their known native
@@ -38,9 +40,13 @@ source with `iter_session_events` instead: a V2 session missing from the store y
 events and capture ends `known-incomplete`, where `open_session_snapshot` raises. A file passed by path (`session log
 <file>`) is recognised by `session_detection.detect_transcript_file`, which asks each
 reader's `transcript_file_facts` (header, own store, session ID in the name, or a refusal
-such as OpenCode's database); `native_witness.Witness` is the
+such as OpenCode's database). The store that holds the file names its harness; a copy outside
+any store takes the harness whose header predicate matched, so those predicates must stay
+disjoint. `native_witness.Witness` is the
 shared freshness type. OpenCode session existence and the complete row read share one read-only
-transaction. Missing sources and database errors must not become empty iteration;
+transaction. A V2 assistant message keeps its parts inline in `content` (older OpenCode)
+or as `session_part` rows with `content` empty (newer); the reader attaches each message's
+rows, in `ordinal` order, to its event as `parts`. Missing sources and database errors must not become empty iteration;
 a present DB session wins over legacy JSON even when empty.
 
 Only the shared normalizer translates these records. It preserves initial-user

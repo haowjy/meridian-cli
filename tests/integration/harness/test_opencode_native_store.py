@@ -189,8 +189,11 @@ def _no_json_events(
     return iter(())
 
 
-def test_v2_rows_read_into_transcript_types(tmp_path: Path) -> None:
-    path = write_v2_fixture(tmp_path, parent_id="ses_parent", idle_outcome="succeeded")
+@pytest.mark.parametrize("part_rows", [False, True], ids=["inline-content", "session-part"])
+def test_v2_rows_read_into_transcript_types(tmp_path: Path, part_rows: bool) -> None:
+    path = write_v2_fixture(
+        tmp_path, parent_id="ses_parent", idle_outcome="succeeded", part_rows=part_rows
+    )
     events = list(iter_opencode_v2_db_events(session_id=V2_SESSION_ID, db_path=path))
 
     assert [event["record"] for event in events] == ["opencode.transcript.v2"] * 4
