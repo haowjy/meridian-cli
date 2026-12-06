@@ -114,6 +114,8 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
 
     prompt_file = ["--prompt-file", str(path)] if path is not None else []
     prompt = prompt_file or ["--prompt", "<message>"]
+    text = prompt_file or ["<message>"]
+    saved = str(path) if path is not None else None
     if retry.resume:
         spawn = command(["meridian", "spawn", "--continue", retry.resume, *prompt], retry.resume)
     else:
@@ -124,13 +126,14 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
         if machine is not None:
             route += ["--task-dir", "."]
         spawn = command(["meridian", "spawn", *route, *prompt])
+    if retry.moved_to is not None:
+        # The running session the sender meant is in its new chat; `--from` starts another.
+        message = command(["meridian", "message", retry.moved_to, *text], retry.moved_to)
+        return Recovery(saved, message, alternative=spawn)
     wake = None
     if retry.wake is not None:
-        wake = command(
-            ["meridian", "message", retry.wake, "--wake", *(prompt_file or ["<message>"])],
-            retry.wake,
-        )
-    return Recovery(str(path) if path is not None else None, spawn, wake)
+        wake = command(["meridian", "message", retry.wake, "--wake", *text], retry.wake)
+    return Recovery(saved, spawn, wake)
 
 
 def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> Failed:
@@ -156,6 +159,15 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
         else None
     )
     wake = (target.chat_id or row.id) if cold and row is not None else None
+    # Still running, but no longer in the chat the sender named: it ran `/clear`.
+    moved_to = (
+        row.current_chat_id
+        if row is not None
+        and not cold
+        and is_active_spawn_status(row.status)
+        and not target.is_live(row)
+        else None
+    )
     return replace(
         failure,
         retry=Retry(
@@ -165,8 +177,11 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
             if project is not None and (remote or project_is_named())
             else None,
             wake=wake,
+            moved_to=moved_to,
             claimed=tuple(
-                ref for ref in (resume, wake) if ref is not None and claim_root(ref) is not None
+                ref
+                for ref in (resume, wake, moved_to)
+                if ref is not None and claim_root(ref) is not None
             ),
         ),
     )

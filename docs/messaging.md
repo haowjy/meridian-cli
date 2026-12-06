@@ -123,6 +123,25 @@ saved messages; reclaiming the archived spawn or running
 `meridian doctor --prune` on an eligible spawn removes its local copies.
 If Meridian cannot save the message, the printed command shows where to retype it.
 
+### The session moved to a new chat
+
+A session that ran `/clear` keeps running in a new chat, and the chat you addressed no
+longer reaches it. Nothing is sent; the error names the new chat and prints a command that
+sends your saved text there, then one that starts a new spawn from the old chat instead:
+
+```console
+$ meridian message c100 "Rebase and re-run the tests."
+Error: chat c100 no longer has a running session (p100 moved to c101); nothing was sent.
+Use the saved text:
+  meridian message c101 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+Or:
+  meridian spawn --from c100 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+```
+
+The first reaches the session you meant. The second starts separate, paid work that sees
+the old chat as context. When the session is on another machine running an older Meridian, only
+the second command is printed.
+
 ### A cold session is not woken
 
 A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
@@ -158,8 +177,9 @@ parsed answer is `maybe_delivered`. An error raised before the command runs (an 
 option, a missing address) is kind `usage`.
 
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
-and `error.command` is the suggested spawn command. A saved `cold` message also
-has `error.wake_command`. A command that requires retyping has no
+and `error.command` is the suggested command. A saved `cold` message also
+has `error.wake_command`. When there is another way to use the text, `error.alternative_command`
+holds it: the `spawn --from` command after a `/clear`. A command that requires retyping has no
 `error.saved_path`. For a remote address, the saved path is local and the
 command includes `--machine`.
 

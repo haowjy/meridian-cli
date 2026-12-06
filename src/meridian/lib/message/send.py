@@ -437,6 +437,8 @@ def _delivered_or_failed(
             project = plan.get("project")
             resume = session_id("resume", chat=False)
             wake = session_id("wake") if kind == "cold" else None
+            # An older build sends no `moved_to`: its recovery is `--from` alone.
+            moved_to = session_id("moved_to") if kind == "not_running" else None
             # An older build sends no list: its IDs keep their -C.
             claimed = plan.get("claimed")
             retry = Retry(
@@ -444,9 +446,10 @@ def _delivered_or_failed(
                 resume=resume,
                 project=caller_path(project) if isinstance(project, str) else None,
                 wake=wake,
+                moved_to=moved_to,
                 claimed=tuple(
                     ref
-                    for ref in (resume, wake)
+                    for ref in (resume, wake, moved_to)
                     if ref is not None and isinstance(claimed, list) and ref in claimed
                 ),
             )
