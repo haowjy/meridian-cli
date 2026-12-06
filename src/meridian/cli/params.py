@@ -37,6 +37,18 @@ Target: Final = _Marker("Target")
 Stdin: Final = _Marker("Stdin")
 
 
+# Ref forms in help, by what the command does with the target. A chat ID names the run live
+# in that chat now, else the spawn that ran it. `locate_run` also accepts @-selectors
+# everywhere; they name finished spawns, so help lists them only where inspecting one makes
+# sense. A raw harness session ID resolves too, but help leaves it to `--continue` /
+# `--fork`, which document it.
+RUNNING_REF_FORMS: Final = (
+    "spawn ID or chat ID (a chat names the run live in it now, else the spawn that ran it)"
+)
+INSPECT_REF_FORMS: Final = f"{RUNNING_REF_FORMS}, or @latest / @last-failed / @last-completed"
+SELECTORS_NOTE: Final = "@-selectors also resolve but name finished spawns"
+
+
 @dataclass(frozen=True)
 class ForwardInHandler:
     """For selected Target values, the handler sends and interprets the remote request."""
@@ -44,4 +56,12 @@ class ForwardInHandler:
     matches: Callable[[str], bool]
 
 
-__all__ = ["Carried", "ForwardInHandler", "Stdin", "Target"]
+__all__ = [
+    "INSPECT_REF_FORMS",
+    "RUNNING_REF_FORMS",
+    "SELECTORS_NOTE",
+    "Carried",
+    "ForwardInHandler",
+    "Stdin",
+    "Target",
+]
