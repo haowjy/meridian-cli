@@ -111,10 +111,7 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
         route += ["--task-dir", "."]
 
     def command(argv: list[str]) -> str:
-        rendered = command_for_reader(shlex.join(argv), project=project, machine=machine)
-        if project is not None and machine is None:
-            rendered += " -C " + shlex.quote(str(project))
-        return rendered
+        return command_for_reader(shlex.join(argv), project=project, machine=machine)
 
     prompt_file = ["--prompt-file", str(path)] if path is not None else []
     spawn = command(["meridian", "spawn", *route, *(prompt_file or ["--prompt", "<message>"])])

@@ -406,9 +406,10 @@ def command_for_reader(
 ) -> str:
     """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
     run it. *project* is the project it is about, when there is one. A reader here gets ``-C``
-    with it when it is not the project this command runs in. In a command another machine asked
-    for, that reader is on the other machine: the command gets ``--machine <this machine>``,
-    and ``-C`` with *project*: the reader may be in another project.
+    with it unless their shell is in it (``_project_option_here``). In a command another
+    machine asked for, that reader is on the other machine: the command gets
+    ``--machine <this machine>``, and ``-C`` with *project*: the reader may be in another
+    project.
 
     An explicit *machine* names the machine the hint is about; when it is the reader's
     own machine, no routing option is needed.
@@ -440,15 +441,17 @@ def command_for_reader(
 
 
 def _project_option_here(project: Path | None) -> str:
-    """``-C`` for a reader on this machine when *project* is not where this command runs."""
+    """``-C`` for a reader on this machine unless the reader's shell is in *project*: it is
+    where this command runs and the user did not name it (``-C``, ``--project``, a claim's
+    re-run), which would mean the shell may be elsewhere."""
 
     if project is None:
         return ""
-    from meridian.lib.config.project_root import resolve_project_root_resolution
+    if not project_is_named():
+        from meridian.lib.config.project_root import resolve_project_root_resolution
 
-    here = resolve_project_root_resolution().project_root
-    if project.expanduser().resolve() == here:
-        return ""
+        if project.expanduser().resolve() == resolve_project_root_resolution().project_root:
+            return ""
     return f"-C {shlex.quote(project.as_posix())}"
 
 
