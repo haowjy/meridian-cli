@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-06
+
+### Added
+- Fresh spawns send the spawning session's model ID to Mars (`--spawner-model`), so agent profiles that set `cross-family: lab` automatically run on their first eligible backup from another lab instead of the spawner's lab.
+- `meridian spawn subagents` and `meridian spawn subagents NAME` pass `--spawner-model` to Mars so they show what a spawn from the current session will run, including why a same-lab default was passed over (`(same lab as your model)`), a per-session spawn note for `mode: primary` agents when a fresh spawn would substitute another lab's model, a notice when `cross-family` is enabled but the session's model is unknown, and `cross_family` (configured categories) and `selected.fell_back_reason` (`"cross_family_lab"` or `"no_route"`) in `--json` output.
+
+### Changed
+- Raised `MARS_MIN_VERSION` and pinned `mars-agents==0.46.0` (the Mars release that adds `--spawner-model`, `cross-family`, and `fell_back_reason`) and added unknown-flag upgrade guidance on `mars agents list` and `mars agents show` failures to match `build launch-bundle`.
+
 ## [0.34.0] - 2026-12-06
 
 ### Upgrade notes
