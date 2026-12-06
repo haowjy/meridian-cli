@@ -495,11 +495,20 @@ def _delivered_or_failed(
                 return None
 
             project = plan.get("project")
+            resume = session_id("resume", chat=False)
+            wake = session_id("wake") if kind == "cold" else None
+            # An older build sends no list: its IDs keep their -C.
+            claimed = plan.get("claimed")
             retry = Retry(
                 source=session_id("source"),
-                resume=session_id("resume", chat=False),
+                resume=resume,
                 project=caller_path(project) if isinstance(project, str) else None,
-                wake=session_id("wake") if kind == "cold" else None,
+                wake=wake,
+                claimed=tuple(
+                    ref
+                    for ref in (resume, wake)
+                    if ref is not None and isinstance(claimed, list) and ref in claimed
+                ),
             )
     return Failed(
         kind,

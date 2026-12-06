@@ -246,7 +246,13 @@ their own TUI asks for the directory.
 meridian session relocate --from ~/repos/tether --to ~/repos/muxen   # every chat under the old path
 meridian session relocate c419                                        # one chat (also while the old path exists)
 meridian session relocate c419 --dry-run                              # print the plan, change nothing
+meridian session relocate p107                                        # the chat spawn p107 continues in
 ```
+
+The one-chat form takes a chat ID, or a spawn ID or a selector such as `@latest` when you know the spawn
+rather than its chat. The chat must belong to the project you run from: relocate rewrites one project's
+records, so for a chat of another project it stops and prints the command with `-C` naming that
+project.
 
 Relocate rewrites Meridian's recorded paths and the harness's own record of the directory
 (Claude: links to the transcript; OpenCode: the session's directory; Pi: the transcript header;
@@ -254,7 +260,7 @@ Codex needs nothing). It prints a plan and an undo line, refuses chats that are 
 moves, deletes or truncates a transcript. Rerun the same command to finish after a crash. If it
 reports a refused harness change, follow the way out it prints.
 
-How it chooses the old path: `relocate cN` reads where the chat was recorded in the harness's
+How it chooses the old path: the one-chat form reads where the chat was recorded in the harness's
 own record, then the chat's `control_root`. A chat pinned to a worktree never has its worktree
 guessed as the old path, because the target is always the project root you run from. If the
 worktree itself moved, Meridian prints `meridian session relocate cN --from OLD --to <where it is

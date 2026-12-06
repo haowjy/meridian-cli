@@ -8,7 +8,7 @@ from cyclopts import Parameter
 
 from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.invocation import Emitter, emit
-from meridian.cli.params import Target
+from meridian.cli.params import INSPECT_REF_FORMS, Target
 from meridian.cli.utils import (
     resolve_cli_observer_context,
     resolve_cli_project_root,
@@ -28,7 +28,7 @@ def _report_show(
     spawn: Annotated[
         str | None,
         Target,
-        Parameter(name="--spawn", help="Spawn id or reference (e.g. @latest)."),
+        Parameter(name="--spawn", help=f"Spawn whose report to show: {INSPECT_REF_FORMS}."),
     ] = None,
     observe: Annotated[
         bool,
@@ -62,7 +62,14 @@ def _report_search(
     ] = "",
     spawn: Annotated[
         str | None,
-        Parameter(name="--spawn", help="Optional spawn id/reference to scope the search."),
+        Target,
+        Parameter(
+            name="--spawn",
+            help=(
+                f"Search only this spawn's reports: {INSPECT_REF_FORMS}. Omit to search your "
+                "own inside a spawn, else every report in the project."
+            ),
+        ),
     ] = None,
     limit: Annotated[
         int,

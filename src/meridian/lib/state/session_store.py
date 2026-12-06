@@ -35,6 +35,7 @@ from meridian.lib.state.native_binding import BindOutcome, Conflict, bind, repor
 from meridian.lib.state.native_identity import (
     BindSource,
     NativeEntryMismatch,
+    NativeHarnessAmbiguous,
     NativeKeyFields,
     NativeSessionUnavailable,
 )
@@ -1195,10 +1196,7 @@ def native_generations(
         and (harness is None or record.harness == harness)
     ]
     if len({record.harness for record in matches}) > 1:
-        raise ValueError(
-            "Native session reference is ambiguous across harnesses. "
-            "Specify --harness or use a tracked chat/spawn reference."
-        )
+        raise NativeHarnessAmbiguous(normalized)
     if len({key for record in matches if (key := record.native_key()) is not None}) > 1:
         raise NativeSessionUnavailable(normalized, "ambiguous_native_file")
     return sorted(

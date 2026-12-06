@@ -27,7 +27,7 @@ from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.adapter import NativeRelocation
 from meridian.lib.launch.session_links import session_task_link_path
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.ops.locate import local_id
+from meridian.lib.ops.locate import locate_chat
 from meridian.lib.ops.relocate_gate import (
     adapter_for,
     chat_key,
@@ -38,6 +38,7 @@ from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.platform.atomic import atomic_symlink
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state import session_store, spawn_store, work_repository
+from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.event_store import utc_now_iso
 from meridian.lib.state.native_identity import NativeKeyFields
 from meridian.lib.state.paths import RuntimePaths, rebase_path
@@ -498,21 +499,42 @@ class _Request:
         )
 
 
+def _chat_here(project_root: Path, runtime_root: Path | None, ref: str) -> str:
+    """The chat ``ref`` names, which must be this project's: relocation rewrites one
+    project's records, so a chat found through its claim elsewhere is run from there."""
+
+    target = locate_chat(project_root, ref, runtime_root=runtime_root)
+    if runtime_root is not None and same_runtime_root(target.runtime_root, runtime_root):
+        return target.chat_id
+    named = ref if ref == target.chat_id else f"{ref} (chat {target.chat_id})"
+    command = f"meridian session relocate {target.chat_id}"
+    if target.project_root is None:
+        command += " -C <path>"
+    rerun = command_for_reader(command, project=target.project_root)
+    raise ValueError(
+        f"{named} belongs to another project, and relocate moves chats within one project. "
+        f"Name that project with -C: `{rerun}`"
+    )
+
+
 def _resolve(payload: SessionRelocateInput) -> _Request:
     """Validate the input and settle ``old`` and ``new``, reading the chat once."""
-    chat = local_id(payload.ref) if payload.ref and payload.ref.strip() else None
-    if chat is not None and not is_chat_id(chat):
-        raise ValueError(f"'{chat}' is not a chat id (c123).")
-    if chat is None and (payload.from_root is None or payload.to_root is None):
+    ref = (payload.ref or "").strip() or None
+    if ref is None and (payload.from_root is None or payload.to_root is None):
         raise ValueError("Name a chat (`relocate c123`), or give both --from and --to.")
-    if chat is None and payload.native:
-        raise ValueError("--native picks one chat's transcript; give a chat id.")
+    if ref is None and payload.native:
+        raise ValueError("--native picks one chat's transcript; name the chat.")
 
     resolution = resolve_project_root_resolution(
         Path(payload.project_root).expanduser().resolve() if payload.project_root else None
     )
     project_root = resolution.project_root
     roots = resolve_roots_for_read(str(project_root))
+    chat = (
+        _chat_here(project_root, roots.runtime_root if roots else None, ref)
+        if ref is not None
+        else None
+    )
     if roots is None:
         raise ValueError(f"No Meridian state for {project_root}: nothing to relocate.")
     runtime_root, state_dir = roots.runtime_root, roots.project_state_dir

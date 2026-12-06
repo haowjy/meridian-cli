@@ -15,7 +15,7 @@ from cyclopts import App, Parameter
 
 from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.invocation import Emitter, emit
-from meridian.cli.params import Target
+from meridian.cli.params import CHAT_REF_FORMS, Target
 from meridian.cli.utils import cli_project_root_posix
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.depth import is_managed_meridian_session
@@ -477,7 +477,12 @@ def _session_relocate(
     ref: Annotated[
         str | None,
         Target,
-        Parameter(help="Chat id (c123) to relocate alone; omit with --from to relocate all."),
+        Parameter(
+            help=(
+                f"Chat to relocate alone: {CHAT_REF_FORMS}. It must be this project's. "
+                "Omit, with --from and --to, to relocate every chat."
+            )
+        ),
     ] = None,
     from_root: Annotated[
         str | None,
@@ -647,6 +652,14 @@ def register_session_commands(app: App) -> None:
                 "  meridian session repair c123 --native <native-session-file>\n\n"
                 "Without --native, repair is read-only: it lists candidate native files with\n"
                 "their evidence and the exact bind command. A bound chat is never rebound.\n"
+            ),
+            "meridian.session.relocate": (
+                "Examples:\n\n"
+                "  meridian session relocate c123\n\n"
+                "  meridian session relocate p107 --dry-run\n\n"
+                "  meridian session relocate --from ~/old/repo --to ~/new/repo\n\n"
+                "A spawn ID names the chat that spawn continues in. Relocate works inside one\n"
+                "project: for a chat of another project, name that project with -C.\n"
             ),
         },
         default_handler=None,

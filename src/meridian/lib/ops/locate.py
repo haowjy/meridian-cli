@@ -3,8 +3,9 @@
 ``locate`` answers "which thing is this?" and nothing else. Each command then takes
 the projection it needs and never re-classifies the string:
 
-- ``locate_run`` / ``resolve_spawn_target``: the spawn to inspect or act on, and the session
-  ``standing`` answers for.
+- ``locate_run`` / ``resolve_spawn_target``: the spawn to inspect or act on, the session
+  ``standing`` answers for, and the spawn ``spawn stats`` counts from.
+- ``locate_chat``: the chat to act on (``spawn stats --session``, ``session relocate``).
 - ``resolve_session_reference`` (``ops/reference.py``): the session to resume.
 - ``resolve_transcript_source`` (``ops/session_target.py``): the transcript to read, with the
   record and runtime root it was found in.
@@ -373,6 +374,31 @@ def locate_run(project_root: Path, ref: str, *, runtime_root: Path | None = None
     return RunTarget(owner, located.runtime_root, located.project_root, chat_id)
 
 
+class ChatTarget(NamedTuple):
+    """The chat a command acts on, with where it lives. ``project_root`` is as
+    ``SpawnHit.project_root``."""
+
+    chat_id: str
+    runtime_root: Path
+    project_root: Path | None
+
+
+def locate_chat(project_root: Path, ref: str, *, runtime_root: Path | None = None) -> ChatTarget:
+    """The chat a command acts on. A chat or native ref names that chat; a spawn ref or
+    selector names the chat that spawn continues in (after a ``/clear``, its newest)."""
+
+    located = locate(project_root, ref, runtime_root=runtime_root)
+    if isinstance(located, Untracked):
+        raise RefNotFound(located.native_id, "native")
+    if isinstance(located, ChatHit):
+        chat_id: str | None = located.chat.chat_id
+    else:
+        chat_id = located.spawn.continue_chat_id
+        if chat_id is None:
+            raise ValueError(f"Spawn {located.spawn.id} has no chat")
+    return ChatTarget(chat_id, located.runtime_root, located.project_root)
+
+
 def resolve_spawn_target(
     project_root: Path, ref: str, *, runtime_root: Path | None = None
 ) -> RunTarget:
@@ -401,6 +427,7 @@ def run_is_live(target: RunTarget) -> bool | None:
 
 __all__ = [
     "ChatHit",
+    "ChatTarget",
     "Located",
     "RunTarget",
     "SpawnHit",
@@ -409,6 +436,7 @@ __all__ = [
     "local_id",
     "local_ref",
     "locate",
+    "locate_chat",
     "locate_native",
     "locate_run",
     "require_project_dir",

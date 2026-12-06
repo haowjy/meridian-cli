@@ -63,5 +63,7 @@ def resolve_caller_spawn_id(spawn_id: str | None, ctx: RuntimeContext | None) ->
     if not candidate:
         candidate = str(runtime_context(ctx).spawn_id or "").strip()
     if not candidate:
-        raise ValueError("Spawn ID is required. Pass spawn_id or set MERIDIAN_SPAWN_ID.")
+        raise ValueError(
+            "Spawn ID is required. Name one, or run inside a spawn (MERIDIAN_SPAWN_ID)."
+        )
     return candidate

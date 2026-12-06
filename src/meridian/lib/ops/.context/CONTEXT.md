@@ -4,7 +4,7 @@ A spawn or chat ID asks `claim_root` first (`locate()`), so a claimed ID names i
 any project; selectors, native IDs and legacy IDs look in the current project. A located
 target carries its runtime root and project root (a row's `control_root`; that directory may
 be gone, which only commands that work in it refuse). A projection keeps that root
-(`RunTarget`, `SessionLogTarget.runtime_root` and `.located`): read the session's rows from
+(`RunTarget`, `ChatTarget`, `SessionLogTarget.runtime_root` and `.located`): read the session's rows from
 it, never from the invoking project's root, which for a claimed ID is another project's. A
 read about a named session (`standing REF`) locates the reference from the invoking project,
 then reads from the located roots and resolves the work item from the named chat with an empty
@@ -14,7 +14,10 @@ or `state/caller.py` and gets none for another root, so no observation, pin or o
 is written there. `-C` into another project still removes the caller's project-scoped
 variables for the whole invocation (`cli/main.py`); `--continue` of a claimed ID in another
 project re-runs the command under `-C` (`cli/project_reentry.py`) rather than trying to
-keep the caller's identity out of a launch. A command another machine sent with no `-C` that
+keep the caller's identity out of a launch. A claimed ID needs no `-C` when finding
+the session is all `-C` would do: the ID finds its project from anywhere on its machine. `-C`
+stays beside an unclaimed ID, and where it picks the project a command runs in rather than where its ID is found (`--from`,
+`--fork`, `session relocate`). A command another machine sent with no `-C` that
 needs a project (its catalog descriptor's `needs_project`) re-runs the same way under the
 project its `Target` IDs' claims name, or is refused before bootstrap: its current directory
 is that machine's home, which no read may answer for and no write may make a project of. The shared session reader also uses the caller block to catch bare references to the

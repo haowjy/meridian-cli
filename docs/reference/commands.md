@@ -80,9 +80,9 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn cancel-all` | Cancel running descendants without cancelling the caller; `--work SLUG`, `--include-primaries`, terminal-only `--include-others` |
 | `meridian spawn done [ID]` | Inside a child: close when its turn ends |
 | `meridian spawn rearm --reason "..." [ID]` | Inside a child: stay open; `--long`, `--reason-file PATH` |
-| `meridian spawn stats` | Totals: runs, successes, failures, cost, duration |
+| `meridian spawn stats [REF] [--session REF] [--flat]` | Totals (runs, successes, failures, cost, duration) for a spawn and its descendants, or with no `REF` the whole project; `--session` counts only one chat's runs. Each reference reads its own project; an unknown one is `not_found` |
 | `meridian spawn report show ID` | One spawn's report |
-| `meridian spawn report search "query"` | Search all spawn reports |
+| `meridian spawn report search "query" [--spawn REF]` | Search all spawn reports, or one spawn's; inside a spawn with no `--spawn`, its own. `--spawn <machine>/<id>` runs on that machine |
 | `meridian spawn message ADDRESS --message TEXT` | Deprecated name of `meridian message`; removed in 0.31.0 |
 
 `spawn list` filters: `--view` (`active` default, `recent`, `all`, `running`, `completed`,
@@ -184,7 +184,7 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 | `meridian session repair REF` | Read-only. For an unbound chat (`c123`, its spawn `p123`, a raw harness session ID, or a symbolic reference), lists candidate native session files with evidence and the exact bind command; for a bound chat, shows its binding |
 | `meridian session repair REF --native PATH [--force]` | Bind an unbound chat to that native session file after validation; `--force` accepts a cwd mismatch or a start outside the chat's time window |
 | `meridian session relocate --from OLD --to NEW [--dry-run]` | After a project directory moved (`OLD` no longer exists): rewrite every chat's recorded paths under `OLD` to `NEW`, plus spawn rows, work items and `task` links, and update each harness's own record of the directory. Refused while `OLD` exists |
-| `meridian session relocate CHAT [--from OLD] [--to DIR] [--native PATH] [--dry-run]` | Move one chat (and chats sharing its native session) to `DIR`, default the current project; works while `OLD` still exists. `--native` (Claude only) picks the transcript file to link |
+| `meridian session relocate REF [--from OLD] [--to DIR] [--native PATH] [--dry-run]` | Move one chat (and chats sharing its native session) to `DIR`, default the current project; works while `OLD` still exists. `REF` is a chat ID, or a spawn ID or selector for the chat that spawn continues in; a chat of another project is refused with the `-C` command to run. `--native` (Claude only) picks the transcript file to link |
 
 `session repair` never rebinds a bound chat: only `session relocate` changes recorded paths.
 `repair --native` refuses a bound chat, a file that is not a valid native session for the chat's

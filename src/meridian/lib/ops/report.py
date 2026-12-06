@@ -12,24 +12,10 @@ from meridian.lib.ops.runtime import (
     runtime_context,
 )
 from meridian.lib.ops.spawn.owed import consume_result_if_shown
+from meridian.lib.ops.spawn.roots import resolve_caller_spawn_id
 from meridian.lib.state.history_index import indexed_spawn_scan
 from meridian.lib.state.paths import LaunchPaths, spawn_report_files
 from meridian.lib.state.spawn_status import read_derived
-
-
-def _resolve_target_spawn_id(
-    project_root: Path,
-    spawn_id: str | None,
-    *,
-    current_spawn_id: str | None = None,
-) -> RunTarget:
-    candidate = (spawn_id or "").strip()
-    if candidate:
-        return resolve_spawn_target(project_root, candidate)
-    normalized_current_spawn = (current_spawn_id or "").strip()
-    if normalized_current_spawn:
-        return resolve_spawn_target(project_root, normalized_current_spawn)
-    raise ValueError("Spawn ID is required. Pass --spawn or set MERIDIAN_SPAWN_ID.")
 
 
 def _resolve_spawn(
@@ -38,12 +24,7 @@ def _resolve_spawn(
     spawn_id: str | None,
     ctx: RuntimeContext | None = None,
 ) -> tuple[str, str, LaunchPaths]:
-    resolved_ctx = runtime_context(ctx)
-    target = _resolve_target_spawn_id(
-        project_root,
-        spawn_id,
-        current_spawn_id=str(resolved_ctx.spawn_id or ""),
-    )
+    target = resolve_spawn_target(project_root, resolve_caller_spawn_id(spawn_id, ctx))
     row = read_derived(target.runtime_root, target.spawn_id)
     if row is None:
         raise RefNotFound(target.spawn_id, "spawn")
