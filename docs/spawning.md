@@ -73,7 +73,7 @@ overlay to pick a cheaper model for just that agent:
 model = "haiku"
 ```
 
-An agent whose profile sets [`cross: [lab]`](reference/agent-profile.md#cross)
+An agent whose profile sets [`cross: lab`](reference/agent-profile.md#cross)
 avoids running on the same lab's model as your session: when its default shares your lab, a fresh
 spawn takes the first backup from another lab instead, and `meridian spawn subagents NAME` shows
 that substitution before you launch. Pass `-m MODEL` to override it for one spawn.
