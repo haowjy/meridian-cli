@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from shlex import quote
 from typing import NamedTuple
@@ -19,7 +19,10 @@ from meridian.lib.ops.runtime import (
     resolve_runtime_authority_for_read,
 )
 from meridian.lib.ops.session_corpus import SessionCorpusScope, resolve_session_search_corpus
-from meridian.lib.ops.session_search_index import SearchProjection
+from meridian.lib.ops.session_search_index import (
+    SearchProjection,
+    source_deadline,
+)
 from meridian.lib.ops.session_target import native_source_label
 from meridian.lib.ops.session_transcript import (
     AbsoluteTranscriptEntry,
@@ -128,7 +131,7 @@ class SessionSearchOutput(BaseModel):
             if self.truncated:
                 reasons.append("100-hit cap reached")
             if not reasons:
-                reasons.append("coverage incomplete")
+                reasons.extend(self.errors or ("coverage incomplete",))
             coverage = (
                 f"Searched {searched}/{self.sources_total} sources (incomplete: "
                 f"{'; '.join(reasons)})."
@@ -154,7 +157,11 @@ def _normalize_content(value: str) -> str:
 
 
 def iter_session_subset_search(
-    *, project_root: str, chat_ids: Sequence[str], query: str
+    *,
+    project_root: str,
+    chat_ids: Sequence[str],
+    query: str,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> Iterator[SubsetSearchStep]:
 
     normalized_query = query.strip().lower()
@@ -170,9 +177,12 @@ def iter_session_subset_search(
     try:
         projection = SearchProjection.open(authority.runtime_root, authority.project_root)
         keys = projection.scope(frozenset(chat_ids))
-        deadline = time.monotonic() + (INITIALIZATION_TIMEOUT if projection.cold else QUERY_TIMEOUT)
+        deadline = source_deadline(
+            keys,
+            time.monotonic() + (INITIALIZATION_TIMEOUT if projection.cold else QUERY_TIMEOUT),
+        )
         projection.inspect(keys, deadline=deadline)
-        projection.refresh(keys, deadline=deadline)
+        projection.refresh(keys, deadline=deadline, cancelled=cancelled)
         matched = {
             chat
             for row in projection.search(
@@ -180,7 +190,7 @@ def iter_session_subset_search(
             )
             for chat in keys[row.key]
         }
-    except (ValueError, OSError, sqlite3.Error, TimeoutError) as exc:
+    except (ValueError, OSError, sqlite3.Error, TimeoutError, HistoryIndexIncomplete) as exc:
         for chat_id in chat_ids:
             yield SubsetSearchStep(chat_id, False, str(exc))
         return
@@ -317,31 +327,16 @@ def _search_single_target(payload: SessionSearchInput, *, query: str) -> Session
     )
 
 
-def _collect_scope(
-    payload: SessionSearchInput,
-    scope: SessionCorpusScope,
-    *,
-    cold: bool,
-    deadline: float,
-    cold_deadline: float,
-) -> tuple[SessionCorpusScope, SearchProjection, bool]:
-    projection = SearchProjection.open(scope.runtime_root, scope.project_root or scope.runtime_root)
-    cold = cold or projection.cold
+def _open_scope(
+    payload: SessionSearchInput, scope: SessionCorpusScope, *, init_deadline: float
+) -> tuple[SessionCorpusScope, SearchProjection]:
+    projection = SearchProjection.open(
+        scope.runtime_root, scope.project_root or scope.runtime_root, init_deadline=init_deadline
+    )
     if work_id := (payload.work_id or "").strip():
-        metadata = HistoryIndex(scope.runtime_root)
-        if metadata.classify(deadline=cold_deadline).baseline == "absent":
-            cold = True
-            metadata.initialize(deadline=cold_deadline)
-        scope = scope._replace(
-            chat_filter=frozenset(
-                metadata.work_chat_ids(work_id, deadline=cold_deadline if cold else deadline)
-            )
-        )
-    keys = projection.scope(scope.chat_filter)
-    until = cold_deadline if cold else deadline
-    projection.inspect(keys, deadline=until)
-    projection.refresh(keys, deadline=until)
-    return scope, projection, cold
+        work_chats = HistoryIndex(scope.runtime_root).work_chat_ids(work_id)
+        scope = scope._replace(chat_filter=frozenset(work_chats))
+    return scope, projection
 
 
 def _render_match(
@@ -432,16 +427,25 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             errors.append(f"{scope.label}: {exc}")
 
     for position, scope in enumerate(scopes):
-        if time.monotonic() >= (cold_deadline if cold else deadline):
+        if time.monotonic() >= (max(cold_deadline, deadline) if cold else deadline):
             errors.append(
                 f"{len(scopes) - position} runtime roots not searched (deadline exceeded)"
             )
             break
         try:
-            scope, projection, cold = _collect_scope(
-                payload, scope, cold=cold, deadline=deadline, cold_deadline=cold_deadline
-            )
+            opened = time.monotonic()
+            scope, projection = _open_scope(payload, scope, init_deadline=cold_deadline)
+            # The budget is for reading sources; opening a root does not spend it.
+            deadline += time.monotonic() - opened
+            cold = cold or projection.cold
             keys = projection.scope(scope.chat_filter)
+            until = max(cold_deadline, deadline) if cold else deadline
+            if len(scopes) == 1:
+                # Only a single-root search reads directly: per root, the direct read would
+                # multiply --global's worst case by the number of roots.
+                until = source_deadline(keys, until)
+            projection.inspect(keys, deadline=until)
+            projection.refresh(keys, deadline=until)
             total += len(keys)
             not_searched += len(keys) - len(projection.fresh)
             pending += len(keys.keys() - projection.fresh - projection.errors.keys())
@@ -462,16 +466,13 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
                     f"{scope.label} {', '.join(retained)}: historical snapshots are not "
                     "in corpus search; search one by ref"
                 )
-            if cold:
-                projections.append((scope, projection))
-            else:
-                query_scope(scope, projection, deadline)
+            projections.append((scope, projection))
         except (ValueError, OSError, HistoryIndexIncomplete, sqlite3.Error) as exc:
             errors.append(f"{scope.label}: {exc}")
-    if cold:
-        deadline = time.monotonic() + QUERY_TIMEOUT
-        for scope, projection in projections:
-            query_scope(scope, projection, deadline)
+    # Reading sources may spend the whole budget; querying what is indexed gets its own.
+    deadline = time.monotonic() + QUERY_TIMEOUT
+    for scope, projection in projections:
+        query_scope(scope, projection, deadline)
     candidates.sort(key=lambda item: (-item[0].activity, item[0].segment or 0, item[0].ordinal))
     matches = tuple(
         _render_match(row, scope, projection, query=query, runtime_root=runtime_root)

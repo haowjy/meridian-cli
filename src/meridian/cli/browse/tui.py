@@ -217,7 +217,10 @@ class _Browser:
             matches: set[str] = set()
             unavailable = 0
             steps = iter_session_subset_search(
-                project_root=project_root, chat_ids=chat_ids, query=query
+                project_root=project_root,
+                chat_ids=chat_ids,
+                query=query,
+                cancelled=lambda: not current(),
             )
             for scanned, step in enumerate(steps, start=1):
                 if step.matched:

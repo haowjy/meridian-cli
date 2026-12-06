@@ -17,7 +17,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
-from meridian.lib.mcp.memory_watch import HeldConversation, watch_memory
+from meridian.lib.mcp.memory_watch import ReportTargets, watch_memory
 from meridian.lib.mcp.stdio import StdioMCP
 from meridian.lib.platform.python_module import module_argv
 
@@ -147,10 +147,12 @@ def build_server(
         return await run_meridian(command, env=env, cwd=cwd)
 
     spawn_hint = "Pass --bg when you spawn. " if may_spawn else ""
+    # Structured output repeats the text as structuredContent; Codex shows both to the model.
     server.add_tool(
         meridian,
         name="meridian",
         description=f"{_TOOL_DESCRIPTION_PREFIX}{spawn_hint}Returns stdout, stderr and exit code.",
+        structured_output=False,
     )
     return server
 
@@ -158,7 +160,7 @@ def build_server(
 def serve_stdio(
     server: FastMCP[Any],
     *,
-    held_conversations: Callable[[], tuple[HeldConversation, ...]] | None = None,
+    report_targets: ReportTargets | None = None,
 ) -> None:
     configure_logging()
 
@@ -175,7 +177,7 @@ def serve_stdio(
 
         loop.add_signal_handler(signal.SIGTERM, serving.cancel)
         try:
-            with watch_memory(held_conversations, request_shutdown):
+            with watch_memory(report_targets, request_shutdown):
                 await serving
         except asyncio.CancelledError:
             pass
