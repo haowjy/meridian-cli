@@ -77,9 +77,9 @@ with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to
 saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
 
-A route can add a note under the first line (`note` in `--json`). A send to a Claude primary
-always does, because Claude can hold a message from another session until its human accepts
-it, or refuse it, and tells the sender neither:
+A route can add a note under the first line (`note` in `--json`). A delivered message to a
+Claude primary always carries one, because Claude can hold a message from another session
+until its human accepts it, or refuse it, and tells the sender neither:
 
 ```console
 $ meridian message c20391 "Interface is in api.md; ready for review."
@@ -87,7 +87,8 @@ Message posted to spawn p20390 (no receipt)
 Claude may hold or refuse messages from other sessions; if no reply comes, tell your user rather than resending.
 ```
 
-Sending again doesn't help: a held message waits for the human either way.
+Sending again doesn't help: a held message waits for the human either way. A send that
+fails prints only its error, with no note.
 
 ### The session has ended
 
@@ -122,10 +123,11 @@ Or:
 
 The window is judged the way a running session is held as [cold](#a-cold-session-is-not-woken),
 counted from when the spawn finished.
-A session that stopped moments ago can still be listed as running while it no longer
-takes messages (`connection refused: spawn p20417 is not running`). Its text is saved the
-same way, and the command uses `--from`, because a spawn listed as running can't be
-continued.
+
+A different case: a session that stopped moments ago can still be listed as running while
+it no longer takes messages (`connection refused: spawn p20417 is not running`). Its text
+is saved the same way, and the command uses `--from`, because a spawn listed as running
+can't be continued.
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
 finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command
@@ -191,9 +193,10 @@ true:
 ```
 
 **Only `maybe_delivered` means the message may have arrived**; with any other kind nothing
-was sent, so sending again is safe. Once the first byte is written, every outcome without a
-parsed answer is `maybe_delivered`. An error raised before the command runs (an unknown
-option, a missing address) is kind `usage`.
+was sent, so sending again can't deliver it twice. That doesn't make resending useful: a
+message a Claude primary holds still waits for its human. Once the first byte is written,
+every outcome without a parsed answer is `maybe_delivered`. An error raised before the
+command runs (an unknown option, a missing address) is kind `usage`.
 
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
 and `error.command` is the suggested command. A saved `cold` message also
