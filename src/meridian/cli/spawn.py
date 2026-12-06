@@ -16,6 +16,7 @@ from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.help_tiers import ADVANCED_PARAMS
 from meridian.cli.invocation import Emitter, current_output_sink, emit, get_global_options
 from meridian.cli.params import (
+    CHAT_REF_FORMS,
     INSPECT_REF_FORMS,
     RUNNING_REF_FORMS,
     SELECTORS_NOTE,
@@ -1123,14 +1124,22 @@ def _spawn_stats(
     emit: Emitter,
     spawn_id: Annotated[
         str | None,
+        Target,
         Parameter(
             name="spawn_id",
-            help="Spawn ID to get stats for (includes descendants; default: all spawns).",
+            help=(
+                f"Spawn to count from, with its descendants: {INSPECT_REF_FORMS}. "
+                "Omit for every spawn in the project."
+            ),
         ),
     ] = None,
     session: Annotated[
         str | None,
-        Parameter(name="--session", help="Only include spawns of this chat ID (cNN)."),
+        Target,
+        Parameter(
+            name="--session",
+            help=f"Only count spawns run in this chat: {CHAT_REF_FORMS}.",
+        ),
     ] = None,
     flat: Annotated[
         bool,

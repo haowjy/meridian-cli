@@ -94,6 +94,7 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn list` | Running and recent spawns. Filter with `--view`, `--status`, `--profile`, `--work`, `--primary`, `--global` |
 | `meridian spawn children [ID]` | Direct children |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
+| `meridian spawn stats [REF]` | Runs, outcomes, cost and duration of a spawn and everything it spawned, or of the whole project |
 | `meridian session log REF` | The conversation: the last 5 entries of user messages and assistant replies |
 | `meridian session log REF --last 20` | The last 20 entries; `-n 20` and `--tail 20` do the same |
 | `meridian session log REF --tools` | Also tool calls, their output and injected messages |
@@ -110,6 +111,19 @@ explicit `--timeout` still fails as it does in a shell. Shell waits are unchange
 `spawn wait` takes `--metadata` for model, cost, tokens and duration inline; `spawn show`,
 `status` and `wait` take `--verbose` for internals. `--format json` is for scripts. Fields of the JSON output (`idle`, `activity`,
 `run_boundary`, `failure_pointer`) are in [reference/commands.md](reference/commands.md).
+
+`spawn stats` answers what a delegated tree cost and how often its runs failed. It takes any
+reference: a chat ID counts from the run in that chat, and an ID from another project reads
+that project. `--session` counts only the runs in one chat, and a spawn ID there means the
+chat that spawn continues in:
+
+```bash
+meridian spawn stats c123            # the run in c123 and every spawn below it
+meridian spawn stats p12 --flat      # p12 alone
+meridian spawn stats --session p12   # every run in p12's chat
+```
+
+A reference that names nothing fails with a not-found error rather than printing zero runs.
 
 Inside a spawn, printing a terminal report (`show`, `status --full`, `report show`) marks
 its completion notice as read, so it is not delivered again. `--no-observe` reads without
@@ -158,7 +172,7 @@ waits about two seconds, then names the holder. Wait for it to exit, or branch w
 
 ### Spawn references
 
-A command that names one spawn or session (`spawn show`, `wait`, `cancel`, `--continue`,
+A command that names one spawn or session (`spawn show`, `wait`, `cancel`, `stats`, `--continue`,
 `--from`, `standing`, the `session` read commands) takes a spawn ID, a chat ID or a recorded
 raw harness session ID. Of these references, `meridian message` takes spawn and chat IDs, not
 harness session IDs or selectors; see [Messaging](messaging.md) for its other addresses. A chat

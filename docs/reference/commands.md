@@ -80,7 +80,7 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn cancel-all` | Cancel running descendants without cancelling the caller; `--work SLUG`, `--include-primaries`, terminal-only `--include-others` |
 | `meridian spawn done [ID]` | Inside a child: close when its turn ends |
 | `meridian spawn rearm --reason "..." [ID]` | Inside a child: stay open; `--long`, `--reason-file PATH` |
-| `meridian spawn stats` | Totals: runs, successes, failures, cost, duration |
+| `meridian spawn stats [REF] [--session REF] [--flat]` | Totals (runs, successes, failures, cost, duration) for a spawn and its descendants, or with no `REF` the whole project; `--session` counts only one chat's runs. Each reference reads its own project; an unknown one is `not_found` |
 | `meridian spawn report show ID` | One spawn's report |
 | `meridian spawn report search "query"` | Search all spawn reports |
 | `meridian spawn message ADDRESS --message TEXT` | Deprecated name of `meridian message`; removed in 0.31.0 |

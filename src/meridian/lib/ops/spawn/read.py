@@ -21,6 +21,7 @@ from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import (
+    locate_chat,
     resolve_spawn_target,
 )
 from meridian.lib.ops.mars import mars_agent_inventory, mars_agent_view
@@ -32,6 +33,7 @@ from meridian.lib.ops.work_attachment import resolve_current_work_alias
 from meridian.lib.ops.work_membership import work_spawns
 from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.state import history_index, session_store
+from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.history_index import indexed_spawn_scan
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.machine_ids import recent_claim_roots
@@ -405,28 +407,50 @@ def spawn_stats_sync(
     prepared: RuntimeReadContext | None = None,
 ) -> SpawnStatsOutput:
     _ = (ctx, sink)
-    _project_root, runtime_root = resolve_spawn_read_authority(
+    project_root, runtime_root = resolve_spawn_read_authority(
         project_root=payload.project_root,
         prepared=prepared,
     )
+    # Each reference reads the project it names; the two must name the same one.
+    spawn_ref = (payload.spawn_id or "").strip()
+    session_ref = (payload.session or "").strip()
+    target = (
+        resolve_spawn_target(project_root, spawn_ref, runtime_root=runtime_root)
+        if spawn_ref
+        else None
+    )
+    chat = (
+        locate_chat(project_root, session_ref, runtime_root=runtime_root) if session_ref else None
+    )
+    if (
+        target is not None
+        and chat is not None
+        and not same_runtime_root(target.runtime_root, chat.runtime_root)
+    ):
+        raise ValueError(
+            f"{spawn_ref} and --session {session_ref} belong to different projects; "
+            "name references from one project."
+        )
+    if target is not None:
+        runtime_root = target.runtime_root
+    elif chat is not None:
+        runtime_root = chat.runtime_root
     all_spawns = (
         []
         if runtime_root is None
         else overlay_derived(runtime_root, indexed_spawn_scan(runtime_root).records)
     )
 
-    if payload.session is not None and payload.session.strip():
+    if chat is not None:
         from meridian.lib.state.session_identity import spawn_matches_exact_session
 
-        wanted_session = payload.session.strip()
-        all_spawns = [row for row in all_spawns if spawn_matches_exact_session(row, wanted_session)]
+        all_spawns = [row for row in all_spawns if spawn_matches_exact_session(row, chat.chat_id)]
 
-    if payload.spawn_id is not None:
-        root_id = payload.spawn_id.strip()
+    if target is not None:
         if payload.flat:
-            spawns = [s for s in all_spawns if s.id == root_id]
+            spawns = [s for s in all_spawns if s.id == target.spawn_id]
         else:
-            spawns = collect_descendants(root_id, all_spawns)
+            spawns = collect_descendants(target.spawn_id, all_spawns)
     else:
         spawns = all_spawns
 
@@ -495,7 +519,7 @@ def spawn_stats_sync(
 
     # Build per-child breakdown when scoped to a specific spawn
     children: tuple[SpawnStatsChild, ...] = ()
-    if payload.spawn_id is not None and not payload.flat:
+    if target is not None and not payload.flat:
         children = tuple(
             SpawnStatsChild(
                 spawn_id=s.id,
