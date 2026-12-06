@@ -12,7 +12,13 @@ const LAUNCH_PROMPT_ENV = "_MERIDIAN_PI_LAUNCH_PROMPT";
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const REQUEST_READ_TIMEOUT_MS = 10_000;
 
-type Response = { ok: true; delivery: "posted" } | { ok: false; error: string };
+// Every failure here is a refusal before Pi got the text, so it carries kind "refused" like
+// the Python server's `_refusal`: a failure without a kind reads as maybe delivered.
+type Response = { ok: true; delivery: "posted" } | { ok: false; kind: "refused"; error: string };
+
+function refusal(error: string): Response {
+  return { ok: false, kind: "refused", error };
+}
 
 function prepareSocketDirectory(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -100,7 +106,7 @@ class MessageListener {
     let size = 0;
     let finished = false;
     const timer = setTimeout(
-      () => finish({ ok: false, error: "no request received" }),
+      () => finish(refusal("no request received")),
       REQUEST_READ_TIMEOUT_MS,
     );
     const finish = (response: Response): void => {
@@ -111,7 +117,7 @@ class MessageListener {
     };
     const handle = (raw: Buffer): void => {
       const request = decodeRequest(raw);
-      finish("error" in request ? { ok: false, error: request.error } : this.deliver(request.text));
+      finish("error" in request ? refusal(request.error) : this.deliver(request.text));
     };
 
     socket.on("data", (chunk: Buffer) => {
@@ -120,10 +126,7 @@ class MessageListener {
       chunks.push(newline === -1 ? chunk : chunk.subarray(0, newline));
       size += chunks[chunks.length - 1].length;
       if (size > MAX_REQUEST_BYTES) {
-        finish({
-          ok: false,
-          error: `message is over the ${MAX_REQUEST_BYTES / (1024 * 1024)} MiB limit`,
-        });
+        finish(refusal(`message is over the ${MAX_REQUEST_BYTES / (1024 * 1024)} MiB limit`));
       } else if (newline !== -1) {
         handle(Buffer.concat(chunks));
       }
@@ -140,7 +143,7 @@ class MessageListener {
       // Pi rejects a prompt during a manual /compact, and only as an extension error in
       // the transcript, so refuse here where the sender can see it. Auto-compaction
       // runs inside the active run and queues a steer, so it is not refused.
-      return { ok: false, error: "Pi is compacting its context; send the message again once it finishes" };
+      return refusal("Pi is compacting its context; send the message again once it finishes");
     }
     // deliverAs is read only while a run is streaming, so "steer" also starts a turn
     // when idle. Checking isIdle() first would race a run that starts before Pi's
