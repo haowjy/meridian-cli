@@ -6,6 +6,30 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-06
+
+### Upgrade notes
+- `meridian session log` numbers entries once across the whole session. On a compacted session, a bare `--from N` or `--around N` now means entry N of the session, and JSON `index`, `showing`, `total_entries` and `session search`'s `entry_ordinal` use the session-wide numbers. Positions written with `--segment` still open the same entry. See https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0340
+- `session search` re-reads sessions after upgrading to store the new numbers, newest first, for up to a minute on the first search; a large project prints a `meridian session index rebuild` command for the rest. Rolling back to 0.33 re-reads them again and loses nothing. See https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0340
+
+### Added
+- `meridian session log --user` shows only the user's messages, with the same entry numbers.
+- `session log` pages name a spawn's agent and how it ended, list where each compaction starts, and end with the moves that exist from them: `Earlier:`, `Later:`, `Previous segment:`/`Next segment:`, `Report:`, and an `Also:` line. JSON gains `compactions`, `focus_index`, `spawn_agent`, `spawn_status` and `report_command`.
+- `--from`, `--around` and bare `--limit` work without a size, and `--from A --before B` reads the range A to B-1.
+
+### Changed
+- The default `session log` page is about 8 KB and holds the last 8 entries (was 5); larger windows such as `--tail 40` can pass 10 KB. The newest entry (or the one `--around`/`--from` names) gets most of the room and the others are previews, user messages included: up to 600 bytes each on a page of up to 11 entries, less past that, down to 120 bytes. Each cut preview ends with the command that opens it. JSON `content` stays whole.
+- A page runs back across a compaction and shows its summary, so the page right after a compaction is no longer blank.
+- `--segment N` jumps to segment N's start (it showed the segment's last 5 entries); `--segment N --tail M` and `--full` still read only that segment.
+- `--full` prints the whole session with every entry whole (it showed the current segment, previewed).
+- `session search` prints `Open: meridian session log REF --around N`.
+
+### Deprecated
+- `session log --last N` and `-n N` (use `--tail N`), `--context K` (use `--around N --limit 2K+1`), `--global` (drop it) and a position passed with `--segment` (pass the number the page prints). Each still works until 0.35.0 and prints its replacement on stderr.
+
+### Fixed
+- `meridian session log --tail N REF` and `--tail REF` work. `--tail` read REF as a second count and failed with `unable to convert "REF" into int`; only `REF --tail N` worked.
+
 ## [0.33.32] - 2026-12-06
 
 ### Added
