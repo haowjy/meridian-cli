@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
+from meridian.lib.harness.adapter import TranscriptFileFacts
 from meridian.lib.harness.adapter_base import BaseNativeStoreReader
 from meridian.lib.harness.agy.state import is_safe_id
 from meridian.lib.harness.transcript import (
@@ -126,13 +128,34 @@ class AgyTranscriptParser(TranscriptEventParser):
         return NormalizedTranscriptEvent([], rendering_reason=_UNRECOGNISED)
 
 
+_TRANSCRIPT_DIR = (".system_generated", "logs")
+_TRANSCRIPT_NAME = "transcript_full.jsonl"
+
+
 def transcript_path(native_store: Path, session_id: str) -> Path:
-    return native_store / session_id / ".system_generated" / "logs" / "transcript_full.jsonl"
+    return native_store / session_id / Path(*_TRANSCRIPT_DIR) / _TRANSCRIPT_NAME
 
 
 class AgyReader(BaseNativeStoreReader):
     def transcript_parser(self) -> TranscriptEventParser:
         return AgyTranscriptParser()
+
+    def transcript_file_facts(
+        self, path: Path, *, prefix: bytes, header: Mapping[str, object] | None
+    ) -> TranscriptFileFacts:
+        _ = prefix
+        in_store = (
+            path.name == _TRANSCRIPT_NAME
+            and (path.parent.parent.name, path.parent.name) == _TRANSCRIPT_DIR
+        )
+        conversation = path.parents[2].name if in_store else ""
+        return TranscriptFileFacts(
+            header=header is not None
+            and type(header.get("step_index")) is int
+            and isinstance(header.get("type"), str),
+            in_store=in_store,
+            session_id=conversation if is_safe_id(conversation) else None,
+        )
 
     def resolve_native_session_file(self, *, session_id: str, native_store: Path) -> Path | None:
         if not is_safe_id(session_id):
