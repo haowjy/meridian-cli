@@ -1706,8 +1706,8 @@ class SpawnSubagentOutput(BaseModel):
         if self.cross_family and not self.spawner_model_known and selected.harness is not None:
             categories = ", ".join(self.cross_family)
             lines.append(
-                f"cross-family ({categories}) is on, but this session's model is "
-                "unknown, so the default runs."
+                f"cross-family ({categories}) did not apply because this session's "
+                "model is unknown."
             )
         if self.models:
             lines.append(
