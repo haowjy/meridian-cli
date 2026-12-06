@@ -3,7 +3,6 @@ from __future__ import annotations
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -14,10 +13,14 @@ from meridian.lib.state.history_changes import HistoryChanges
 from meridian.lib.state.history_index import QUERY_TIMEOUT, HistoryIndex
 
 
-class SessionIndexInput(BaseModel):
+class SessionIndexStatusInput(BaseModel):
     model_config = ConfigDict(frozen=True)
     project_root: str | None = None
-    action: Literal["status", "rebuild"] = "status"
+
+
+class SessionIndexRebuildInput(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    project_root: str | None = None
     reset: bool = False
     metadata_only: bool = False
 
@@ -48,37 +51,43 @@ class SessionIndexOutput(BaseModel):
         return text
 
 
-def session_index_sync(payload: SessionIndexInput) -> SessionIndexOutput:
+def session_index_status_sync(payload: SessionIndexStatusInput) -> SessionIndexOutput:
     roots = resolve_roots_for_read(payload.project_root)
     if roots is None:
         return SessionIndexOutput(baseline="absent")
-    index = HistoryIndex(roots.runtime_root)
-    if payload.action == "status":
-        deadline = time.monotonic() + QUERY_TIMEOUT
-        status = index.inspect(deadline=deadline)
-        _, pending = HistoryChanges(roots.runtime_root).inspect(
-            timeout=max(0.0, deadline - time.monotonic())
-        )
-        search = SearchProjection.read_status(
-            roots.runtime_root, roots.project_root, deadline=deadline
-        )
-        return SessionIndexOutput(
-            **search,
-            baseline=status.baseline,
-            schema_version=status.schema,
-            reason=status.reason,
-            pending_sources=len(pending),
-        )
-    if payload.action == "rebuild":
-        from meridian.lib.state.retention_archive import import_archive
+    deadline = time.monotonic() + QUERY_TIMEOUT
+    status = HistoryIndex(roots.runtime_root).inspect(deadline=deadline)
+    _, pending = HistoryChanges(roots.runtime_root).inspect(
+        timeout=max(0.0, deadline - time.monotonic())
+    )
+    # Native search binds chats through the history index; a status read never builds it.
+    search: SearchStatus = (
+        SearchProjection.read_status(roots.runtime_root, roots.project_root, deadline=deadline)
+        if status.baseline == "current"
+        else {}
+    )
+    return SessionIndexOutput(
+        **search,
+        baseline=status.baseline,
+        schema_version=status.schema,
+        reason=status.reason,
+        pending_sources=len(pending),
+    )
 
-        destination = load_config(roots.project_root).history.archive.destination
-        if destination:
-            directory = Path(destination).expanduser()
-            if directory.is_dir():
-                for archive in sorted(directory.glob("meridian-history-*.zip")):
-                    import_archive(roots.runtime_root, archive, select=False)
-    coverage = index.rebuild(reset=payload.reset)
+
+def session_index_rebuild_sync(payload: SessionIndexRebuildInput) -> SessionIndexOutput:
+    roots = resolve_roots_for_read(payload.project_root)
+    if roots is None:
+        return SessionIndexOutput(baseline="absent")
+    from meridian.lib.state.retention_archive import import_archive
+
+    destination = load_config(roots.project_root).history.archive.destination
+    if destination:
+        directory = Path(destination).expanduser()
+        if directory.is_dir():
+            for archive in sorted(directory.glob("meridian-history-*.zip")):
+                import_archive(roots.runtime_root, archive, select=False)
+    coverage = HistoryIndex(roots.runtime_root).rebuild(reset=payload.reset)
     search: SearchStatus = {}
     if not payload.metadata_only:
         projection = SearchProjection.open(roots.runtime_root, roots.project_root)

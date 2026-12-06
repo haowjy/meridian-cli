@@ -6,6 +6,41 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.31] - 2026-12-06
+
+### Added
+- A message delivered to a Claude primary prints a note under the result (JSON `note`): Claude may hold or refuse messages from other sessions, so if no reply comes, tell your user rather than resending.
+- When a failed send has a second way to use the saved text, the error prints it under `Or:`, and `--json` gives it as `error.alternative_command`. `error.command` is still the recommended command.
+
+### Changed
+- A message to a chat whose session ran `/clear` now recommends `meridian message <new chat> --prompt-file <saved>`, which reaches the session still running. `meridian spawn --from <old chat>` is printed as the alternative. A session on another machine running an older Meridian still gets `--from` only.
+- A message to a spawn that finished longer ago than its prompt-cache window now recommends `meridian spawn --from` and says the cache has expired. `meridian spawn --continue` is printed as the alternative. Inside the window, `--continue` is still the only command.
+
+### Fixed
+- The `spawn --from` command printed for a session on another machine names the machine once, with `--machine`, instead of also writing it in front of the session ID.
+
+## [0.33.30] - 2026-12-06
+
+### Fixed
+- `meridian session search --work ITEM`, and any search of up to 100 sessions in one project, now reads the sessions the search index lacks for up to 10 seconds and answers complete, instead of reporting every source pending on each retry.
+- `meridian session search --workspace` and `--global` no longer answer "0 confirmed matches" with nearly every source pending: opening each runtime root no longer spends the search's 2-second budget, and every root that was read is queried.
+- Session search and lookup find a Codex session in its rollout's date folders instead of scanning the whole Codex sessions tree, so a global search gets through the missing sessions and goes on to read stale ones.
+- `meridian session index status` no longer updates the history index: it reports pending sources without processing them, and no longer fails while another process is updating the index. When the history index isn't current (absent, incompatible, corrupt or failed), status leaves out the native-search coverage line instead of building the index to compute it.
+- Cancelling a search in `meridian session browse` now stops its indexing.
+- The Meridian MCP tool returns each result once. Codex read every result twice, once as text and once as structured content.
+- Codex agents are told to call the Meridian tool by the name Codex shows them, `mcp__meridian__meridian`.
+- The built-in `session-miner` agent quotes the human verbatim, gives runnable `meridian session log` commands, and lists sessions an incomplete search left out as unsearched rather than "not found".
+
+## [0.33.29] - 2026-12-06
+
+### Fixed
+- `session log`, `export` and `search` read assistant text, reasoning and tool calls from newer OpenCode sessions, which store them in `session_part`; they had shown only the user's turns.
+- A Codex compaction starts a new transcript segment, as other harnesses' compactions do.
+- `session log --file` (and `export`/`search --file`) accepts an `agy` `transcript_full.jsonl`, including one copied out of the agy store.
+- `session log --tools` shows a Pi tool call's command or path instead of its JSON arguments.
+- An `agy` spawn's Meridian instructions are the session's setup entry, not `User [1]`, so the default view shows the task brief.
+- `session export` renders Claude's command, shell and error markup the way `session log` does.
+
 ## [0.33.28] - 2026-12-06
 
 ### Changed

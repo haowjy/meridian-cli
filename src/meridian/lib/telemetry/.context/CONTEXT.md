@@ -30,13 +30,15 @@ Python stack locations. On macOS it reports Python threads only, without CPU tim
 psutil's thread indices there do not match their native IDs. Stacks do not include
 source text or locals.
 
-When agy holds rows, the daemon writes to each row's runtime root through
-`LocalJSONLSink`, with the row's spawn ID as owner. Each copy's `held_conversations`
-field lists the rows in that root. The thread snapshot is process-wide; hold thread
+`lib/mcp/` knows no harness: a server that serves sessions passes `serve_stdio` a
+`report_targets` hook naming where each copy goes and what it adds. agy's
+(`ConversationHolds.memory_report_targets`) files one copy in each held row's runtime root
+through `LocalJSONLSink`, with the row's spawn ID as owner, and adds a
+`held_conversations` field listing the rows in that root. The thread snapshot is process-wide; hold thread
 names can include prefixes of conversation IDs from other projects.
 
-With no owned rows, the daemon uses the invoking spawn's runtime root and ID
-if the environment names both. If it has neither a held row nor a complete caller identity,
+With no targets, the daemon uses the invoking spawn's runtime root and ID
+if the environment names both. With no targets and no complete caller identity,
 it writes to stderr, outside `telemetry query`. The daemon uses the sinks directly rather
 than changing the process-global router or making shutdown wait for a flush.
 

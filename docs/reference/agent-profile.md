@@ -577,8 +577,9 @@ Meridian also adds the permissions its control plane needs; profile authors do n
 - **Meridian commands.** In Claude Code, use the `mcp__meridian__meridian` tool for
   spawn creation and cancellation, sending messages, changing work items and notifying.
   Use Bash for reads and for `spawn wait`, `spawn done` and `spawn rearm`. In Codex and agy, use the
-  `meridian` MCP tool for all supported Meridian commands because their shell sandboxes
-  can block Meridian's state access. For example, to wait for p123 in Codex, call the tool
+  Meridian MCP tool (`mcp__meridian__meridian` in Codex, `mcp_meridian_meridian` in agy) for
+  all supported Meridian commands because their shell sandboxes can block Meridian's state
+  access. For example, to wait for p123 in Codex, call the tool
   with `{"args":["spawn","wait","p123"]}`. Pass `--bg` on a spawn launch so it detaches even
   when the project disables automatic detachment. In Pi and OpenCode, use the shell.
 - **Harness user settings.** Claude gets `permissions.allow` entries for the MCP tool
@@ -591,7 +592,12 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   `meridian doctor`.
 - **Commands outside the sandbox.** The MCP tool runs outside shell confinement with
   host filesystem and network access. It accepts help, read and completion commands
-  and a fixed list of Meridian mutations. Shell denies on a command do not control
+  and a fixed list of Meridian mutations. Where one command has a read form and a form
+  that changes something, the tool takes only the read: `session index status` (or bare
+  `session index`) but not `session index rebuild`, `session browse --plain` but not the picker, `mars agents list`
+  and `mars agents show` but not `mars agents set`, and `doctor` without `--prune`,
+  `--kill-orphans` or `--global`. `meridian spawn --dry-run` lists every form it admits
+  under "Meridian MCP admission". Shell denies on a command do not control
   a call to the MCP tool. Meridian still checks spawn capability and the child policy
   floor, and accepts completion signals only from the spawn or an ancestor in the same
   project.

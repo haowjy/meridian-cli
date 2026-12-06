@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +22,7 @@ from meridian.lib.ops.session_transcript import (
     parse_session_target,
     read_native_source,
 )
+from meridian.lib.state.history_index import HistoryIndex, NativeBindings
 from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.native_search_index import (
     PARSER_VERSION,
@@ -34,25 +35,20 @@ from meridian.lib.state.native_search_index import (
     native_search_index_path,
     search_text,
 )
-from meridian.lib.state.session_fold import by_native_key
-from meridian.lib.state.session_store import SessionRecord, list_all_session_records
 
 LAZY_SOURCE_BYTES = 64 * 1024 * 1024
+# Reading a session to index it takes about 0.02 s (0.2 s for a 10 MB transcript, 0.15 s for
+# 3 MB of 3,000 short messages), so a scope this small usually reads every source it lacks within
+# DIRECT_READ_TIMEOUT; nine in ten work items have fewer sessions.
+DIRECT_READ_SESSIONS = 100
+DIRECT_READ_TIMEOUT = 10.0
 
 
-def native_bindings(
-    runtime_root: Path, records: Iterable[SessionRecord] | None = None
-) -> dict[NativeKey, tuple[str, ...]]:
-    """Invert authoritative bindings, preserving newest-first chat aliases."""
-    records = sorted(
-        list_all_session_records(runtime_root) if records is None else records,
-        key=lambda record: record.started_at,
-        reverse=True,
-    )
-    return {
-        key: tuple(record.chat_id for record in aliases)
-        for key, aliases in by_native_key({record.chat_id: record for record in records}).items()
-    }
+def source_deadline(keys: dict[NativeKey, tuple[str, ...]], deadline: float) -> float:
+    """When a single-root search stops reading sources: a small scope gets its own budget."""
+    if len(keys) > DIRECT_READ_SESSIONS:
+        return deadline
+    return max(deadline, time.monotonic() + DIRECT_READ_TIMEOUT)
 
 
 @dataclass(frozen=True)
@@ -78,6 +74,7 @@ class SearchProjection:
     runtime_root: Path
     project_root: Path
     bindings: dict[NativeKey, tuple[str, ...]]
+    started_ns: dict[NativeKey, int]
     index: NativeSearchIndex | None
     stored: dict[NativeKey, SourceRecord]
     cold: bool = False
@@ -92,10 +89,20 @@ class SearchProjection:
     )
 
     @classmethod
-    def open(cls, runtime_root: Path, project_root: Path) -> SearchProjection:
-        records = list_all_session_records(runtime_root)
-        bindings = native_bindings(runtime_root, records)
-        retained = tuple(r.chat_id for r in records if r.record_mode == "historical")
+    def open(
+        cls, runtime_root: Path, project_root: Path, *, init_deadline: float | None = None
+    ) -> SearchProjection:
+        """Bind chats to native sessions from the history index, building it when absent."""
+        history = HistoryIndex(runtime_root)
+        if init_deadline is not None and not history.path.exists():
+            history.initialize(deadline=init_deadline)
+        return cls._over(runtime_root, project_root, history.native_bindings())
+
+    @classmethod
+    def _over(
+        cls, runtime_root: Path, project_root: Path, history: NativeBindings
+    ) -> SearchProjection:
+        bindings, retained, started_ns = history
         path = native_search_index_path(runtime_root)
         cold = not path.exists()
         try:
@@ -117,7 +124,14 @@ class SearchProjection:
         except NativeSearchUnavailable:
             index, stored, cold = None, {}, False
         return cls(
-            runtime_root, project_root, bindings, index, stored, cold=cold, retained=retained
+            runtime_root,
+            project_root,
+            bindings,
+            started_ns,
+            index,
+            stored,
+            cold=cold,
+            retained=retained,
         )
 
     def scope(self, chat_filter: frozenset[str] | None) -> dict[NativeKey, tuple[str, ...]]:
@@ -168,29 +182,38 @@ class SearchProjection:
                     )
 
     def refresh(
-        self, keys: dict[NativeKey, tuple[str, ...]], *, deadline: float, rebuild: bool = False
+        self,
+        keys: dict[NativeKey, tuple[str, ...]],
+        *,
+        deadline: float,
+        rebuild: bool = False,
+        cancelled: Callable[[], bool] = lambda: False,
     ) -> None:
         with self.index.write_batch() if self.index else nullcontext():
             if self.index:
                 self.index.timeout = min(2, max(0, deadline - time.monotonic()))
-                removed = self.stored.keys() - self.bindings.keys()
-                removed |= {key for key, error in self.errors.items() if error == "missing"}
+                # Each removal commits: touch only rows the index holds.
+                removed = [
+                    key
+                    for key in self.stored
+                    if key not in self.bindings or self.errors.get(key) == "missing"
+                ]
                 for key in removed:
                     if time.monotonic() >= deadline:
                         break
                     self.index.remove_source(key)
             pending = [key for key in keys if key not in self.fresh and key not in self.errors]
-            # Until a locator exists, the authoritative chat order is the only
-            # available recency signal. Warm refresh uses exact native activity.
-            if not self.cold:
-                pending.sort(
-                    key=lambda key: (
-                        self.sources[key].activity if key in self.sources else 2**63 - 1
-                    ),
-                    reverse=True,
-                )
+            # Newest first. A session without a located transcript is new or its file is gone,
+            # which only resolving it tells; its chat's start ranks it, so the thousands of old
+            # sessions whose files are gone come last instead of spending every search's budget.
+            pending.sort(
+                key=lambda key: (
+                    self.sources[key].activity if key in self.sources else self.started_ns[key]
+                ),
+                reverse=True,
+            )
             for key in pending:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline or cancelled():
                     break
                 try:
                     source = self.sources.get(key)
@@ -201,7 +224,7 @@ class SearchProjection:
                         )
                         if locator is None:
                             self.errors[key] = "missing"
-                            if self.index:
+                            if self.index and key in self.stored:
                                 self.index.remove_source(key)
                             continue
                         source = NativeSource(locator, file_witness(locator))
@@ -304,9 +327,12 @@ class SearchProjection:
     def read_status(
         cls, runtime_root: Path, project_root: Path, *, deadline: float
     ) -> SearchStatus:
+        # Status reads the history index as it stands: catching it up would drain the very
+        # pending sources the status reports.
+        history = HistoryIndex(runtime_root).native_bindings(deadline=deadline, catch_up=False)
         if not native_search_index_path(runtime_root).exists():
-            return SearchStatus(search_fresh=0, search_unindexed=len(native_bindings(runtime_root)))
-        projection = cls.open(runtime_root, project_root)
+            return SearchStatus(search_fresh=0, search_unindexed=len(history.chats))
+        projection = cls._over(runtime_root, project_root, history)
         projection.inspect(projection.bindings, deadline=deadline)
         return projection.status()
 

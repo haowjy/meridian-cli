@@ -22,6 +22,12 @@ from meridian.lib.harness.claude_boundary import (
 )
 
 _SOCKET_TIMEOUT_SECONDS = 3.0
+# Claude's ``crossSessionInbound`` setting can park a peer message until its human accepts
+# it, or refuse it, and Claude tells the sender neither.
+_ROUTE_NOTE = (
+    "Claude may hold or refuse messages from other sessions; if no reply comes, tell your "
+    "user rather than resending."
+)
 
 
 def _post(inbox: Path, text: str) -> None:
@@ -77,4 +83,4 @@ def claude_primary_message_route(context: PrimaryRouteContext) -> MessageRoute |
         await asyncio.to_thread(_post, inbox, text)
         return DeliveryKind.POSTED
 
-    return MessageRoute(deliver)
+    return MessageRoute(deliver, _ROUTE_NOTE)

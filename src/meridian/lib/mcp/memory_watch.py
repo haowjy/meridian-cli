@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,23 +26,29 @@ _EVENT = "mcp.memory.threshold"
 
 
 @dataclass(frozen=True)
-class HeldConversation:
-    conversation: str
-    spawn_id: str
-    chat_id: str
+class ReportTarget:
+    """One copy of a memory report: the runtime root and owner it is filed under."""
+
     runtime_root: Path
+    owner: str
+    ids: dict[str, str]
+    data: dict[str, object]
+
+
+type ReportTargets = Callable[[], Sequence[ReportTarget]]
+"""Where a server that serves sessions files its report; empty falls back to its caller."""
 
 
 @contextmanager
 def watch_memory(
-    held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
+    report_targets: ReportTargets | None,
     request_shutdown: Callable[[], None],
 ) -> Generator[None]:
     stop = threading.Event()
     with suppress(Exception):
         threading.Thread(
             target=_watch,
-            args=(stop, held_conversations, request_shutdown),
+            args=(stop, report_targets, request_shutdown),
             name="meridian-mcp-memory-watch",
             daemon=True,
         ).start()
@@ -54,7 +60,7 @@ def watch_memory(
 
 def _watch(
     stop: threading.Event,
-    held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
+    report_targets: ReportTargets | None,
     request_shutdown: Callable[[], None],
 ) -> None:
     with suppress(Exception):
@@ -68,16 +74,16 @@ def _watch(
                     crossed.append(thresholds.pop(0))
                 if crossed:
                     if thresholds:
-                        _record(process, rss, crossed, held_conversations, stopping=False)
+                        _record(process, rss, crossed, report_targets, stopping=False)
                     else:
-                        _stop_server(process, rss, crossed, held_conversations, request_shutdown)
+                        _stop_server(process, rss, crossed, report_targets, request_shutdown)
 
 
 def _stop_server(
     process: psutil.Process,
     rss: int,
     crossed: list[int],
-    held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
+    report_targets: ReportTargets | None,
     request_shutdown: Callable[[], None],
 ) -> None:
     # Bound report I/O and teardown too, not just cancellation of the event loop.
@@ -86,7 +92,7 @@ def _stop_server(
     deadline.start()
     paths: list[Path] | None = []
     with suppress(Exception):
-        paths = _record(process, rss, crossed, held_conversations, stopping=True)
+        paths = _record(process, rss, crossed, report_targets, stopping=True)
     if paths is None:
         report = "memory report above on stderr"
     elif paths:
@@ -143,7 +149,7 @@ def _record(
     process: psutil.Process,
     rss: int,
     crossed: list[int],
-    held_conversations: Callable[[], tuple[HeldConversation, ...]] | None,
+    report_targets: ReportTargets | None,
     *,
     stopping: bool,
 ) -> list[Path] | None:
@@ -160,7 +166,7 @@ def _record(
 
     validate_event("server", _EVENT, "warning")
 
-    def report(ids: dict[str, str] | None, held: list[dict[str, str]]) -> TelemetryEnvelope:
+    def report(ids: dict[str, str] | None, extra: dict[str, object]) -> TelemetryEnvelope:
         return TelemetryEnvelope(
             v=1,
             ts=ts,
@@ -169,7 +175,7 @@ def _record(
             scope="mcp.server",
             severity="warning",
             ids=ids,
-            data={**data, "crossed_thresholds_bytes": crossed, "held_conversations": held},
+            data={**data, "crossed_thresholds_bytes": crossed, **extra},
         )
 
     paths: list[Path] = []
@@ -180,33 +186,21 @@ def _record(
         sink.write_batch([event])
         paths.append(path)
 
-    rows: tuple[HeldConversation, ...] = ()
-    if held_conversations is not None:
+    targets: Sequence[ReportTarget] = ()
+    if report_targets is not None:
         with suppress(Exception):
-            rows = held_conversations()
-    if not rows:
+            targets = report_targets()
+    if not targets:
         caller: CallerIdentity | None = None
         with suppress(Exception):
             caller = caller_identity(os.environ)
         if caller is not None and is_spawn_id(caller.spawn_id):
-            write(caller.runtime_root, caller.spawn_id, report({"spawn_id": caller.spawn_id}, []))
+            write(caller.runtime_root, caller.spawn_id, report({"spawn_id": caller.spawn_id}, {}))
             return paths
-        StderrSink().write_batch([report(None, [])])
+        StderrSink().write_batch([report(None, {})])
         return None
 
-    by_root: dict[Path, list[dict[str, str]]] = {}
-    for row in rows:
-        by_root.setdefault(row.runtime_root, []).append(
-            {"conversation": row.conversation, "spawn_id": row.spawn_id, "chat_id": row.chat_id}
-        )
-    for row in rows:
+    for target in targets:
         with suppress(Exception):
-            write(
-                row.runtime_root,
-                row.spawn_id,
-                report(
-                    {"spawn_id": row.spawn_id, "chat_id": row.chat_id},
-                    by_root[row.runtime_root],
-                ),
-            )
+            write(target.runtime_root, target.owner, report(target.ids, target.data))
     return paths

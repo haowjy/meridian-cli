@@ -39,7 +39,11 @@ an observation are shell-routed, but still count as effects for lost machine ans
 A read parent with write subcommands gets an exact shell grant, not a prefix grant.
 The Mars passthrough admits only the named tool-routed subcommands; unknown or
 mutating Mars commands remain outside the tool. The doctor grant excludes
-`--prune`, `--kill-orphans` and `--global` using the CLI's parsed options.
+`--prune`, `--kill-orphans` and `--global` using the CLI's parsed options
+(`tool_excluded_options`), and the `session browse` grant requires `--plain`
+(`tool_required_options`): the picker resumes or forks, the plain form only prints. A
+command whose read and write forms differ by subcommand instead gets one descriptor per
+subcommand, as `session index status` and `rebuild` do.
 
 Claude keeps Bash allows for the shell route so it can wait in the background.
 Codex and agy use the tool for waits and completion signals because their shell cannot

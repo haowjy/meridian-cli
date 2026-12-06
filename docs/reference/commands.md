@@ -173,7 +173,7 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 | `meridian session log REF` | Read a chat, spawn, harness session or ZIP-backed history UUID, about 8 KB a page; `--tail`, `--around`, `--from`, `--before`, `--limit`, `--segment`, `--user`, `--tools`, `--no-truncate`, `--full`, `--raw`, `--file` ([Read a transcript](../spawning.md#read-a-transcript)) |
 | `meridian session search "query" [REF]` | Search one session or a corpus (`--workspace`, `--global`, `--work`); includes bound archived chats, never runner history |
 | `meridian session export REF` | A full transcript as clean markdown |
-| `meridian session index status` | Metadata and native-search coverage, without rebuilding |
+| `meridian session index status` | Metadata and native-search coverage, without rebuilding or indexing; native-search coverage is left out while the history index isn't `current` |
 | `meridian session index rebuild [--reset] [--metadata-only]` | Rebuild discovery metadata and native search from authoritative files and available ZIPs; `--reset` repairs dirty-source coordination; `--metadata-only` skips the native-search rebuild |
 | `meridian session archive REF... --destination PATH` | Plan retention of selected histories; `--apply` verifies and reclaims loose copies |
 | `meridian session archive --eligible --destination PATH` | Plan retention by last activity (`--after-days`, default 30; `--apply`) |
@@ -274,10 +274,37 @@ UUID; `browse` labels these rows historical. Restored state is historical: forei
 leases and harness continuation identifiers cannot become live. Repeating a restore is safe;
 conflicting changed content or session metadata is rejected, not overwritten.
 
-Search returns complete results instead of stopping at a scan budget, though common words can fill
-the 100-hit cap with the newest sessions. Corpus `session search` includes bound archived chats
-whose native file is still on disk; ZIP snapshots are left out and reported as a warning (search
-one by reference: `session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable
+Search answers complete when its scope is one session, or up to 100 sessions in one runtime root
+such as a work item (`--work`) or a small project. A search of one session reads it directly; a
+search of up to 100 reads the sessions the search index lacks for up to 10 seconds before it
+answers, and indexes them for the next search. A larger corpus, or a search across runtime roots
+(`--workspace`, `--global`), indexes what it can within a few seconds, newest sessions first, and
+reports the rest as pending. Sessions whose transcript is gone come last, so they don't use the
+budget while newer ones wait. When a search stops at its time limit, it prints a line saying so.
+When every pending session is in one project and no runtime root was skipped, the line names the
+rebuild that indexes them:
+
+```text
+Searched 854/7145 sources (incomplete: 6291 pending; 100-hit limit reached; raise it with --limit).
+Stopped at the time limit. Run `meridian session index rebuild` to index the rest, or narrow the search with a REF or --work.
+```
+
+A rebuild indexes one project, so when the search missed sessions in several roots, the line
+leaves the project to you. Sessions in a root it never reached are not in the total:
+
+```text
+Searched 854/7145 sources (incomplete: 6291 pending; 340 runtime roots not searched; 100-hit limit reached; raise it with --limit).
+Stopped at the time limit. Narrow the search with a REF or --work, or index a project with `meridian session index rebuild -C <project>`.
+```
+
+No match then says nothing about the sessions it didn't reach. Run the rebuild once to index
+every session in a project, or search one session by reference or a work item with `--work`. A
+root whose history index is first being built takes up to 60 seconds. A corpus search prints the 100
+newest matches and a session search every match; `--limit N` sets the number for either, and
+says when there were more. Common words can fill the 100 with the newest sessions. Corpus
+`session search` includes bound archived chats whose native file is still on disk; ZIP snapshots
+are left out and reported as a warning (search one by reference:
+`session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable
 sources are reported with the results and never turn confirmed matches into false negatives.
 
 `session browse` reads no transcript while you move through the list. Space opens a detail view

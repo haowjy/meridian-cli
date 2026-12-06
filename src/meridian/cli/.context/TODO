@@ -28,3 +28,10 @@
   `--last` and `-n` (use `--tail`), `--context` (use `--limit`) and `--global` (entry numbers are
   session-wide) become unknown options, and a position passed with `--segment` stops counting
   from the segment's start. Update `docs/upgrading.md` and the `sessions__meridian` skill with it.
+- In 0.35.0, end two deprecations from the `session index` group split and the
+  search time-limit hint. `_session_index_status` in `cli/session_cmd.py` loses its
+  hidden `--reset` and `--metadata-only` parameters and their stderr line, so they fail
+  as unknown options outside `session index rebuild`. `_search_corpus` in
+  `lib/ops/session_search.py` stops appending "N runtime roots not searched (deadline
+  exceeded)" to JSON `errors` (`roots_not_searched` carries it): delete
+  `_roots_not_searched_error` and the filter on it in `SessionSearchOutput.format_text`.

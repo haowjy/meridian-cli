@@ -77,6 +77,19 @@ with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to
 saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
 
+A route can add a note under the first line (`note` in `--json`). A delivered message to a
+Claude primary always carries one, because Claude can hold a message from another session
+until its human accepts it, or refuse it, and tells the sender neither:
+
+```console
+$ meridian message c20391 "Interface is in api.md; ready for review."
+Message posted to spawn p20390 (no receipt)
+Claude may hold or refuse messages from other sessions; if no reply comes, tell your user rather than resending.
+```
+
+Sending again doesn't help: a held message waits for the human either way. A send that
+fails prints only its error, with no note.
+
 ### The session has ended
 
 If the spawn or chat has ended, nothing is sent. Meridian reports how it ended and
@@ -93,14 +106,34 @@ Run the printed command if you want to start work. It continues the same spawn
 when its native session is available. Otherwise it starts a new spawn with
 `--from`, which carries a reference to the previous work without resuming its
 conversation. Neither happens automatically, even when the spawn was cancelled.
-A session that stopped moments ago can still be listed as running while it no longer
-takes messages (`connection refused: spawn p20417 is not running`). Its text is saved the
-same way, and the command uses `--from`, because a spawn listed as running can't be
-continued.
+
+Continuing is cheap only while the session's prompt cache is warm: about 5 minutes after it
+finished for Claude, OpenCode and Pi, 30 for Codex and agy, or the TTL its idle sensor
+recorded. Past that window, `--continue` re-reads the whole conversation at full price, so
+`--from` comes first and `--continue` second:
+
+```console
+$ meridian message p20417 "Rebase and re-run the tests."
+Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation.
+Use the saved text:
+  meridian spawn --from p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+Or:
+  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+```
+
+The window is judged the way a running session is held as [cold](#a-cold-session-is-not-woken),
+counted from when the spawn finished.
+
+A different case: a session that stopped moments ago can still be listed as running while
+it no longer takes messages (`connection refused: spawn p20417 is not running`). Its text
+is saved the same way, and the command uses `--from`, because a spawn listed as running
+can't be continued.
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
 finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command
-keeps `--machine` and `-C` either way: they choose where the new spawn starts.
+names the machine with `--machine` and `-C` either way, and the session by its bare ID
+(`meridian spawn --from c20417 ... --machine mini -C ...`): the new spawn starts in that
+session's project on that machine.
 Meridian reads the saved file here and sends its text with the command.
 
 Meridian saves the text in the sending launch's state, or in the sending
@@ -110,6 +143,25 @@ delete it once you no longer need it. Archiving the sending spawn includes its
 saved messages; reclaiming the archived spawn or running
 `meridian doctor --prune` on an eligible spawn removes its local copies.
 If Meridian cannot save the message, the printed command shows where to retype it.
+
+### The session moved to a new chat
+
+A session that ran `/clear` keeps running in a new chat, and the chat you addressed no
+longer reaches it. Nothing is sent; the error names the new chat and prints a command that
+sends your saved text there, then one that starts a new spawn from the old chat instead:
+
+```console
+$ meridian message c100 "Rebase and re-run the tests."
+Error: chat c100 no longer has a running session (p100 moved to c101); nothing was sent.
+Use the saved text:
+  meridian message c101 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+Or:
+  meridian spawn --from c100 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+```
+
+The first reaches the session you meant. The second starts separate, paid work that sees
+the old chat as context. When the session is on another machine running an older Meridian, only
+the second command is printed.
 
 ### A cold session is not woken
 
@@ -141,13 +193,16 @@ true:
 ```
 
 **Only `maybe_delivered` means the message may have arrived**; with any other kind nothing
-was sent, so sending again is safe. Once the first byte is written, every outcome without a
-parsed answer is `maybe_delivered`. An error raised before the command runs (an unknown
-option, a missing address) is kind `usage`.
+was sent, so sending again can't deliver it twice. That doesn't make resending useful: a
+message a Claude primary holds still waits for its human. Once the first byte is written,
+every outcome without a parsed answer is `maybe_delivered`. An error raised before the
+command runs (an unknown option, a missing address) is kind `usage`.
 
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
-and `error.command` is the suggested spawn command. A saved `cold` message also
-has `error.wake_command`. A command that requires retyping has no
+and `error.command` is the suggested command. A saved `cold` message also
+has `error.wake_command`. When there is another way to use the text, `error.alternative_command`
+holds it: the `spawn --from` command after a `/clear`, and `spawn --continue` for a session
+finished past its cache window. A command that requires retyping has no
 `error.saved_path`. For a remote address, the saved path is local and the
 command includes `--machine`.
 

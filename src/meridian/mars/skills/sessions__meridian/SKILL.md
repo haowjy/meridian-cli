@@ -59,11 +59,39 @@ Run the `Open:` command printed for a hit instead of rebuilding a window. It add
 For interrupted or multi-day work, list all related sessions first with
 `meridian work sessions WORK_ID --all`.
 
+A search of one session reads it to the end. `--work WORK_ID` on a work item of up
+to 100 sessions reads every session the index lacks, for up to 10 seconds. A corpus
+search that prints
+`Searched N/M sources (incomplete: ...)` never looked at the rest, so no match
+there says nothing about them. When it stopped at its time limit, it adds a line.
+If everything it missed is in one project, the line names the
+`meridian session index rebuild` that indexes that project in one run; across
+several roots it points at `meridian session index rebuild -C <project>` for the
+project you need. `meridian session index status` counts what is indexed. The Meridian tool
+runs status but refuses rebuild, so from Codex or agy ask the person to run it, or
+narrow instead. To narrow, list the work's sessions and search each by reference.
+`--limit N` keeps a search to N matches; use it through the Meridian tool, whose
+output you can't pipe to `head`:
+
+```bash
+meridian work sessions WORK_ID --all
+meridian session search "auth" cNNN --limit 20
+```
+
+The human's answers are often short ("yes, fix them all") and share no words with
+the topic. Search for the topic, find the hit in the agent's question, and read the
+turns after it without `--tools`, which buries a short reply under tool calls:
+
+```bash
+meridian session log cNNN --around N
+```
+
 ## Delegate Bulk Reading
 
 For long histories or several sessions, have a session-mining agent find the passages,
-if one is listed: pass a prompt file with the question and scope, then open the passages
-it returns and read them yourself. You know the work and it sees only its brief, so the
-judgment of what was chosen stays with you. If you are that agent, search directly
-rather than delegating. Read narrowly first, widen only when the missing context
-requires it.
+if one is listed: pass a prompt file with the question and the session, spawn or work IDs
+you know, then open the passages it returns and read them yourself. It is read-only: it
+returns quotes in its report, so don't ask it to write files or run scripts. You know
+the work and it sees only its brief, so the judgment of what was chosen stays with you.
+If you are that agent, search directly rather than delegating. Read narrowly first,
+widen only when the missing context requires it.
