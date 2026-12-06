@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.33.30] - 2026-12-06
+
+### Fixed
+- `meridian session search --work ITEM`, and any search of up to 100 sessions in one project, now reads the sessions the search index lacks for up to 10 seconds and answers complete, instead of reporting every source pending on each retry.
+- `meridian session search --workspace` and `--global` no longer answer "0 confirmed matches" with nearly every source pending: opening each runtime root no longer spends the search's 2-second budget, and every root that was read is queried.
+- Session search and lookup find a Codex session in its rollout's date folders instead of scanning the whole Codex sessions tree, so a global search gets through the missing sessions and goes on to read stale ones.
+- `meridian session index status` no longer updates the history index: it reports pending sources without processing them, and no longer fails while another process is updating the index. When the history index isn't current (absent, incompatible, corrupt or failed), status leaves out the native-search coverage line instead of building the index to compute it.
+- Cancelling a search in `meridian session browse` now stops its indexing.
+- The Meridian MCP tool returns each result once. Codex read every result twice, once as text and once as structured content.
+- Codex agents are told to call the Meridian tool by the name Codex shows them, `mcp__meridian__meridian`.
+- The built-in `session-miner` agent quotes the human verbatim, gives runnable `meridian session log` commands, and lists sessions an incomplete search left out as unsearched rather than "not found".
+
 ## [0.33.29] - 2026-12-06
 
 ### Fixed
