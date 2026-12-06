@@ -194,14 +194,18 @@ def build_machine_caller(
     from meridian.lib.message.reply import can_receive_reply
     from meridian.lib.ops.runtime import resolve_project_authority
     from meridian.lib.ops.work_attachment import resolve_active_work_id, resolve_current_work_alias
-    from meridian.lib.state.caller import caller_project_root, caller_runtime_root, caller_spawn_id
+    from meridian.lib.state.caller import (
+        caller_project_root,
+        caller_runtime_root,
+        caller_spawn_id,
+        find_caller_row,
+    )
     from meridian.lib.state.machine_ids import claim_root
     from meridian.lib.state.project_identity import (
         get_committed_project_id,
         nearest_ancestor_project_marker,
     )
     from meridian.lib.state.runtime_root import runtime_root_project_id
-    from meridian.lib.state.spawn_status import read_derived
 
     authority = resolve_project_authority()
     typed_root = Path.cwd().resolve()
@@ -234,12 +238,8 @@ def build_machine_caller(
             task_outside_main=task_outside_main,
         )
     own = caller_runtime_root()
-    root, record = own, None
-    for candidate in (own, claim_root(spawn_id)):
-        found = read_derived(candidate, spawn_id) if candidate is not None else None
-        if found is not None:
-            root, record = candidate, found
-            break
+    found = find_caller_row(spawn_id, own)
+    root, record = found if found is not None else (own, None)
     reply_id = (record.continue_chat_id or record.id) if record is not None else str(spawn_id)
 
     project_root = caller_project_root()

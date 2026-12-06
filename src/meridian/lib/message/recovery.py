@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.process_start import starting_cwd, starting_env
 from meridian.lib.core.refs import project_is_named
 from meridian.lib.harness.registry import get_default_harness_registry
@@ -145,7 +146,15 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
     project = target.project_root
     if remote and (project is None or not project.is_dir()):
         project = resolve_project_authority().project_root
-    resume = row.id if row is not None and not cold and _can_continue(target, row) else None
+    # A row that still says running refuses `--continue` until its runner exits.
+    resume = (
+        row.id
+        if row is not None
+        and not cold
+        and not is_active_spawn_status(row.status)
+        and _can_continue(target, row)
+        else None
+    )
     wake = (target.chat_id or row.id) if cold and row is not None else None
     return replace(
         failure,

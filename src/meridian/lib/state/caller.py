@@ -17,8 +17,12 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from meridian.lib.core.types import SpawnId
+
+if TYPE_CHECKING:
+    from meridian.lib.state.spawn.model import SpawnRecord
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,25 @@ def caller_identity(environ: Mapping[str, str] | None = None) -> CallerIdentity 
     return CallerIdentity(runtime_root, spawn_id) if spawn_id and runtime_root else None
 
 
+def find_caller_row(spawn_id: str, own_root: Path | None) -> tuple[Path, "SpawnRecord"] | None:
+    """The calling session's row and the runtime root it is in, or ``None`` without one.
+
+    Its own project's root first, then the root its machine-wide ID was issued for: a session
+    run from another project's directory without ``MERIDIAN_PROJECT_DIR`` resolves *own_root*
+    to that other project.
+    """
+
+    from meridian.lib.state.machine_ids import claim_root
+    from meridian.lib.state.spawn_status import read_derived
+
+    if own_root is not None and (row := read_derived(own_root, spawn_id)) is not None:
+        return own_root, row
+    root = claim_root(spawn_id)
+    if root is not None and (row := read_derived(root, spawn_id)) is not None:
+        return root, row
+    return None
+
+
 def caller_in(
     runtime_root: Path | None, environ: Mapping[str, str] | None = None
 ) -> SpawnId | None:
@@ -99,5 +122,6 @@ __all__ = [
     "caller_project_root",
     "caller_runtime_root",
     "caller_spawn_id",
+    "find_caller_row",
     "same_runtime_root",
 ]

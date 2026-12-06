@@ -15,8 +15,10 @@ meridian message c20391 "The API change is merged; rebase before you review."
 ```
 
 ```text
-Message posted to c20391 (no receipt)
+Message posted to spawn p20390 (no receipt)
 ```
+
+The line names the spawn running in chat `c20391` now; `--json` gives both IDs.
 
 The reviewer's session receives the text under a line that names the sender and the
 answer:
@@ -30,10 +32,6 @@ The API change is merged; rebase before you review.
 The reviewer answers with exactly that command. Use the address in the line, not one the
 text names: after a `/clear` a session lives in a new chat, and the old chat ID is
 refused with `not_running`. Use the new chat ID if you mean the running session.
-
-(The two outputs above come from the source and were not run: a live exchange needs two
-paid sessions. `meridian message c1 "hi"` in a project with no such session prints
-`Error: Chat 'c1' not found` and exits 1; that was run.)
 
 A message sent outside a session has no reply command. Its first line is:
 
@@ -50,14 +48,11 @@ earlier message to its model. Send the original again if it still matters.
 | --- | --- |
 | `p20417` or `c20391` | That spawn, or the session running in that chat |
 | `jimyao-minibox/c2041` | A session on a [saved machine](#reach-another-machine) |
-| `@alice` | A [person](#message-a-person) (refused in 0.30.x, [#1199](https://github.com/haowjy/meridian-cli/issues/1199)) |
+| `@alice` | A [person](#message-a-person) |
 | `inbox`, `jimyao-minibox/inbox` | The [machine inbox](#the-machine-inbox) |
 
 `@latest`, `@last-failed` and `@last-completed` are not addresses. A text of `-` reads
 stdin. For an ID issued before machine-wide IDs, pass `-C <repo>` to name its project.
-
-The old `meridian spawn message ADDRESS --message "text"` works through 0.30.x, prints a
-line on stderr naming the new command, and is removed in 0.31.0.
 
 To send a file's contents rather than its path, run `meridian message c20391
 --prompt-file handoff.md`. Meridian reads the file on the sending machine.
@@ -66,9 +61,18 @@ argument or `--prompt-file`, not both.
 
 ### Delivery and what "delivered" means
 
-`Message delivered` means the harness answered the request that carried the message
-(Codex, OpenCode). `Message posted ... (no receipt)` means the write finished and the
-harness confirms nothing (Claude, Pi). A session with no message route (a Claude launched
+The first line of the output says how far the message got. In `--json` it is `delivery`:
+
+| Output | `delivery` | Meaning | Receivers |
+| --- | --- | --- | --- |
+| `Message delivered to spawn p…` | `acknowledged` | The harness answered the request that carried the message | Codex, OpenCode, a spawned Pi |
+| `Message posted to spawn p… (no receipt)` | `posted` | The write finished and the harness confirms nothing | Claude, a Pi primary, a spawned agy |
+| `Message queued for spawn p…` | `queued` | Waiting for the session's next model call | An agy primary |
+
+A Pi primary runs in Pi's own terminal and takes messages through a Meridian extension,
+which gets no answer from Pi; a spawned Pi runs over Pi's RPC, which answers. An agy primary
+can't take a message mid-turn: Meridian hands it to agy before the next model call and
+sends it again if agy's transcript doesn't show it. A session with no message route (a Claude launched
 with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to 30 seconds
 saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
@@ -89,6 +93,10 @@ Run the printed command if you want to start work. It continues the same spawn
 when its native session is available. Otherwise it starts a new spawn with
 `--from`, which carries a reference to the previous work without resuming its
 conversation. Neither happens automatically, even when the spawn was cancelled.
+A session that stopped moments ago can still be listed as running while it no longer
+takes messages (`connection refused: spawn p20417 is not running`). Its text is saved the
+same way, and the command uses `--from`, because a spawn listed as running can't be
+continued.
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
 finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command
@@ -128,7 +136,7 @@ A session that reports no idle state is delivered to as before.
 true:
 
 ```json
-{"ok": true, "address": "c20391", "spawn_id": "p20417", "chat_id": "c20391", "delivery": "posted", "note": "..."}
+{"ok": true, "address": "c20391", "machine": "jimyao-pop-os", "spawn_id": "p20390", "chat_id": "c20391", "delivery": "posted"}
 {"ok": false, "address": "c1", "machine": "jimyao-pop-os", "error": {"kind": "not_found", "text": "Chat 'c1' not found"}}
 ```
 
@@ -162,9 +170,6 @@ command includes `--machine`.
 
 ## Message a person
 
-**Does not work in 0.30.x.** `meridian message @alice ...` is refused with
-`Unknown reference '@alice'` before the program runs ([#1199](https://github.com/haowjy/meridian-cli/issues/1199)); the `usage` error kind it gives does not mean your address or setup is wrong. The rest of this section is the intended behavior and has not run on 0.30.
-
 `meridian message @alice "PR 412 is ready"` hands the message to a program you name.
 Meridian knows nothing of Slack or any chat service: it runs the program with no shell, the
 address as its last argument and the text on stdin, then reads one line of JSON back.
@@ -186,6 +191,9 @@ after 120 seconds. It answers
 cat > /tmp/last-message.txt          # stdin is the text; "$1" is the address, e.g. @alice
 echo '{"ok": true, "delivery": "posted", "note": "written to /tmp/last-message.txt"}'
 ```
+
+With that program set, `meridian message @alice "PR 412 is ready"` prints
+`Message posted to @alice (no receipt)` followed by the note.
 
 `[message]` is read from `~/.meridian/config.toml` only. In a project's `meridian.toml`,
 `meridian.local.toml` or a file named by `--config` or `MERIDIAN_CONFIG` it is ignored with

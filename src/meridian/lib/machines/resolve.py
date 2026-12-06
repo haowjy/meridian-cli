@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from meridian.lib.core.refs import parse_ref
+from meridian.lib.core.refs import SELECTORS, parse_ref
 from meridian.lib.state.machine_identity import (
     MachineIdentity,
     MachineIdentityError,
@@ -71,15 +71,22 @@ def other_machine(
     The one place that turns a reference into another machine: for the command as a whole,
     for ``message``'s address, for ``inbox offer``'s session and for each ``--from`` source.
     Raises ``MachineError`` for an unknown machine, two machines in one command, and a machine
-    beside a bare ID.
+    beside a bare ID. A selector (``@latest``) counts as a bare ID. Any other ``@`` value
+    (``message``'s ``@person``) is no session: it is refused beside a machine, and alone it
+    is left to the command's own parser, so every reference that names a machine parses.
     """
 
     remote = {option_machine.id: option_machine} if option_machine is not None else {}
     bare = False
     own_named = False
+    unsent: str | None = None
     for raw in refs:
+        value = raw.strip()
+        if value.startswith("@") and value not in SELECTORS:
+            unsent = value
+            continue
         try:
-            parsed = parse_ref(raw)
+            parsed = parse_ref(value)
         except ValueError as exc:
             raise MachineError("usage", str(exc)) from exc
         if parsed.machine is None:
@@ -92,6 +99,8 @@ def other_machine(
             own_named = True
     if not remote:
         return None
+    if unsent is not None:
+        raise MachineError("usage", f"`{unsent}` is no session and doesn't reach another machine")
     if len(remote) > 1 or own_named or (bare and option_machine is None):
         raise MachineError(
             "usage",

@@ -326,7 +326,8 @@ Meridian package, so a launch builds nothing.
 - **meridian-message**, interactive primaries only: serves the primary's control socket from
   inside Pi, so `meridian message` reaches it. A message becomes a steering user turn; an idle
   Pi starts a turn. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
-  During a manual `/compact` the extension refuses the message. If the socket cannot be set
+  During a manual `/compact` the extension refuses the message (kind `refused`: nothing was
+  sent, so send it again once compaction ends). If the socket cannot be set
   up, Pi shows a "Meridian messaging is off" notice.
 
 A primary does not stop when a child notification arrives. A spawn finishes when its parent is

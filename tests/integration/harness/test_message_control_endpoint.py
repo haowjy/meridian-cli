@@ -12,13 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from meridian.cli import message as message_module
 from meridian.lib.config.loader import load_config
 from meridian.lib.core.delivery import DeliveryKind
 from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.connections.base import ConnectionConfig, RawHarnessEvent, StopResult
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.request import SpawnRequest
+from meridian.lib.message import send as message_module
 from meridian.lib.message.result import Delivered
 from meridian.lib.ops import locate as locate_module
 from meridian.lib.ops.runtime import (
