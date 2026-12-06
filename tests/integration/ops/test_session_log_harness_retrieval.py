@@ -323,6 +323,7 @@ def test_session_log_renders_opencode_db_compaction_as_segment_handoff(
             ref="p1",
             project_root=project_root.as_posix(),
             full=True,
+            segment="current",
         )
     )
 

@@ -236,7 +236,7 @@ def test_reads_still_work_after_prune(tmp_path: Path) -> None:
         show = spawn_show_sync(SpawnShowInput(spawn_id=key, project_root=str(project)))
         search = session_search_sync(SessionSearchInput(query="needle", project_root=str(project)))
         return (
-            [repr(entry) for entry in log.all_entries],
+            [repr(entry) for entry in log.entries],
             show.model_dump(),
             [match.model_dump() for match in search.matches],
         )

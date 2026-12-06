@@ -2,6 +2,48 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.34.0
+
+### `session log` pages are sized in bytes and numbered once per session
+
+No action is needed to read sessions. Scripts that parse `session log --format json` or
+`session search --format json`, and commands written down with positions, may need a change.
+
+- **The default page is about 8 KB.** It holds the last 8 entries (5 before); a larger window
+  such as `--tail 40` can pass 10 KB. The entry the page is about gets most of the room and the
+  others are previews, user messages included: up to 600 bytes each on a page of up to 11
+  entries, less on a larger page, down to 120 bytes. Each cut preview prints the command that
+  opens it. `--no-truncate` and `--full` still
+  print entries whole, and `--full` now implies `--no-truncate`. JSON `content` stays whole.
+- **Entry numbers run across the whole session.** Before, a number counted from the start of
+  its segment, and a compaction started a new segment. Now entry 640 is entry 640 on every page.
+  On a session with no compaction, which includes nearly every spawn, the numbers are the same
+  as before. On a compacted session, a bare `--from N` or `--around N` now means entry N of the
+  session, not of the current segment.
+- **Positions written with `--segment` still open the same entry.** `--segment 2 --around 23`
+  counts from segment 2's start as before, and prints a deprecation note: pass the number the
+  page prints, without `--segment`. Bare `--segment N` now opens the segment at its start, where
+  before it showed the segment's last 5 entries; use `--segment N --tail 5` for those.
+- **JSON fields.** In `session log`, `index` and `showing` use the session-wide numbers, and
+  `total_entries` counts the whole session. `segment_index`, `segment_entries` and
+  `segment_label` are set only when you pass `--segment`. New: `compactions`, the entry
+  numbers where each compaction starts (an empty array when there is none), and the nullable
+  `focus_index`, `spawn_agent`, `spawn_status` and `report_command`. `hints` now holds only
+  warnings about reading the transcript; the two fixed hint lines are gone. `truncate` is
+  `false` when you pass `--full`. In `session search`, a match's `entry_ordinal` is
+  session-wide and its `Open:` command is `--around N`.
+- **Deprecated, still working until 0.35.0:** `--last N` and `-n N` (use `--tail N`),
+  `--context K` (use `--around N --limit M`, where M is 2K+1) and `--global` (drop it). Each
+  prints one line on stderr naming its replacement.
+- **New:** `--user` shows only the user's messages, with the same entry numbers. `--from A
+  --before B` reads the range A to B-1, and `--from`, `--around` and bare `--limit` work without
+  a size.
+
+The search index stores the new numbers, so the first `session search` after upgrading re-reads
+every session once. Rollback works: 0.33 reads the newer index rows as stale and re-reads them
+with its own numbering, and switching back re-reads them again. Nothing is lost either way.
+See [Read a transcript](spawning.md#read-a-transcript).
+
 ## 0.33.13
 
 ### Claude Code's statusline no longer repeats the agent profile

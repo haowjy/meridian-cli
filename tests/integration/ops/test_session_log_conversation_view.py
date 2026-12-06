@@ -62,9 +62,6 @@ def _view(output: SessionLogOutput) -> list[tuple[int, str, str]]:
     return [(entry.index, entry.role, entry.content) for entry in output.entries]
 
 
-_HIDDEN_TOOLS_HINT = "Tool calls, output and injected messages"
-
-
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
@@ -90,7 +87,7 @@ _HIDDEN_TOOLS_HINT = "Tool calls, output and injected messages"
             {"tail": 2, "tools": True}, [(4, "assistant"), (5, "assistant")], id="tools-tail"
         ),
         pytest.param(
-            {"around_ordinal": 4, "context": 1},
+            {"around_ordinal": 4, "limit": 3},
             [(3, "user"), (5, "assistant")],
             id="around-hidden-tool",
         ),
@@ -103,7 +100,6 @@ def test_every_view_keeps_transcript_ordinals(
     output = _log(tmp_path, **options)
 
     assert [(entry.index, entry.role) for entry in output.entries] == expected
-    assert (_HIDDEN_TOOLS_HINT in " ".join(output.hints)) is not tools
     if options.get("full"):
         assert output.previous_command is None
     else:
@@ -227,7 +223,7 @@ def test_claude_user_events_split_into_the_user_and_everything_else(tmp_path: Pa
     ]
 
 
-def test_tail_reaching_the_top_of_a_later_segment_offers_the_previous_segment(
+def test_tail_runs_back_across_a_compaction_and_segments_stay_reachable(
     tmp_path: Path,
 ) -> None:
     events: list[dict[str, Any]] = [
@@ -236,17 +232,28 @@ def test_tail_reaching_the_top_of_a_later_segment_offers_the_previous_segment(
         _text("assistant", "noted"),
         {"type": "system", "subtype": "compact_boundary"},
         {**_text("user", "This session is being continued"), "isCompactSummary": True},
-        _text("user", "after compaction"),
-        _text("assistant", "ok"),
     ]
     path = tmp_path / "compacted.jsonl"
     path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
 
-    output = session_log_sync(
-        SessionLogInput(file_path=path.as_posix(), project_root=tmp_path.as_posix(), tail=20)
-    )
+    def log(**options: Any) -> SessionLogOutput:
+        return session_log_sync(
+            SessionLogInput(file_path=path.as_posix(), project_root=tmp_path.as_posix(), **options)
+        )
 
-    assert output.segment_index == 1
-    assert output.entries[0].index > 0  # the segment's entry 0 is not in this view
-    assert output.previous_segment_command is not None
-    assert "--segment 0" in output.previous_segment_command
+    # One turn after a compaction the page is the summary and the turns before it, never blank.
+    output = log()
+    assert [(entry.index, entry.kind) for entry in output.entries] == [
+        (1, "interaction"),
+        (2, "interaction"),
+        (3, "setup"),
+    ]
+    assert output.compactions == (3,)
+    assert output.focus_index == 3
+    assert (
+        output.previous_segment_command
+        == "meridian session log --file " + path.as_posix() + " --segment 0"
+    )
+    # A segment opens at its start, and a position with it counts from there.
+    assert [entry.index for entry in log(segment="1").entries] == [3]
+    assert [entry.index for entry in log(segment="0", around_ordinal=2, limit=1).entries] == [2]

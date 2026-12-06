@@ -24,3 +24,7 @@
   case in `tests/platform/test_signals.py`. Keep `execute_with_streaming` and its
   shared helpers: ordinary spawn execution still uses them. Remove streaming-serve
   references from launch guidance and the shared terminal-arbitrator docstring too.
+- In 0.35.0, end the `session log` deprecations from 0.34.0 (`cli/session_cmd.py:_session_log`):
+  `--last` and `-n` (use `--tail`), `--context` (use `--limit`) and `--global` (entry numbers are
+  session-wide) become unknown options, and a position passed with `--segment` stops counting
+  from the segment's start. Update `docs/upgrading.md` and the `sessions__meridian` skill with it.
