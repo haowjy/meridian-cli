@@ -39,6 +39,7 @@ from meridian.lib.harness.codex_rollout import (
     find_rollout,
     materialize_fork_rollout,
     resolve_codex_home,
+    rollout_candidates,
 )
 from meridian.lib.harness.codex_settings import (
     codex_mcp_registration_hint,
@@ -208,9 +209,7 @@ def _owns_session(project_root: Path, session_ref: str) -> bool:
     if not codex_root.is_dir():
         return False
 
-    for candidate in codex_root.rglob(f"rollout-*-{normalized}.jsonl"):
-        if CODEX_ROLLOUT_FILENAME_RE.match(candidate.name) is None:
-            continue
+    for candidate in rollout_candidates(codex_root, normalized):
         try:
             with candidate.open("r", encoding="utf-8", errors="ignore") as handle:
                 for _ in range(5):
