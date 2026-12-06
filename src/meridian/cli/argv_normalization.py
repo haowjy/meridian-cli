@@ -67,7 +67,7 @@ def canonicalize_argv(argv: Sequence[str]) -> list[str]:
         if first_positional_token(argv[:bare_continue_index]) is None:
             return ["session", "browse", *normalize_optional_value_flags(remaining)]
 
-    return normalize_message_stdin(normalize_optional_value_flags(argv))
+    return normalize_session_log_tail(normalize_message_stdin(normalize_optional_value_flags(argv)))
 
 
 def normalize_message_stdin(argv: Sequence[str]) -> list[str]:
@@ -95,6 +95,29 @@ def normalize_message_stdin(argv: Sequence[str]) -> list[str]:
         if before not in TOP_LEVEL_VALUE_FLAGS:
             normalized[index] = "--message=-"
             break
+    return normalized
+
+
+def normalize_session_log_tail(argv: Sequence[str]) -> list[str]:
+    """Spell ``session log``'s bare ``--tail`` as ``--tail=<default page size>``.
+
+    Cyclopts can't stop an optional value at the first token that isn't a number, so
+    ``--tail REF`` would read REF as the count. ``--tail`` followed by an integer keeps it.
+    """
+
+    from meridian.cli.bootstrap import iter_positional_tokens
+
+    command = [token for _, token in iter_positional_tokens(argv)][:2]
+    if command != ["session", "log"]:
+        return list(argv)
+    from meridian.lib.ops.session_render import DEFAULT_PAGE_ENTRIES
+
+    stop = argv.index("--") if "--" in argv else len(argv)
+    normalized = list(argv)
+    for index in range(stop):
+        following = argv[index + 1] if index + 1 < stop else ""
+        if argv[index] == "--tail" and not following.lstrip("-").isdigit():
+            normalized[index] = f"--tail={DEFAULT_PAGE_ENTRIES}"
     return normalized
 
 

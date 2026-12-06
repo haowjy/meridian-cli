@@ -199,10 +199,9 @@ def _session_log(
         ),
     ] = "",
     tail: Annotated[
-        list[int] | None,
+        int | None,
         Parameter(
             name="--tail",
-            consume_multiple=True,
             help=f"The last N entries (bare --tail: {DEFAULT_PAGE_ENTRIES}). The default page.",
         ),
     ] = None,
@@ -301,16 +300,11 @@ def _session_log(
 ) -> None:
     from meridian.lib.ops.session_log import SessionLogInput, session_log_sync
 
-    resolved_tail: int | None = None
-    if tail is not None:
-        if len(tail) > 1:
-            raise ValueError("--tail accepts at most one value.")
-        resolved_tail = DEFAULT_PAGE_ENTRIES if len(tail) == 0 else tail[0]
     if last is not None:
         _deprecated("--last N (and -n N)", "use --tail N")
-        if resolved_tail is not None:
+        if tail is not None:
             raise ValueError("Use --tail N alone.")
-        resolved_tail = last
+        tail = last
     if context is not None:
         _deprecated("--context K", "use --around N --limit M, where M is 2K+1")
         if around_ordinal is None:
@@ -339,7 +333,7 @@ def _session_log(
                 user=user,
                 raw=raw,
                 truncate=not no_truncate,
-                tail=resolved_tail,
+                tail=tail,
                 from_ordinal=from_ordinal,
                 before_ordinal=before_ordinal,
                 around_ordinal=around_ordinal,

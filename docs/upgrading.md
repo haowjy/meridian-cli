@@ -39,8 +39,10 @@ No action is needed to read sessions. Scripts that parse `session log --format j
   --before B` reads the range A to B-1, and `--from`, `--around` and bare `--limit` work without
   a size.
 
-The search index stores the new numbers, so the first `session search` after upgrading re-reads
-every session once. Rollback works: 0.33 reads the newer index rows as stale and re-reads them
+The search index stores the new numbers, so `session search` re-reads your sessions after
+upgrading, newest first. The first search spends up to a minute on it. On a large project it
+stops at that limit, says so, and prints a `meridian session index rebuild` command that re-reads
+the rest in one go; until you run it, each later search re-reads a little more. Rollback works: 0.33 reads the newer index rows as stale and re-reads them
 with its own numbering, and switching back re-reads them again. Nothing is lost either way.
 See [Read a transcript](spawning.md#read-a-transcript).
 
