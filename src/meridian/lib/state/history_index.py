@@ -268,6 +268,9 @@ class NativeBindings(NamedTuple):
     chats: dict[NativeKey, tuple[str, ...]]
     # Restored chats: their retained snapshots are read only by explicit ref.
     historical: tuple[str, ...]
+    # When each native session's newest chat started, in nanoseconds since the epoch; 0 when
+    # its record has no start.
+    started_ns: dict[NativeKey, int]
 
 
 class BrowsePage(NamedTuple):
@@ -1768,17 +1771,25 @@ class HistoryIndex:
             field("native_store"),
             field("harness_session_id"),
             field("record_mode"),
+            field("started_at"),
         ).order_by(field("started_at").desc(), SESSION_CHATS.c.ordinal.desc())
         chats: dict[NativeKey, list[str]] = {}
         historical: list[str] = []
+        started_ns: dict[NativeKey, int] = {}
         with self.query(deadline=deadline) if catch_up else self._snapshot(deadline) as db:
-            for chat, harness, store, session_id, mode in db.execute(stmt):
+            for chat, harness, store, session_id, mode, started in db.execute(stmt):
                 if mode == "historical":
                     historical.append(chat)
                 if (key := NativeKeyFields(harness, store, session_id).complete()) is not None:
+                    if key not in chats:
+                        # A missing or malformed start time sorts last instead of failing the read.
+                        try:
+                            started_ns[key] = int(datetime.fromisoformat(started).timestamp() * 1e9)
+                        except ValueError:
+                            started_ns[key] = 0
                     chats.setdefault(key, []).append(chat)
         return NativeBindings(
-            {key: tuple(aliases) for key, aliases in chats.items()}, tuple(historical)
+            {key: tuple(aliases) for key, aliases in chats.items()}, tuple(historical), started_ns
         )
 
 

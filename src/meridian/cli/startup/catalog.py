@@ -45,7 +45,9 @@ class CommandDescriptor:
     effect: Literal["none", "acts"] = "acts"
     agent_route: AgentRoute | None = None
     agent_tier: AgentTier = "every"
+    # The form the tool runs: none of the excluded options given, every required one set.
     tool_excluded_options: tuple[str, ...] = ()
+    tool_required_options: tuple[str, ...] = ()
     joins_work: bool = False
     authorizes_caller: bool = False
     """Session callers must prove ownership using local state; do not forward them."""
@@ -70,6 +72,13 @@ class CommandDescriptor:
     @property
     def tool_allowed(self) -> bool:
         return self.route in {"shell", "tool"}
+
+    def tool_admits(self, arguments: Mapping[str, object]) -> bool:
+        return (
+            self.tool_allowed
+            and not any(name in arguments for name in self.tool_excluded_options)
+            and all(arguments.get(name) for name in self.tool_required_options)
+        )
 
     def grant_for(self, *, primary: bool, spawner: bool) -> bool:
         return self.route is not None and (
@@ -383,13 +392,13 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _read_rootless(("mars", "models"), "Show Mars model commands."),
     _read_rootless(("mars", "list"), "List Mars-managed items.", effect="none"),
     _read_rootless(("mars", "models", "list"), "List Mars models.", effect="none"),
-    # Keep the existing shell lookup; only the listed Mars commands are exposed by MCP.
     _read_rootless(
-        ("mars", "models", "prompting"),
-        "Show model prompting guidance.",
-        effect="none",
-        agent_route="shell-only",
+        ("mars", "models", "prompting"), "Show model prompting guidance.", effect="none"
     ),
+    # `mars agents set` writes; it falls back to the group.
+    _read_rootless(("mars", "agents"), "List, inspect or configure Mars agents."),
+    _read_rootless(("mars", "agents", "list"), "List Mars agents.", effect="none"),
+    _read_rootless(("mars", "agents", "show"), "Show a Mars agent.", effect="none"),
     _read_rootless(("mars", "check"), "Validate a Mars source package.", effect="none"),
     _descriptor(
         ("models",),
@@ -549,9 +558,14 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         repeat=_REPEAT_CONSUMES,
     ),
     _read_runtime(("spawn", "report", "search"), "Search spawn reports.", effect="none"),
-    _read_runtime(
-        ("session", "browse"),
-        "Browse recent sessions; resume stopped or fork live ones.",
+    # The picker resumes or forks; `--plain` only prints the list.
+    replace(
+        _read_runtime(
+            ("session", "browse"),
+            "Browse recent sessions; resume stopped or fork live ones.",
+            agent_route="tool",
+        ),
+        tool_required_options=("plain",),
     ),
     _read_runtime(("session", "log"), "Show session log.", effect="none"),
     _read_runtime(("session", "export"), "Export session log.", effect="none"),
@@ -575,10 +589,15 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     ),
     _write_runtime(("session", "import"), "Import history ZIP."),
     _write_runtime(("session", "restore"), "Restore inert history."),
-    _write_runtime(
-        ("session", "index"),
-        "Inspect or rebuild history index.",
+    _read_runtime(
+        ("session", "index"), "Show history index and native-search coverage.", effect="none"
     ),
+    _read_runtime(
+        ("session", "index", "status"),
+        "Show history index and native-search coverage.",
+        effect="none",
+    ),
+    _write_runtime(("session", "index", "rebuild"), "Rebuild history index and native search."),
     _read_runtime(("work",), "Show work dashboard.", effect="none"),
     _read_runtime(("work", "list"), "List work items.", effect="none"),
     _read_runtime(("work", "show"), "Show work item.", effect="none"),

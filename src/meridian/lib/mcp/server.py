@@ -47,9 +47,7 @@ def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str
         raise ToolError(
             "Nothing ran: command has no catalog descriptor; ask the person running this session."
         )
-    if not descriptor.tool_allowed or any(
-        name in invocation.arguments for name in descriptor.tool_excluded_options
-    ):
+    if not descriptor.tool_admits(invocation.arguments):
         raise ToolError(
             f"Nothing ran: this tool only allows {_ALLOWED_COMMANDS} outside the harness sandbox. "
             "Ask the person running this session to run other commands; do not bypass the sandbox."

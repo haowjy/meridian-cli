@@ -8,7 +8,7 @@ from pathlib import Path
 from shlex import quote
 from typing import NamedTuple
 
-from pydantic import BaseModel, ConfigDict, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
@@ -41,6 +41,7 @@ from meridian.lib.state.history_index import (
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.native_search_index import SearchRow, discard_native_search_index
 
+_CORPUS_HIT_LIMIT = 100
 _PREVIEW_LIMIT = 200
 _OPEN_CONTEXT = 5
 
@@ -61,6 +62,8 @@ class SessionSearchInput(BaseModel):
     work_id: str | None = None
     workspace: bool = False
     global_scope: bool = False
+    # None: 100 hits for a corpus, every hit in one session.
+    limit: int | None = Field(default=None, gt=0)
 
 
 class SessionSearchMatch(BaseModel):
@@ -80,6 +83,11 @@ class SessionSearchMatch(BaseModel):
     open_command: str
 
 
+def _roots_not_searched_error(count: int) -> str:
+    """JSON ``errors`` copy of ``roots_not_searched``, kept for older readers until 0.35.0."""
+    return f"{count} runtime roots not searched (deadline exceeded)"
+
+
 class SessionSearchOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -90,11 +98,20 @@ class SessionSearchOutput(BaseModel):
     sources_total: int = 0
     sources_not_searched: int = 0
     sources_pending: int = 0
+    # Runtime roots the search ran out of time before opening; their sources are not counted.
+    roots_not_searched: int = 0
+    # Set when the search ran out of time and one project's rebuild indexes all it didn't reach.
+    rebuild_command: str | None = None
 
     @computed_field
     @property
     def complete(self) -> bool:
-        return not self.truncated and not self.errors and not self.sources_not_searched
+        return (
+            not self.truncated
+            and not self.errors
+            and not self.sources_not_searched
+            and not self.roots_not_searched
+        )
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
@@ -117,26 +134,43 @@ class SessionSearchOutput(BaseModel):
             reasons: list[str] = []
             if self.sources_pending:
                 reasons.append(f"{self.sources_pending} pending")
+            errors = [
+                error
+                for error in self.errors
+                if error != _roots_not_searched_error(self.roots_not_searched)
+            ]
             unavailable = max(0, self.sources_not_searched - self.sources_pending)
             if unavailable:
-                reason_counts = Counter(error.partition(": ")[2] or error for error in self.errors)
+                reason_counts = Counter(error.partition(": ")[2] or error for error in errors)
                 if reason_counts:
                     reasons.extend(
                         f"{count} unavailable ({reason})" for reason, count in reason_counts.items()
                     )
                 else:
                     reasons.append(f"{unavailable} unavailable")
+            if self.roots_not_searched:
+                reasons.append(f"{self.roots_not_searched} runtime roots not searched")
             if self.warnings:
                 reasons.append(f"{len(self.warnings)} warnings")
             if self.truncated:
-                reasons.append("100-hit cap reached")
+                reasons.append(f"{len(self.matches)}-hit limit reached; raise it with --limit")
             if not reasons:
-                reasons.extend(self.errors or ("coverage incomplete",))
+                reasons.extend(errors or ("coverage incomplete",))
             coverage = (
                 f"Searched {searched}/{self.sources_total} sources (incomplete: "
                 f"{'; '.join(reasons)})."
             )
         lines = [headline, coverage]
+        if self.rebuild_command:
+            lines.append(
+                f"Stopped at the time limit. Run `{self.rebuild_command}` to index the "
+                "rest, or narrow the search with a REF or --work."
+            )
+        elif self.sources_pending or self.roots_not_searched:
+            lines.append(
+                "Stopped at the time limit. Narrow the search with a REF or --work, or index "
+                "a project with `meridian session index rebuild -C <project>`."
+            )
         for match in self.matches:
             lines.append("")
             lines.append(
@@ -317,7 +351,8 @@ def _search_single_target(payload: SessionSearchInput, *, query: str) -> Session
         chat_id=payload.ref.strip() or transcript.target.source.session_id,
     )
     return SessionSearchOutput(
-        matches=tuple(matches),
+        matches=tuple(matches[: payload.limit]),
+        truncated=payload.limit is not None and len(matches) > payload.limit,
         errors=() if transcript.search_ready else transcript.read_reasons,
         warnings=("; ".join(transcript.read_reasons),)
         if transcript.search_ready and transcript.read_reasons
@@ -390,6 +425,7 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
         else resolve_project_authority(payload.project_root).project_root
     )
     runtime_root = roots.runtime_root if roots is not None else None
+    limit = payload.limit or _CORPUS_HIT_LIMIT
     started = time.monotonic()
     deadline = started + QUERY_TIMEOUT
     cold_deadline = started + INITIALIZATION_TIMEOUT
@@ -410,6 +446,8 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
     warnings: list[str] = []
     cold = False
     total = not_searched = pending = 0
+    # Projects whose sources were left pending; None for a runtime root with no known project.
+    pending_projects: set[Path | None] = set()
 
     def query_scope(scope: SessionCorpusScope, projection: SearchProjection, until: float) -> None:
         if time.monotonic() >= until:
@@ -417,7 +455,8 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             return
         try:
             candidates.extend(
-                (row, scope, projection) for row in projection.search(query, deadline=until)
+                (row, scope, projection)
+                for row in projection.search(query, limit=limit + 1, deadline=until)
             )
         except (sqlite3.DatabaseError, TimeoutError) as exc:
             if isinstance(exc, sqlite3.DatabaseError) and not any(
@@ -426,11 +465,11 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
                 discard_native_search_index(scope.runtime_root)
             errors.append(f"{scope.label}: {exc}")
 
+    roots_not_searched = 0
     for position, scope in enumerate(scopes):
         if time.monotonic() >= (max(cold_deadline, deadline) if cold else deadline):
-            errors.append(
-                f"{len(scopes) - position} runtime roots not searched (deadline exceeded)"
-            )
+            roots_not_searched = len(scopes) - position
+            errors.append(_roots_not_searched_error(roots_not_searched))
             break
         try:
             opened = time.monotonic()
@@ -448,7 +487,9 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             projection.refresh(keys, deadline=until)
             total += len(keys)
             not_searched += len(keys) - len(projection.fresh)
-            pending += len(keys.keys() - projection.fresh - projection.errors.keys())
+            if scope_pending := len(keys.keys() - projection.fresh - projection.errors.keys()):
+                pending += scope_pending
+                pending_projects.add(scope.project_root)
             errors.extend(
                 f"{scope.label} {', '.join(keys[key])}: {error}"
                 for key, error in projection.errors.items()
@@ -476,16 +517,26 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
     candidates.sort(key=lambda item: (-item[0].activity, item[0].segment or 0, item[0].ordinal))
     matches = tuple(
         _render_match(row, scope, projection, query=query, runtime_root=runtime_root)
-        for row, scope, projection in candidates[:100]
+        for row, scope, projection in candidates[:limit]
+    )
+    # One project's rebuild indexes what was missed only if all of it is in that project.
+    rebuild = (
+        next(iter(pending_projects))
+        if len(pending_projects) == 1 and not roots_not_searched
+        else None
     )
     return SessionSearchOutput(
         matches=tuple(matches),
-        truncated=len(candidates) > 100,
+        truncated=len(candidates) > limit,
         errors=tuple(errors),
         warnings=tuple(warnings),
         sources_total=total,
         sources_not_searched=not_searched,
         sources_pending=pending,
+        roots_not_searched=roots_not_searched,
+        rebuild_command=command_for_reader("meridian session index rebuild", project=rebuild)
+        if rebuild is not None
+        else None,
     )
 
 

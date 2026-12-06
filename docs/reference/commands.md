@@ -278,10 +278,30 @@ Search answers complete when its scope is one session, or up to 100 sessions in 
 such as a work item (`--work`) or a small project. A search of one session reads it directly; a
 search of up to 100 reads the sessions the search index lacks for up to 10 seconds before it
 answers, and indexes them for the next search. A larger corpus, or a search across runtime roots
-(`--workspace`, `--global`), indexes what it can within a few seconds and reports the rest as
-pending; search one of those sessions by reference, or run `meridian session index rebuild`. A
-root whose history index is first being built takes up to 60 seconds. Common words can fill the
-100-hit cap with the newest sessions. Corpus
+(`--workspace`, `--global`), indexes what it can within a few seconds, newest sessions first, and
+reports the rest as pending. Sessions whose transcript is gone come last, so they don't use the
+budget while newer ones wait. When a search stops at its time limit, it prints a line saying so.
+When every pending session is in one project and no runtime root was skipped, the line names the
+rebuild that indexes them:
+
+```text
+Searched 854/7145 sources (incomplete: 6291 pending; 100-hit limit reached; raise it with --limit).
+Stopped at the time limit. Run `meridian session index rebuild` to index the rest, or narrow the search with a REF or --work.
+```
+
+A rebuild indexes one project, so when the search missed sessions in several roots, the line
+leaves the project to you. Sessions in a root it never reached are not in the total:
+
+```text
+Searched 854/7145 sources (incomplete: 6291 pending; 340 runtime roots not searched; 100-hit limit reached; raise it with --limit).
+Stopped at the time limit. Narrow the search with a REF or --work, or index a project with `meridian session index rebuild -C <project>`.
+```
+
+No match then says nothing about the sessions it didn't reach. Run the rebuild once to index
+every session in a project, or search one session by reference or a work item with `--work`. A
+root whose history index is first being built takes up to 60 seconds. A corpus search prints the 100
+newest matches and a session search every match; `--limit N` sets the number for either, and
+says when there were more. Common words can fill the 100 with the newest sessions. Corpus
 `session search` includes bound archived chats whose native file is still on disk; ZIP snapshots
 are left out and reported as a warning (search one by reference:
 `session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable

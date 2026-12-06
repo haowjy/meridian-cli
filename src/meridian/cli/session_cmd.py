@@ -410,6 +410,13 @@ def _session_search(
         bool,
         Parameter(name="--global", help="Search all local Meridian runtime roots."),
     ] = False,
+    limit: Annotated[
+        int | None,
+        Parameter(
+            name="--limit",
+            help="At most N matches (default: 100 across sessions, all in one session).",
+        ),
+    ] = None,
 ) -> None:
     from meridian.lib.ops.session_search import SessionSearchInput, session_search_sync
 
@@ -422,6 +429,7 @@ def _session_search(
                 work_id=work_id,
                 workspace=workspace,
                 global_scope=global_scope,
+                limit=limit,
                 project_root=_session_project_root(file_path),
             )
         )
@@ -584,25 +592,61 @@ def _session_restore(
     )
 
 
-def _session_index(
+def _session_index_status(
     emit: Emitter,
-    action: str = "status",
-    reset: Annotated[bool, Parameter(name="--reset")] = False,
-    metadata_only: Annotated[bool, Parameter(name="--metadata-only")] = False,
+    *,
+    reset: Annotated[bool, Parameter(name="--reset", show=False)] = False,
+    metadata_only: Annotated[bool, Parameter(name="--metadata-only", show=False)] = False,
 ) -> None:
-    from meridian.lib.ops.session_index import SessionIndexInput, session_index_sync
+    from meridian.lib.ops.session_index import SessionIndexStatusInput, session_index_status_sync
+
+    # Status accepted the rebuild flags before `index` became a group; removed in 0.35.0.
+    for flag, given in (("--reset", reset), ("--metadata-only", metadata_only)):
+        if given:
+            print(
+                f"meridian: {flag} only applies to `session index rebuild`; ignored. "
+                "Accepting it here is deprecated and ends in 0.35.0.",
+                file=sys.stderr,
+            )
+    emit(session_index_status_sync(SessionIndexStatusInput(project_root=cli_project_root_posix())))
+
+
+def _session_index_rebuild(
+    emit: Emitter,
+    *,
+    reset: Annotated[
+        bool,
+        Parameter(name="--reset", help="Also repair dirty-source coordination."),
+    ] = False,
+    metadata_only: Annotated[
+        bool,
+        Parameter(name="--metadata-only", help="Rebuild discovery metadata only, not search."),
+    ] = False,
+) -> None:
+    from meridian.lib.ops.session_index import SessionIndexRebuildInput, session_index_rebuild_sync
 
     emit(
-        session_index_sync(
-            SessionIndexInput.model_validate(
-                {
-                    "project_root": cli_project_root_posix(),
-                    "action": action,
-                    "reset": reset,
-                    "metadata_only": metadata_only,
-                }
+        session_index_rebuild_sync(
+            SessionIndexRebuildInput(
+                project_root=cli_project_root_posix(), reset=reset, metadata_only=metadata_only
             )
         )
+    )
+
+
+def register_session_index_commands(app: App) -> None:
+    """``session index``: ``status`` reads, ``rebuild`` writes; bare ``index`` is status."""
+
+    status = partial(_session_index_status, emit)
+    register_extension_cli_group(
+        app,
+        registry=get_command_registry(),
+        group="index",
+        handlers={
+            "meridian.session.index.status": lambda: status,
+            "meridian.session.index.rebuild": lambda: partial(_session_index_rebuild, emit),
+        },
+        default_handler=status,
     )
 
 
@@ -613,7 +657,6 @@ def register_session_commands(app: App) -> None:
         "meridian.session.archive": lambda: partial(_session_archive, emit),
         "meridian.session.import": lambda: partial(_session_import, emit),
         "meridian.session.restore": lambda: partial(_session_restore, emit),
-        "meridian.session.index": lambda: partial(_session_index, emit),
         "meridian.session.browse": lambda: partial(_session_browse, emit),
         "meridian.session.log": lambda: partial(_session_log, emit),
         "meridian.session.export": lambda: partial(_session_export, emit),
@@ -644,6 +687,7 @@ def register_session_commands(app: App) -> None:
                 '  meridian session search "auth bug" c123\n\n'
                 '  meridian session search "timeout" --workspace\n\n'
                 '  meridian session search "report" --work feature/api-audit\n\n'
+                '  meridian session search "auth" --global --limit 20\n\n'
                 "Search is case-insensitive. Each match includes an Open command.\n"
             ),
             "meridian.session.repair": (

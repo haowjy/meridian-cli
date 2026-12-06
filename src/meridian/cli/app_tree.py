@@ -39,6 +39,13 @@ report_app = App(
     help_format="plaintext",
 )
 session_app = _group_app("session")
+session_index_app = App(
+    name="index",
+    help="Inspect or rebuild the disposable history index; bare `index` is `index status`.",
+    help_epilogue="",
+    help_formatter=ALIGNED_PLAIN_FORMATTER,
+    help_format="plaintext",
+)
 work_app = _group_app("work")
 hooks_app = _group_app("hooks")
 task_dir_app = _group_app("task-dir")
@@ -73,6 +80,7 @@ standing_app = _group_app("standing")
 app.command(spawn_app, name="spawn")
 spawn_app.command(report_app, name="report")
 app.command(session_app, name="session")
+session_app.command(session_index_app, name="index")
 app.command(work_app, name="work")
 app.command(hooks_app, name="hooks")
 app.command(task_dir_app, name="task-dir")
@@ -144,6 +152,7 @@ __all__ = [
     "qi_app",
     "report_app",
     "session_app",
+    "session_index_app",
     "spawn_app",
     "standing_app",
     "statusline_app",
