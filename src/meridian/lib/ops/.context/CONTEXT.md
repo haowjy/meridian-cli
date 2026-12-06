@@ -3,7 +3,11 @@
 A spawn or chat ID asks `claim_root` first (`locate()`), so a claimed ID names its session from
 any project; selectors, native IDs and legacy IDs look in the current project. A located
 target carries its runtime root and project root (a row's `control_root`; that directory may
-be gone, which only commands that work in it refuse). The caller's spawn ID is meaningful
+be gone, which only commands that work in it refuse). A projection keeps that root
+(`RunTarget`, `SessionLogTarget.runtime_root` and `.located`): read the session's rows from
+it, never from the invoking project's root, which for a claimed ID is another project's. A
+read about a named session (`standing REF`) passes its roots and chat explicitly with an empty
+environment, so the caller's `MERIDIAN_*` never answer for it. The caller's spawn ID is meaningful
 only in its own root: anything keyed by "the caller" asks `RuntimeContext.caller_in(root)`
 or `state/caller.py` and gets none for another root, so no observation, pin or owed result
 is written there. `-C` into another project still removes the caller's project-scoped

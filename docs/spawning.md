@@ -158,10 +158,13 @@ waits about two seconds, then names the holder. Wait for it to exit, or branch w
 
 ### Spawn references
 
-Every spawn command takes a spawn ID, a chat ID or a raw harness session ID. A chat ID names
-the run live in that chat now, else the spawn that ran it. A reference that names nothing
-fails with one not-found error. `--continue`, `--fork`, `--fork-fresh`, `--from` and the
-spawn and `session` read commands also take:
+A command that names one spawn or session (`spawn show`, `wait`, `cancel`, `--continue`,
+`--from`, `message`, `standing`, the `session` read commands) takes a spawn ID, a chat ID or a
+raw harness session ID. A chat ID names the run live in that chat now, else the spawn that ran
+it. A reference that names nothing fails with one not-found error. `--continue`, `--fork`,
+`--fork-fresh`, `--from`, `standing` and the spawn and `session` read commands also take the
+selectors below. A spawn or chat ID is found in whichever project it belongs to; a selector
+looks only in the current project.
 
 | Reference | Resolves to |
 | --- | --- |

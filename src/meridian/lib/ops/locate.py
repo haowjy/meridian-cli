@@ -3,9 +3,11 @@
 ``locate`` answers "which thing is this?" and nothing else. Each command then takes
 the projection it needs and never re-classifies the string:
 
-- ``locate_run`` / ``resolve_spawn_target``: the spawn to inspect or act on.
+- ``locate_run`` / ``resolve_spawn_target``: the spawn to inspect or act on, and the session
+  ``standing`` answers for.
 - ``resolve_session_reference`` (``ops/reference.py``): the session to resume.
-- ``resolve_transcript_source`` (``ops/session_target.py``): the transcript to read.
+- ``resolve_transcript_source`` (``ops/session_target.py``): the transcript to read, with the
+  record and runtime root it was found in.
 - ``resolve_context_ref`` (``ops/spawn/context_ref.py``): the ``--from`` payload, which
   for another machine's session it asks that machine for.
 
