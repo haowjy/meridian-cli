@@ -166,7 +166,11 @@ _GROUP_HELP: dict[str, GroupHelp] = {
     ),
     "standing": GroupHelp(
         summary="Show standing orders and current work.",
-        long_help="Print the standing orders for you on this project (hand-written Markdown files, shared and on this machine), then the goal and status of your work item. Run it when you start, and again after a compaction or `meridian work switch`. It only reads: edit the files themselves to change an order.",
+        long_help="Print the standing orders for you on this project (hand-written Markdown files, shared and on this machine), then the goal and status of your work item. Run it when you start, and again after a compaction or `meridian work switch`. It only reads: edit the files themselves to change an order.\n\nPass a spawn or chat ID to see what another session sees: its project's orders, its agent's orders and its chat's work item, wherever the session lives. A chat ID names the run live in it now, else the spawn that ran it.",
+        examples=(
+            ("meridian standing", "your own orders and work item"),
+            ("meridian standing p123", "the orders spawn p123 runs under"),
+        ),
     ),
     "doctor": GroupHelp(
         summary="Health check and orphan reconciliation.",
