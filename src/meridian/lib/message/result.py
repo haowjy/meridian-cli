@@ -81,6 +81,10 @@ class Retry:
     resume: str | None = None
     project: str | None = None
     wake: str | None = None
+    # Of ``resume`` and ``wake``, the machine-wide IDs: they find their project from
+    # anywhere on their machine, so their commands carry no ``-C``. Decided where the
+    # session lives; the sender's machine has no claims for it.
+    claimed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,7 @@ def result_json(result: MessageResult) -> dict[str, object]:
                 "resume": result.retry.resume,
                 "project": result.retry.project,
                 "wake": result.retry.wake,
+                "claimed": list(result.retry.claimed),
             }
         payload["error"] = error
     return payload

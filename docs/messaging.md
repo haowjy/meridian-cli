@@ -89,7 +89,10 @@ Run the printed command if you want to start work. It continues the same spawn
 when its native session is available. Otherwise it starts a new spawn with
 `--from`, which carries a reference to the previous work without resuming its
 conversation. Neither happens automatically, even when the spawn was cancelled.
-If you messaged another machine, run the printed `--machine` command here.
+If you messaged another machine, run the printed command here. It names that machine in
+front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
+finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command
+keeps `--machine` and `-C` either way: they choose where the new spawn starts.
 Meridian reads the saved file here and sends its text with the command.
 
 Meridian saves the text in the sending launch's state, or in the sending

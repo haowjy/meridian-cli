@@ -18,6 +18,7 @@ from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state.caller import caller_identity, caller_project_root
+from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.paths import (
     UNSENT_MESSAGES_DIRNAME,
     LaunchPaths,
@@ -101,24 +102,32 @@ def _write_sender(text: str, prompt_path: Path | None) -> Path:
 
 def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Recovery:
     project = Path(retry.project) if retry.project else None
-    route = []
-    if retry.resume:
-        route = ["--continue", retry.resume]
-    elif retry.source:
-        source = f"{machine}/{retry.source}" if machine is not None else retry.source
-        route = ["--from", source]
-    if machine is not None and not retry.resume:
-        route += ["--task-dir", "."]
 
-    def command(argv: list[str]) -> str:
+    def command(argv: list[str], ref: str | None = None) -> str:
+        # A machine-wide ID names its own project, and with its machine in front, its machine.
+        # `--from` keeps -C: there it picks the project the new spawn starts in.
+        if ref is not None and ref in retry.claimed:
+            named = f"{machine}/{ref}" if machine is not None else ref
+            return command_for_reader(shlex.join([named if a == ref else a for a in argv]))
         return command_for_reader(shlex.join(argv), project=project, machine=machine)
 
     prompt_file = ["--prompt-file", str(path)] if path is not None else []
-    spawn = command(["meridian", "spawn", *route, *(prompt_file or ["--prompt", "<message>"])])
+    prompt = prompt_file or ["--prompt", "<message>"]
+    if retry.resume:
+        spawn = command(["meridian", "spawn", "--continue", retry.resume, *prompt], retry.resume)
+    else:
+        route = []
+        if retry.source:
+            source = f"{machine}/{retry.source}" if machine is not None else retry.source
+            route = ["--from", source]
+        if machine is not None:
+            route += ["--task-dir", "."]
+        spawn = command(["meridian", "spawn", *route, *prompt])
     wake = None
     if retry.wake is not None:
         wake = command(
-            ["meridian", "message", retry.wake, "--wake", *(prompt_file or ["<message>"])]
+            ["meridian", "message", retry.wake, "--wake", *(prompt_file or ["<message>"])],
+            retry.wake,
         )
     return Recovery(str(path) if path is not None else None, spawn, wake)
 
@@ -136,15 +145,20 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
     project = target.project_root
     if remote and (project is None or not project.is_dir()):
         project = resolve_project_authority().project_root
+    resume = row.id if row is not None and not cold and _can_continue(target, row) else None
+    wake = (target.chat_id or row.id) if cold and row is not None else None
     return replace(
         failure,
         retry=Retry(
             source=source,
-            resume=row.id if row is not None and not cold and _can_continue(target, row) else None,
+            resume=resume,
             project=str(project)
             if project is not None and (remote or project_is_named())
             else None,
-            wake=(target.chat_id or row.id) if cold and row is not None else None,
+            wake=wake,
+            claimed=tuple(
+                ref for ref in (resume, wake) if ref is not None and claim_root(ref) is not None
+            ),
         ),
     )
 

@@ -35,6 +35,7 @@ from meridian.lib.spawn.service import CancelOutcome
 from meridian.lib.state import spawn_store
 from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.history_index import indexed_spawn_scan
+from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.session_identity import (
     TERMINAL_OWNER_CHAT_ID,
@@ -170,8 +171,10 @@ def _resolve_signal_spawn(
     resolved_context = runtime_context(ctx)
     has_session = _has_session(resolved_context)
     if not has_session and not allow_terminal:
+        named = (spawn_id or "").strip()
         cancel = command_for_reader(
-            f"meridian spawn cancel {(spawn_id or '').strip() or '<id>'}", project=named_project()
+            f"meridian spawn cancel {named or '<id>'}",
+            project=named_project() if not named or claim_root(named) is None else None,
         )
         raise ValueError(
             f"No session context (MERIDIAN_SPAWN_ID and MERIDIAN_CHAT_ID not set): {_SIGNAL_SCOPE} "
@@ -203,7 +206,9 @@ def _resolve_signal_spawn(
     if owner is None or owner == TERMINAL_OWNER_CHAT_ID:
         remedy = "Ask the person who started it to cancel it."
     else:
-        message = command_for_reader(f"meridian message {owner}", project=target.project_root)
+        # A machine-wide ID finds its project from anywhere; an older one needs -C.
+        project = target.project_root if claim_root(owner) is None else None
+        message = command_for_reader(f"meridian message {owner}", project=project)
         remedy = f"Ask its owner ({owner}) with `{message}`."
     raise ValueError(f"Spawn {record.id} is outside your session's scope; {_SIGNAL_SCOPE} {remedy}")
 
