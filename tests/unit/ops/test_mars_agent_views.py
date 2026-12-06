@@ -70,7 +70,8 @@ def test_views_read_real_mars_output_and_print_nothing(
         "harness_order in /proj/mars.toml replaces the list in /home/u/config.toml",
     )
 
-    row, warnings = mars.mars_agent_view(tmp_path, "reviewer")
+    view = mars.mars_agent_view(tmp_path, "reviewer")
+    row, warnings = view.row, view.warnings
     text = SpawnSubagentOutput.model_validate(
         {"name": "reviewer", "selected": row["selected"], "models": row["models"]}
     ).format_text()
@@ -82,7 +83,7 @@ def test_views_read_real_mars_output_and_print_nothing(
     assert warnings == inventory.warnings
     assert capsys.readouterr().err == ""
 
-    lead_row, _ = mars.mars_agent_view(tmp_path, "lead", ["claude"])
+    lead_row = mars.mars_agent_view(tmp_path, "lead", ["claude"]).row
     lead_text = SpawnSubagentOutput.model_validate(
         {
             "name": "lead",
@@ -101,7 +102,7 @@ def test_views_read_real_mars_output_and_print_nothing(
 def test_excluded_harness_is_named_and_mixed_reasons_survive(
     mars_calls: list[list[str]], tmp_path: Path
 ) -> None:
-    sub_row, _ = mars.mars_agent_view(tmp_path, "sub", ["claude"])
+    sub_row = mars.mars_agent_view(tmp_path, "sub", ["claude"]).row
     payload = {"name": "sub", "selected": sub_row["selected"], "models": sub_row["models"]}
     text = SpawnSubagentOutput.model_validate(
         {**payload, "skipped_harnesses": ["claude"]}

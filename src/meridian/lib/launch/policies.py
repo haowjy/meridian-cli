@@ -122,6 +122,7 @@ class SurfacePolicyInput:
     network_overrides: NetworkOverrides = field(default_factory=NetworkOverrides)
     policy_snapshot: LaunchPolicySnapshot | None = None
     continuation: SessionRequest | None = None
+    spawner_model: str | None = None
     agent_opt_out: bool = False
     supported_execution_policy_fields: frozenset[ExecutionPolicyField] = (
         _DEFAULT_EXECUTION_POLICY_FIELDS
@@ -423,6 +424,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             agent=agent,
             project_root=project_root,
             model_override=routing.model,
+            spawner_model=surface.spawner_model,
             harness_override=routing.harness,
             excluded_harnesses=_excluded_harnesses_for_surface(surface),
             effort_override=routing.effort,
