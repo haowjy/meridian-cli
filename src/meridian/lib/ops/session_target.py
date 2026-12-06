@@ -27,7 +27,14 @@ from meridian.lib.harness.session_detection import (
     infer_harness_from_untracked_session_ref,
 )
 from meridian.lib.harness.transcript import reject_runner_history
-from meridian.lib.ops.locate import ChatHit, Located, SpawnHit, Untracked, locate
+from meridian.lib.ops.locate import (
+    ChatHit,
+    Located,
+    SpawnHit,
+    Untracked,
+    locate,
+    locate_native,
+)
 from meridian.lib.ops.run_boundary import spawn_view_label
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.query import read_stored_spawn_row
@@ -170,15 +177,23 @@ def _restored_target(runtime_root: Path, row: SpawnRecord, *, ref: str) -> Sessi
 
 
 def _archived_target(
-    runtime_root: Path, row: SpawnRecord, *, ref: str, project_root: Path, deadline: float | None
+    runtime_root: Path,
+    row: SpawnRecord,
+    *,
+    ref: str,
+    project_root: Path | None,
+    deadline: float | None,
 ) -> SessionLogTarget:
-    """Stream the catalog-selected ZIP member in place; nothing is extracted."""
+    """Stream the catalog-selected ZIP member in place; nothing is extracted.
+
+    *project_root* is the project whose ``history.archive.destination`` applies: the
+    record's own, or ``None`` when its directory is unknown or gone."""
     from meridian.lib.config.loader import load_config
 
     if row.history_id is None:
         raise NativeSessionUnavailable(ref, "unbound")
     receipts = selected_snapshot_receipts(read_receipts(runtime_root), row.history_id)
-    configured = load_config(project_root).history.archive.destination
+    configured = load_config(project_root).history.archive.destination if project_root else None
     location = archive_locations(
         receipts,
         destination=Path(configured).expanduser() if configured else None,
@@ -232,7 +247,7 @@ def _indexed_target(
     indexed: _IndexedRecord,
     *,
     ref: str,
-    project_root: Path,
+    project_root: Path | None,
     deadline: float | None,
 ) -> SessionLogTarget:
     """Pick one source for an indexed record: archive, restored snapshot, or live binding.
@@ -360,13 +375,13 @@ def resolve_transcript_source(
         target = _resolve_file_target(file_path)
         # A file Meridian recorded still carries its record.
         try:
-            located = locate(
+            located = locate_native(
                 project_root,
                 target.source.session_id,
                 runtime_root=root,
                 harness=target.source.harness,
             )
-        except (RefNotFound, NativeIdentityError):
+        except NativeIdentityError:
             return target
         return target if isinstance(located, Untracked) else _found(target, located)
 
@@ -384,8 +399,13 @@ def resolve_transcript_source(
         indexed = _indexed_spawn(history_root, normalized_ref, deadline=deadline)
         if indexed is None:
             raise
+        # Another project's record follows that project's config, never this one's.
+        owner = project_root
+        if miss.claimed_root is not None:
+            launched = indexed.row.control_root
+            owner = Path(launched) if launched and Path(launched).is_dir() else None
         return _indexed_target(
-            history_root, indexed, ref=normalized_ref, project_root=project_root, deadline=deadline
+            history_root, indexed, ref=normalized_ref, project_root=owner, deadline=deadline
         )._replace(runtime_root=history_root)
 
     if isinstance(located, SpawnHit):
