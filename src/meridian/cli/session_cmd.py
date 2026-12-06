@@ -335,7 +335,7 @@ def _session_log(
                 ref=ref,
                 segment=segment,
                 full=full,
-                tools=tools or raw,
+                tools=tools,
                 user=user,
                 raw=raw,
                 truncate=not no_truncate,

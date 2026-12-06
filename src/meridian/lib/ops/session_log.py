@@ -257,13 +257,14 @@ def _entry_row(entry: AbsoluteTranscriptEntry) -> SessionLogEntry:
 
 
 def _hidden_note(
-    parsed: ParsedSessionTranscript, payload: SessionLogInput, *, asked: int, shown: int
+    parsed: ParsedSessionTranscript, *, user: bool, asked: int, shown: int | None
 ) -> str:
-    if payload.user:
-        return f"Entry {asked} isn't the user's; showing {shown}. Drop --user to see it."
+    instead = f"showing {shown}" if shown is not None else "nothing shown after it"
+    if user:
+        return f"Entry {asked} isn't the user's; {instead}. Drop --user to see it."
     entry = parsed.entries[asked]
     hidden = "injected messages" if entry.role != "assistant" else "tool calls"
-    return f"Entry {asked} is {hidden} only; showing {shown}. Add --tools."
+    return f"Entry {asked} is {hidden} only; {instead}. Add --tools."
 
 
 def _spawn_status(spawn: SpawnRecord | None) -> str | None:
@@ -292,6 +293,8 @@ def select_session_log_window(
     def absolute(position: int | None) -> int | None:
         return None if position is None else position + offset
 
+    # --raw renders everything, so it implies --tools.
+    tools = payload.tools or payload.raw
     request = WindowRequest(
         full=payload.full,
         tail=payload.tail,
@@ -303,27 +306,34 @@ def select_session_log_window(
     if segment_index is not None and not (request.full or request.tail or request.positioned):
         # A segment opens at its start: its compaction summary, or the session's beginning.
         request = request._replace(from_ordinal=offset)
-    last = scope[-1].ordinal if scope else offset - 1
     for flag, position in (("--from", request.from_ordinal), ("--around", request.around_ordinal)):
-        if position is not None and position > last:
+        if position is None:
+            continue
+        if not scope:
+            raise ValueError(f"{flag}: this session has no entries.")
+        last = scope[-1].ordinal
+        if position > last:
             raise ValueError(f"{flag} {position - offset} is past the last entry, {last - offset}.")
 
     shown = tuple(
         entry
-        for entry in (entry_in_view(item, tools=payload.tools, user=payload.user) for item in scope)
+        for entry in (entry_in_view(item, tools=tools, user=payload.user) for item in scope)
         if entry is not None
     )
     page = select_window(shown, request)
 
-    asked = request.around_ordinal if request.around_ordinal is not None else request.from_ordinal
+    # The position the caller named, not the start a bare --segment opens at.
+    asked = absolute(
+        payload.around_ordinal if payload.around_ordinal is not None else payload.from_ordinal
+    )
     note = (
-        _hidden_note(parsed, payload, asked=asked, shown=page.focus)
-        if asked is not None and page.focus is not None and page.focus != asked
+        _hidden_note(parsed, user=payload.user, asked=asked, shown=page.focus)
+        if asked is not None and page.focus != asked
         else None
     )
 
     route = parsed.route
-    view = {"user": payload.user, "tools": payload.tools, "raw": payload.raw}
+    view = {"user": payload.user, "tools": tools, "raw": payload.raw}
     size = request.size
     nav_limit = size if size != DEFAULT_PAGE_ENTRIES else None
     previous_command = (
@@ -375,7 +385,7 @@ def select_session_log_window(
         option
         for option, in_use in (
             ("--user (only the user's messages)", payload.user),
-            ("--tools (tool calls, injected messages)", payload.tools or payload.raw),
+            ("--tools (tool calls, injected messages)", tools),
             (f"meridian session search TEXT {search_target}", False),
         )
         if not in_use

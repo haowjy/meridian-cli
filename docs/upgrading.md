@@ -24,9 +24,12 @@ No action is needed to read sessions. Scripts that parse `session log --format j
   before it showed the segment's last 5 entries; use `--segment N --tail 5` for those.
 - **JSON fields.** In `session log`, `index` and `showing` use the session-wide numbers, and
   `total_entries` counts the whole session. `segment_index`, `segment_entries` and
-  `segment_label` are set only when you pass `--segment`. New, all nullable: `compactions`,
-  `focus_index`, `spawn_agent`, `spawn_status` and `report_command`. In `session search`, a
-  match's `entry_ordinal` is session-wide and its `Open:` command is `--around N`.
+  `segment_label` are set only when you pass `--segment`. New: `compactions`, the entry
+  numbers where each compaction starts (an empty array when there is none), and the nullable
+  `focus_index`, `spawn_agent`, `spawn_status` and `report_command`. `hints` now holds only
+  warnings about reading the transcript; the two fixed hint lines are gone. `truncate` is
+  `false` when you pass `--full`. In `session search`, a match's `entry_ordinal` is
+  session-wide and its `Open:` command is `--around N`.
 - **Deprecated, still working until 0.35.0:** `--last N` and `-n N` (use `--tail N`),
   `--context K` (use `--around N --limit M`, where M is 2K+1) and `--global` (drop it). Each
   prints one line on stderr naming its replacement.

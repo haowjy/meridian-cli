@@ -83,6 +83,8 @@ class TranscriptWindow:
         self.lo = self.entries[0].index if self.entries else self.total
 
     def jump_top(self) -> None:
+        if not self.total:
+            return
         self.entries = self._page(start=0)
         self.lo = 0
         self.hi = self.entries[-1].index + 1 if self.entries else 0
