@@ -419,12 +419,15 @@ def _delivered_or_failed(
     recovery = None
     retry = None
     if kind in {"not_running", "cold"}:
-        path, command, wake_command = (
-            error.get(k) for k in ("saved_path", "command", "wake_command")
+        path, command, wake_command, alternative = (
+            error.get(k) for k in ("saved_path", "command", "wake_command", "alternative_command")
         )
         if isinstance(command, str) and (path is None or isinstance(path, str)):
             recovery = Recovery(
-                path, command, wake_command if isinstance(wake_command, str) else None
+                path,
+                command,
+                wake_command if isinstance(wake_command, str) else None,
+                alternative if isinstance(alternative, str) else None,
             )
         if (plan := json_object(error.get("retry"))) is not None:
 
@@ -437,6 +440,8 @@ def _delivered_or_failed(
             project = plan.get("project")
             resume = session_id("resume", chat=False)
             wake = session_id("wake") if kind == "cold" else None
+            # An older build sends no `moved_to`: its recovery is `--from` alone.
+            moved_to = session_id("moved_to") if kind == "not_running" else None
             # An older build sends no list: its IDs keep their -C.
             claimed = plan.get("claimed")
             retry = Retry(
@@ -444,9 +449,12 @@ def _delivered_or_failed(
                 resume=resume,
                 project=caller_path(project) if isinstance(project, str) else None,
                 wake=wake,
+                moved_to=moved_to,
+                # An older build sends none: `--continue` comes first, as it did there.
+                cache_expired=resume is not None and plan.get("cache_expired") is True,
                 claimed=tuple(
                     ref
-                    for ref in (resume, wake)
+                    for ref in (resume, wake, moved_to)
                     if ref is not None and isinstance(claimed, list) and ref in claimed
                 ),
             )

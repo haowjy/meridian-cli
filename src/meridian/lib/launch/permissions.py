@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import cache
 
-from meridian.cli.startup.catalog import COMMAND_CATALOG
+from meridian.cli.startup.catalog import COMMAND_CATALOG, CommandDescriptor
 from meridian.lib.core.permission_policy import PlatformCommand, PlatformRule, ReportLine
 from meridian.lib.core.tools import (
     PLATFORM_ORIGIN,
@@ -12,6 +12,17 @@ from meridian.lib.core.tools import (
     legacy_platform_tool_rules,
     unscoped_action,
 )
+
+
+def _flag(parameter: str) -> str:
+    return f"--{parameter.rstrip('_').replace('_', '-')}"
+
+
+def _tool_form(descriptor: CommandDescriptor) -> str:
+    """The command the tool admits, with the options it requires."""
+    return " ".join(
+        ("meridian", *descriptor.command_path, *map(_flag, descriptor.tool_required_options))
+    )
 
 
 @cache
@@ -35,7 +46,7 @@ def shell_commands(
     help_paths = set(groups)
     for descriptor in descriptors:
         path = descriptor.command_path
-        command = " ".join(("meridian", *path))
+        command = _tool_form(descriptor)
         if not descriptor.grant_for(primary=primary, spawner=spawner):
             continue
         if descriptor.route == "tool" and split_shell_and_tool_routes:
@@ -64,13 +75,9 @@ def shell_commands(
 
 def meridian_tool_report(*, note: str) -> ReportLine:
     commands = [
-        f"meridian {' '.join(descriptor.command_path)}"
+        _tool_form(descriptor)
         + (
-            " (without "
-            + ", ".join(
-                f"--{key.rstrip('_').replace('_', '-')}" for key in descriptor.tool_excluded_options
-            )
-            + ")"
+            " (without " + ", ".join(map(_flag, descriptor.tool_excluded_options)) + ")"
             if descriptor.tool_excluded_options
             else ""
         )

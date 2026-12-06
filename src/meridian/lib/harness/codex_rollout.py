@@ -4,7 +4,9 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping
+import uuid
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
 
@@ -179,14 +181,17 @@ def find_attachable_rollout_session_id(
         return None
 
     normalized_session_id = session_id.strip() if session_id is not None else ""
-    if normalized_session_id:
-        pattern = f"rollout-*-{normalized_session_id}.jsonl"
-    else:
-        pattern = "rollout-*.jsonl"
+    paths = (
+        rollout_candidates(sessions_root, normalized_session_id)
+        if normalized_session_id
+        else (
+            path
+            for path in sessions_root.rglob("rollout-*.jsonl")
+            if CODEX_ROLLOUT_FILENAME_RE.match(path.name) is not None
+        )
+    )
     candidates: list[tuple[float, Path]] = []
-    for candidate in sessions_root.rglob(pattern):
-        if CODEX_ROLLOUT_FILENAME_RE.match(candidate.name) is None:
-            continue
+    for candidate in paths:
         try:
             modified_at = candidate.stat().st_mtime
         except OSError:
@@ -234,11 +239,33 @@ def resolve_exact_rollout(session_id: str, matches: list[Path]) -> Path | None:
     return source
 
 
-def find_rollout(sessions_root: Path, session_id: str) -> Path | None:
+def _rollout_day_dirs(sessions_root: Path, session_id: str) -> list[Path] | None:
+    # Codex files a rollout under `YYYY/MM/DD` of the local time it created the
+    # thread, and a UUIDv7 thread ID carries that moment in UTC: the local date is
+    # the UTC date or one day either side. Older Codex builds and Meridian's own
+    # forks use other UUID versions, which carry no date (None: scan the tree).
+    try:
+        parsed = uuid.UUID(session_id)
+        if parsed.version != 7:
+            return None
+        created = datetime.fromtimestamp((parsed.int >> 80) / 1000, UTC).date()
+        days = [created + timedelta(days=offset) for offset in (-1, 0, 1)]
+    except (ValueError, OverflowError):  # not a UUID, or a date past year 9999
+        return None
+    return [sessions_root / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}" for day in days]
 
-    matches = [
-        candidate
-        for candidate in sessions_root.rglob(f"rollout-*-{session_id}.jsonl")
-        if CODEX_ROLLOUT_FILENAME_RE.match(candidate.name) is not None
-    ]
-    return resolve_exact_rollout(session_id, matches)
+
+def rollout_candidates(sessions_root: Path, session_id: str) -> Iterator[Path]:
+    """Rollout files under `sessions_root` whose name carries exactly `session_id`."""
+    pattern = f"rollout-*-{session_id}.jsonl"
+    day_dirs = _rollout_day_dirs(sessions_root, session_id)
+    paths = (
+        sessions_root.rglob(pattern)
+        if day_dirs is None
+        else (path for day_dir in day_dirs for path in day_dir.glob(pattern))
+    )
+    return (path for path in paths if CODEX_ROLLOUT_FILENAME_RE.match(path.name) is not None)
+
+
+def find_rollout(sessions_root: Path, session_id: str) -> Path | None:
+    return resolve_exact_rollout(session_id, list(rollout_candidates(sessions_root, session_id)))

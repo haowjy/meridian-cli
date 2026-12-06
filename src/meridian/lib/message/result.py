@@ -72,7 +72,11 @@ class Filed:
 class Recovery:
     saved_path: str | None
     command: str
+    """The recommended command."""
     wake_command: str | None = None
+    alternative: str | None = None
+    """The other way to use the text, when the recommended one may not be what the sender
+    wants: ``spawn --from`` after a ``/clear``, ``spawn --continue`` past the cache."""
 
 
 @dataclass(frozen=True)
@@ -81,9 +85,13 @@ class Retry:
     resume: str | None = None
     project: str | None = None
     wake: str | None = None
-    # Of ``resume`` and ``wake``, the machine-wide IDs: they find their project from
-    # anywhere on their machine, so their commands carry no ``-C``. Decided where the
-    # session lives; the sender's machine has no claims for it.
+    moved_to: str | None = None
+    """The chat the running session moved to (``/clear``), which a message reaches."""
+    cache_expired: bool = False
+    """``resume``'s prompt cache has cooled since it finished, so ``--from`` comes first."""
+    # Of ``resume``, ``wake`` and ``moved_to``, the machine-wide IDs: they find their
+    # project from anywhere on their machine, so their commands carry no ``-C``. Decided
+    # where the session lives; the sender's machine has no claims for it.
     claimed: tuple[str, ...] = ()
 
 
@@ -143,12 +151,16 @@ def result_json(result: MessageResult) -> dict[str, object]:
                 error["saved_path"] = result.recovery.saved_path
             if result.recovery.wake_command is not None:
                 error["wake_command"] = result.recovery.wake_command
+            if result.recovery.alternative is not None:
+                error["alternative_command"] = result.recovery.alternative
         if result.retry is not None:
             error["retry"] = {
                 "source": result.retry.source,
                 "resume": result.retry.resume,
                 "project": result.retry.project,
                 "wake": result.retry.wake,
+                "moved_to": result.retry.moved_to,
+                "cache_expired": result.retry.cache_expired,
                 "claimed": list(result.retry.claimed),
             }
         payload["error"] = error
@@ -194,6 +206,8 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
             )
             print(advice, file=sys.stderr)
             print(f"  {result.recovery.command}", file=sys.stderr)
+            if result.recovery.alternative is not None:
+                print(f"Or:\n  {result.recovery.alternative}", file=sys.stderr)
             if result.recovery.wake_command is not None:
                 print(f"Or deliver anyway:\n  {result.recovery.wake_command}", file=sys.stderr)
     return 1 if isinstance(result, Failed) else 0

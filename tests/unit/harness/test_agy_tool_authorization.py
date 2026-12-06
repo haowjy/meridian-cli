@@ -98,7 +98,6 @@ def test_tool_wait_budget_precedes_harness_passthrough(tail: list[str]) -> None:
         (["doctor", "--kill-orphans"], False),
         (["mars", "sync"], False),
         (["mars", "--root", "list", "sync"], False),
-        (["mars", "models", "prompting"], False),
         ([], True),
         (["doctor"], True),
         (["task-dir", "set", "."], True),
@@ -107,6 +106,7 @@ def test_tool_wait_budget_precedes_harness_passthrough(tail: list[str]) -> None:
         (["mars", "--user", "list"], True),
         (["mars", "--root", "/tmp", "models", "list"], True),
         (["mars", "check"], True),
+        (["mars", "models", "prompting"], True),
     ],
 )
 def test_tool_allows_only_limited_command_forms(args: list[str], allowed: bool) -> None:

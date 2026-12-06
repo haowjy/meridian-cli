@@ -711,14 +711,3 @@ def with_key[T: (SessionRecord, SessionStartEvent)](model: T, key: NativeKeyFiel
             "native_store": key.native_store or model.native_store,
         }
     )
-
-
-def by_native_key(
-    records: Mapping[str, SessionRecord],
-) -> dict[NativeKey, tuple[SessionRecord, ...]]:
-    grouped: dict[NativeKey, list[SessionRecord]] = {}
-    for record in records.values():
-        key = record.native_key()
-        if key is not None:
-            grouped.setdefault(key, []).append(record)
-    return {key: tuple(rows) for key, rows in grouped.items()}

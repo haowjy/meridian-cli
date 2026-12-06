@@ -55,7 +55,7 @@ A plain `meridian` session with no profile can delegate. If your session can spa
 there's no list:
 
 - `explorer` finds facts in workspace files, docs and history.
-- `session-miner` finds and quotes what the user said in past Meridian sessions.
+- `session-miner` finds and quotes what the user said in past Meridian sessions. It is read-only and returns its quotes in its report.
 - `web-researcher` checks external docs, changelogs and upstream issues.
 
 Run `meridian spawn subagents --all` to see other installed profiles, including ones from

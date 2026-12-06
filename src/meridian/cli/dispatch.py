@@ -14,6 +14,7 @@ from meridian.cli.app_tree import (
     models_app,
     report_app,
     session_app,
+    session_index_app,
     spawn_app,
     standing_app,
     statusline_app,
@@ -126,9 +127,10 @@ def _register_spawn() -> None:
 
 
 def _register_session() -> None:
-    from meridian.cli.session_cmd import register_session_commands
+    from meridian.cli.session_cmd import register_session_commands, register_session_index_commands
 
     register_session_commands(session_app)
+    register_session_index_commands(session_index_app)
 
 
 def _register_work() -> None:

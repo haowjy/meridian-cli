@@ -39,6 +39,7 @@ from meridian.lib.harness.codex_rollout import (
     find_rollout,
     materialize_fork_rollout,
     resolve_codex_home,
+    rollout_candidates,
 )
 from meridian.lib.harness.codex_settings import (
     codex_mcp_registration_hint,
@@ -208,9 +209,7 @@ def _owns_session(project_root: Path, session_ref: str) -> bool:
     if not codex_root.is_dir():
         return False
 
-    for candidate in codex_root.rglob(f"rollout-*-{normalized}.jsonl"):
-        if CODEX_ROLLOUT_FILENAME_RE.match(candidate.name) is None:
-            continue
+    for candidate in rollout_candidates(codex_root, normalized):
         try:
             with candidate.open("r", encoding="utf-8", errors="ignore") as handle:
                 for _ in range(5):
@@ -412,7 +411,9 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def run_prompt_policy(self) -> RunPromptPolicy:
         return RunPromptPolicy(
-            meridian_tool_name="meridian",
+            # The exec runtime calls tools.mcp__meridian__meridian; a direct call names
+            # `meridian` in the `mcp__meridian__` namespace. The joined name fits both.
+            meridian_tool_name="mcp__meridian__meridian",
             meridian_wait_in_shell=False,
         )
 
@@ -554,6 +555,8 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 raise RuntimeError("Codex threads.rollout_path must be a string.")
 
             source_rollout_path = Path(source_rollout_path_raw).expanduser()
+            # The fork lives in the source's date folder, not under its own ID's date: a uuid4
+            # carries no date, so rollout lookup falls back to scanning the whole tree.
             new_session_id = str(uuid4())
             target_rollout_path = _fork_rollout_path(
                 source_path=source_rollout_path,
