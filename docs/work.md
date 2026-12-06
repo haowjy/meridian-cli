@@ -243,7 +243,7 @@ item was read from; `null` when there is none) and `warnings`.
 ### Another session's standing orders
 
 Pass a spawn ID or chat ID to see what that session sees. Use it before you judge a spawn's
-work, to check which orders and work item it ran under, or to see what a session in another
+work, to check which orders and work item it is running under now, or to see what a session in another
 project or on another machine is working on.
 
 ```console
@@ -260,7 +260,7 @@ Work: auth-fix
 The first line names the spawn and its chat. The answer comes from that session's project,
 agent and chat, wherever it lives, never from your own environment, so a spawn ID from another
 project prints that project's orders and that chat's work item. A command it prints for you to
-run carries `-C` with that project.
+run carries `-C` with that project, unless your shell is already in it.
 
 - A spawn ID answers for that spawn, with the work item of the chat its record names.
 - A chat ID answers for the run live in that chat now, else the spawn that ran it; to ask about

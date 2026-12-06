@@ -6,7 +6,8 @@ target carries its runtime root and project root (a row's `control_root`; that d
 be gone, which only commands that work in it refuse). A projection keeps that root
 (`RunTarget`, `SessionLogTarget.runtime_root` and `.located`): read the session's rows from
 it, never from the invoking project's root, which for a claimed ID is another project's. A
-read about a named session (`standing REF`) passes its roots and chat explicitly with an empty
+read about a named session (`standing REF`) locates the reference from the invoking project,
+then reads from the located roots and resolves the work item from the named chat with an empty
 environment, so the caller's `MERIDIAN_*` never answer for it. The caller's spawn ID is meaningful
 only in its own root: anything keyed by "the caller" asks `RuntimeContext.caller_in(root)`
 or `state/caller.py` and gets none for another root, so no observation, pin or owed result

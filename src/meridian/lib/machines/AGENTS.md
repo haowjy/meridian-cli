@@ -79,8 +79,8 @@ Calls to other machines over plain SSH.
   `caller.command_for_reader`, the only place that decides `-C`; pass the project the hint is
   about and don't append options yourself. On a call from another machine it gets
   `--machine <this machine>` and `-C` with that project, since the reader is over there. A
-  reader here gets `-C` unless their shell is in the project: it is the one this command runs
-  in and the user didn't name it (`-C`, `--project`, a claim's re-run). The options go
+  reader here gets no `-C` only when both hold: their shell resolves to that project, and no
+  project was named for this invocation (`-C`, `--project`, a claim's re-run). The options go
   last, where a harness's sandbox grant still matches the command's first words, except before
   `mars`, whose arguments are Mars's. For a hint about a named machine, pass `machine`:
   a hint about the reader's own machine needs no `--machine`. No lint guards this: most literal `meridian …` text is
