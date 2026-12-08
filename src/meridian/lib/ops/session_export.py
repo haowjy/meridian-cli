@@ -13,9 +13,16 @@ from meridian.lib.core.util import FormatContext
 from meridian.lib.ops.locate import ChatHit, Located, SpawnHit
 from meridian.lib.ops.session_transcript import read_session_transcript
 from meridian.lib.ops.session_triage import session_triage, triage_markdown
-from meridian.lib.ops.session_view import SessionTurn, flatten_segments, session_turns
+from meridian.lib.ops.session_view import (
+    SessionTurn,
+    flatten_segments,
+    no_transcript_note,
+    session_turns,
+    untranscribed_subject,
+)
 from meridian.lib.state import session_identity
 from meridian.lib.state.history_index import indexed_spawn_scan
+from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.paths import LaunchPaths
 
 
@@ -192,10 +199,7 @@ def _render_markdown(
     appendices: list[str],
 ) -> str:
     parts = [f"# Session {session_id}", ""]
-    meta = [f"- Source: {source}", *metadata]
-    if meta:
-        parts.extend(meta)
-        parts.append("")
+    parts.append("\n".join([f"- Source: {source}", *metadata]))
     parts.append(triage)
     parts.extend(_render_turns(turns))
     if appendices:
@@ -203,16 +207,51 @@ def _render_markdown(
     return "\n\n".join(part for part in parts if part != "").rstrip() + "\n"
 
 
+def _export_untranscribed(
+    payload: SessionExportInput, error: NativeSessionUnavailable
+) -> SessionExportOutput:
+    """The triage block of a session that has no transcript, which needs none."""
+
+    subject = untranscribed_subject(payload.ref, payload.project_root, error)
+    triage = session_triage(subject, (), str, os.environ)
+    ref = payload.ref.strip()
+    exact_chat_id, owner_chat_id, parent_id = _session_scope(subject, ref)
+    appendices = (
+        _spawn_appendices(
+            subject.runtime_root,
+            exact_chat_id=exact_chat_id,
+            owner_chat_id=owner_chat_id,
+            parent_id=parent_id,
+        )
+        if payload.include_spawns
+        else []
+    )
+    markdown = _render_markdown(
+        session_id=ref,
+        source="none",
+        metadata=_session_metadata(subject),
+        triage=triage_markdown(triage),
+        turns=(),
+        appendices=appendices,
+    )
+    return SessionExportOutput(
+        session_id=ref, markdown=f"> {no_transcript_note(triage)}\n\n{markdown}"
+    )
+
+
 def session_export_sync(
     payload: SessionExportInput,
     ctx: RuntimeContext | None = None,
 ) -> SessionExportOutput:
     _ = ctx
-    transcript = read_session_transcript(
-        ref=payload.ref,
-        file_path=payload.file_path,
-        project_root=payload.project_root,
-    )
+    try:
+        transcript = read_session_transcript(
+            ref=payload.ref,
+            file_path=payload.file_path,
+            project_root=payload.project_root,
+        )
+    except NativeSessionUnavailable as error:
+        return _export_untranscribed(payload, error)
     ref = payload.ref.strip() or transcript.target.source.session_id
     # The session's own rows, which for a claimed ID may be another project's.
     runtime_root = transcript.target.runtime_root

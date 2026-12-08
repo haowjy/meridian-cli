@@ -46,7 +46,9 @@
 
 html, body { height: 100%; margin: 0; }
 
+/* Bar, the restart notice when there is one, then the panes in what is left. */
 body {
+  display: flex; flex-direction: column;
   background: var(--bg);
   color: var(--text);
   font: 14px/1.45 var(--sans);
@@ -77,7 +79,7 @@ button {
 /* Top bar */
 
 .bar {
-  position: sticky; top: 0; z-index: 10;
+  flex: none;
   height: var(--bar);
   display: flex; align-items: center; gap: 16px;
   padding: 0 16px;
@@ -101,19 +103,18 @@ button {
 .bar-status { margin-left: auto; color: var(--faint); font-size: 12px; white-space: nowrap; }
 
 .banner {
-  position: fixed; z-index: 20; top: calc(var(--bar) + 8px); right: 12px;
-  max-width: min(520px, calc(100vw - 24px));
-  padding: 10px 12px;
-  background: var(--raised); border: 1px solid var(--waiting); border-radius: 8px;
-  box-shadow: 0 6px 24px oklch(0 0 0 / 0.35);
+  flex: none; position: relative;
+  padding: 8px 40px 8px 16px;
+  background: var(--raised); border-bottom: 1px solid var(--waiting);
 }
+.banner[hidden], .banner.dismissed { display: none; }
 
 /* Two panes, each scrolling on its own */
 
 .layout {
+  flex: 1; min-height: 0;
   display: grid;
   grid-template-columns: var(--rail) minmax(0, 1fr);
-  height: calc(100dvh - var(--bar));
 }
 
 .rail {
@@ -269,6 +270,7 @@ a.row:hover { background: var(--surface); text-decoration: none; }
 .node-desc { flex-basis: 100%; color: var(--muted); font-size: 13px; }
 .node-children { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 12px; }
 .nested { font-size: 12.5px; color: var(--accent); }
+[aria-busy="true"] { opacity: 0.55; }
 
 .triage { display: grid; gap: 6px; }
 .quote { margin: 4px 0 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }
@@ -316,10 +318,15 @@ pre.text {
 /* Reports and files */
 
 .report { border-bottom: 1px solid var(--line); }
-.report > summary { list-style: none; cursor: pointer; padding: 9px 0; }
+.report > summary { list-style: none; cursor: pointer; padding: 9px 0 9px 18px; position: relative; }
 .report > summary::-webkit-details-marker { display: none; }
+.report > summary::before {
+  content: ""; position: absolute; left: 3px; top: 15px;
+  border: 4px solid transparent; border-left: 5px solid var(--faint); border-right: 0;
+}
+.report[open] > summary::before { transform: rotate(90deg); transform-origin: 2px 4px; }
 .report > summary:hover { background: var(--surface); }
-.report-body { padding: 4px 0 16px; }
+.report-body { padding: 4px 0 16px 18px; }
 
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .file-row a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
@@ -356,6 +363,15 @@ table.live td.mono { font-size: 12.5px; }
   .cmd-label { grid-column: 1 / -1; }
   .file-row { grid-template-columns: minmax(0, 1fr) auto; }
   .file-row .size { display: none; }
+  /* The live table stacks: one block per session, each cell named. */
+  table.live thead { display: none; }
+  table.live, table.live tbody, table.live tr, table.live td { display: block; }
+  table.live tr { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  table.live td {
+    display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px;
+    padding: 1px 0; border: 0; white-space: normal; overflow-wrap: anywhere;
+  }
+  table.live td::before { content: attr(data-col); color: var(--faint); font-size: 12px; font-family: var(--sans); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -364,7 +380,5 @@ table.live td.mono { font-size: 12.5px; }
 
 section + section:not(:empty) { margin-top: 22px; }
 .file-path { font-family: var(--mono); font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--text); }
-.banner { padding-right: 36px; }
-.banner.dismissed { display: none; }
 .banner-close { position: absolute; top: 6px; right: 8px; width: 24px; height: 24px; color: var(--muted); font-size: 18px; line-height: 1; }
 .banner-close:hover { color: var(--text); }

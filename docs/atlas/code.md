@@ -90,11 +90,13 @@ session records from the history index rather than replaying `sessions.jsonl`.
 `session_triage.py` builds the block `session export` puts above a transcript: state, the
 re-entry commands `session_reentry.py` decides, the terminal, and the first ask and last answer.
 `session_view.py` turns a transcript into turns (a tool result paired with its own call) for
-`session export` and the dashboard. `work_views.py` holds what `meridian dashboard` shows that
-no command prints: the work-item overview across projects (bounded to 25 projects or 1.5 s),
-one item's live and recent primaries, its work files (never outside the work directory) and its
-spawns' reports. It decides what counts as waiting or working and the order that puts what needs
-the person first, so the page holds no state rules.
+`session export` and the dashboard, and still gives the triage block of a session with no
+transcript. `live.py`'s `primary_status` decides a live primary's state and the words for it,
+for `meridian live` and every dashboard view alike. `work_views.py` holds what
+`meridian dashboard` shows that no command prints: the work-item overview across projects
+(bounded to 25 projects or 1.5 s), one item's live and recent primaries, its work files (never
+outside the work directory) and its spawns' reports. It decides a work item's attention and the
+order that puts what needs the person first, so the page holds no state rules.
 
 ## launch
 

@@ -9,10 +9,14 @@ from collections.abc import Callable, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
+from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.harness.transcript import TranscriptMessage, preview
 from meridian.lib.markdown.types import MarkdownText
+from meridian.lib.ops.locate import Located, Untracked, locate
+from meridian.lib.ops.runtime import resolve_runtime_authority_for_read
 from meridian.lib.ops.session_transcript import read_session_transcript
 from meridian.lib.ops.session_triage import SessionTriage, session_triage
+from meridian.lib.state.native_identity import NativeSessionUnavailable
 
 _TOOL_RESULT_PREFIX = "[tool_result]"
 _SHORT_TOOL_RESULT_MAX_LINES = 7
@@ -121,10 +125,48 @@ class SessionView(BaseModel):
     """Why the transcript may be incomplete or read from somewhere unexpected."""
 
 
-def session_view_sync(payload: SessionViewInput) -> SessionView:
-    transcript = read_session_transcript(
-        ref=payload.ref, file_path=None, project_root=payload.project_root
+def untranscribed_subject(
+    ref: str, project_root: str | None, error: NativeSessionUnavailable
+) -> Located:
+    """The record of a session Meridian knows that has no transcript to read.
+
+    Re-raises ``error`` for any other refusal, or when Meridian has no record of ``ref``.
+    """
+
+    if error.reason not in ("missing", "unbound"):
+        raise error
+    authority = resolve_runtime_authority_for_read(project_root)
+    located = locate(authority.project_root, ref.strip(), runtime_root=authority.runtime_root)
+    if isinstance(located, Untracked):
+        raise error
+    return located
+
+
+def no_transcript_note(triage: SessionTriage) -> str:
+    if triage.state is not None and (
+        triage.state == "running" or is_active_spawn_status(triage.state)
+    ):
+        return "It has no transcript yet: it hasn't finished its first turn. Open it again later."
+    return (
+        "It has no transcript: it stopped before its first turn finished, "
+        "or its harness has removed the file."
     )
+
+
+def session_view_sync(payload: SessionViewInput) -> SessionView:
+    try:
+        transcript = read_session_transcript(
+            ref=payload.ref, file_path=None, project_root=payload.project_root
+        )
+    except NativeSessionUnavailable as error:
+        subject = untranscribed_subject(payload.ref, payload.project_root, error)
+        triage = session_triage(subject, (), str, os.environ)
+        return SessionView(
+            session_id=payload.ref,
+            triage=triage,
+            turns=() if payload.full else None,
+            notes=(no_transcript_note(triage),),
+        )
     display = transcript.parser.display
     messages = flatten_segments(transcript.segments, transcript.segment_setups)
     return SessionView(
@@ -142,6 +184,8 @@ __all__ = [
     "SessionView",
     "SessionViewInput",
     "flatten_segments",
+    "no_transcript_note",
     "session_turns",
     "session_view_sync",
+    "untranscribed_subject",
 ]

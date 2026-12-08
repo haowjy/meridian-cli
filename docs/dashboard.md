@@ -38,7 +38,8 @@ list is sorted:
 | Shown | Means |
 | --- | --- |
 | `waiting` | A session is waiting on you |
-| `working` | A session is mid-turn, or its spawns are still running |
+| `working` | A session is mid-turn |
+| `spawns running` | Its sessions are idle while spawns they started still run; they pick up when those finish |
 | `2 unread` | Background spawns finished and their session hasn't seen the results yet |
 | `warm` | A session is idle and a message reaches it cheaply |
 | `COLD` | A session is idle and its prompt cache has expired: a message needs `--wake` |
@@ -54,8 +55,11 @@ out. Pick a project in the list at the top to see all of its items.
 ## Decide what to do with a session
 
 Open a work item to see its sessions in three groups: working now, online and idle, and recent
-sessions that have stopped. A live session shows the command that attaches your terminal to the
-tmux pane or herdr terminal it runs in, and a `meridian message` command for it.
+sessions that have stopped. Each live session's state reads as `meridian live` prints it, for
+example `idle 12m (warm)` with `2 spawns running under it`, so the page and the CLI never
+disagree. A live session shows the command that attaches your terminal to the tmux pane or herdr
+terminal it runs in, and a `meridian message` command for it. **All live primaries** at the top
+is `meridian live` for every project.
 
 Open a session to decide whether to continue it, hand it off or leave it:
 
@@ -73,16 +77,20 @@ agent can read them without the page.
 
 ## Copy a work item's PR trace
 
-On a session inside a work item, the **PR trace** button copies `meridian spawn trace` for that
-item: the Markdown you post as one comment on the pull request and edit after each review round.
+On a session inside a work item, **PR trace** copies the Markdown that
+`meridian spawn trace --work <item>` prints: the comment you post on the pull request and edit
+after each review round. It copies the Markdown itself, not the command, so you can paste it
+from a phone.
 
 ## Read a work item's files and reports
 
-**Files** lists the work directory, newest first, and shows a file in place: Markdown rendered,
-other text as text. Binary files, files over 2 MB, dot-files, symlinks and anything else that is
-not a regular file are not shown.
+**Files** lists the work directory's regular files, newest first, and shows a file in place:
+Markdown rendered, other text as text. A binary file or one over 2 MB is listed but not shown:
+opening it gives its full path to copy, so you can open it in another program. Dot-files,
+symlinks and anything else that is not a regular file are left out.
 
-**Reports** lists the item's spawns, newest first, with each one's report rendered in place.
+**Reports** lists the item's spawns, newest first. Open a row to read its report in place; the
+spawn ID opens that spawn's conversation instead.
 
 ## Open it from another machine or your phone
 
@@ -114,4 +122,6 @@ request. An old server can misread state the new version writes, so stop it and 
 session runs in a sandbox. Its state comes from what it last recorded.
 
 **A session says it has no transcript yet.** It has not finished its first turn; open it again
-later.
+later. One that says it has no transcript stopped before its first turn finished. Either way the
+page still shows its state and the commands that continue it or start fresh from it, as
+`meridian session export` does.

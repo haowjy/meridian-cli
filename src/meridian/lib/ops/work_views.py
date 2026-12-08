@@ -25,6 +25,7 @@ from meridian.lib.core.refs import is_project_id_form
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.machines.caller import command_for_reader, machine_label
 from meridian.lib.markdown.types import MarkdownText
+from meridian.lib.ops.live import PrimaryState, primary_status
 from meridian.lib.ops.runtime import ResolvedRoots, resolve_roots_for_read
 from meridian.lib.ops.spawn.models import SpawnIdle, SpawnListEntry, SpawnListOutput
 from meridian.lib.ops.spawn.owed import resolve_owed_finished_rows
@@ -165,32 +166,6 @@ def recent_projects() -> ProjectsView:
 # Live primaries
 
 
-PrimaryState = Literal["waiting", "working", "idle", "unreachable"]
-
-
-def _primary_state(entry: SpawnListEntry) -> PrimaryState:
-    """Waiting on the person, working, idle, or out of reach of a message.
-
-    A primary whose own turn is idle while spawns run under it is working.
-    """
-
-    primary = entry.primary
-    assert primary is not None
-    if not primary.reachable:
-        return "unreachable"
-    if entry.activity == "waiting":
-        return "waiting"
-    if entry.idle is None or primary.active_children:
-        return "working"
-    return "idle"
-
-
-def _is_warm(idle: SpawnIdle | None, now: datetime) -> bool:
-    if idle is None or idle.warm_until is None:
-        return False
-    return now < datetime.fromisoformat(idle.warm_until.replace("Z", "+00:00"))
-
-
 def _entry_project_id(entry: SpawnListEntry) -> str | None:
     """The project a listed row runs in, ad-hoc ones included.
 
@@ -283,13 +258,14 @@ class LiveSession(BaseModel):
     model: str
     harness: str | None
     work_id: str | None
-    activity: str | None
     idle: SpawnIdle | None
     reachable: bool
     active_children: int
     mux_terminal: MuxTerminal | None
     state: PrimaryState
     warm: bool
+    state_words: str
+    """What `meridian live` prints in its STATE column for it."""
     unread: int
     now_on: str | None = None
     """Its current work item, when it is listed under another for the spawns it runs there."""
@@ -304,6 +280,7 @@ def _live_session(
     assert primary is not None
     term = primary.mux_terminal
     folder = Path(project.ref.folder)
+    status = primary_status(entry, now)
     return LiveSession(
         chat_id=primary.chat_id,
         spawn_id=entry.spawn_id,
@@ -311,13 +288,13 @@ def _live_session(
         model=entry.model,
         harness=primary.harness,
         work_id=entry.work_id,
-        activity=entry.activity,
         idle=entry.idle,
         reachable=primary.reachable,
         active_children=primary.active_children,
         mux_terminal=term,
-        state=_primary_state(entry),
-        warm=_is_warm(entry.idle, now),
+        state=status.state,
+        warm=status.warm,
+        state_words=status.words,
         unread=_unread(project.roots.runtime_root, entry),
         now_on=now_on,
         attach_command=attach_command(term, os.environ) if term is not None else None,
@@ -333,14 +310,21 @@ _STATE_ORDER: dict[PrimaryState, int] = {"waiting": 0, "working": 1, "idle": 2, 
 
 
 def _by_attention[T](rows: Iterable[T], session: Callable[[T], LiveSession]) -> tuple[T, ...]:
-    """Waiting first, then working; idle ones warm before COLD, the most recently idle first."""
+    """Waiting first, then working, then idle ones running spawns (they wake when those
+    finish); then warm before COLD, the most recently idle first."""
 
     def since(row: T) -> str:
         idle = session(row).idle
         return idle.since if idle else ""
 
     ordered = sorted(rows, key=since, reverse=True)
-    ordered.sort(key=lambda row: (_STATE_ORDER[session(row).state], not session(row).warm))
+    ordered.sort(
+        key=lambda row: (
+            _STATE_ORDER[session(row).state],
+            not session(row).active_children,
+            not session(row).warm,
+        )
+    )
     return tuple(ordered)
 
 
@@ -375,18 +359,30 @@ def live_primaries(listing: SpawnListOutput) -> LivePrimaries:
             project = _open_project(project_id, names) or (
                 _open_project(project_id, names, folder) if folder else None
             )
-            if project is not None:
-                rows.append(
-                    LivePrimary(project=project.ref, session=_live_session(project, entry, now=now))
-                )
+            if project is None:
+                continue
+            try:
+                session = _live_session(project, entry, now=now)
+            except INDEX_READ_ERRORS:
+                # Its index broke since the shared listing read it; the next listing skips it.
+                continue
+            rows.append(LivePrimary(project=project.ref, session=session))
     return LivePrimaries(primaries=_by_attention(rows, lambda row: row.session))
 
 
 # The overview
 
 
-Attention = Literal["waiting", "working", "unread", "warm", "cold", "quiet"]
-_ATTENTION_ORDER: tuple[Attention, ...] = ("waiting", "working", "unread", "warm", "cold", "quiet")
+Attention = Literal["waiting", "working", "spawns", "unread", "warm", "cold", "quiet"]
+_ATTENTION_ORDER: tuple[Attention, ...] = (
+    "waiting",
+    "working",
+    "spawns",
+    "unread",
+    "warm",
+    "cold",
+    "quiet",
+)
 
 
 class WorkOverviewItem(BaseModel):
@@ -433,6 +429,8 @@ def _attention(sessions: Sequence[LiveSession]) -> Attention:
         return "waiting"
     if "working" in states:
         return "working"
+    if any(session.active_children for session in sessions if session.state == "idle"):
+        return "spawns"
     if any(session.unread for session in sessions):
         return "unread"
     if any(session.warm for session in sessions if session.state == "idle"):

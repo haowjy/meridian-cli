@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_serializer
 
@@ -44,7 +45,8 @@ class LiveOutput(BaseModel):
             counts.append(f"{len(rows) - reachable} no route")
         title = f"LIVE PRIMARIES ({machine_label()} · {', '.join(counts)})"
         table = [["CHAT", "PROJECT", "AGENT", "WORK", "STATE", "CHILDREN", "TERM"]]
-        table.extend(_row(entry) for entry in rows)
+        now = datetime.now(UTC)
+        table.extend(_row(entry, now) for entry in rows)
         lines = [title, "", tabular(table)]
         if self.details:
             lines.extend(["", *_details(rows)])
@@ -73,9 +75,9 @@ def _agent(entry: SpawnListEntry) -> str:
     return entry.agent or entry.model or "-"
 
 
-def _age(since: str) -> str:
+def _age(since: str, now: datetime) -> str:
     start = datetime.fromisoformat(since.replace("Z", "+00:00"))
-    seconds = max(0, int((datetime.now(UTC) - start).total_seconds()))
+    seconds = max(0, int((now - start).total_seconds()))
     if seconds < 60:
         return f"{seconds}s"
     if seconds < 3600:
@@ -94,23 +96,45 @@ _ACTIVITY = {
 }
 
 
-def _state(entry: SpawnListEntry) -> str:
+PrimaryState = Literal["waiting", "working", "idle", "unreachable"]
+
+
+class PrimaryStatus(BaseModel):
+    """What a live primary is doing, decided once for `meridian live` and the dashboard."""
+
+    model_config = ConfigDict(frozen=True)
+
+    state: PrimaryState
+    """Its own turn: ``working`` is mid-turn (or a harness that reports no turn edges);
+    spawns running under an idle primary leave it ``idle``."""
+    warm: bool
+    """Idle, and a message still reaches its prompt cache."""
+    words: str
+
+
+def primary_status(entry: SpawnListEntry, now: datetime) -> PrimaryStatus:
     primary = entry.primary
     assert primary is not None
+    state: PrimaryState
+    warm = False
     if not primary.reachable:
-        state = "no route"
+        state, words = "unreachable", "no route"
     elif entry.idle is not None:
-        state = f"idle {_age(entry.idle.since)}"
+        state, words = "idle", f"idle {_age(entry.idle.since, now)}"
         if entry.idle.warm_until is not None:
-            warm = datetime.fromisoformat(entry.idle.warm_until.replace("Z", "+00:00"))
-            state += " (warm)" if datetime.now(UTC) < warm else " (COLD)"
+            warm = now < datetime.fromisoformat(entry.idle.warm_until.replace("Z", "+00:00"))
+            words += " (warm)" if warm else " (COLD)"
     else:
-        # A primary whose harness reports no turn edges shows as running.
-        state = _ACTIVITY.get(entry.activity or "", entry.activity or "running")
-    return f"{state} (you)" if primary.is_caller else state
+        # A harness's `waiting` (a question, a permission prompt) is the only activity that
+        # needs the person; `spawn_idle` reports no idle stretch for it.
+        state = "waiting" if entry.activity == "waiting" else "working"
+        words = _ACTIVITY.get(entry.activity or "", entry.activity or "running")
+    if primary.is_caller:
+        words += " (you)"
+    return PrimaryStatus(state=state, warm=warm, words=words)
 
 
-def _row(entry: SpawnListEntry) -> list[str]:
+def _row(entry: SpawnListEntry, now: datetime) -> list[str]:
     primary = entry.primary
     assert primary is not None
     term = primary.mux_terminal
@@ -119,7 +143,7 @@ def _row(entry: SpawnListEntry) -> list[str]:
         entry.located.project_name if entry.located else "-",
         _agent(entry),
         entry.work_id or "-",
-        _state(entry),
+        primary_status(entry, now).words,
         f"{primary.active_children} active" if primary.active_children else "-",
         (term.label if term is not None else "") or "-",
     ]
@@ -163,4 +187,11 @@ def live_sync(payload: LiveInput) -> LiveOutput:
     )
 
 
-__all__ = ["LiveInput", "LiveOutput", "live_sync"]
+__all__ = [
+    "LiveInput",
+    "LiveOutput",
+    "PrimaryState",
+    "PrimaryStatus",
+    "live_sync",
+    "primary_status",
+]

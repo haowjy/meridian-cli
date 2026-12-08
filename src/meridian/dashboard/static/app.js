@@ -46,9 +46,10 @@ function fill(el, ...kids) {
 
 function route() {
   const p = new URLSearchParams(location.hash.slice(1));
+  const project = p.get("project") || "all";
   return {
-    project: p.get("project") || "all", // the rail's filter
-    p: p.get("p"), // the project of what is open
+    project, // the rail's filter
+    p: p.get("p") || (project !== "all" ? project : null), // the project of what is open
     work: p.get("work"),
     loose: p.get("loose") === "1",
     tab: p.get("tab") || "sessions",
@@ -134,20 +135,10 @@ function size(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const ACTIVITY = { turn_active: "working", starting: "starting", finalizing: "stopping", unknown: "running" };
-
-// A live primary's state word; the state itself is decided in Meridian's ops.
+// A live primary's state, in the words `meridian live` prints for it.
 function sessionState(session) {
-  switch (session.state) {
-    case "unreachable":
-      return stateWord("cold", "no route");
-    case "waiting":
-      return stateWord("waiting", "waiting on you");
-    case "idle":
-      return session.warm ? stateWord("warm", `idle ${ago(session.idle.since)}, warm`) : stateWord("cold", `idle ${ago(session.idle.since)}, COLD`);
-    default:
-      return stateWord("working", session.idle ? "its spawns run" : ACTIVITY[session.activity] || session.activity || "running");
-  }
+  const cls = { unreachable: "cold", waiting: "waiting", working: "working" }[session.state] || (session.warm ? "warm" : "cold");
+  return stateWord(cls, session.state_words);
 }
 
 function spawnState(status) {
@@ -164,12 +155,19 @@ function stateWord(cls, text) {
   return h("span", { class: `state ${cls}` }, text);
 }
 
+// The state-word colour for a work item's attention.
+function attentionClass(attention) {
+  return attention === "spawns" ? "working" : attention;
+}
+
 function attentionWord(item) {
   switch (item.attention) {
     case "waiting":
       return stateWord("waiting", item.waiting > 1 ? `${item.waiting} waiting` : "waiting");
     case "working":
       return stateWord("working", "working");
+    case "spawns":
+      return stateWord("working", "spawns running");
     case "unread":
       return stateWord("unread", `${item.unread} unread`);
     case "warm":
@@ -373,7 +371,7 @@ function renderRail(body, r) {
             "div",
             { class: "item-top" },
             h("span", { class: "item-name" }, "No work item"),
-            h("span", { class: "item-state" }, stateWord(row.attention === "cold" ? "cold" : row.attention, `${row.online} online`)),
+            h("span", { class: "item-state" }, stateWord(attentionClass(row.attention), `${row.online} online`)),
           ),
           allProjects ? h("div", { class: "item-project" }, row.project.name) : null,
         ),
@@ -416,6 +414,7 @@ async function renderMain() {
   const load = ++ui.mainLoad;
   const view = { main, r, current: () => load === ui.mainLoad };
   try {
+    if (!r.p && (r.ref || r.work)) throw new Error("This link names no project. Pick the project at the top, then the work item.");
     if (r.view === "live" || !(r.p && (r.ref || r.work || r.loose))) await showLive(view);
     else if (r.ref) await showSession(view);
     else await showWork(view);
@@ -475,13 +474,13 @@ function liveTable(body, r) {
         return h(
           "tr",
           {},
-          h("td", { class: "mono" }, h("a", { href: href({ p: project.id, ref: chat, work: session.work_id }) }, chat)),
-          h("td", {}, sessionState(session)),
-          h("td", {}, session.agent || "-", " ", h("span", { class: "dim" }, session.model || "")),
-          h("td", {}, session.work_id ? h("a", { href: href({ p: project.id, work: session.work_id }) }, session.work_id) : "-"),
-          h("td", {}, project.name),
-          h("td", {}, session.active_children ? `${session.active_children} running` : "-"),
-          h("td", { class: "mono" }, term ? term.name || term.id || "-" : "-"),
+          h("td", { class: "mono", "data-col": "Chat" }, h("a", { href: href({ p: project.id, ref: chat, work: session.work_id }) }, chat)),
+          h("td", { "data-col": "State" }, sessionState(session)),
+          h("td", { "data-col": "Agent" }, h("span", {}, session.agent || "-", " ", h("span", { class: "dim" }, session.model || ""))),
+          h("td", { "data-col": "Work item" }, session.work_id ? h("a", { href: href({ p: project.id, work: session.work_id }) }, session.work_id) : "-"),
+          h("td", { "data-col": "Project" }, project.name),
+          h("td", { "data-col": "Children" }, session.active_children ? `${session.active_children} active` : "-"),
+          h("td", { class: "mono", "data-col": "Terminal" }, term ? term.name || term.id || "-" : "-"),
         );
       }),
     ),
@@ -509,7 +508,12 @@ async function showWork(view) {
   if (!view.current()) return;
   const header = workHeader(sessionsView, r);
   fill(main, ...header, h("p", { class: "loading" }, "Reading…"));
-  const body = r.tab === "files" ? await filesTab(r) : await reportsTab(r);
+  let body;
+  try {
+    body = r.tab === "files" ? await filesTab(r, sessionsView.work) : await reportsTab(r);
+  } catch (error) {
+    body = [h("p", { class: "error" }, `Couldn't read this: ${error.message}`)];
+  }
   if (view.current()) fill(main, ...header, ...body);
 }
 
@@ -558,7 +562,7 @@ function liveRow(session, r) {
       h("span", { class: "dim" }, session.model),
       session.harness ? h("span", { class: "dim" }, session.harness) : null,
       sessionState(session),
-      session.active_children ? h("span", { class: "tag" }, `${session.active_children} running under it`) : null,
+      session.active_children ? h("span", { class: "tag" }, `${session.active_children} ${session.active_children === 1 ? "spawn" : "spawns"} running under it`) : null,
       session.unread ? stateWord("unread", `${session.unread} unread`) : null,
       session.now_on ? h("span", { class: "tag" }, `now on ${session.now_on}`) : null,
     ),
@@ -609,11 +613,18 @@ function sessionGroups(view, r) {
   return out;
 }
 
-async function filesTab(r) {
+async function filesTab(r, work) {
   if (r.file) {
-    const file = await api("work/file", { project: r.p, work: r.work, path: r.file });
+    const back = h("div", { class: "crumbs" }, h("a", { href: href({ p: r.p, work: r.work, tab: "files" }) }, "‹ Files"));
+    let file;
+    try {
+      file = await api("work/file", { project: r.p, work: r.work, path: r.file });
+    } catch (error) {
+      // A file the page doesn't show (binary, over 2 MB) still has a path to open elsewhere.
+      return [back, h("h2", { class: "file-path" }, r.file), h("p", { class: "empty" }, error.message), command("Path", `${work.work_dir}/${r.file}`)];
+    }
     return [
-      h("div", { class: "crumbs" }, h("a", { href: href({ p: r.p, work: r.work, tab: "files" }) }, "‹ Files")),
+      back,
       h("h2", { class: "file-path" }, file.path),
       h("div", { class: "meta" }, h("span", {}, size(file.size)), h("span", {}, `changed ${ago(file.modified)} ago`)),
       h("div", { class: "split" }, file.markdown !== null ? markdown(file.markdown) : h("pre", { class: "text" }, file.text)),
@@ -725,7 +736,7 @@ async function drawTriage(box, turnsBox, r) {
     t.asked ? h("div", { class: "quote" }, markdown(t.asked)) : null,
     t.ended ? h("h2", {}, "Where it ended") : null,
     t.ended ? h("div", { class: "quote" }, markdown(t.ended)) : null,
-    !t.asked && !t.ended ? h("p", { class: "empty" }, "No turns yet.") : null,
+    !t.asked && !t.ended && !view.notes.length ? h("p", { class: "empty" }, "No turns yet.") : null,
   );
   const load = h("button", { class: "button", type: "button" }, "Show every turn");
   load.addEventListener("click", async () => {
@@ -751,27 +762,41 @@ function turn(item) {
   return h("div", { class: `turn ${item.role}` }, h("div", { class: "turn-role" }, item.role), item.text ? markdown(item.text) : null);
 }
 
+// The tools stay put while a toggle reads the other tree; the list it shows is swapped when
+// the read arrives, and only the newest read draws.
 async function drawTree(box, r) {
-  const scoped = Boolean(r.work) && !ui.treeAll;
-  fill(box, h("h2", {}, "Spawns"), h("p", { class: "loading" }, "Reading spawns…"));
-  let body;
-  try {
-    body = await api("tree", { project: r.p, ref: r.ref, work: scoped ? r.work : null });
-  } catch (error) {
-    fill(box, h("h2", {}, "Spawns"), h("p", { class: "error" }, error.message));
-    return;
-  }
+  const list = h("div", {}, h("p", { class: "loading" }, "Reading spawns…"));
   const tools = h("div", { class: "tree-tools" });
+  let load = 0;
+  const read = async () => {
+    const mine = ++load;
+    const scoped = Boolean(r.work) && !ui.treeAll;
+    for (const button of tools.querySelectorAll(".switch button")) button.setAttribute("aria-pressed", String((button.dataset.all === "1") === ui.treeAll));
+    list.setAttribute("aria-busy", "true");
+    let shown;
+    try {
+      const body = await api("tree", { project: r.p, ref: r.ref, work: scoped ? r.work : null });
+      const nodes = body.groups.flatMap((group) => group.spawns);
+      shown = nodes.length
+        ? h("div", { class: "rows" }, ...nodes.map((node) => treeNode(node, r, scoped)))
+        : h("p", { class: "empty" }, scoped ? `It spawned nothing on ${r.work}.` : "It spawned nothing.");
+    } catch (error) {
+      shown = h("p", { class: "error" }, error.message);
+    }
+    if (mine !== load) return;
+    list.removeAttribute("aria-busy");
+    fill(list, shown);
+  };
   if (r.work) {
     const choice = (label, all) =>
       h(
         "button",
         {
           type: "button",
-          "aria-pressed": String(ui.treeAll === all),
+          "data-all": all ? "1" : "0",
           onclick: () => {
             ui.treeAll = all;
-            drawTree(box, r);
+            read();
           },
         },
         label,
@@ -781,14 +806,8 @@ async function drawTree(box, r) {
       h("span", { class: "copy-row" }, h("span", { class: "cmd-label" }, "PR trace"), copyButton(async () => (await api("trace", { project: r.p, work: r.work })).markdown, "PR trace")),
     );
   }
-  const nodes = body.groups.flatMap((group) => group.spawns);
-  fill(box, 
-    h("h2", {}, "Spawns"),
-    tools,
-    nodes.length
-      ? h("div", { class: "rows" }, ...nodes.map((node) => treeNode(node, r, scoped)))
-      : h("p", { class: "empty" }, scoped ? `It spawned nothing on ${r.work}.` : "It spawned nothing."),
-  );
+  fill(box, h("h2", {}, "Spawns"), r.work ? tools : null, list);
+  await read();
 }
 
 function treeNode(node, r, scoped) {
