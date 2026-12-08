@@ -1,3 +1,9 @@
 - `spawn/query.py`: resolve read authority once at the operation boundary
   instead of repeating runtime-root resolution in each query.
 - Untangle in the rewrite: src/meridian/lib/ops/init_ops.py:73-94 and 256-261 builds CLI-style Mars arguments inside an operation, imports the CLI passthrough parser and executor, then parses their JSON output. The CLI module itself imports the operations layer. Use a typed Mars invocation boundary shared by the CLI and initialization, carrying resolved root and provisioning policy explicitly instead of routing an internal operation through CLI argument parsing.
+- `session_triage.py`: "What it was asked" for a spawn launched with `-f` quotes the
+  reference files Meridian put into the first user turn, not the brief the spawner wrote.
+  Record the bare brief at launch and read it from there.
+- `live.py`: `meridian live --details` reads each listed project's runtime twice, once in
+  `spawn_list_sync` and again in `_launches` for the harness and launch directory. Carry
+  those two facts on the listing instead.

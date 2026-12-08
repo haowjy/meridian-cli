@@ -7,3 +7,7 @@
   deduplicate by content while keeping replay independent of the observing run
   and keeping the journal authoritative.
 - Untangle in the rewrite (#940): src/meridian/lib/state/liveness.py:58-76 collapses process identity checks and per-target signal attempts into one Boolean, returning true even when every signal fails with a suppressed psutil error. Give callers a typed result separating unverified identity, attempted delivery and successful signal calls; audit existing callers before changing semantics.
+- `session_fold.py`: only `SessionStartEvent` keeps fields this build doesn't know
+  (`extra="allow"`, see `history.md`). `SessionUpdateEvent` and `SessionStopEvent` are
+  `extra="ignore"`, so a field a newer build adds to them is lost when this build rewrites
+  the row. Give them the same setting before a new build adds a field there.
