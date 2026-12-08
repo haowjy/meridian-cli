@@ -32,13 +32,14 @@ from meridian.lib.state.session_fold import SUPPORTED_SESSION_EVENT_VERSIONS
 SCHEMA_VERSION = 16
 
 # (index schema, session event format): orders namespaces from older to newer builds.
+# Session format 0 is the 0.10.x namespace, whose names carried only the schema.
 HistoryNamespace = tuple[int, int]
 CURRENT_NAMESPACE: HistoryNamespace = (SCHEMA_VERSION, max(SUPPORTED_SESSION_EVENT_VERSIONS))
 
 
-def versioned(stem: str, namespace: HistoryNamespace = CURRENT_NAMESPACE) -> str:
+def versioned(stem: str, namespace: HistoryNamespace) -> str:
     schema, sessions = namespace
-    return f"{stem}-v{schema}-sessions-v{sessions}"
+    return f"{stem}-v{schema}-sessions-v{sessions}" if sessions else f"{stem}-v{schema}"
 
 
 class HistoryCoordinationError(ValueError):
@@ -78,6 +79,7 @@ class DirtySource(BaseModel):
 @dataclass(frozen=True)
 class HistoryChanges:
     root: Path
+    namespace: HistoryNamespace = CURRENT_NAMESPACE
 
     @property
     def mutation_lock(self) -> Path:
@@ -86,12 +88,12 @@ class HistoryChanges:
 
     @property
     def directory(self) -> Path:
-        return self.root / "history-index" / versioned("pending")
+        return self.root / "history-index" / versioned("pending", self.namespace)
 
     @property
     def marker_lock(self) -> Path:
         # Stable and outside the replaceable database / pending namespace.
-        return self.root / "locks" / f"{versioned('history-markers')}.lock"
+        return self.root / "locks" / f"{versioned('history-markers', self.namespace)}.lock"
 
     def mark(self, source: HistorySource, *, coalesce: bool = False) -> None:
         """Called BEFORE authority changes, under root and source locks."""

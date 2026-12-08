@@ -340,7 +340,6 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
         with suppress(Exception):
             _repair_stale_session_locks(project_root, runtime_root=runtime_root)
             gc_orphaned_locks(runtime_root)
-            gc_obsolete_history_indexes(runtime_root)
             if repair_orphans:
                 recovered = recover_crashed_launches(project_root, runtime_root)
                 _capture_orphan_primaries(
@@ -349,6 +348,7 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
                     [row.id for row in recovered if row.kind == "primary" and not holds_row(row)],
                 )
                 send_owed_notices()
+            gc_obsolete_history_indexes(runtime_root)
 
     threading.Thread(
         target=_run_repairs,
