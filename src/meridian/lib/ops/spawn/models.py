@@ -811,14 +811,14 @@ class SpawnListEntry(BaseModel):
         ]
 
 
-def format_spawn_identity_table(
-    entries: Sequence[SpawnListEntry], *, include_duration: bool
-) -> str:
+def format_spawn_identity_table(entries: Sequence[SpawnListEntry], *, detailed: bool) -> str:
+    """The children table, and with ``detailed`` off the shorter one ``spawn wait`` prints."""
+
     from meridian.lib.core.formatting import tabular
 
     headers = ["spawn", "agent", "model", "status"]
-    if include_duration:
-        headers.append("duration")
+    if detailed:
+        headers.extend(["duration", "desc"])
     rows = [headers]
     for entry in entries:
         row = [
@@ -827,10 +827,11 @@ def format_spawn_identity_table(
             entry.model or "-",
             entry.display_status(),
         ]
-        if include_duration:
+        if detailed:
             row.append(f"{entry.duration_secs:.1f}s" if entry.duration_secs is not None else "-")
+            row.append(entry.desc or "-")
         rows.append(row)
-    return tabular(rows)
+    return tabular(rows, free_text=(5,) if detailed else ())
 
 
 class SpawnListOutput(BaseModel):
@@ -882,7 +883,7 @@ class SpawnListOutput(BaseModel):
                 return "(no children)"
             return "(no spawns)"
         if self.text_view == "children":
-            result = format_spawn_identity_table(self.spawns, include_duration=True)
+            result = format_spawn_identity_table(self.spawns, detailed=True)
         else:
             from meridian.lib.core.formatting import tabular
 
@@ -894,7 +895,10 @@ class SpawnListOutput(BaseModel):
                     located = entry.located
                     where = (located.project_root or located.project_id) if located else None
                     row.append(where or "-")
-            result = tabular(rows)
+            rows[0].append("desc")
+            for row, entry in zip(rows[1:], self.spawns, strict=True):
+                row.append(entry.desc or "-")
+            result = tabular(rows, free_text=(len(rows[0]) - 1,))
         if self.truncated and self.total_count is not None:
             result += (
                 f"\n({len(self.spawns)} of {self.total_count} shown — use --limit to see more)"

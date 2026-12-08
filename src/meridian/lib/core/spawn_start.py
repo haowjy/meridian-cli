@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -22,15 +23,24 @@ class SpawnStartMetadata:
     session (a fork): the first launch's usage is counted from there."""
 
 
-def compact_prompt_summary(prompt: str) -> str | None:
+_PROMPT_LABEL_MAX_CHARS = 120
+_MARKDOWN_HEADING = re.compile(r"^#{1,6}\s+(\S.*)$")
 
-    normalized_prompt = prompt.strip()
-    if not normalized_prompt:
+
+def compact_prompt_summary(prompt: str) -> str | None:
+    """A prompt's label: its first Markdown heading, else its first line, cut to 120 chars."""
+
+    lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+    if not lines:
         return None
-    compact_prompt = " ".join(normalized_prompt.split()).strip()
-    if len(compact_prompt) <= 50:
-        return compact_prompt
-    return f"{compact_prompt[:47].rstrip()}..."
+    heading = next(
+        (match.group(1) for line in lines if (match := _MARKDOWN_HEADING.match(line))),
+        None,
+    )
+    label = " ".join((heading or lines[0]).split()).rstrip("#").strip()
+    if len(label) <= _PROMPT_LABEL_MAX_CHARS:
+        return label
+    return f"{label[: _PROMPT_LABEL_MAX_CHARS - 3].rstrip()}..."
 
 
 def derive_display_label(

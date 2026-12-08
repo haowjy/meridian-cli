@@ -106,8 +106,10 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn wait [ID...]` | Blocks, then prints status and report. `--no-full` drops the report body; `--fail-fast` returns on the first failure; `--yield-after-secs N` yields a retry checkpoint after N seconds |
 | `meridian spawn show ID` | Status, model, duration, `Agent:`, `Work:` and the report |
 | `meridian spawn status ID` | The same without the report body (`--full` adds it) |
-| `meridian spawn list` | Running and recent spawns. Filter with `--view`, `--status`, `--profile`, `--work`, `--primary`, `--global` |
+| `meridian spawn list` | Running and recent spawns, each with its label. Filter with `--view`, `--status`, `--profile`, `--work`, `--primary`, `--global` |
 | `meridian spawn children [ID]` | Direct children |
+| `meridian spawn tree [REF]` | A primary and the spawns under it; see [See what a session spawned](#see-what-a-session-spawned) |
+| `meridian spawn trace` | The work item's spawns as Markdown for a pull request comment |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
 | `meridian spawn stats [REF]` | Runs, outcomes, cost and duration of a spawn and everything it spawned, or of the whole project |
 | `meridian session log REF` | The conversation's last 8 entries, in about 8 KB; see [Read a transcript](#read-a-transcript) |
@@ -207,6 +209,74 @@ meridian spawn report search "timeout" --spawn mini/p3
 Inside a spawn, printing a terminal report (`show`, `status --full`, `report show`) marks
 its completion notice as read, so it is not delivered again. `--no-observe` reads without
 marking, for when something else is the real recipient.
+
+### See what a session spawned
+
+Every spawn carries a label: its `--goal`, else its `--desc`, else its prompt's first Markdown
+heading (or first line when it has none). `spawn list` and `spawn children` print it as the last
+column, so ten `coder` rows on one model can be told apart. Pass `--desc` when the prompt's
+heading wouldn't say what the spawn is for.
+
+`spawn tree` shows a primary and what it spawned. With no `REF` it shows your own session's
+primary; a chat or spawn ID shows that one instead:
+
+```console
+$ meridian spawn tree
+c21545 / p22546  tech-lead (claude-opus-5-5)  [running]
+├─ p22547  design-lead  claude-fable-5-2  succeeded  10m36s  +review  (+1 nested)  fold the answers into the design
+├─ p22550  coder        claude-opus-5-5   running    6m16s                         lane A: mux terminal
+└─ p22551  coder        claude-opus-5-5   running    6m14s   +testing              lane B: spawn tree and trace
+
+5 spawns (3 running, 2 succeeded) · PR trace: meridian spawn trace
+```
+
+Each row is the spawn, its agent and model, its status, how long it ran (so far, while it
+runs), the skills its spawner asked for with `--skills`, and its label. A spawn an older build
+started shows `-` for skills; `--all-skills` shows every skill each spawn loaded instead.
+Only direct children are listed: deeper ones are counted as `(+N nested)`, and `--depth N` or
+`--depth all` opens them. A spawn continued in place is one row marked `(N launches)`.
+
+`--work SLUG` keeps the spawns of one work item. Without a `REF` it shows every primary that the
+item's spawns ran under, and spawns whose primary is gone go under `(no primary)`.
+
+`spawn trace` prints the same history as Markdown for a pull request. It covers every spawn of
+your current work item (`--work` names another), wherever it ran: other worktrees, other
+branches, and sessions that have since ended, with the spawns nested under them. It reads only
+Meridian's records, so it works without git:
+
+```console
+$ meridian spawn trace
+<!-- meridian:spawn-trace session-views -->
+**Spawn trace**, work item `session-views`: 4 spawns
+
+- c21545 tech-lead (claude-opus-5-5)
+  - p22547 design-lead (claude-fable-5-2): fold the answers into the design
+    - p22548 reviewer (claude-opus-5-5) [failed]
+  - p22551 coder (claude-opus-5-5) [running]: lane B: spawn tree and trace
+```
+
+A line shows the spawn's `--goal` or `--desc` when its spawner set one, and its status when it
+didn't succeed. It never shows prompt text: a prompt can name a private project or path, and a
+pull request is often public. Edit the comment to say what each spawn did.
+
+Post the trace as one comment on the pull request rather than in its body: it grows with every
+review round, and the body is what the changelog is built from. The first line is a marker, so
+you can find your earlier comment and replace it instead of posting a second one:
+
+```bash
+meridian spawn trace > trace.md
+id=$(gh api 'repos/{owner}/{repo}/issues/123/comments' --paginate \
+  --jq '.[] | select(.body | startswith("<!-- meridian:spawn-trace")) | .id' | head -n1)
+if [ -n "$id" ]; then
+  gh api -X PATCH "repos/{owner}/{repo}/issues/comments/$id" -F body=@trace.md
+else
+  gh pr comment 123 --body-file trace.md
+fi
+```
+
+When one work item produced several pull requests, `--checkout PATH` keeps only the spawns that
+worked inside that checkout, and `spawn trace p12 p30` traces exactly those spawns and what they
+spawned. `--json` prints the trace as data, with the Markdown in `markdown`.
 
 ## Pick up earlier work
 

@@ -79,7 +79,9 @@ renderer used by both the CLI fast path and the terminal preview.
 - Paths: `src/meridian/lib/ops`, `src/meridian/lib/statusline`
 
 Under `ops/spawn/`, the depth guard and the sandbox check run before any row exists, and
-foreground and background spawns meet at one function (`AGENTS.md` there).
+foreground and background spawns meet at one function (`AGENTS.md` there). `tree.py` and
+`trace.py` walk `parent_id` over the history index's link columns (`spawn_links`), which cost a
+fraction of reading every record, and load records only for the spawns they show.
 
 ## launch
 

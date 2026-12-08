@@ -75,6 +75,8 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn wait [ID...]` | Block until the spawns finish; with no ID, wait for this session's running descendants |
 | `meridian spawn collect` | Collect unconsumed background spawn results |
 | `meridian spawn children [ID]` | Direct children of a spawn (default: this one) |
+| `meridian spawn tree [REF] [--work SLUG] [--depth N\|all] [--all-skills]` | A primary and the spawns under it (default: this session's primary), deeper levels counted as `(+N nested)`; `--work` alone shows every primary the item's spawns ran under. See [See what a session spawned](../spawning.md#see-what-a-session-spawned) |
+| `meridian spawn trace [IDS...] [--work SLUG] [--checkout PATH]` | The current work item's spawns as Markdown for a pull request comment, grouped under the primary that ran them; labels come only from `--goal` or `--desc`, never prompt text. `IDS` traces exactly those spawns and their descendants |
 | `meridian spawn subagents [NAME]` | Recommendations for a spawning session (its declared list or the built-ins) and what each runs on; `NAME` shows one; `--all` lists every installed agent (an error with a `NAME`) |
 | `meridian spawn cancel ID` | Cancel a running spawn (`--force` for a primary); inside a session, only itself or its descendants |
 | `meridian spawn cancel-all` | Cancel running descendants without cancelling the caller; `--work SLUG`, `--include-primaries`, terminal-only `--include-others` |
@@ -132,7 +134,8 @@ change no count, fail-fast, observation or exit code.
 
 ### JSON fields
 
-`spawn list --json` and `spawn children --json` rows carry `agent` (the profile), `work_id` (the
+`spawn list --json` and `spawn children --json` rows carry `desc` (the label: `--goal`, else
+`--desc`, else the prompt's first heading or line), `agent` (the profile), `work_id` (the
 spawn's chat's current work item, as `spawn show` reports it) and `idle`. A running primary's row
 (and `spawn show --json`) also carries `activity`:
 

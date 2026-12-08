@@ -106,7 +106,9 @@ seven days are collected.
 `spawns/<id>/state.json` is the authoritative record of a spawn. Each launch has its own
 directory with the prompts, `params.json`, `output.jsonl`, `stderr.log`, `report.md` and the
 permission journal. `launch.lock` beside it is held by the runner for its whole life. A
-continued spawn keeps earlier launches as archives.
+continued spawn keeps earlier launches as archives. The first launch's `params.json` records
+`requested_skills`, the skills the spawner named, which `spawn tree` reads; `state.json` keeps
+only the merged list.
 
 - Kind: store
 - Paths: `src/meridian/lib/state/spawn_store.py`, `src/meridian/lib/state/spawn`, `src/meridian/lib/state/paths.py`
