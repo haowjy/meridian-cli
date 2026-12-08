@@ -100,10 +100,22 @@ def _who(agent: str | None, model: str | None) -> str:
 
 # GitHub notifies `@name` (a user or `@org/team`) anywhere but in code.
 _MENTION = re.compile(r"(?<![\w`])@[\w/-]+")
+_CODE_SPAN = re.compile(r"(`[^`]*`)")
 
 
 def _quiet(label: str) -> str:
-    return _MENTION.sub(lambda match: f"`{match.group()}`", " ".join(label.split()))
+    # Quoting a mention inside an existing code span would end the span early
+    # and put the mention back in plain text, where GitHub notifies.
+    # An unpaired backtick would pair with one we add, so it is dropped.
+    text = " ".join(label.split())
+    if text.count("`") % 2:
+        head, _, tail = text.rpartition("`")
+        text = head + tail
+    parts = _CODE_SPAN.split(text)
+    return "".join(
+        part if index % 2 else _MENTION.sub(lambda match: f"`{match.group()}`", part)
+        for index, part in enumerate(parts)
+    )
 
 
 def _spawn_lines(spawn: TraceSpawn, depth: int) -> Iterable[str]:
