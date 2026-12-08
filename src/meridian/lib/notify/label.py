@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from meridian.lib.notify.notice import SessionLabel
-from meridian.lib.platform.tmux import resolve_tmux_session
+from meridian.lib.platform.mux import MuxTerminal, current_mux_terminal, with_name
 
 if TYPE_CHECKING:
     from meridian.lib.state.spawn.model import SpawnRecord
 
-TmuxSessionResolver = Callable[[str], str | None]
+MuxNamer = Callable[[MuxTerminal | None], MuxTerminal | None]
 
 
 def _clean(value: str | None) -> str | None:
@@ -46,19 +46,21 @@ def build_session_label(
     *,
     environ: Mapping[str, str] | None = None,
     cwd: Path | None = None,
-    resolve_tmux_session: TmuxSessionResolver = resolve_tmux_session,
+    name_mux_terminal: MuxNamer = with_name,
 ) -> SessionLabel:
     """Name the primary session a notification belongs to.
 
-    A spawn inherits its primary's terminal (``TMUX_PANE``); its agent, harness
+    A spawn inherits its primary's mux terminal through the environment; its agent, harness
     and work come from the primary's spawn record and current session, and the
     spawn itself is named as the child. Unreadable state falls back to the
     launch environment, so a notification never fails on it.
     """
     env = os.environ if environ is None else environ
     working_directory = Path.cwd() if cwd is None else cwd
-    pane = _clean(env.get("TMUX_PANE"))
-    tmux_session = _clean(resolve_tmux_session(pane)) if pane else None
+    term = name_mux_terminal(current_mux_terminal(env))
+    terminal_name = _clean(term.session) if term is not None else None
+    terminal_kind = term.kind if terminal_name is not None and term is not None else None
+    tmux_session = terminal_name if terminal_kind == "tmux" else None
     project_path = _clean(env.get("MERIDIAN_PROJECT_DIR"))
     project_root = Path(project_path) if project_path else working_directory
     agent = _clean(env.get("MERIDIAN_SESSION_AGENT"))
@@ -94,6 +96,8 @@ def build_session_label(
     except (OSError, ValueError, HistoryIndexIncomplete, sqlite3.Error):
         pass
     return SessionLabel(
+        terminal_kind=terminal_kind,
+        terminal_name=terminal_name,
         tmux_session=tmux_session,
         project=ProjectNames().of(project_id, project_root),
         work_id=work_id,

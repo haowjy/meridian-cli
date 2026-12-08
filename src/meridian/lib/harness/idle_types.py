@@ -96,7 +96,6 @@ class IdleSensorContext(SidecarContext):
     """Managed-primary resources available for one sensor's lifetime."""
 
     connection: HarnessConnection[Any]
-    tmux_pane: str | None
 
 
 class IdleSensor(Protocol):

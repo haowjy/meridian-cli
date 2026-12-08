@@ -8,6 +8,10 @@
   move synchronous projection reads off the async event-loop thread with
   `asyncio.to_thread()`. Reads now have a bounded lock wait, but can still block
   the loop for up to that bound when a projection writer is wedged.
+- Next minor release: stop writing `tmux_target` (`session_fold.MuxTerminalFields`),
+  drop it from `session browse --json` (`ops/session_list.py`), and drop
+  `tmux_session` from notification labels (`notify/notice.py`). Keep reading
+  `tmux_target` from old records: that fallback stays.
 - `ops/work_lifecycle.py` rename: child spawn rows are renamed through
   `spawn_store.list_spawns(work_id=old)`, scanning every spawn file. Index spawns
   by work id or use the rename's owner lookup.

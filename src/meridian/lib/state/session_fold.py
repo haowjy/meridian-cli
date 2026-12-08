@@ -3,7 +3,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Self
+from typing import Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -15,6 +15,7 @@ from meridian.lib.core.types import (
     OptionalPersistedHarnessSessionId,
     PersistedChatId,
 )
+from meridian.lib.platform.mux import MuxTerminal
 from meridian.lib.state.native_binding import Conflict, bind, relocate_key
 from meridian.lib.state.native_identity import BindSource, NativeKey, NativeKeyFields
 from meridian.lib.state.paths import rebase_path
@@ -113,8 +114,38 @@ class SessionSettings(BaseModel):
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
 
-class SessionRecord(SessionSettings):
-    model_config = ConfigDict(frozen=True)
+class MuxTerminalFields(BaseModel):
+    """Where a primary ran. ``tmux_target`` is what builds before ``mux_terminal`` read."""
+
+    mux_terminal: MuxTerminal | None = None
+    # Deprecated: written beside ``mux_terminal`` for one minor release so an older
+    # build still shows the tmux name; remove it with the next minor release.
+    tmux_target: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pair_tmux_target(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        fields = cast("dict[str, object]", data)
+        target = fields.get("tmux_target")
+        try:
+            term = MuxTerminal.model_validate(fields.get("mux_terminal"))
+        except ValidationError:
+            # Another build wrote it (a kind this one doesn't know): show no terminal
+            # rather than lose the session.
+            term = None
+        if term is None and isinstance(target, str) and target:
+            term = MuxTerminal(kind="tmux", name=target)
+        elif term is not None and target is None:
+            target = (term.name if term.kind == "tmux" else "") or None
+        return {**fields, "mux_terminal": term, "tmux_target": target}
+
+
+class SessionRecord(SessionSettings, MuxTerminalFields):
+    # Fields a newer build wrote ride along into the index and back, so a new
+    # session field needs no new index schema.
+    model_config = ConfigDict(frozen=True, extra="allow")
 
     chat_id: PersistedChatId
     history_id: uuid.UUID | None = None
@@ -131,7 +162,6 @@ class SessionRecord(SessionSettings):
     forked_from_history_id: uuid.UUID | None = None
     context_from_chat_id: OptionalPersistedChatId = None
     context_from_history_id: uuid.UUID | None = None
-    tmux_target: str | None = None
     spawn_id: str | None = None
 
     def key_fields(self) -> NativeKeyFields:
@@ -141,8 +171,8 @@ class SessionRecord(SessionSettings):
         return self.key_fields().complete()
 
 
-class SessionStartEvent(SessionSettings):
-    model_config = ConfigDict(extra="ignore")
+class SessionStartEvent(SessionSettings, MuxTerminalFields):
+    model_config = ConfigDict(extra="allow")
 
     history_id: uuid.UUID | None = None
     v: int = 1
@@ -163,7 +193,6 @@ class SessionStartEvent(SessionSettings):
     forked_from_history_id: uuid.UUID | None = None
     context_from_chat_id: OptionalPersistedChatId = None
     context_from_history_id: uuid.UUID | None = None
-    tmux_target: str | None = None
     # The spawn that executed this generation, written at its start. Only the entry
     # generation shares that spawn's history_id; a generation an observation created
     # keeps its own, so readers matching generations to a spawn must check both.
@@ -404,7 +433,13 @@ def parse_event(
 
 
 def _record_from_start_event(event: SessionStartEvent) -> SessionRecord:
+    unknown = {
+        name: value
+        for name, value in (event.model_extra or {}).items()
+        if name not in SessionRecord.model_fields
+    }
     return SessionRecord(
+        **unknown,
         chat_id=event.chat_id,
         history_id=event.history_id,
         kind=event.kind,
@@ -420,7 +455,7 @@ def _record_from_start_event(event: SessionStartEvent) -> SessionRecord:
         forked_from_history_id=event.forked_from_history_id,
         context_from_chat_id=event.context_from_chat_id,
         context_from_history_id=event.context_from_history_id,
-        tmux_target=event.tmux_target,
+        mux_terminal=event.mux_terminal,
         spawn_id=event.spawn_id,
     )
 

@@ -187,7 +187,8 @@ Enforced: `lib/core` imports only `core`, `platform` and `utils`, at any scope.
 ## platform
 
 Below everything. `lib/platform/` holds atomic writes, file locks, process launch, process
-scopes and the signal coordinator. `lib/safety/` holds the budget and guardrail checks. `lib/telemetry/` and
+scopes, the signal coordinator, and `mux.py`, the one reader of the tmux and herdr
+variables that say which terminal a process runs in. `lib/safety/` holds the budget and guardrail checks. `lib/telemetry/` and
 `lib/observability/` hold local JSONL telemetry and debug traces.
 
 - Kind: package

@@ -4,7 +4,7 @@ import time
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.formatting import relative_time, tabular
@@ -21,6 +21,7 @@ from meridian.lib.ops.session_reentry import (
     decide_reentry,
     decide_start_from,
 )
+from meridian.lib.platform.mux import MuxTerminal
 from meridian.lib.state import session_store
 from meridian.lib.state.history_index import BrowsePage, HistoryIndex
 from meridian.lib.state.idle_store import IdleState, IdleStore
@@ -37,7 +38,7 @@ class SessionListInput(BaseModel):
     sort: Literal["updated", "created"] = "updated"
     # Address specific chats (lineage nodes); overrides ``status``.
     chat_ids: tuple[str, ...] | None = None
-    # Case-insensitive substring over chat id, tmux, work, agent, model and cwd; applied
+    # Case-insensitive substring over chat id, mux terminal, work, agent, model and cwd; applied
     # before ``limit`` so ``total_count`` is the matching scope.
     query: str = ""
 
@@ -50,7 +51,7 @@ class SessionListRow(BaseModel):
     archived: bool = False
     created_at: str = ""
     harness: str = ""
-    tmux_target: str | None = None
+    mux_terminal: MuxTerminal | None = None
     last_turn_at: str = ""
     cache_deadline: float | None = None
     activity_at: str
@@ -61,6 +62,18 @@ class SessionListRow(BaseModel):
     model: str
     work_label: str
     task_cwd: str
+
+    @computed_field
+    @property
+    def tmux_target(self) -> str | None:
+        """Deprecated JSON field: the tmux ``session:window``; read ``mux_terminal``."""
+
+        term = self.mux_terminal
+        return (term.name or None) if term is not None and term.kind == "tmux" else None
+
+    @property
+    def term_label(self) -> str:
+        return self.mux_terminal.label if self.mux_terminal is not None else ""
 
     @property
     def stale(self) -> bool:
@@ -88,11 +101,11 @@ class SessionListOutput(BaseModel):
         if not self.rows:
             return "no primary sessions"
 
-        rows = [["STALE", "TMUX", "AGENT", "IDLE", "WORK"]]
+        rows = [["STALE", "TERM", "AGENT", "IDLE", "WORK"]]
         rows.extend(
             [
                 "⚠" if row.stale else "",
-                row.tmux_target or "",
+                row.term_label,
                 row.agent_label(),
                 relative_time(row.last_turn_at or row.activity_at).removesuffix(" ago"),
                 row.work_label,
@@ -277,7 +290,7 @@ def session_list_sync(
                     created_at=(metadata.created_at or metadata.started_at)
                     if metadata
                     else record.started_at or "",
-                    tmux_target=metadata.tmux_target if metadata else None,
+                    mux_terminal=metadata.mux_terminal if metadata else None,
                     harness=harness,
                     activity_at=record.terminal.finished_at
                     if record.terminal
@@ -305,7 +318,7 @@ def session_list_sync(
                 or record.started_at,
                 created_at=record.created_at or record.started_at,
                 harness=record.harness or "",
-                tmux_target=record.tmux_target,
+                mux_terminal=record.mux_terminal,
                 last_turn_at=last_turn,
                 cache_deadline=cache_deadline,
                 activity_at=record.stopped_at or record.started_at,

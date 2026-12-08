@@ -15,7 +15,7 @@ from meridian.lib.core.domain import PrimarySessionMetadata
 from meridian.lib.core.types import ChatId, HarnessSessionId, SpawnId
 from meridian.lib.harness.model_observation import observe_session_model
 from meridian.lib.launch.request import SessionRequest, is_exact_continue_session
-from meridian.lib.platform.tmux import resolve_tmux_target
+from meridian.lib.platform.mux import current_mux_terminal, with_name
 from meridian.lib.spawn.cleanup import reclaim_session_owned_scopes_for_chat
 from meridian.lib.state import spawn_store
 from meridian.lib.state.event_store import utc_now_iso
@@ -235,9 +235,7 @@ def session_scope(
         forked_from_history_id=request.forked_from_history_id,
         context_from_chat_id=request.context_from_chat_id,
         context_from_history_id=request.context_from_history_id,
-        tmux_target=resolve_tmux_target(os.environ.get("TMUX_PANE", ""))
-        if kind == "primary"
-        else None,
+        mux_terminal=with_name(current_mux_terminal(os.environ)) if kind == "primary" else None,
         control_root=control_root,
         task_cwd=task_cwd,
         execution_cwd=execution_cwd,

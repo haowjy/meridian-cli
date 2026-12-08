@@ -74,8 +74,8 @@ inherits it and can write it into a transcript. Not run here: sending real mail.
 | `smtp_password_file` | unset | `MERIDIAN_NOTIFY_SMTP_PASSWORD_FILE` | File with the SMTP password, mode `0600` |
 
 Delivery is tried once per backend, and one backend failing doesn't stop the other. Titles
-name the sender: the reason in brackets, the tmux session, then the agent and harness,
-as in `[idle] a2: tech-lead (claude)`; the other reasons are `[cache warning]` and
+name the sender: the reason in brackets, the tmux session or herdr terminal name, then the
+agent and harness, as in `[idle] a2: tech-lead (claude)`; the other reasons are `[cache warning]` and
 `[permission]`. A notification from a spawned agent names its nearest primary ancestor and
 adds the child to the body. Idle and warning titles end with the cache time left
 (`48 min until cold`, or `est. 18 min until cold` for an estimate). Excerpts of the last
@@ -129,7 +129,11 @@ default row for that event is gone. Run `hooks check` to catch a typo.
 - A `command` row in user config on a `notify.*` event is an extra channel. It gets the
   `notification` object (`title`, `body`, `priority`, `email`, `label`, `attachments`) on
   stdin and `MERIDIAN_NOTIFICATION_TITLE`, `_BODY` and `_PRIORITY` in its environment, so a
-  desktop or Slack channel is one row and a script:
+  desktop or Slack channel is one row and a script. `label` holds the sender's parts as
+  strings: `terminal_kind` (`tmux` or `herdr`), `terminal_name` (the tmux session or herdr
+  terminal name), `project`, `work_id`, `agent`, `harness`, the `child_*` fields, `sender`
+  and `headline`. `tmux_session` still holds the tmux session until 0.36.0; read
+  `terminal_name` where `terminal_kind` is `tmux` instead.
 
   ```toml
   # ~/.meridian/config.toml
