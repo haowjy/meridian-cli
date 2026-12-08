@@ -794,20 +794,6 @@ class PrimaryFacts(BaseModel):
     is_caller: bool
     """The session that ran the command."""
     mux_terminal: MuxTerminal | None
-    # Text-only: `meridian live --details` prints them; JSON leaves them out.
-    harness: str = ""
-    cwd: str = ""
-
-    def as_json(self) -> dict[str, object]:
-        return {
-            "chat_id": self.chat_id,
-            "reachable": self.reachable,
-            "active_children": self.active_children,
-            "is_caller": self.is_caller,
-            "mux_terminal": (
-                self.mux_terminal.model_dump() if self.mux_terminal is not None else None
-            ),
-        }
 
 
 class SpawnListEntry(BaseModel):
@@ -901,7 +887,7 @@ class SpawnListOutput(BaseModel):
             if entry.located is not None:
                 payload_entry.update(entry.located.model_dump())
             if entry.primary is not None:
-                payload_entry.update(entry.primary.as_json())
+                payload_entry.update(entry.primary.model_dump())
             serialized_spawns.append(payload_entry)
 
         payload: dict[str, object] = {

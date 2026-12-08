@@ -7,11 +7,13 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+from meridian.lib.core.context_ref import strip_context_refs
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.harness.transcript import TranscriptMessage
+from meridian.lib.launch.spawn_guidance import strip_launch_facts
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import Located, SpawnHit
-from meridian.lib.ops.session_reentry import record_reentry
+from meridian.lib.ops.session_reentry import decide_start_from, record_reentry
 from meridian.lib.platform.mux import MuxTerminal, attach_command
 from meridian.lib.state.session_store import (
     SessionRecord,
@@ -90,7 +92,10 @@ def session_triage(
 ) -> SessionTriage:
     """The triage facts for ``subject``; only the turns when the transcript is a bare file."""
 
-    asked = _turn(messages, "user", display)
+    # A spawn's first turn starts with what Meridian put above its brief.
+    asked = _turn(
+        messages, "user", lambda text: strip_context_refs(strip_launch_facts(display(text)))
+    )
     ended = _turn(list(reversed(messages)), "assistant", display)
     if subject is None:
         return SessionTriage(asked=asked, ended=ended)
@@ -108,7 +113,7 @@ def session_triage(
         facts["state"] = (
             "historical" if chat.record_mode == "historical" else "running" if live else "stopped"
         )
-        decision = record_reentry(root, chat, live=live)
+        decision = record_reentry(chat, live=live)
         if decision.kind == "blocked":
             facts["resume_blocked"] = decision.reason
         else:
@@ -116,16 +121,15 @@ def session_triage(
                 f"meridian --{'fork' if decision.kind == 'fork' else 'continue'} {chat.chat_id}",
                 project=project,
             )
-        if (chat.harness_session_id or "").strip():
+        if decide_start_from(chat).kind == "start-from":
             facts["start_from_command"] = command_for_reader(
                 f"meridian --from {chat.chat_id}", project=project
             )
     elif spawn is not None:
         facts["state"] = spawn.status
         if is_active_spawn_status(spawn.status):
-            facts["resume_blocked"] = "running; message it with " + command_for_reader(
-                f'meridian message {spawn.id} "..."', project=project
-            )
+            message = command_for_reader(f'meridian message {spawn.id} "..."', project=project)
+            facts["resume_blocked"] = f"running; message it with `{message}`"
         else:
             facts["resume_command"] = command_for_reader(
                 f'meridian spawn --continue {spawn.id} -p "..."', project=project

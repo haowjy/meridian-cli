@@ -126,7 +126,6 @@ def _primary_facts(
     runtime_root: Path,
     row: SpawnRecord,
     session: SessionRecord | None,
-    launch_cwd: str | None,
     *,
     active_children: Callable[[str], int],
     caller: str | None,
@@ -137,8 +136,6 @@ def _primary_facts(
         active_children=active_children(row.id),
         is_caller=row.id == caller,
         mux_terminal=session.mux_terminal if session is not None else None,
-        harness=row.harness or "",
-        cwd=launch_cwd or row.execution_cwd or row.task_cwd or "",
     )
 
 
@@ -222,7 +219,6 @@ def _list_entries(
                 runtime_root,
                 row,
                 chat,
-                metadata.launch_cwd,
                 active_children=active_children,
                 caller=caller,
             )
@@ -311,7 +307,7 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
             f"Use `{_search_global()}` to search it."
         )
     machine, names = _machine_name(), ProjectNames()
-    found: list[tuple[Path, SpawnRecord]] = []
+    found: list[tuple[SpawnRecord, SpawnListEntry]] = []
     # A spawn reports running before its runner takes the lifetime lock, so the roots of
     # claims from the last two minutes are opened too.
     # The lock scan and a claim can spell one root two ways (``/tmp`` and ``/private/tmp``).
@@ -322,28 +318,18 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
     for root in sorted(roots.values()):
         if not root.is_dir():  # a claim's root that was pruned
             continue
+        # A project pruned or rebuilt while the list is built reads as empty, whichever of
+        # its reads failed: its rows and their entries are read as one.
         try:
-            rows = _listed_rows(root, payload)
+            rows = _filter_listed(payload, _listed_rows(root, payload))
+            entries = _list_entries(root, rows, machine=machine, names=names)
         except (OSError, history_index.HistoryIndexBusy, sqlite3.Error):
-            continue  # pruned or rebuilt while the list was being built: it reads as empty
-        found.extend((root, row) for row in _filter_listed(payload, rows))
-    found.sort(key=lambda item: item[1].started_at or "", reverse=True)
+            continue
+        found.extend(zip(rows, entries, strict=True))
+    found.sort(key=lambda item: item[0].started_at or "", reverse=True)
     selected = found[: payload.limit]
-    entries_by_root = {
-        root: {
-            entry.spawn_id: entry
-            for entry in _list_entries(
-                root,
-                [row for owner, row in selected if owner == root],
-                machine=machine,
-                names=names,
-            )
-        }
-        for root in dict.fromkeys(root for root, _ in selected)
-    }
-    entries = [entries_by_root[root][row.id] for root, row in selected]
     return SpawnListOutput(
-        spawns=tuple(entries),
+        spawns=tuple(entry for _, entry in selected),
         total_count=len(found) if len(found) > len(selected) else None,
         truncated=len(found) > len(selected),
         show_project=True,

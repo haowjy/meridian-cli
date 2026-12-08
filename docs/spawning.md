@@ -314,6 +314,10 @@ STATE says what the session is doing:
 | `idle` | Idle, with no turn timed yet |
 | `no route` | Running, but a message could not reach it |
 
+When every row reads `no route`, `meridian live` most likely ran in a sandbox with its own
+`/tmp`, which hides every session's message socket, and the footer says so. Run it through the
+`meridian` MCP tool, or from a terminal, to see the real state.
+
 `(you)` marks the session that ran the command. CHILDREN counts the spawns running under the
 session at any depth; `meridian spawn tree <chat>` shows them. TERM is the tmux
 `session:window` or herdr terminal the session runs in, recorded when Meridian started it, so a
@@ -414,8 +418,9 @@ $ head -20 c21569.md
 A running primary can't be continued while it runs, so its block offers `--fork` instead. For a
 spawn the commands are `meridian spawn --continue` and `--from`, and a running spawn's block
 says to message it. Each command is on one line, ready to paste; `-C` is added when you are not
-in the session's project. The asked and ended turns are cut at 15 lines; the full text follows
-in the transcript.
+in the session's project. For a spawn, "What it was asked" quotes its brief: the launch facts
+and `--from` context Meridian put above the brief are left out. The asked and ended turns are
+cut at 15 lines; the full text follows in the transcript.
 
 ### Go back to the terminal a session ran in
 
