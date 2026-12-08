@@ -1,6 +1,5 @@
 """Read-only spawn operations: list, children, stats, show, status, subagents."""
 
-import sqlite3
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -328,7 +327,7 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
         try:
             rows = _filter_listed(payload, _listed_rows(root, payload))
             entries = _list_entries(root, rows, machine=machine, names=names)
-        except (OSError, history_index.HistoryIndexBusy, sqlite3.Error):
+        except history_index.INDEX_READ_ERRORS:
             continue
         found.extend(zip(rows, entries, strict=True))
     found.sort(key=lambda item: item[0].started_at or "", reverse=True)

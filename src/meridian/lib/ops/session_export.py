@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -11,17 +10,20 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.refs import parse_ref
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.transcript import ToolCall, TranscriptMessage, preview
 from meridian.lib.ops.locate import ChatHit, Located, SpawnHit
 from meridian.lib.ops.session_transcript import read_session_transcript
 from meridian.lib.ops.session_triage import session_triage, triage_markdown
+from meridian.lib.ops.session_view import (
+    SessionTurn,
+    flatten_segments,
+    no_transcript_note,
+    session_turns,
+    untranscribed_subject,
+)
 from meridian.lib.state import session_identity
 from meridian.lib.state.history_index import indexed_spawn_scan
+from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.paths import LaunchPaths
-
-_TOOL_RESULT_PREFIX = "[tool_result]"
-_SHORT_TOOL_RESULT_MAX_LINES = 7
-_LONG_TOOL_RESULT_PREVIEW_LINES = 5
 
 
 class SessionExportInput(BaseModel):
@@ -53,95 +55,33 @@ def _role_label(role: str) -> str:
     return normalized.title() or "Message"
 
 
-def _tool_summary(tool_call: ToolCall) -> str:
-    return preview(tool_call.body) or tool_call.name
-
-
 def _blockquote(lines: list[str]) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in lines)
 
 
-def _render_tool_result(command: str | None, body: str) -> str:
-    output = body.strip() or "(no output)"
-    lines = output.splitlines()
-    command_label = command or "tool result"
-    if len(lines) <= _SHORT_TOOL_RESULT_MAX_LINES:
-        return _blockquote(
-            [
-                f"`{command_label}`",
-                "",
-                "```text",
-                *lines,
-                "```",
-            ]
-        )
-
-    head = lines[:_LONG_TOOL_RESULT_PREVIEW_LINES]
-    remaining = len(lines) - len(head)
-    return _blockquote(
-        [
-            f"`{command_label}` —",
-            *head,
-            f"... {remaining} more lines",
-        ]
-    )
+def _render_tool(turn: SessionTurn) -> str:
+    command = turn.command or "tool result"
+    if turn.output is None:
+        return _blockquote([f"`{command}`"])
+    lines = turn.output.split("\n")
+    if not turn.more_lines:
+        return _blockquote([f"`{command}`", "", "```text", *lines, "```"])
+    return _blockquote([f"`{command}` —", *lines, f"... {turn.more_lines} more lines"])
 
 
-def _render_messages(messages: list[TranscriptMessage], display: Callable[[str], str]) -> list[str]:
+def _render_turns(turns: tuple[SessionTurn, ...]) -> list[str]:
     rendered: list[str] = []
-    pending_tool: str | None = None
     first_user_message = True
-    for message in messages:
-        role = message.role.strip().lower()
-        if role == "system":
+    for turn in turns:
+        if turn.role == "tool":
+            rendered.append(_render_tool(turn))
             continue
-
-        if message.tool_call is not None:
-            pending_tool = _tool_summary(message.tool_call)
-            continue
-
-        if message.is_tool_result:
-            body = display(message.content.strip().removeprefix(_TOOL_RESULT_PREFIX)).strip()
-            body = body or "(no output)"
-            rendered.append(_render_tool_result(pending_tool, body))
-            pending_tool = None
-            continue
-
-        content = display(message.content).strip()
-        if not content:
-            continue
-
-        if pending_tool is not None:
-            rendered.append(_blockquote([f"`{pending_tool}`"]))
-            pending_tool = None
-
-        if role == "user":
+        if turn.role == "user":
             if not first_user_message:
                 rendered.append("---")
             first_user_message = False
-        rendered.append("\n".join([f"**{_role_label(role)}:**", "", content]))
-
-    if pending_tool is not None:
-        rendered.append(_blockquote([f"`{pending_tool}`"]))
+        rendered.append("\n".join([f"**{_role_label(turn.role)}:**", "", turn.text or ""]))
     return rendered
-
-
-def _flatten_segments(
-    segments: list[list[TranscriptMessage]], segment_setups: tuple[str | None, ...]
-) -> list[TranscriptMessage]:
-    messages: list[TranscriptMessage] = []
-    for index, segment in enumerate(segments):
-        if index:
-            summary = segment_setups[index] if index < len(segment_setups) else None
-            messages.append(
-                TranscriptMessage(
-                    "annotation",
-                    "Compaction boundary" + (f":\n{summary}" if summary else ""),
-                    kind="annotation",
-                )
-            )
-        messages.extend(segment)
-    return messages
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -255,20 +195,48 @@ def _render_markdown(
     source: str,
     metadata: list[str],
     triage: str,
-    messages: list[TranscriptMessage],
-    display: Callable[[str], str],
+    turns: tuple[SessionTurn, ...],
     appendices: list[str],
 ) -> str:
     parts = [f"# Session {session_id}", ""]
-    meta = [f"- Source: {source}", *metadata]
-    if meta:
-        parts.extend(meta)
-        parts.append("")
+    parts.append("\n".join([f"- Source: {source}", *metadata]))
     parts.append(triage)
-    parts.extend(_render_messages(messages, display))
+    parts.extend(_render_turns(turns))
     if appendices:
         parts.extend(["", "## Spawn Reports", "", *appendices])
     return "\n\n".join(part for part in parts if part != "").rstrip() + "\n"
+
+
+def _export_untranscribed(
+    payload: SessionExportInput, error: NativeSessionUnavailable
+) -> SessionExportOutput:
+    """The triage block of a session that has no transcript, which needs none."""
+
+    subject = untranscribed_subject(payload.ref, payload.project_root, error)
+    triage = session_triage(subject, (), str, os.environ)
+    ref = payload.ref.strip()
+    exact_chat_id, owner_chat_id, parent_id = _session_scope(subject, ref)
+    appendices = (
+        _spawn_appendices(
+            subject.runtime_root,
+            exact_chat_id=exact_chat_id,
+            owner_chat_id=owner_chat_id,
+            parent_id=parent_id,
+        )
+        if payload.include_spawns
+        else []
+    )
+    markdown = _render_markdown(
+        session_id=ref,
+        source="none",
+        metadata=_session_metadata(subject),
+        triage=triage_markdown(triage),
+        turns=(),
+        appendices=appendices,
+    )
+    return SessionExportOutput(
+        session_id=ref, markdown=f"> {no_transcript_note(triage)}\n\n{markdown}"
+    )
 
 
 def session_export_sync(
@@ -276,11 +244,14 @@ def session_export_sync(
     ctx: RuntimeContext | None = None,
 ) -> SessionExportOutput:
     _ = ctx
-    transcript = read_session_transcript(
-        ref=payload.ref,
-        file_path=payload.file_path,
-        project_root=payload.project_root,
-    )
+    try:
+        transcript = read_session_transcript(
+            ref=payload.ref,
+            file_path=payload.file_path,
+            project_root=payload.project_root,
+        )
+    except NativeSessionUnavailable as error:
+        return _export_untranscribed(payload, error)
     ref = payload.ref.strip() or transcript.target.source.session_id
     # The session's own rows, which for a claimed ID may be another project's.
     runtime_root = transcript.target.runtime_root
@@ -296,15 +267,15 @@ def session_export_sync(
         if payload.include_spawns and runtime_root is not None
         else []
     )
-    messages = _flatten_segments(transcript.segments, transcript.segment_setups)
-    triage = session_triage(subject, messages, transcript.parser.display, os.environ)
+    display = transcript.parser.display
+    messages = flatten_segments(transcript.segments, transcript.segment_setups)
+    triage = session_triage(subject, messages, display, os.environ)
     markdown = _render_markdown(
         session_id=transcript.target.source.session_id,
         source=transcript.target.source.source_label,
         metadata=_session_metadata(subject),
         triage=triage_markdown(triage),
-        messages=messages,
-        display=transcript.parser.display,
+        turns=session_turns(messages, display),
         appendices=appendices,
     )
     if transcript.target.view_label:

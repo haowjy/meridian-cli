@@ -20,6 +20,7 @@ flowchart LR
     state["~/.meridian/<br/><small>IDs, spawn rows, chats, work, inbox</small>"]:::store
     native["harness store<br/><small>~/.claude, ~/.codex, ...: the transcripts</small>"]:::store
     syncd["meridian-sync<br/><small>user service: keeps KB and work clones in git</small>"]:::service
+    dashboard["meridian dashboard<br/><small>read-only web page on 127.0.0.1</small>"]:::service
   end
   subgraph bothost["Bot host (raspberry)"]
     comms["meridian-comms daemon<br/><small>Slack bot, wake rule, router</small>"]:::service
@@ -43,6 +44,9 @@ flowchart LR
   slack <-->|"Socket Mode events, bot posts"| comms
   comms -->|"files, offers and wakes through meridian"| cli
   cli <-->|"meridian machine run, one SSH call per command"| peer
+  person -->|"opens in a browser"| dashboard
+  dashboard -->|"reads rows, chats, work items"| state
+  dashboard -.->|"reads transcripts"| native
   %% at person 0 0
   %% at comms 990 0
   %% at slack 1320 0
@@ -56,6 +60,7 @@ flowchart LR
   %% at state 0 510
   %% at native 330 510
   %% at syncd 660 510
+  %% at dashboard 990 340
 ```
 
 ## person
@@ -179,6 +184,18 @@ checkout under `~/.meridian/autosync/` and starts the service when it finds none
 
 - Kind: service
 - Paths: `crates/meridian-sync`, `src/meridian/lib/autosync`
+
+## dashboard
+
+`meridian dashboard`: a long-running server on 127.0.0.1 that serves one read-only page of work
+items, sessions, spawn trees and transcripts. It only reads (`GET` only, trusted hosts
+`localhost` and `127.0.0.1`), shares one `meridian live` listing between requests for three
+seconds, and asks for a restart when the installed Meridian is newer than the one it runs. From
+another machine it is reached through an ssh port forward.
+
+- Kind: service
+- Paths: `src/meridian/dashboard`, `src/meridian/lib/ops/work_views.py`
+- Docs: [the dashboard](../dashboard.md)
 
 ## comms
 

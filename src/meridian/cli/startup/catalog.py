@@ -650,6 +650,13 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         effect="none",
         needs_project=_never,
     ),
+    _read_rootless(
+        ("dashboard",),
+        "Serve a read-only page of work items and sessions.",
+        effect="none",
+        agent_route="none",
+        needs_project=_never,
+    ),
     replace(
         _read_rootless(("doctor",), "Run doctor checks.", agent_route="tool"),
         tool_excluded_options=("prune", "global_", "kill_orphans"),
