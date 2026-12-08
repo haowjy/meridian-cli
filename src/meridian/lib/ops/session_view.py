@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.refs import RefNotFound
+from meridian.lib.harness.cost import uncached_input_tokens
 from meridian.lib.harness.transcript import TranscriptMessage, preview
 from meridian.lib.markdown.types import MarkdownText
 from meridian.lib.ops.locate import Located, SpawnHit, Untracked, locate
@@ -136,7 +137,9 @@ class SessionSpend(BaseModel):
 
     total_cost_usd: float | None = None
     own_cost_usd: float | None = None
+    """The session's own launches that have finished; ``None`` while its first still runs."""
     input_tokens: int | None = None
+    """Input that missed the cache, comparable across harnesses (see ``uncached_input_tokens``)."""
     output_tokens: int | None = None
     cache_read_input_tokens: int | None = None
     cache_creation_input_tokens: int | None = None
@@ -170,7 +173,17 @@ def _session_spend(subject: Located | None) -> SessionSpend | None:
 
     usages = [row.total_usage for row in tree_rows]
     total_cost = _sum_cost([u.total_cost_usd for u in usages])
-    input_tok = _sum_opt([u.input_tokens for u in usages])
+    input_tok = _sum_opt(
+        [
+            uncached_input_tokens(
+                row.harness,
+                u.input_tokens,
+                u.cache_read_input_tokens,
+                u.cache_creation_input_tokens,
+            )
+            for row, u in zip(tree_rows, usages, strict=True)
+        ]
+    )
     output_tok = _sum_opt([u.output_tokens for u in usages])
     cache_read = _sum_opt([u.cache_read_input_tokens for u in usages])
     cache_create = _sum_opt([u.cache_creation_input_tokens for u in usages])
@@ -184,19 +197,20 @@ def _session_spend(subject: Located | None) -> SessionSpend | None:
     ):
         return None
 
-    own_cost = tree_rows[0].total_usage.total_cost_usd
+    root = tree_rows[0] if tree_rows[0].id == root_spawn_id else None
+    own_cost = root.total_usage.total_cost_usd if root is not None else None
     denom = (cache_read or 0) + (cache_create or 0) + (input_tok or 0)
     cache_hit_pct = (
         round(100 * cache_read / denom) if cache_read is not None and denom > 0 else None
     )
 
     parts_raw: list[tuple[str, str, float | None]] = []
-    for index, row in enumerate(tree_rows):
+    for row in tree_rows:
         cost = row.total_usage.total_cost_usd
         if cost is None or cost <= 0:
             continue
         who = row.agent or row.model or row.id
-        label = f"{who} (this session)" if index == 0 else f"{who} · {row.id}"
+        label = f"{who} (this session)" if row is root else f"{who} · {row.id}"
         parts_raw.append((row.id, label, cost))
     parts_raw.sort(key=lambda item: item[2] or 0.0, reverse=True)
 
