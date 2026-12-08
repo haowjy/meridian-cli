@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.core.domain import is_active_spawn_status
+from meridian.lib.core.refs import RefNotFound
 from meridian.lib.harness.transcript import TranscriptMessage, preview
 from meridian.lib.markdown.types import MarkdownText
 from meridian.lib.ops.locate import Located, Untracked, locate
@@ -136,7 +137,10 @@ def untranscribed_subject(
     if error.reason not in ("missing", "unbound"):
         raise error
     authority = resolve_runtime_authority_for_read(project_root)
-    located = locate(authority.project_root, ref.strip(), runtime_root=authority.runtime_root)
+    try:
+        located = locate(authority.project_root, ref.strip(), runtime_root=authority.runtime_root)
+    except RefNotFound:
+        raise error from None
     if isinstance(located, Untracked):
         raise error
     return located
