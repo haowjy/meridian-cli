@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.8] - 2026-12-08
+
+### Added
+- `meridian dashboard` serves a read-only web page on 127.0.0.1 of your open work items across projects, what needs you first (waiting, working, spawns running, unread finished spawns, warm, COLD), each session's state in the words `meridian live` prints, each item's live and recent primary sessions with their attach and message commands, a session's spawn tree one level at a time, its triage block and full conversation, the item's work-directory files and its spawns' reports, and every live primary. Commands on the page are copy buttons; nothing on it changes state. See [The dashboard](https://github.com/haowjy/meridian-cli/blob/main/docs/dashboard.md).
+
+### Fixed
+- `meridian live` and `meridian spawn list --global` list every other project's sessions when one project's history index is unreadable: written by a newer build, mid-rebuild, or corrupt. They used to fail with that project's index error and list nothing.
+- `meridian session export` of a session with no transcript (it has not finished its first turn, or stopped before it did) prints its triage block (state, the continue and start-fresh commands, its terminal) under a line saying why there is no transcript. It used to fail with `native_transcript_missing`. Its metadata lines are now one list instead of separate paragraphs. Fixes #1291.
+- `meridian session export` labels each tool result with its own call when a session ran several tool calls at once. It used to show only the last call of a batch and label the other results `tool result`.
+
 ## [0.35.7] - 2026-12-08
 
 ### Changed
