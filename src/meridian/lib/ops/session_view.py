@@ -292,7 +292,7 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
         return SessionView(
             session_id=payload.ref,
             triage=triage,
-            spend=_session_spend(subject),
+            spend=None if payload.full else _session_spend(subject),
             turns=() if payload.full else None,
             notes=(no_transcript_note(triage),),
         )
@@ -301,7 +301,7 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
     return SessionView(
         session_id=transcript.target.source.session_id,
         triage=session_triage(transcript.target.located, messages, display, os.environ),
-        spend=_session_spend(transcript.target.located),
+        spend=None if payload.full else _session_spend(transcript.target.located),
         turns=session_turns(messages, display) if payload.full else None,
         notes=tuple(
             note for note in (transcript.target.view_label, *transcript.read_reasons) if note

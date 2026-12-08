@@ -230,6 +230,7 @@ button {
   margin: 0 auto;
   padding: 18px 28px 48px;
 }
+.main > section + section { margin-top: 18px; }
 
 /* Left rail: 1-line active items + folded Recent / No work item */
 
