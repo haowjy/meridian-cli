@@ -1236,8 +1236,50 @@ def doc_pointer_violations(sources: Sources) -> list[Violation]:
 _AGENT_TEXT_PREFIXES = ("meridian/lib/launch/", "meridian/lib/mcp/")
 _AGENT_SKILLS_DIR = "meridian/mars/skills"
 _MERIDIAN_CALL = re.compile(r"(?<![\w/.$-])meridian[ \t]+([^\n]*)")
-_CALL_END = re.compile(r"[`'\"|;&]")
 _ALWAYS_SHOWN_OPTIONS = frozenset({"-h", "--help"})
+_ROOT_VALUE_OPTIONS = frozenset(
+    {"-C", "--directory", "--project", "--machine", "--format", "--config", "--mode"}
+)
+
+
+def _call_tokens(rest: str, *, opener: str) -> list[str]:
+    """Tokenize one `meridian ...` call up to its enclosing delimiter, shell operator, or `#`."""
+
+    tokens: list[str] = []
+    current: list[str] = []
+    arg_quote: str | None = None
+    index = 0
+    while index < len(rest):
+        char = rest[index]
+        if arg_quote is not None:
+            if char == "\\" and index + 1 < len(rest):
+                index += 2
+                continue
+            if char == arg_quote:
+                arg_quote = None
+                tokens.append("<quoted>")
+            index += 1
+            continue
+        if opener in {"`", '"', "'"} and char == opener:
+            break
+        if char in "`|;&":
+            break
+        if char == "#" and not current:
+            break
+        if char in {'"', "'"} and not current:
+            arg_quote = char
+            index += 1
+            continue
+        if char.isspace():
+            if current:
+                tokens.append("".join(current))
+                current.clear()
+        else:
+            current.append(char)
+        index += 1
+    if current:
+        tokens.append("".join(current))
+    return tokens
 
 
 def _docstring_nodes(tree: ast.Module) -> set[int]:
@@ -1322,16 +1364,30 @@ def agent_help_reference_violations(sources: Sources) -> list[Violation]:
             app, path, registered_groups=set(registered_command_groups), advanced=advanced
         )
 
-    def hidden(call: str, *, advanced: bool) -> list[str]:
-        node, path, words_done = app, (), False
+    def hidden(tokens: list[str], *, advanced: bool) -> list[str]:
+        node, path, words_done, skip_value = app, (), False, False
         flags: list[str] = []
-        for raw in call.split():
+        for raw in tokens:
             token = raw.rstrip(".,:)")
+            if token == "--":
+                break
+            if skip_value:
+                skip_value = False
+                continue
+            if token == "-":
+                words_done = words_done or bool(path)
+                continue
             if token.startswith("-"):
                 flags.append(token.split("=")[0])
+                if not path and token in _ROOT_VALUE_OPTIONS:
+                    skip_value = True
                 continue
-            if words_done or token not in node:
-                words_done = words_done or bool(path)
+            if words_done:
+                continue
+            if token not in node:
+                if not path:
+                    return []  # Prose after `meridian`, not a command call.
+                words_done = True
                 continue
             if token not in surface(path, False)[0]:
                 return [f"`{' '.join(('meridian', *path, token))}`"]
@@ -1352,7 +1408,8 @@ def agent_help_reference_violations(sources: Sources) -> list[Violation]:
     for path, line, where, paragraph in _agent_texts(sources):
         advanced = "--advanced" in paragraph
         for match in _MERIDIAN_CALL.finditer(paragraph):
-            call = _CALL_END.split(match.group(1), maxsplit=1)[0]
+            opener = paragraph[match.start() - 1] if match.start() > 0 else ""
+            tokens = _call_tokens(match.group(1), opener=opener)
             violations.update(
                 Violation(
                     path,
@@ -1360,7 +1417,7 @@ def agent_help_reference_violations(sources: Sources) -> list[Violation]:
                     f"agent text{where} names {problem}, which agent -h hides: show it in "
                     "agent help or stop naming it",
                 )
-                for problem in hidden(call, advanced=advanced)
+                for problem in hidden(tokens, advanced=advanced)
             )
     return sorted(violations)
 
