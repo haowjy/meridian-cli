@@ -25,12 +25,33 @@ class SpawnStartMetadata:
 
 _PROMPT_LABEL_MAX_CHARS = 120
 _MARKDOWN_HEADING = re.compile(r"^#{1,6}\s+(\S.*)$")
+_FENCE_OPEN = re.compile(r"^(`{3,}|~{3,})")
+
+
+def _prose_lines(prompt: str) -> list[str]:
+    """The prompt's non-empty lines outside fenced code blocks, where `#` is a comment."""
+
+    lines: list[str] = []
+    fence: str | None = None
+    for raw in prompt.splitlines():
+        line = raw.strip()
+        if fence is not None:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = None
+        elif match := _FENCE_OPEN.match(line):
+            fence = match.group(1)
+        elif line:
+            lines.append(line)
+    return lines
 
 
 def compact_prompt_summary(prompt: str) -> str | None:
-    """A prompt's label: its first Markdown heading, else its first line, cut to 120 chars."""
+    """A prompt's label: its first Markdown heading, else its first line, cut to 120 chars.
 
-    lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+    Fenced code blocks are skipped, so a prompt that is all code gets no label.
+    """
+
+    lines = _prose_lines(prompt)
     if not lines:
         return None
     heading = next(

@@ -213,7 +213,7 @@ marking, for when something else is the real recipient.
 ### See what a session spawned
 
 Every spawn carries a label: its `--goal`, else its `--desc`, else its prompt's first Markdown
-heading (or first line when it has none). `spawn list` and `spawn children` print it as the last
+heading (or first line when it has none), skipping fenced code blocks. `spawn list` and `spawn children` print it as the last
 column, so ten `coder` rows on one model can be told apart. Pass `--desc` when the prompt's
 heading wouldn't say what the spawn is for.
 
@@ -231,8 +231,9 @@ c21545 / p22546  tech-lead (claude-opus-5-5)  [running]
 ```
 
 Each row is the spawn, its agent and model, its status, how long it ran (so far, while it
-runs), the skills its spawner asked for with `--skills`, and its label. A spawn an older build
-started shows `-` for skills; `--all-skills` shows every skill each spawn loaded instead.
+runs), the skills its spawner asked for with `--skills`, and its label. A fork or continue that
+took its skills from the source session, or a spawn an older build started, shows `-` for
+skills; `--all-skills` shows every skill each spawn loaded instead.
 Only direct children are listed: deeper ones are counted as `(+N nested)`, and `--depth N` or
 `--depth all` opens them. A spawn continued in place is one row marked `(N launches)`.
 
@@ -257,7 +258,8 @@ $ meridian spawn trace
 
 A line shows the spawn's `--goal` or `--desc` when its spawner set one, and its status when it
 didn't succeed. It never shows prompt text: a prompt can name a private project or path, and a
-pull request is often public. Edit the comment to say what each spawn did, and carry those words
+pull request is often public. An `@name` in a label is printed as code, so posting the trace
+doesn't notify that GitHub user. Edit the comment to say what each spawn did, and carry those words
 over when you replace it.
 
 Post the trace as one comment on the pull request rather than in its body: it grows with every
@@ -277,7 +279,8 @@ fi
 
 When one work item produced several pull requests, `--checkout PATH` keeps only the spawns that
 worked inside that checkout, and `spawn trace p12 p30` traces exactly those spawns and what they
-spawned. `--json` prints the trace as data, with the Markdown in `markdown`.
+spawned. A trace of named spawns names no work item in its header, since they may belong to
+several, and it doesn't take `--work`. `--json` prints the trace as data, with the Markdown in `markdown`.
 
 ## Pick up earlier work
 

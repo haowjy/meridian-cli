@@ -245,6 +245,8 @@ class SpawnCreateInput(SpawnLaunchOptions):
     agent: str | None = None
     agent_opt_out: bool = False
     skills: tuple[str, ...] = ()
+    skills_inherited: bool = False
+    """``skills`` is the source session's list (a fork or continue), not ``--skills``."""
     desc: str = ""
     work: str = ""
     task_dir: str | None = None

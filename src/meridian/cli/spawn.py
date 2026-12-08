@@ -1068,7 +1068,7 @@ def _spawn_trace(
             name="spawn_ids",
             help=(
                 f"Trace exactly these spawns and what they spawned: {INSPECT_REF_FORMS}. "
-                "Replaces the work item's spawns."
+                "Replaces the work item's spawns; not with --work."
             ),
         ),
     ] = (),

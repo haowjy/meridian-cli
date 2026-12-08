@@ -7,6 +7,7 @@ spawner wrote as a label, is printed.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -17,12 +18,12 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
 from meridian.lib.ops.locate import resolve_spawn_targets
-from meridian.lib.ops.work_attachment import resolve_work_id_argument, resolve_work_reference
+from meridian.lib.ops.work_attachment import resolve_work_id_argument
 from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.spawn.model import SpawnRecord
 
+from .links import Branch, SpawnLinks, group_spawns
 from .roots import resolve_spawn_read_authority
-from .tree import Branch, SpawnLinks, group_spawns
 
 TRACE_MARKER = "<!-- meridian:spawn-trace"
 
@@ -97,9 +98,17 @@ def _who(agent: str | None, model: str | None) -> str:
     return f"{agent or '-'}" + (f" ({model})" if model else "")
 
 
+# GitHub notifies `@name` (a user or `@org/team`) anywhere but in code.
+_MENTION = re.compile(r"(?<![\w`])@[\w/-]+")
+
+
+def _quiet(label: str) -> str:
+    return _MENTION.sub(lambda match: f"`{match.group()}`", " ".join(label.split()))
+
+
 def _spawn_lines(spawn: TraceSpawn, depth: int) -> Iterable[str]:
     status = "" if spawn.status == "succeeded" else f" [{spawn.status}]"
-    label = f": {' '.join(spawn.label.split())}" if spawn.label else ""
+    label = f": {_quiet(spawn.label)}" if spawn.label else ""
     yield f"{'  ' * depth}- {spawn.spawn_id} {_who(spawn.agent, spawn.model)}{status}{label}"
     for child in spawn.children:
         yield from _spawn_lines(child, depth + 1)
@@ -160,14 +169,13 @@ def spawn_trace_sync(
     )
     refs = tuple(ref.strip() for ref in payload.spawn_ids if ref.strip())
     named_ids: list[str] = []
-    traced_work: str | None = None  # the work item whose spawns are the scope
+    work_id: str | None = None  # set only when a work item is the scope
     if refs:
-        work_id = resolve_work_reference(
-            payload.work, project_root=project_root, runtime_root=runtime_root
-        )
+        if (payload.work or "").strip():
+            raise ValueError("Pass spawn IDs or --work, not both: the IDs replace the work item.")
         runtime_root, named_ids = _named_scope(project_root, runtime_root, refs)
     else:
-        work_id = traced_work = resolve_work_id_argument(
+        work_id = resolve_work_id_argument(
             payload.work,
             usage="meridian spawn trace --work <work-id>",
             project_root=project_root,
@@ -180,8 +188,8 @@ def spawn_trace_sync(
 
     links = SpawnLinks(runtime_root)
     seeds = (
-        links.of_work(traced_work)
-        if traced_work is not None
+        links.of_work(work_id)
+        if work_id is not None
         else [spawn_id for spawn_id in named_ids if spawn_id in links]
     )
     selected = {*seeds, *(below for seed in seeds for below in links.descendants(seed))}

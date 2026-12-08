@@ -80,8 +80,9 @@ renderer used by both the CLI fast path and the terminal preview.
 
 Under `ops/spawn/`, the depth guard and the sandbox check run before any row exists, and
 foreground and background spawns meet at one function (`AGENTS.md` there). `tree.py` and
-`trace.py` walk `parent_id` over the history index's link columns (`spawn_links`), which cost a
-fraction of reading every record, and load records only for the spawns they show.
+`trace.py` share `links.py`, which walks `parent_id` over the history index's link columns
+(`spawn_links`) with `state/spawn_tree.py`'s cycle-safe walks; that costs a fraction of reading
+every record, and records are loaded only for the spawns they show.
 
 ## launch
 

@@ -159,6 +159,7 @@ def _build_continue_create_input(
         agent=continue_contract.agent,
         agent_opt_out=continue_contract.agent_opt_out,
         skills=continue_contract.skills,
+        skills_inherited=True,
         goal=resolved_goal,
         desc=payload.desc,
         work=payload.work.strip() or continue_contract.work_id or "",
@@ -213,7 +214,7 @@ def _build_fork_create_input(
     resolved_reference: ResolvedSessionReference,
     requested_model: str,
     requested_agent: str | None,
-    inherited_skills: tuple[str, ...],
+    skills_inherited: bool,
     requested_work: str,
     requested_task_dir: str | None,
     requested_goal: str | None,
@@ -232,7 +233,8 @@ def _build_fork_create_input(
             source_agent=resolved_reference.source_agent,
         ),
         agent_opt_out=payload.agent_opt_out,
-        skills=inherited_skills,
+        skills=resolved_reference.source_skills if skills_inherited else payload.skills,
+        skills_inherited=skills_inherited,
         desc=payload.desc,
         work=requested_work or (resolved_reference.source_work_id or ""),
         # A fork keeps the source's checkout the way an exact continue does: without
@@ -301,10 +303,8 @@ def spawn_fork_sync(
     requested_harness = (payload.harness or "").strip() or None
     source_harness = (resolved_reference.harness or "").strip() or None
 
-    inherited_skills = (
-        resolved_reference.source_skills
-        if payload.inherit_source_skills and requested_agent is None and not payload.agent_opt_out
-        else payload.skills
+    skills_inherited = (
+        payload.inherit_source_skills and requested_agent is None and not payload.agent_opt_out
     )
 
     unresolved_create_input = _build_fork_create_input(
@@ -313,7 +313,7 @@ def spawn_fork_sync(
         resolved_reference=resolved_reference,
         requested_model=requested_model,
         requested_agent=requested_agent,
-        inherited_skills=inherited_skills,
+        skills_inherited=skills_inherited,
         requested_work=requested_work,
         requested_task_dir=requested_task_dir,
         requested_goal=requested_goal,
