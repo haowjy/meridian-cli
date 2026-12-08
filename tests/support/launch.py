@@ -335,7 +335,7 @@ def assert_task_cwd_instruction(system_prompt: str, task_dir: Path | str) -> Non
     """Assert the harness-aware task-dir guidance is present and unambiguous."""
     task_dir_posix = Path(task_dir).as_posix()
     assert "# Meridian capabilities" in system_prompt
-    assert "source checkout" in system_prompt
+    assert "task directory" in system_prompt
     assert task_dir_posix in system_prompt
     assert "MERIDIAN_TASK_DIR" in system_prompt
     assert "MERIDIAN_PROJECT_DIR" in system_prompt

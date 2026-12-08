@@ -37,7 +37,7 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
         "`prompts/` with `meridian work path` and pass its absolute path to `--prompt-file`, "
         "or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
-        "`--from`, choose its checkout with `--task-dir`, or override its model with `-m` "
+        "`--from`, choose its task directory with `--task-dir`, or override its model with `-m` "
         "(each agent's models: `meridian spawn subagents`)."
     )
     if offer == "declared":
@@ -139,7 +139,7 @@ def _work_link_line(work_link: Path, *, env: bool = True) -> str:
 
 def _task_link_line(task_link: Path, *, detail: str = "", note: str = "", env: bool = True) -> str:
     return (
-        f"- `{task_link.as_posix()}` — source checkout"
+        f"- `{task_link.as_posix()}` — task directory, where you do the work"
         f"{_env_ref('MERIDIAN_TASK_DIR', shown=env)}{detail}; "
         "write this literal path, never the directory it resolves to: the link "
         f"follows `meridian task-dir` and a work switch{note}."
@@ -149,9 +149,8 @@ def _task_link_line(task_link: Path, *, detail: str = "", note: str = "", env: b
 def _shell_cwd_warning(shell_cwd: Path, *, env: bool = True) -> str:
     return (
         f"- Your shell starts in `{shell_cwd.as_posix()}`"
-        f"{_env_ref('MERIDIAN_PROJECT_DIR', shown=env)}, not in the source checkout: "
-        "relative paths and plain `git` read the wrong tree. Put the source checkout path "
-        "in every command."
+        f"{_env_ref('MERIDIAN_PROJECT_DIR', shown=env)}, not in the task directory: "
+        "relative paths read the wrong place. Put the task directory path in every command."
     )
 
 
@@ -261,8 +260,8 @@ def build_capabilities_prompt(
     task_path = task_dir.as_posix()
     control_path = control_root.as_posix()
     spawn_suffix = (
-        "; set the work item's checkout with `meridian work task-dir`, or one spawn's "
-        "checkout with `meridian spawn --task-dir`"
+        "; set the work item's task directory with `meridian work task-dir`, or one "
+        "spawn's with `meridian spawn --task-dir`"
         if offer is not None
         else ""
     )
@@ -271,7 +270,7 @@ def build_capabilities_prompt(
     if session_facts_follow:
         # The agy hook sends the session facts once its row exists.
         lines.append(
-            "- Your work directory and source checkout are the links the `# Meridian "
+            "- Your work directory and task directory are the links the `# Meridian "
             "session` message names; write those literal paths, never the directories "
             f"they resolve to. Inspect: `meridian task-dir`{spawn_suffix}."
         )
@@ -288,21 +287,21 @@ def build_capabilities_prompt(
         )
     elif paths_in_user_turn:
         # The user turn names the link, and warns there when the shell starts outside the
-        # checkout; naming either directory here would be a second answer to "where do I
+        # task directory; naming either directory here would be a second answer to "where do I
         # work", and would split the cache prefix sibling spawns share.
         lines.append(
-            "- Your work directory and source checkout are the links in this spawn's "
+            "- Your work directory and task directory are the links in this spawn's "
             "`# Meridian spawn` block. Write those literal paths, never the directories "
             f"they resolve to; inspect: `meridian task-dir`{spawn_suffix}."
         )
     elif task_dir == control_root:
         lines.append(
-            f"- `{task_path}` — source checkout{task_env} and shell cwd{project_env}; "
+            f"- `{task_path}` — task directory{task_env} and shell cwd{project_env}; "
             f"inspect: `meridian task-dir`{spawn_suffix}."
         )
     else:
         lines.append(
-            f"- `{task_path}` — source checkout{task_env}; shell cwd is "
+            f"- `{task_path}` — task directory{task_env}; shell cwd is "
             f"`{control_path}`{project_env}, so use absolute paths; inspect: "
             f"`meridian task-dir`{spawn_suffix}."
         )
@@ -348,7 +347,7 @@ def build_launch_facts_prompt(
     shell_cwd: Path | None = None,
     shell_env: bool = True,
 ) -> str:
-    """``shell_cwd`` is where the harness shell starts, given only when it is not the checkout."""
+    """``shell_cwd`` is where the harness shell starts, given only when it isn't the task dir."""
 
     lines: list[str] = []
     own_spawn_id = (spawn_id or "").strip()

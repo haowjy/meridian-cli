@@ -15,8 +15,9 @@ meridian work start "NAME"
 ```
 
 Attach to an existing item with `meridian work switch NAME`; delegated agents inherit
-the attachment. Point it at the source checkout with `meridian work task-dir PATH`, and
-keep its phase visible with `meridian work update NAME --status PHASE`.
+the attachment. Point it at the directory where the work happens (its task directory)
+with `meridian work task-dir PATH`, and keep its phase visible with
+`meridian work update NAME --status PHASE`.
 `meridian work -h` lists the read and management commands.
 
 Handing work off for review is not finishing it: set a status such as `pr-open` and
