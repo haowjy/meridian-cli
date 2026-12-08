@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-08
+
+### Upgrade notes
+- Sessions now record the tmux pane or herdr terminal they ran in, and the history index moves to a new file that the first command after upgrading rebuilds once. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#sessions-record-the-tmux-pane-or-herdr-terminal-they-ran-in).
+
+### Added
+- A primary started in a herdr terminal now records it, as tmux panes were: `meridian session browse` shows it in the TERM column (formerly TMUX), and its session view prints an `attach` line with the command that puts you back on that pane or terminal.
+- `session browse --json` rows gain `mux_terminal`, and notification labels gain `terminal_kind` (`tmux` or `herdr`) and `terminal_name`. Notification titles name the herdr terminal under herdr, as they name the tmux session under tmux.
+
+### Deprecated
+- `tmux_target` in `session browse --json` rows: read `mux_terminal` (`kind`, `id`, `socket`, `name`). Printed until 0.36.0.
+- `tmux_session` in notification labels: read `terminal_name` where `terminal_kind` is `tmux`. Filled until 0.36.0.
+
 ## [0.35.0] - 2026-12-06
 
 ### Added
