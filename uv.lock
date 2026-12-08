@@ -953,7 +953,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12.0" },
     { name = "sqlalchemy", specifier = ">=2.0,<3" },
     { name = "structlog", specifier = ">=25.0" },
-    { name = "tomlkit", specifier = ">=0.14.0" },
+    { name = "tomlkit", specifier = ">=0.14.0,<0.15" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.34" },
     { name = "watchfiles", specifier = ">=1.1.1" },
     { name = "websockets", specifier = ">=14.0" },

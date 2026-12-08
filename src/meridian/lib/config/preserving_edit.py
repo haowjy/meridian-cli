@@ -235,8 +235,14 @@ def _remove_alias(
 
 
 def _prune_empty_tables(ancestors: list[tuple[_Container, str, _Container]]) -> None:
+    # A table that still holds comments stays: they are its commented defaults, and in a
+    # file laid out by section, the heading of the table after it.
     for parent, segment, child in reversed(ancestors):
-        if len(child) != 0:
+        body = child.value if isinstance(child, Table) else child
+        has_comments = isinstance(body, Container) and any(
+            isinstance(item, Comment) for _, item in body.body
+        )
+        if len(child) != 0 or has_comments:
             break
         del parent[segment]
 

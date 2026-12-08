@@ -50,16 +50,19 @@ def _project_root(cwd: Path) -> Path:
 
 def _spawn_offer(project_root: Path, agent: str | None) -> SpawnOffer | None:
     from meridian.lib.catalog.agent import parse_agent_profile
-    from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
     from meridian.lib.config.loader import load_config
     from meridian.lib.launch.policies import resolve_spawn_access
     from meridian.lib.ops.mars import mars_resolve_agent
 
+    # A broken meridian.toml or mars.toml falls back to the defaults: the session that has
+    # to fix it still gets Meridian's guidance.
     profile = None
     if agent is not None:
-        with suppress(MarsAgentNotFoundError):
+        with suppress(ValueError, OSError):
             profile = parse_agent_profile(mars_resolve_agent(project_root, agent))
-    builtin_agents = load_config(project_root).builtin_agents
+    builtin_agents = True
+    with suppress(ValueError, OSError):
+        builtin_agents = load_config(project_root).builtin_agents
     return resolve_spawn_access(profile, kind="primary", builtin_agents=builtin_agents).offer
 
 

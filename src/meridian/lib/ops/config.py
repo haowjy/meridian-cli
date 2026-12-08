@@ -1,9 +1,10 @@
+import io
 import json
 from pathlib import Path
 from typing import Literal, cast
 
 import structlog
-from pydantic import BaseModel, ConfigDict, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from meridian.lib.catalog.mars_cli import MarsRoot
 from meridian.lib.config.context_config import ContextSourceType
@@ -163,6 +164,28 @@ class ConfigShowOutput(BaseModel):
         return "\n".join(lines)
 
 
+class MarsSync(BaseModel):
+    """The ``meridian mars sync`` a config change ran. Text output only: the JSON of
+    ``config set|reset`` stays the edit itself."""
+
+    model_config = ConfigDict(frozen=True)
+
+    command: str
+    error: str | None = None
+
+    @property
+    def warning(self) -> str | None:
+        if self.error is None:
+            return None
+        return f"`{self.command}` failed: {self.error}\nFix that and run it to apply the change."
+
+
+def _with_mars_sync(line: str, mars_sync: MarsSync | None) -> str:
+    if mars_sync is None or mars_sync.error is not None:
+        return line
+    return f"{line}\nran `{mars_sync.command}`"
+
+
 class ConfigSetInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -177,7 +200,7 @@ class ConfigSetOutput(BaseModel):
     path: str
     key: str
     value: object
-    mars_sync: str | None = None
+    mars_sync: MarsSync | None = Field(default=None, exclude=True)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
@@ -219,16 +242,12 @@ class ConfigResetOutput(BaseModel):
     path: str
     key: str
     removed: bool
-    mars_sync: str | None = None
+    mars_sync: MarsSync | None = Field(default=None, exclude=True)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
         status = "removed" if self.removed else "already-default"
         return _with_mars_sync(f"reset {self.key} ({status}) in {self.path}", self.mars_sync)
-
-
-def _with_mars_sync(line: str, mars_sync: str | None) -> str:
-    return line if mars_sync is None else f"{line}\n{mars_sync}"
 
 
 # The keys a Mars sync reads (``provided_sync_args``). Changing one runs the sync, so the
@@ -238,9 +257,10 @@ def _with_mars_sync(line: str, mars_sync: str | None) -> str:
 _MARS_SYNC_KEYS = frozenset({"spawn.builtin_agents"})
 
 
-def _sync_mars(project_root: Path, key: str) -> str | None:
-    """What ``meridian mars sync`` did after *key* changed; None when *key* is not one it
-    reads or no Mars project encloses *project_root*, which then has nothing installed."""
+def _sync_mars(project_root: Path, key: str) -> MarsSync | None:
+    """The ``meridian mars sync`` run after *key* changed; None when *key* is not one it
+    reads or no Mars project encloses *project_root*, which then has nothing installed.
+    A failed sync never fails the config change, which is already written."""
 
     if key not in _MARS_SYNC_KEYS:
         return None
@@ -248,16 +268,22 @@ def _sync_mars(project_root: Path, key: str) -> str | None:
     from meridian.lib.catalog.mars_cli import is_project_not_found
     from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
 
-    retry = command_for_reader("meridian mars sync", project=project_root)
+    command = command_for_reader("meridian mars sync", project=project_root)
     executable = resolve_mars_executable()
     if executable is None:
-        return f"warning: {MARS_NOT_FOUND} Then run `{retry}` to apply the change."
+        return MarsSync(command=command, error=MARS_NOT_FOUND)
     request = parse_mars_passthrough(
         ["--root", project_root.as_posix(), "sync"], executable=executable, output_format="json"
     )
-    result = execute_mars_passthrough(request)
+    # The passthrough reports its own refusals and a missing binary on stderr, then exits.
+    refusal = io.StringIO()
+    try:
+        result = execute_mars_passthrough(request, stderr=refusal)
+    except SystemExit:
+        detail = refusal.getvalue().strip().removeprefix("error: ")
+        return MarsSync(command=command, error=detail or "Mars did not run")
     if result.returncode == 0:
-        return f"ran `{retry}`"
+        return MarsSync(command=command)
     try:
         payload: object = json.loads(result.stdout_text)
     except ValueError:
@@ -267,7 +293,7 @@ def _sync_mars(project_root: Path, key: str) -> str | None:
     error = cast("dict[str, object]", payload).get("error") if isinstance(payload, dict) else None
     message = cast("dict[str, object]", error).get("message") if isinstance(error, dict) else None
     detail = message if isinstance(message, str) else result.stderr_text.strip()
-    return f"warning: `{retry}` failed: {detail}\nFix that and run it to apply the change."
+    return MarsSync(command=command, error=detail or f"exit code {result.returncode}")
 
 
 def _resolve_project_config_state(project_root: Path) -> ProjectConfigState:
