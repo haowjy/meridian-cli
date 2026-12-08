@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.10] - 2026-12-08
+
+### Changed
+- Human-mode tables in `meridian live`, `spawn tree`, `spawn list` and `spawn children` fit the terminal width even when piped; add `--mode agent` or `--json` to get every column.
+
+### Fixed
+- Agents running `meridian` from Codex's shell or agy's `run_command` (a terminal) get agent output again: full tables and agent help, instead of human help and tables clipped to 80 columns. A Meridian-managed session no longer switches to human mode on a terminal; pass `--mode human` to get it.
+- The Meridian MCP tool and `--machine` calls from an agent render in agent mode, with every table column.
+
 ## [0.35.9] - 2026-12-08
 
 ### Fixed
