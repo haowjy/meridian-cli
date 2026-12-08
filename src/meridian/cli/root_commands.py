@@ -354,8 +354,6 @@ def root(
             no_input=no_input,
             render_mode=resolve_render_mode(
                 forced=forced_mode,
-                stdin_isatty=sys.stdin.isatty(),
-                stdout_isatty=sys.stdout.isatty(),
             ),
         )
 

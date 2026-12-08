@@ -44,8 +44,8 @@ _FIT_WIDTH: ContextVar[int | None] = ContextVar("_FIT_WIDTH", default=None)
 def fit_tables_to(width: int | None) -> Generator[None]:
     """Fit every table rendered in this scope to ``width`` columns; ``None`` keeps full text.
 
-    The CLI sets the terminal width for a human reading a terminal. Anything else (agent
-    mode, a pipe, a library caller) gets every column whole.
+    The CLI sets the terminal width (80 columns when there is none) for human-mode text
+    output. Agent mode, JSON output and a library caller get every column whole.
     """
 
     token = _FIT_WIDTH.set(width)

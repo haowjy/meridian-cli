@@ -109,8 +109,6 @@ def _main_impl() -> None:
         forced_mode = extract_forced_render_mode(args)
         render_mode = resolve_render_mode(
             forced=forced_mode,
-            stdin_isatty=sys.stdin.isatty(),
-            stdout_isatty=sys.stdout.isatty(),
         )
         print(
             render_root_help(agent_mode=is_agent_render_mode(render_mode)),

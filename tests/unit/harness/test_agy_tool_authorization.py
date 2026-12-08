@@ -52,7 +52,7 @@ def test_tool_authorizes_parser_shapes(args: list[str], kind: str | None) -> Non
         with pytest.raises(ToolError):
             prepare_command(args, tool_timeout_seconds=180)
     else:
-        assert prepare_command(args, tool_timeout_seconds=180) == args
+        assert prepare_command(args, tool_timeout_seconds=180) == ["--mode", "agent", *args]
         assert resolve_invocation(args).kind == kind
 
 
@@ -75,7 +75,7 @@ def test_tool_authorizes_parser_shapes(args: list[str], kind: str | None) -> Non
 def test_claude_bash_and_tool_share_reads_but_not_escaping_actions(
     args: list[str], path_length: int, bash_allowed: bool
 ) -> None:
-    assert prepare_command(args, tool_timeout_seconds=180) == args
+    assert prepare_command(args, tool_timeout_seconds=180) == ["--mode", "agent", *args]
     path = " ".join(args[:path_length])
     assert (f"Bash(meridian {path} *)" in CLAUDE_USER_ALLOWS) is bash_allowed
 
@@ -84,6 +84,8 @@ def test_claude_bash_and_tool_share_reads_but_not_escaping_actions(
 def test_tool_wait_budget_precedes_harness_passthrough(tail: list[str]) -> None:
     args = ["spawn", "wait", "p1", "--timeout", "10", "--machine", "test-machine"]
     assert prepare_command([*args, *tail], tool_timeout_seconds=180) == [
+        "--mode",
+        "agent",
         *args,
         "--tool-wait-budget-secs=165.0",
         *tail,
@@ -111,7 +113,11 @@ def test_tool_wait_budget_precedes_harness_passthrough(tail: list[str]) -> None:
 )
 def test_tool_allows_only_limited_command_forms(args: list[str], allowed: bool) -> None:
     if allowed:
-        assert prepare_command(args, tool_timeout_seconds=180) == (args or ["-h"])
+        assert prepare_command(args, tool_timeout_seconds=180) == [
+            "--mode",
+            "agent",
+            *(args or ["-h"]),
+        ]
     else:
         with pytest.raises(ToolError):
             prepare_command(args, tool_timeout_seconds=180)

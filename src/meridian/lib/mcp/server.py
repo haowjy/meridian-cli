@@ -14,6 +14,7 @@ from anyio import CancelScope
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
@@ -57,8 +58,13 @@ def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str
         budget = tool_timeout_seconds - min(15.0, tool_timeout_seconds / 2)
         # Carry the budget with argv so waits forwarded to another machine keep it.
         end = args.index("--") if "--" in args else len(args)
-        return [*args[:end], f"--tool-wait-budget-secs={budget}", *args[end:]]
-    return args
+        args = [*args[:end], f"--tool-wait-budget-secs={budget}", *args[end:]]
+    # Only agents call this tool, and a session started by hand carries no managed-session
+    # env to say so: without the flag the command would render for a person.
+    _, parsed = extract_global_options(
+        args, normalize_output_format=lambda requested, _: requested or ""
+    )
+    return args if parsed.forced_render_mode is not None else ["--mode", "agent", *args]
 
 
 async def _read_output(stream: asyncio.StreamReader) -> str:
