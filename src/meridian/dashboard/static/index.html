@@ -3,25 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="light dark">
 <title>Meridian</title>
 <link rel="stylesheet" href="static/app.css">
 <script src="static/app.js" defer></script>
 </head>
 <body>
 <header class="bar">
-  <a class="brand" href="#">Meridian</a>
+  <a class="brand" id="brand" href="#">Meridian</a>
   <label class="project-pick">
     <span class="visually-hidden">Project</span>
     <select id="project"><option value="all">All recent projects</option></select>
   </label>
-  <a class="bar-link" id="live-link" href="#view=live">All live primaries</a>
-  <span class="bar-status" id="status" role="status" aria-live="polite"></span>
+  <span class="bar-spacer"></span>
+  <span class="bar-status" id="status" role="status" aria-live="polite" hidden></span>
+  <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch color theme" title="Switch theme"></button>
 </header>
+<div class="phone-switch" id="phone-switch" role="tablist" aria-label="Views">
+  <a class="phone-tab" id="phone-live" role="tab" href="#view=live">Live</a>
+  <a class="phone-tab" id="phone-items" role="tab" href="#view=items">Work items</a>
+</div>
 <div class="banner" id="banner" hidden></div>
 <div class="layout" id="layout">
   <nav class="rail" id="rail" aria-label="Work items"></nav>
-  <main class="main" id="main"></main>
+  <main class="sheet" id="sheet">
+    <div class="main" id="main"></div>
+  </main>
 </div>
 </body>
 </html>

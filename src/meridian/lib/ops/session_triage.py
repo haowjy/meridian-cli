@@ -37,6 +37,10 @@ class SessionTriage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     state: str | None = None
+    agent: str | None = None
+    model: str | None = None
+    harness: str | None = None
+    message_command: str | None = None
     resume_command: str | None = None
     resume_blocked: str | None = None
     start_from_command: str | None = None
@@ -119,6 +123,12 @@ def session_triage(
     facts: dict[str, object] = {
         "asked": asked,
         "ended": ended,
+        "agent": (spawn.agent if spawn is not None else None)
+        or (chat.agent if chat is not None else None),
+        "model": (spawn.model if spawn is not None else None)
+        or (chat.model if chat is not None else None),
+        "harness": (spawn.harness if spawn is not None else None)
+        or (chat.harness if chat is not None else None),
         "mux_terminal": term,
         "attach_command": attach_command(term, env) if term is not None else None,
     }
@@ -127,6 +137,10 @@ def session_triage(
         facts["state"] = (
             "historical" if chat.record_mode == "historical" else "running" if live else "stopped"
         )
+        if live:
+            facts["message_command"] = command_for_reader(
+                f'meridian message {chat.chat_id} "..."', project=project
+            )
         decision = record_reentry(chat, live=live)
         if decision.kind == "blocked":
             facts["resume_blocked"] = decision.reason
@@ -143,6 +157,7 @@ def session_triage(
         facts["state"] = spawn.status
         if is_active_spawn_status(spawn.status):
             message = command_for_reader(f'meridian message {spawn.id} "..."', project=project)
+            facts["message_command"] = message
             facts["resume_blocked"] = f"running; message it with `{message}`"
         else:
             facts["resume_command"] = command_for_reader(

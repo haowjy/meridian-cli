@@ -31,22 +31,19 @@ outside the machine can.
 
 ## See what needs you
 
-The left side lists open work items, each with its goal as the headline (its description when
-it has no goal). Beside each name is what its live primary sessions are doing, in the order the
-list is sorted:
+The landing view opens on live triage across projects: **Needs you** (sessions waiting on you
+or holding unread finished spawns) and **Working** (mid-turn sessions or idle sessions whose
+spawns are still running), grouped into work-item containers. **Idle / COLD** sessions stay
+folded underneath until you open them. On a phone, the same live triage opens first, with
+**Work items** behind the top switch.
 
-| Shown | Means |
-| --- | --- |
-| `waiting` | A session is waiting on you |
-| `working` | A session is mid-turn |
-| `spawns running` | Its sessions are idle while spawns they started still run; they pick up when those finish |
-| `2 unread` | Background spawns finished and their session hasn't seen the results yet |
-| `warm` | A session is idle and a message reaches it cheaply |
-| `COLD` | A session is idle and its prompt cache has expired: a message needs `--wake` |
-| `3d` | Nothing is live; the newest spawn on it started this long ago |
+Click a work-item heading to open its work item (goal, sessions, files and reports); click a
+session row to jump straight into that session. Clicking a session's terminal label
+(`meridian-cli / 1`, `main:2`) copies its `hc attach` or `tmux` command; hovering a row reveals
+**Copy message**.
 
-Items quiet for over a week fold under one line at the bottom. Live sessions on no work item
-are one row per project, `No work item`, below the items.
+The left rail lists **Active** work items as one-line rows (hover for the goal). Inactive items
+fold under **Recent**, and loose live sessions fold under **No work item**.
 
 **All recent projects** reads the 25 most recently active projects, or as many as it can in
 1.5 seconds; projects with a live session always come first. The rail says how many it left
@@ -54,21 +51,23 @@ out. Pick a project in the list at the top to see all of its items.
 
 ## Decide what to do with a session
 
-Open a work item to see its sessions in three groups: working now, online and idle, and recent
-sessions that have stopped. Each live session's state reads as `meridian live` prints it, for
-example `idle 12m (warm)` with `2 spawns running under it`, so the page and the CLI never
-disagree. A live session shows the command that attaches your terminal to the tmux pane or herdr
-terminal it runs in, and a `meridian message` command for it. **All live primaries** at the top
-is `meridian live` for every project.
+Open a work item to see its active sessions upfront and **Recent stopped** folded underneath.
+Each live session's state matches what `meridian live` prints, so the page and the CLI never
+disagree.
 
 Open a session to decide whether to continue it, hand it off or leave it:
 
-- Its state, and the command that continues it (`meridian --continue c123 -C …`), forks it
-  when it is still running, or starts a fresh session from it (`meridian --from c123 -C …`).
-- **What it was asked** and **Where it ended**: its first request and its last answer.
-- **Spawns**: what it spawned, one level at a time. `+3 nested` loads the next level. Inside a
-  work item the tree shows that item's spawns; **All** shows every spawn of the session. A
-  spawn opens the same view for its own conversation.
+- **Header actions:** **Attach** copies the tmux or herdr attach command (or **Continue** /
+  **Fork** when no terminal is recorded). The spend pill (`$0.92 ▾`) opens what the session
+  and every spawn under it cost: input, output and cache tokens, the cache hit rate, and the
+  eight costliest spawns' shares. It counts finished launches only, so a session still on its
+  first launch shows what its spawns cost so far. **More ▾** holds **Copy message**, continue/fork/start-from commands, **Copy PR trace**
+  (when in a work item), and the harness session ID.
+- **Spawns**: what it spawned, one level at a time, above the fold. `+3 nested` loads the next
+  level. Inside a work item the tree shows that item's spawns; **All** shows every spawn of the
+  session. A spawn opens the same view for its own conversation.
+- **Where it ended**: its last answer, shown right below its spawns; **What it was asked** stays
+  folded until you expand it.
 - **Show every turn** loads the whole conversation. Tool calls fold to a one-line preview and
   open to their output; there are no diffs.
 
@@ -77,10 +76,10 @@ agent can read them without the page.
 
 ## Copy a work item's PR trace
 
-On a session inside a work item, **PR trace** copies the Markdown that
-`meridian spawn trace --work <item>` prints: the comment you post on the pull request and edit
-after each review round. It copies the Markdown itself, not the command, so you can paste it
-from a phone.
+On a session inside a work item, open **More ▾** and click **Copy PR trace** to copy the
+Markdown that `meridian spawn trace --work <item>` prints: the comment you post on the pull
+request and edit after each review round. It copies the Markdown itself, not the command, so
+you can paste it from a phone.
 
 ## Read a work item's files and reports
 

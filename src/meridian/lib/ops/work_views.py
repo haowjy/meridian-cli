@@ -247,6 +247,9 @@ def _unread(runtime_root: Path, entry: SpawnListEntry) -> int:
     )
 
 
+LiveBucket = Literal["needs_you", "working", "idle"]
+
+
 class LiveSession(BaseModel):
     """A running primary, with the row fields `meridian live --json` uses for the same facts."""
 
@@ -267,10 +270,20 @@ class LiveSession(BaseModel):
     state_words: str
     """What `meridian live` prints in its STATE column for it."""
     unread: int
+    bucket: LiveBucket
+    """Which landing triage section holds it: ``needs_you``, ``working`` or ``idle``."""
     now_on: str | None = None
     """Its current work item, when it is listed under another for the spawns it runs there."""
     attach_command: str | None
     message_command: str | None
+
+
+def _live_bucket(state: PrimaryState, *, unread: int, active_children: int) -> LiveBucket:
+    if state == "waiting" or unread > 0:
+        return "needs_you"
+    if state == "working" or active_children > 0:
+        return "working"
+    return "idle"
 
 
 def _live_session(
@@ -281,6 +294,7 @@ def _live_session(
     term = primary.mux_terminal
     folder = Path(project.ref.folder)
     status = primary_status(entry, now)
+    unread = _unread(project.roots.runtime_root, entry)
     return LiveSession(
         chat_id=primary.chat_id,
         spawn_id=entry.spawn_id,
@@ -295,7 +309,8 @@ def _live_session(
         state=status.state,
         warm=status.warm,
         state_words=status.words,
-        unread=_unread(project.roots.runtime_root, entry),
+        unread=unread,
+        bucket=_live_bucket(status.state, unread=unread, active_children=primary.active_children),
         now_on=now_on,
         attach_command=attach_command(term, os.environ) if term is not None else None,
         message_command=(
@@ -306,12 +321,13 @@ def _live_session(
     )
 
 
+_BUCKET_ORDER: dict[LiveBucket, int] = {"needs_you": 0, "working": 1, "idle": 2}
 _STATE_ORDER: dict[PrimaryState, int] = {"waiting": 0, "working": 1, "idle": 2, "unreachable": 3}
 
 
 def _by_attention[T](rows: Iterable[T], session: Callable[[T], LiveSession]) -> tuple[T, ...]:
-    """Waiting first, then working, then idle ones running spawns (they wake when those
-    finish); then warm before COLD, the most recently idle first."""
+    """Needs-you (waiting, then unread) first, then working and idle ones running spawns;
+    then warm before COLD, the most recently idle first."""
 
     def since(row: T) -> str:
         idle = session(row).idle
@@ -320,6 +336,7 @@ def _by_attention[T](rows: Iterable[T], session: Callable[[T], LiveSession]) -> 
     ordered = sorted(rows, key=since, reverse=True)
     ordered.sort(
         key=lambda row: (
+            _BUCKET_ORDER[session(row).bucket],
             _STATE_ORDER[session(row).state],
             not session(row).active_children,
             not session(row).warm,

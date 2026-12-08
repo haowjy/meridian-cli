@@ -41,6 +41,25 @@ def _cost_semantics(model: dict[str, object], harness_id: str | None) -> CostSem
     return "additive"
 
 
+def uncached_input_tokens(
+    harness_id: str | None,
+    input_tokens: int | None,
+    cache_read_input_tokens: int | None,
+    cache_creation_input_tokens: int | None,
+) -> int | None:
+    """Reported input that neither read nor wrote the prompt cache.
+
+    Codex counts cache reads and writes inside its input total; the other harnesses report
+    them beside it, so adding the three buckets double-counts Codex's cache.
+    """
+    if input_tokens is None:
+        return None
+    if _cost_semantics({}, harness_id) != "openai_inclusive":
+        return input_tokens
+    cached = (cache_read_input_tokens or 0) + (cache_creation_input_tokens or 0)
+    return max(input_tokens - cached, 0)
+
+
 def estimate_usage_cost(
     *,
     catalog_row: dict[str, object] | None,

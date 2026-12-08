@@ -11,13 +11,17 @@ from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.refs import RefNotFound
+from meridian.lib.harness.cost import uncached_input_tokens
 from meridian.lib.harness.transcript import TranscriptMessage, preview
 from meridian.lib.markdown.types import MarkdownText
-from meridian.lib.ops.locate import Located, Untracked, locate
+from meridian.lib.ops.locate import Located, SpawnHit, Untracked, locate
 from meridian.lib.ops.runtime import resolve_runtime_authority_for_read
 from meridian.lib.ops.session_transcript import read_session_transcript
 from meridian.lib.ops.session_triage import SessionTriage, session_triage
+from meridian.lib.state.history_index import INDEX_READ_ERRORS, indexed_spawn_scan
 from meridian.lib.state.native_identity import NativeSessionUnavailable
+from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.spawn_tree import collect_descendants
 
 _TOOL_RESULT_PREFIX = "[tool_result]"
 _SHORT_TOOL_RESULT_MAX_LINES = 7
@@ -114,13 +118,133 @@ class SessionViewInput(BaseModel):
     project_root: str | None = None
 
 
+class SpendPart(BaseModel):
+    """One spawn's share of a session's reported cost."""
+
+    model_config = ConfigDict(frozen=True)
+
+    spawn_id: str
+    label: str
+    cost_usd: float | None = None
+    share_pct: int = 0
+
+
+class SessionSpend(BaseModel):
+    """Per-session spend, raw token totals and cumulative cache hit rate across the session
+    and its descendants, summed from ``SpawnRecord.total_usage``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    total_cost_usd: float | None = None
+    own_cost_usd: float | None = None
+    """The session's own launches that have finished; ``None`` while its first still runs."""
+    input_tokens: int | None = None
+    """Input that missed the cache, comparable across harnesses (see ``uncached_input_tokens``)."""
+    output_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+    cache_hit_pct: int | None = None
+    parts: tuple[SpendPart, ...] = ()
+
+
+def _sum_opt(values: Sequence[int | None]) -> int | None:
+    present = [v for v in values if v is not None]
+    return sum(present) if present else None
+
+
+def _sum_cost(values: Sequence[float | None]) -> float | None:
+    present = [v for v in values if v is not None]
+    return round(sum(present), 4) if present else None
+
+
+def _session_spend(subject: Located | None) -> SessionSpend | None:
+    if subject is None:
+        return None
+    root_spawn_id = subject.spawn.id if isinstance(subject, SpawnHit) else subject.chat.spawn_id
+    if not root_spawn_id:
+        return None
+    try:
+        rows = indexed_spawn_scan(subject.runtime_root).records
+    except INDEX_READ_ERRORS:
+        return None
+    tree_rows: list[SpawnRecord] = collect_descendants(root_spawn_id, rows)
+    if not tree_rows:
+        return None
+
+    usages = [row.total_usage for row in tree_rows]
+    total_cost = _sum_cost([u.total_cost_usd for u in usages])
+    input_tok = _sum_opt(
+        [
+            uncached_input_tokens(
+                row.harness,
+                u.input_tokens,
+                u.cache_read_input_tokens,
+                u.cache_creation_input_tokens,
+            )
+            for row, u in zip(tree_rows, usages, strict=True)
+        ]
+    )
+    output_tok = _sum_opt([u.output_tokens for u in usages])
+    cache_read = _sum_opt([u.cache_read_input_tokens for u in usages])
+    cache_create = _sum_opt([u.cache_creation_input_tokens for u in usages])
+
+    if (
+        total_cost is None
+        and input_tok is None
+        and output_tok is None
+        and cache_read is None
+        and cache_create is None
+    ):
+        return None
+
+    root = tree_rows[0] if tree_rows[0].id == root_spawn_id else None
+    own_cost = root.total_usage.total_cost_usd if root is not None else None
+    denom = (cache_read or 0) + (cache_create or 0) + (input_tok or 0)
+    cache_hit_pct = (
+        round(100 * cache_read / denom) if cache_read is not None and denom > 0 else None
+    )
+
+    parts_raw: list[tuple[str, str, float | None]] = []
+    for row in tree_rows:
+        cost = row.total_usage.total_cost_usd
+        if cost is None or cost <= 0:
+            continue
+        who = row.agent or row.model or row.id
+        label = f"{who} (this session)" if row is root else f"{who} · {row.id}"
+        parts_raw.append((row.id, label, cost))
+    parts_raw.sort(key=lambda item: item[2] or 0.0, reverse=True)
+
+    parts = tuple(
+        SpendPart(
+            spawn_id=spawn_id,
+            label=label,
+            cost_usd=round(cost, 4) if cost is not None else None,
+            share_pct=round(100 * cost / total_cost)
+            if cost is not None and total_cost and total_cost > 0
+            else 0,
+        )
+        for spawn_id, label, cost in parts_raw[:8]
+    )
+    return SessionSpend(
+        total_cost_usd=total_cost,
+        own_cost_usd=round(own_cost, 4) if own_cost is not None else None,
+        input_tokens=input_tok,
+        output_tokens=output_tok,
+        cache_read_input_tokens=cache_read,
+        cache_creation_input_tokens=cache_create,
+        cache_hit_pct=cache_hit_pct,
+        parts=parts,
+    )
+
+
 class SessionView(BaseModel):
-    """The triage block, and with ``full`` every turn."""
+    """The triage block, per-session spend, and with ``full`` every turn."""
 
     model_config = ConfigDict(frozen=True)
 
     session_id: str
     triage: SessionTriage
+    spend: SessionSpend | None = None
     turns: tuple[SessionTurn, ...] | None = None
     notes: tuple[str, ...] = ()
     """Why the transcript may be incomplete or read from somewhere unexpected."""
@@ -168,6 +292,7 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
         return SessionView(
             session_id=payload.ref,
             triage=triage,
+            spend=None if payload.full else _session_spend(subject),
             turns=() if payload.full else None,
             notes=(no_transcript_note(triage),),
         )
@@ -176,6 +301,7 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
     return SessionView(
         session_id=transcript.target.source.session_id,
         triage=session_triage(transcript.target.located, messages, display, os.environ),
+        spend=None if payload.full else _session_spend(transcript.target.located),
         turns=session_turns(messages, display) if payload.full else None,
         notes=tuple(
             note for note in (transcript.target.view_label, *transcript.read_reasons) if note
@@ -184,9 +310,11 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
 
 
 __all__ = [
+    "SessionSpend",
     "SessionTurn",
     "SessionView",
     "SessionViewInput",
+    "SpendPart",
     "flatten_segments",
     "no_transcript_note",
     "session_turns",
