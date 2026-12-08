@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.7] - 2026-12-08
+
+### Changed
+- Text every agent reads (Meridian's bundled skills, the launch prompt and `-h`) no longer assumes a git repo or a code project. `meridian task-dir -h` describes "the directory this session works in" instead of a "source-edit directory"; `meridian message` and the handoff and messaging skills write `-C <project>` instead of `-C <repo>`; a `--from` catch-up no longer tells the new session to "check open PRs"; the work skill's example review status is `in-review` instead of `pr-open`.
+
 ## [0.35.6] - 2026-12-08
 
 ### Changed
