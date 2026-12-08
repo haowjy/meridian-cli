@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.2] - 2026-12-08
+
+### Added
+- `meridian spawn tree [REF]` shows a primary and the spawns under it: agent, model, status, duration, the skills the spawner named with `--skills`, and each spawn's label. Deeper levels are counted as `(+N nested)` until `--depth N|all` opens them; `--work SLUG` shows every primary a work item's spawns ran under; `--all-skills` shows every loaded skill. See [See what a session spawned](https://github.com/haowjy/meridian-cli/blob/main/docs/spawning.md#see-what-a-session-spawned).
+- `meridian spawn trace` prints the current work item's spawns as Markdown for a pull request comment, grouped under the primary that ran them, with a marker line to find and replace the comment later. Labels come only from `--goal` or `--desc`, never prompt text, and an `@name` in one is printed as code so the comment notifies nobody. `--work`, `--checkout PATH` and explicit IDs choose the scope; `--json` prints the trace as data. It works without git.
+
+### Changed
+- `spawn list` and `spawn children` print each spawn's label as a last column, and `spawn list --json` fills `desc`, which was always `null`.
+- A spawn with no `--goal` or `--desc` is labelled with its prompt's first Markdown heading, else its first line, up to 120 characters, skipping fenced code blocks, instead of its first 50 characters with the `#` kept. Spawns already on disk keep their label.
+
 ## [0.35.1] - 2026-12-08
 
 ### Upgrade notes
