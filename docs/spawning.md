@@ -257,7 +257,8 @@ $ meridian spawn trace
 
 A line shows the spawn's `--goal` or `--desc` when its spawner set one, and its status when it
 didn't succeed. It never shows prompt text: a prompt can name a private project or path, and a
-pull request is often public. Edit the comment to say what each spawn did.
+pull request is often public. Edit the comment to say what each spawn did, and carry those words
+over when you replace it.
 
 Post the trace as one comment on the pull request rather than in its body: it grows with every
 review round, and the body is what the changelog is built from. The first line is a marker, so
