@@ -110,7 +110,9 @@ A change that doesn't affect what Meridian does when it runs (docs, comments,
 merge yourself once it meets the checks in [docs/releasing.md](docs/releasing.md). A change
 that crosses a boundary others depend on (CLI commands, flags or output, a config or
 profile format, files under `~/.meridian/`, the harness adapter seam, the Mars package
-contract) needs Jimmy's approval before it starts. Before opening a PR or merging, read
+contract) needs Jimmy's approval before it starts. Adding a field to JSON output doesn't count,
+since readers ignore fields they don't know; renaming or removing one, or changing what it
+means, does. Before opening a PR or merging, read
 [docs/releasing.md](docs/releasing.md).
 
 Patch changes merge to `main` once the checks pass. A minor or major change collects on its
