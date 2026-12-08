@@ -120,23 +120,20 @@ def parse_mars_passthrough(
         delivers_agents = delivered_agents(config)
         if not has_provided_root:
             mars_args.extend(provided_sync_args(builtin_agents=config.builtin_agents))
-    elif (
-        not wants_help
-        and not user_scope
-        and not has_provided_root
-        and subcommand in {"agents", "skills"}
-    ):
-        # A lookup is how a user repairs a malformed config, so it must not need one.
-        try:
-            builtin_agents = _target_config(
-                cwd=location.cwd, root_args=root_args, user_scope=False
-            ).builtin_agents
-        except ValueError as exc:
-            builtin_agents = True
-            warning = (
-                f"Meridian's config did not load, so this lists its built-in agents as if "
-                f"spawn.builtin_agents were on: {exc}"
-            )
+    elif not (wants_help or user_scope or has_provided_root) and subcommand in {"agents", "skills"}:
+        builtin_agents = True
+        # spawn.builtin_agents never removes a skill, so a skills lookup reads no config.
+        if subcommand == "agents":
+            # A lookup is how a user repairs a malformed config, so it must not need one.
+            try:
+                builtin_agents = _target_config(
+                    cwd=location.cwd, root_args=root_args, user_scope=False
+                ).builtin_agents
+            except ValueError as exc:
+                warning = (
+                    f"Meridian's config did not load, so this lists its built-in agents as if "
+                    f"spawn.builtin_agents were on: {exc}"
+                )
         mars_args.extend(mars_content_args(builtin_agents=builtin_agents))
     return MarsPassthroughRequest(
         command=(executable, *mars_args),

@@ -56,12 +56,10 @@ def static_guidance(cwd: Path) -> str:
     from meridian.lib.launch.spawn_guidance import (
         build_capabilities_prompt,
         build_guidance_blocks,
-        build_spawn_usage_contract,
     )
 
     project_root = _project_root(cwd)
     policy = run_prompt_policy()
-    contract = build_spawn_usage_contract(kind="primary", policy=policy)
     offer = "declared"
     capabilities = build_capabilities_prompt(
         offer=offer,
@@ -77,7 +75,8 @@ def static_guidance(cwd: Path) -> str:
             lead=True,
             loaded_skills=frozenset(),
             excluded_skills=frozenset({"prompt-authoring__meridian", "handoff__meridian"}),
-            spawn_usage_contract=contract,
+            kind="primary",
+            policy=policy,
         ),
         new_content=capabilities,
     )

@@ -416,7 +416,8 @@ def build_session_facts_prompt(
     )
 
 
-def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> str:
+def _spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy, offer: SpawnOffer) -> str:
+    subagents = "meridian spawn subagents --all" if offer == "all" else "meridian spawn subagents"
     if kind != "primary":
         wait_rules = f"{_CHILD_WAIT_BULLET}\n{_CHILD_CLOSE_BULLET}"
     elif policy.primary_waiting_line is not None:
@@ -432,7 +433,7 @@ def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> s
     return f"""\
 # Meridian spawn rules
 
-- Launch each agent `meridian spawn subagents` lists with `meridian spawn -a NAME --bg`.
+- Launch each agent `{subagents}` lists with `meridian spawn -a NAME --bg`.
   Pass `--bg` even when the project disables automatic detachment.
 {wait_rules}"""
 
@@ -442,14 +443,14 @@ def build_guidance_blocks(
     offer: SpawnOffer | None,
     lead: bool,
     loaded_skills: frozenset[str],
-    spawn_usage_contract: str,
+    kind: SpawnKind,
+    policy: RunPromptPolicy,
     harness_guidance: str | None = None,
-    waiting_line: str | None = None,
     inbox_line: str | None = None,
     excluded_skills: frozenset[str] = frozenset(),
 ) -> tuple[CompositionBlock, ...]:
-    """``waiting_line`` is a harness's sentence telling a child how to wait; ``inbox_line``
-    says messages wait in the machine's inbox, for a primary at a fresh launch."""
+    """``inbox_line`` says messages wait in the machine's inbox, for a primary at a fresh
+    launch."""
 
     blocks: list[CompositionBlock] = []
     blocks.append(
@@ -487,11 +488,13 @@ def build_guidance_blocks(
                 "spawn-contract",
                 GuidancePhase.GUIDANCE,
                 10,
-                spawn_usage_contract,
+                _spawn_usage_contract(kind=kind, policy=policy, offer=offer),
             )
         )
-    if waiting_line is not None:
-        blocks.append(CompositionBlock("waiting", GuidancePhase.GUIDANCE, 12, waiting_line))
+    if kind == "child" and policy.child_waiting_line is not None:
+        blocks.append(
+            CompositionBlock("waiting", GuidancePhase.GUIDANCE, 12, policy.child_waiting_line)
+        )
     harness_hint = (harness_guidance or "").strip()
     if harness_hint:
         blocks.append(
@@ -505,6 +508,5 @@ __all__ = [
     "build_guidance_blocks",
     "build_launch_facts_prompt",
     "build_session_facts_prompt",
-    "build_spawn_usage_contract",
     "strip_launch_facts",
 ]
