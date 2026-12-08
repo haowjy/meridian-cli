@@ -32,7 +32,7 @@ def _task_dir_set(
     emit: Emitter,
     path: Annotated[
         str,
-        Parameter(help="Existing directory to use as the source-edit root for this spawn."),
+        Parameter(help="Existing directory to use as the task directory for this spawn."),
     ],
 ) -> None:
     emit(task_dir_set_sync(TaskDirSetInput(path=path)))

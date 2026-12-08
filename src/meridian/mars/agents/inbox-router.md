@@ -69,8 +69,8 @@ must begin `ask `.
 For example, a reply that ends:
 
 ```
-Both sessions work on the deploy scripts, and the message doesn't say which repository.
-ask Which repository is the failing deploy in?
+Both sessions are editing the grant proposal, and the message doesn't say which draft.
+ask Which draft of the grant proposal is this about?
 ```
 
 Your reply's last line is `offer <session>`, `none`, or `ask <question>`, and nothing

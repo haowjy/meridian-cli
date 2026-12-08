@@ -28,7 +28,7 @@ MESSAGE_ADDRESS_HELP: Final = (
     "session), `<machine>/<id>` for a session on a saved machine (`meridian machine list`), "
     "`@person` for a person, or `inbox` to leave it in this machine's inbox for a session to "
     "take (`<machine>/inbox` for a saved machine's). A new ID works from any directory; "
-    "`-C <repo>` reaches an ID issued before "
+    "`-C <project>` reaches an ID issued before "
     "machine-wide IDs in another project. For an old ID on another machine: "
     "`--machine <name> -C <path on that machine>`, after the address."
 )
@@ -48,7 +48,7 @@ _INBOX_ONLY: Final = "Only with an `inbox` address."
 MESSAGE_PROJECT_ID_HELP: Final = (
     "The project the message is for, by project ID: sessions in other projects don't see it. "
     "Only from a process no session runs; a session's message carries its own. It needs no "
-    "checkout of that project; the global `--project` chooses the project a command runs in. "
+    "local copy of that project; the global `--project` chooses the project a command runs in. "
     f"{_INBOX_ONLY}"
 )
 MESSAGE_REPLY_TO_HELP: Final = (

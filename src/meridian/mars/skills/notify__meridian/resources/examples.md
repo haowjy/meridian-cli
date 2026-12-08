@@ -6,7 +6,7 @@ The title is what a lock screen shows. Put a few lines of options or summary in 
 body. Email carries every attachment; a phone push carries one per message.
 
 - `meridian notify "Pick auth storage: sessions table or JWT" "Tradeoffs in decisions.md"`
-- `meridian notify "PR #412 ready for review" "Retry backoff; all checks green"`
+- `meridian notify "Chapter 3 draft ready for review" "Reordered by timeline; all citations checked"`
 - `meridian notify "Blocked: staging DB refuses connections" "Since 14:10; nothing else to do until it's back"`
 - `meridian notify "Review the settings page" --attach screenshot.png --attach report.md`
 

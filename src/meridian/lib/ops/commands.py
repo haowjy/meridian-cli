@@ -126,7 +126,7 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
     OpDeclaration(
         extension_id="meridian",
         command_id="task-dir",
-        summary="Print the current process effective source-edit directory.",
+        summary="Print the current process's effective task directory.",
         handler="meridian.lib.ops.context:task_dir_sync",
         input_type="meridian.lib.ops.context:TaskDirInput",
         output_type="meridian.lib.ops.context:TaskDirOutput",
@@ -137,7 +137,7 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
     OpDeclaration(
         extension_id="meridian.task-dir",
         command_id="set",
-        summary="Set spawn-scope source-edit directory for this session.",
+        summary="Set the spawn-scope task directory for this session.",
         handler="meridian.lib.ops.context:task_dir_set_sync",
         input_type="meridian.lib.ops.context:TaskDirSetInput",
         output_type="meridian.lib.ops.context:TaskDirMutationOutput",
@@ -148,7 +148,7 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
     OpDeclaration(
         extension_id="meridian.task-dir",
         command_id="clear",
-        summary="Clear spawn-scope source-edit directory override for this session.",
+        summary="Clear the spawn-scope task directory override for this session.",
         handler="meridian.lib.ops.context:task_dir_clear_sync",
         input_type="meridian.lib.ops.context:TaskDirClearInput",
         output_type="meridian.lib.ops.context:TaskDirMutationOutput",

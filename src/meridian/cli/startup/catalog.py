@@ -692,15 +692,15 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _read_project(("hooks", "list"), "List hooks.", effect="none"),
     _read_project(("hooks", "check"), "Check hook configuration.", effect="none"),
     _read_project(("hooks", "run"), "Run hooks."),
-    _read_runtime(("task-dir",), "Print effective source-edit directory.", effect="none"),
+    _read_runtime(("task-dir",), "Print the effective task directory.", effect="none"),
     _write_runtime(
         ("task-dir", "set"),
-        "Set spawn-scope source-edit directory.",
+        "Set the spawn-scope task directory.",
         agent_route="tool",
     ),
     _write_runtime(
         ("task-dir", "clear"),
-        "Clear spawn-scope source-edit directory override.",
+        "Clear the spawn-scope task directory override.",
         agent_route="tool",
     ),
     _read_rootless(("sync", "run"), "Run the sync daemon in the foreground.", needs_project=_never),

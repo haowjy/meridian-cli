@@ -457,7 +457,7 @@ ID names the run live in that chat now, else the spawn that ran it. A reference 
 nothing fails with one not-found error. `--continue`, `--fork`, `--fork-fresh`, `--from`,
 `standing` and the spawn and `session` read commands also take the selectors below. A spawn or
 chat ID is found from any project, except one issued before machine-wide IDs (0.28); that ID, a
-harness session ID or a selector looks only in the current project, so pass `-C <repo>` for one
+harness session ID or a selector looks only in the current project, so pass `-C <project>` for one
 from another project.
 
 | Reference | Resolves to |
