@@ -36,6 +36,7 @@ from meridian.cli.invocation import (
     get_global_options,
     invocation_scope,
 )
+from meridian.cli.mode import RenderMode
 from meridian.cli.params import Carried, ForwardInHandler, Stdin, Target
 from meridian.cli.startup.catalog import VERSION_DESCRIPTOR, CommandDescriptor
 from meridian.cli.startup.errors import emit_startup_error
@@ -48,7 +49,7 @@ from meridian.lib.machines.resolve import MachineError, other_machine, resolve_m
 from meridian.lib.machines.results import Answered, Unanswered
 from meridian.lib.state.saved_machines import SavedMachine
 
-_NEAR_OPTIONS = frozenset({"--machine", "--format", "--json", "--no-json"})
+_NEAR_OPTIONS = frozenset({"--machine", "--format", "--json", "--no-json", "--mode"})
 
 
 @dataclass(frozen=True)
@@ -70,10 +71,11 @@ class ParsedCommand:
     handler_forwards: bool = False
 
 
-def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
+def request_argv(raw_args: Sequence[str], output_format: str, render_mode: RenderMode) -> list[str]:
     """The command as the other machine runs it: *raw_args* as typed, not canonicalised (it
-    canonicalises them itself), with ``--machine`` and the output format options dropped and
-    ``--format`` set to what was resolved here, so a caller gets the output it would get here.
+    canonicalises them itself), with ``--machine``, ``--mode`` and the output format options
+    dropped and ``--format`` and ``--mode`` set to what was resolved here, so a caller gets the
+    output it would get here: the other machine's env doesn't say whether an agent called.
     Which tokens are global options is ``extract_global_options``'s answer: one grammar."""
 
     _, parsed = extract_global_options(
@@ -86,7 +88,7 @@ def request_argv(raw_args: Sequence[str], output_format: str) -> list[str]:
         for index in range(start, end)
     }
     kept = [token for index, token in enumerate(raw_args) if index not in dropped]
-    return ["--format", output_format, *kept]
+    return ["--format", output_format, "--mode", render_mode, *kept]
 
 
 def fail(machine: str | None, kind: str, text: str) -> Never:
@@ -281,6 +283,7 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
     except ValueError as exc:  # config (`max_depth`) or an unset `--work current`
         refuse(descriptor, "usage", str(exc))
     effect = descriptor.effect if descriptor is not None else "acts"
+    options = get_global_options()
     terminal = (
         not parsed.reads_stdin
         and not has_session_env(os.environ)
@@ -290,7 +293,9 @@ def _forward(target: SavedMachine, raw_args: Sequence[str], parsed: ParsedComman
         result = call_machine(
             target.ssh,
             MachineRequest(
-                request_argv(raw_args, get_global_options().output.format), caller, carried
+                request_argv(raw_args, options.output.format, options.render_mode),
+                caller,
+                carried,
             ),
             Terminal()
             if terminal

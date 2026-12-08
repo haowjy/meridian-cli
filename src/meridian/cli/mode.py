@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
@@ -29,25 +28,18 @@ def resolve_render_mode(
     *,
     forced: RenderMode | None,
     env: Mapping[str, str] | None = None,
-    stdin_isatty: bool | None = None,
-    stdout_isatty: bool | None = None,
 ) -> RenderMode:
     """Resolve agent vs human rendering for one CLI invocation.
 
     Precedence: explicit ``--mode`` > managed session env > human default.
-    Managed sessions downshift to human when both stdin and stdout are TTYs.
+    A terminal is no signal: Codex and agy run an agent's shell commands on a PTY, so a
+    person in a shell that inherited a managed session's env passes ``--mode human``.
     """
 
     if forced is not None:
         return forced
     source = os.environ if env is None else env
-    if is_managed_meridian_session(source):
-        stdin_tty = sys.stdin.isatty() if stdin_isatty is None else stdin_isatty
-        stdout_tty = sys.stdout.isatty() if stdout_isatty is None else stdout_isatty
-        if stdin_tty and stdout_tty:
-            return "human"
-        return "agent"
-    return "human"
+    return "agent" if is_managed_meridian_session(source) else "human"
 
 
 def is_agent_render_mode(mode: RenderMode) -> bool:

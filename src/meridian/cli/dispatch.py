@@ -1,6 +1,5 @@
 """CLI global options, validation and selective command registration."""
 
-import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
@@ -77,8 +76,6 @@ def extract_global_options(
 
     render_mode = resolve_render_mode(
         forced=parsed.forced_render_mode,
-        stdin_isatty=sys.stdin.isatty(),
-        stdout_isatty=sys.stdout.isatty(),
     )
 
     options = GlobalOptions(
