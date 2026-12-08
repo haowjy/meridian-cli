@@ -126,8 +126,7 @@ def _catch_up_steps(chat_id: str | None, work_id: str | None) -> list[str]:
     if work_id:
         steps.append(
             f"Recorded state first: `meridian work show {work_id}` names the work "
-            "item's directory; read its `AGENTS.md`, plan and status there, and check "
-            "open PRs."
+            "item's directory; read its `AGENTS.md`, plan and status there."
         )
     if chat_id:
         steps.append(

@@ -41,8 +41,8 @@ default view (`--all` shows it, marked) while `-a NAME` still launches it.
 
 ## What Meridian Adds
 
-Every launch gets Meridian's capabilities block (the work item's pointer, the source
-checkout versus the work directory, the knowledge base and other context roots) and
+Every launch gets Meridian's capabilities block (the work item's pointer, the task
+directory versus the work directory, the knowledge base and other context roots) and
 trigger lines for Meridian's own skills, read with `meridian skills NAME`; commands a
 skill covers, such as past sessions and notify, are named only in its trigger.
 A spawn is told its final message is the report its caller reads, with a default list of
@@ -66,8 +66,8 @@ and a copy in a prompt goes stale.
 A spawn starts with fresh context: its system prompt (body, loaded skills, Meridian's
 guidance), the brief, files the caller passes with `-f`, and anything carried with
 `--from`. A carried spawn contributes its report; a carried session contributes pointers
-to its transcript. The spawn can read the work directory, the knowledge base, the source
-checkout, and past sessions. Nothing else from the caller's conversation reaches it, so
+to its transcript. The spawn can read the work directory, the knowledge base, the task
+directory, and past sessions. Nothing else from the caller's conversation reaches it, so
 the body can't assume the caller's context.
 
 A skill the profile loads is in the prompt in full under `# Skill: /NAME`, even when the

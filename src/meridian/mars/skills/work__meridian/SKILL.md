@@ -20,7 +20,7 @@ with `meridian work task-dir PATH`, and keep its phase visible with
 `meridian work update NAME --status PHASE`.
 `meridian work -h` lists the read and management commands.
 
-Handing work off for review is not finishing it: set a status such as `pr-open` and
+Handing work off for review is not finishing it: set a status such as `in-review` and
 leave the item active until the change is accepted and cleaned up. Then
 `meridian work done NAME` archives it; if it warns that sessions are still attached,
 detach with `meridian work clear`. Archive only when you own the whole lifecycle; to leave

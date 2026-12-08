@@ -54,7 +54,7 @@ earlier message to its model. Send the original again if it still matters.
 | `inbox`, `jimyao-minibox/inbox` | The [machine inbox](#the-machine-inbox) |
 
 `@latest`, `@last-failed` and `@last-completed` are not addresses. A text of `-` reads
-stdin. For an ID issued before machine-wide IDs, pass `-C <repo>` to name its project.
+stdin. For an ID issued before machine-wide IDs, pass `-C <project>` to name its project.
 
 To send a file's contents rather than its path, run `meridian message c20391
 --prompt-file handoff.md`. Meridian reads the file on the sending machine.

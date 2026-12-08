@@ -49,7 +49,7 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | `meridian --fork [REF]` | New primary session forked from `REF`, keeping its agent, model and skills unless `-a`, `-m` or `--skills` makes it a fresh fork |
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |
 | `meridian --from [REF]` | Fresh primary session with `REF`'s context as reference material only (`<machine>/<id>` reads a saved machine's session) |
-| `meridian --task-dir PATH` | Override the source-edit directory for this launch only. Rejected with `--continue`; use `--fork --task-dir` |
+| `meridian --task-dir PATH` | Override the task directory for this launch only. Rejected with `--continue`; use `--fork --task-dir` |
 | `meridian bootstrap [--add SOURCE] [--link DIR]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first and can't combine with `--dry-run` |
 | `meridian init [--add SOURCE] [--link DIR]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install and link a Mars package |
 

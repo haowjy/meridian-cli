@@ -17,7 +17,7 @@ pass its path. Without a slug, `work done` needs a session's current item (`No c
 at a bare terminal), so name the item.
 
 `work start` creates the item or switches to it, and attaches the current session to it.
-`--task-dir` records the checkout where the item's source edits happen. Every spawn the
+`--task-dir` records the task directory, where the item's work happens. Every spawn the
 session starts joins the item, and so does a spawn started with `--work auth-fix`. A person
 at a bare terminal has no session to attach. `work start` and `work switch` warn that the
 item is ready but the session links did not move. Use `meridian work show auth-fix`

@@ -28,16 +28,16 @@ Choose the requested agent; if the choice is ambiguous, list agents with
 ```bash
 meridian -C /absolute/project -a AGENT \
   --work WORK_ID \
-  --task-dir /absolute/source/checkout \
+  --task-dir /absolute/task/directory \
   --prompt-file /absolute/work/directory/prompts/handoff.md \
   --from cNNN
 ```
 
 Write every reference as its concrete value because the user's new terminal does not
 inherit this session's shell variables. `-C` is the project's root directory, the
-`$MERIDIAN_PROJECT_DIR` in your capabilities block: the checkout `meridian` runs in, never
-the docs or work repository that holds the work directory. `--task-dir` is the source
-checkout, when it is a worktree or sibling checkout.
+`$MERIDIAN_PROJECT_DIR` in your capabilities block: the directory `meridian` runs in, never
+the one that holds the work directory. `--task-dir` is the task directory, where the work
+happens, when that is not the project root (a git worktree, for example).
 Pass your chat ID as `--from`: `$MERIDIAN_CHAT_ID`, which a restricted shell can't
 expand, so copy it from your capabilities block. The new lead's prompt then lists how
 to catch up on this session: its work item, the end of its log, search.

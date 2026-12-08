@@ -73,7 +73,7 @@ content matters most.
 
 Point to where the work starts, and leave open what the spawn should judge
 for itself: how far to look, how to work, and what else might be wrong. A
-brief that lists the bugs to hunt or a range to stay inside gets back only
+brief that lists the problems to hunt or a range to stay inside gets back only
 what you already suspected; name your suspicions as risks to check, beside
 the open question. State what the spawn may edit.
 
@@ -170,7 +170,7 @@ def _chat_lines(chat_id: str | None, project_root: Path, *, env: bool = True) ->
     return [
         f"- `{resolved_chat_id}` — this conversation's chat"
         f"{_env_ref('MERIDIAN_CHAT_ID', shown=env)}; use it in names and as a handoff's `--from`.",
-        "- To message this session from another session or repo: "
+        "- To message this session from another session or project: "
         f'`meridian message {resolved_chat_id}{via} "..."`.',
     ]
 

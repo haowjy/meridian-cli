@@ -6,8 +6,7 @@ description: When what the human chose, or other context, must be recovered from
 # Session Mining
 
 What the human chose, and why, often lives only in conversation. Compaction makes it
-expensive to recover, so look before the next implementation or documentation step
-starts. Skip mining when your brief already carries the rationale; otherwise skim
+expensive to recover, so look before the next step of the work starts. Skip mining when your brief already carries the rationale; otherwise skim
 current artifacts and mine only the gaps.
 
 ## Start at Your Launcher
