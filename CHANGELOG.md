@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.3] - 2026-12-08
+
+### Fixed
+- History index files left by older schema versions (`history-v<N>-sessions-v<M>.sqlite3`, or `history-v<N>.sqlite3` from 0.10.x, with its WAL and SHM, `pending-v*` markers and `locks/history-*-v*` files) are now removed once no build has used them for a week. They were never deleted, and one project here held 1.1 GB of them. `meridian doctor` and each primary launch do the removal; doctor lists it as `obsolete_history_indexes` under `repaired`.
+
 ## [0.35.2] - 2026-12-08
 
 ### Added
