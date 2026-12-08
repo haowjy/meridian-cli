@@ -71,8 +71,9 @@ def _patterns(root: Path) -> dict[Path, list[re.Pattern[str]]]:
     patterns: dict[Path, list[re.Pattern[str]]] = {}
     for path in (files.database, files.stage, files.failure, files.pending, *files.locks):
         prefix, suffix = path.name.split(marker)
-        # Trailing text covers SQLite's -wal, -shm and -journal beside a database.
-        pattern = rf"{re.escape(prefix)}-v(\d+)(?:-sessions-v(\d+))?{re.escape(suffix)}(?:-\w+)?"
+        # SQLite keeps -wal, -shm and -journal files beside a database.
+        sidecar = r"(?:-wal|-shm|-journal)?" if suffix == ".sqlite3" else ""
+        pattern = rf"{re.escape(prefix)}-v(\d+)(?:-sessions-v(\d+))?{re.escape(suffix)}{sidecar}"
         patterns.setdefault(path.parent, []).append(re.compile(pattern))
     return patterns
 
