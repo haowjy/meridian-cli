@@ -20,6 +20,16 @@ def active_session_work_ids(runtime_root: Path) -> dict[str, str]:
     return attached
 
 
+def recorded_work_id(kind: str, work_id: str | None) -> str | None:
+    """The work item a non-primary spawn belongs to: the one its record names.
+
+    A primary's work item is its session's, which its record doesn't carry.
+    """
+    if kind == "primary":
+        return None
+    return (work_id or "").strip() or None
+
+
 def spawn_work_id(spawn: SpawnRecord, active_work_ids: dict[str, str]) -> str | None:
     """Return the work item a spawn belongs to, or None.
 
@@ -31,7 +41,7 @@ def spawn_work_id(spawn: SpawnRecord, active_work_ids: dict[str, str]) -> str | 
         if not chat_id or not is_active_spawn_status(spawn.status):
             return None
         return active_work_ids.get(chat_id)
-    return (spawn.work_id or "").strip() or None
+    return recorded_work_id(spawn.kind, spawn.work_id)
 
 
 def active_spawns(runtime_root: Path) -> list[SpawnRecord]:

@@ -541,6 +541,10 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         default_output_mode="text",
         effect="none",
     ),
+    _read_runtime(("spawn", "tree"), "Show a primary and the spawns under it.", effect="none"),
+    _read_runtime(
+        ("spawn", "trace"), "Print a work item's spawns as Markdown for a PR.", effect="none"
+    ),
     _read_runtime(
         ("spawn", "subagents"),
         "List the agents to delegate to; `--all` for every installed agent.",

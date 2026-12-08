@@ -419,6 +419,11 @@ class LaunchPaths:
         return cls(runtime_root, SpawnId(row.id), row.launch.n if row.launch else None)
 
     @classmethod
+    def first(cls, runtime_root: Path, row: "SpawnRecord | StoredSpawnState") -> Self:
+        """The row's first launch, whichever launch is current."""
+        return cls(runtime_root, SpawnId(row.id), 1 if row.launch else None)
+
+    @classmethod
     def reserved(cls, runtime_root: Path, spawn_id: SpawnId, n: int) -> Self:
         return cls(runtime_root, spawn_id, n)
 

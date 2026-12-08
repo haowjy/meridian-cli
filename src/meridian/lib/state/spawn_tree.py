@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from meridian.lib.core.domain import is_active_spawn_status
@@ -9,45 +9,50 @@ from meridian.lib.state import spawn_store
 from meridian.lib.state.spawn.model import SpawnRecord
 
 
-def iter_descendants_from_parent_map(
-    root_id: str,
-    by_parent: Mapping[str | None, Sequence[SpawnRecord]],
-) -> Iterator[SpawnRecord]:
+def iter_descendant_ids(root_id: str, children: Mapping[str, Sequence[str]]) -> Iterator[str]:
+    """Every spawn below *root_id*, depth first; *children* maps a parent ID to its children."""
+
     # Persisted parent links may contain cycles, including one back to the root.
     visited = {root_id}
     stack = [root_id]
     while stack:
-        parent_id = stack.pop()
-        for child in by_parent.get(parent_id, ()):
-            child_id = child.id
+        for child_id in children.get(stack.pop(), ()):
             if child_id in visited:
                 continue
             visited.add(child_id)
-            yield child
+            yield child_id
             stack.append(child_id)
 
 
-def _by_parent(rows: Sequence[SpawnRecord]) -> dict[str | None, list[SpawnRecord]]:
-    by_parent: dict[str | None, list[SpawnRecord]] = {}
+def iter_ancestor_ids(spawn_id: str, parent_of: Callable[[str], str | None]) -> Iterator[str]:
+    """The spawns above *spawn_id*, nearest first."""
+
+    seen = {spawn_id}
+    parent_id = parent_of(spawn_id)
+    while parent_id and parent_id not in seen:
+        seen.add(parent_id)
+        yield parent_id
+        parent_id = parent_of(parent_id)
+
+
+def _descendants(root_id: str, rows: Sequence[SpawnRecord]) -> list[SpawnRecord]:
+    by_id = {row.id: row for row in rows}
+    children: dict[str, list[str]] = {}
     for row in rows:
-        by_parent.setdefault(row.parent_id, []).append(row)
-    return by_parent
+        if row.parent_id:
+            children.setdefault(row.parent_id, []).append(row.id)
+    return [by_id[spawn_id] for spawn_id in iter_descendant_ids(root_id, children)]
 
 
 def collect_descendants(root_id: str, rows: Sequence[SpawnRecord]) -> list[SpawnRecord]:
 
-    result: list[SpawnRecord] = []
-    for row in rows:
-        if row.id == root_id:
-            result.append(row)
-            break
-    result.extend(iter_descendants_from_parent_map(root_id, _by_parent(rows)))
-    return result
+    root = [row for row in rows if row.id == root_id][:1]
+    return [*root, *_descendants(root_id, rows)]
 
 
 def descendant_id_set(root_id: str, rows: Sequence[SpawnRecord]) -> set[str]:
 
-    return {row.id for row in iter_descendants_from_parent_map(root_id, _by_parent(rows))}
+    return {row.id for row in _descendants(root_id, rows)}
 
 
 def active_descendants(
@@ -58,9 +63,7 @@ def active_descendants(
 
     rows = spawn_store.list_spawns(runtime_root).records
     return [
-        child
-        for child in iter_descendants_from_parent_map(str(root_id), _by_parent(rows))
-        if is_active_spawn_status(child.status)
+        child for child in _descendants(str(root_id), rows) if is_active_spawn_status(child.status)
     ]
 
 
@@ -68,5 +71,6 @@ __all__ = [
     "active_descendants",
     "collect_descendants",
     "descendant_id_set",
-    "iter_descendants_from_parent_map",
+    "iter_ancestor_ids",
+    "iter_descendant_ids",
 ]

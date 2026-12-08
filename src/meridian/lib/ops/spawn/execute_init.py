@@ -60,6 +60,9 @@ class ParamsRequestMetadata(BaseModel):
     reference_files: tuple[str, ...]
     template_vars: dict[str, str]
     skills: tuple[str, ...]
+    # The skills the spawner named with `--skills`, unset when they came from a fork's or
+    # continue's source; `skills` is the merged list.
+    requested_skills: tuple[str, ...] | None = None
     skill_paths: tuple[str, ...]
     continue_session: str | None
     continue_fork: bool
@@ -308,6 +311,7 @@ def _announce_reserved_spawn(
 def _build_params_request_metadata(
     request: SpawnRequest,
     *,
+    requested_skills: tuple[str, ...] | None,
     desc: str = "",
     work_id: str | None = None,
 ) -> ParamsRequestMetadata:
@@ -327,6 +331,7 @@ def _build_params_request_metadata(
         reference_files=request.reference_files,
         template_vars=request.template_vars,
         skills=request.skills,
+        requested_skills=requested_skills,
         skill_paths=request.skill_paths,
         continue_session=request.session.requested_harness_session_id,
         continue_fork=request.session.continue_fork,

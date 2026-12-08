@@ -120,13 +120,14 @@ Before: `<output>` · After: `<output>`
 
 <!-- The work item, design or plan this PR delivers (or "Direct maintenance."),
      related PRs and issues and how they relate, durable docs updated
-     (AGENTS.md, .context/, docs/, KB), and the delegated agents and their
-     roles. -->
+     (AGENTS.md, .context/, docs/, KB). The delegated agents go in one PR
+     comment, not here: post `meridian spawn trace` as a comment, replace it
+     after each round, and link it from `Spawn trace:`. -->
 
 - Work item:
 - Related:
 - Docs updated:
-- Spawn trace:
+- Spawn trace: <link to the `meridian spawn trace` comment>
 
 <!-- Release label: set one `release:*` label. The bump tracks breakage, not
      size (`docs/releasing.md`): `release:patch` / `release:stable` breaks

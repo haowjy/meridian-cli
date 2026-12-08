@@ -183,6 +183,7 @@ def _list_entries(
                 ),
                 model=row.model or "",
                 agent=row.agent or None,
+                desc=_spawn_display_label(row),
                 work_id=chat_work.get(row.entry_chat_id or ""),
                 idle=spawn_idle(row, session_id, activity),
                 kind=kind,

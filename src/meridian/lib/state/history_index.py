@@ -275,6 +275,16 @@ class NativeBindings(NamedTuple):
     started_ns: dict[NativeKey, int]
 
 
+class SpawnLink(NamedTuple):
+    """A spawn's place in the spawn tree, read from the index columns without its record."""
+
+    spawn_id: str
+    parent_id: str | None
+    kind: str
+    work_id: str | None
+    started: str
+
+
 class BrowsePage(NamedTuple):
     records: list[SessionRecord | SpawnRecord]
     total: int
@@ -1521,6 +1531,15 @@ class HistoryIndex:
         )
         with self.query(deadline=deadline) as db:
             return tuple(SpawnRecord.model_validate_json(row[0]) for row in db.execute(stmt))
+
+    def spawn_links(self, *, deadline: float | None = None) -> tuple[SpawnLink, ...]:
+        """Every unarchived spawn's link. A whole project's tree costs a fraction of
+        validating each record, so a tree view loads records only for what it shows."""
+        stmt = select(
+            RECORDS.c.local_id, RECORDS.c.parent, RECORDS.c.kind, RECORDS.c.work, RECORDS.c.started
+        ).where(RECORDS.c.archive_id.is_(None))
+        with self.query(deadline=deadline) as db:
+            return tuple(SpawnLink(*row) for row in db.execute(stmt))
 
     def owed_launches(
         self, parent_ids: set[str], *, deadline: float | None = None

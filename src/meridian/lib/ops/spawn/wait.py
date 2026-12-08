@@ -293,8 +293,7 @@ def _emit_wait_set(
     header += ":"
 
     table = "\n".join(
-        f"  {line}"
-        for line in format_spawn_identity_table(entries, include_duration=False).splitlines()
+        f"  {line}" for line in format_spawn_identity_table(entries, detailed=False).splitlines()
     )
     sink.status(f"{header}\n{table}")
 

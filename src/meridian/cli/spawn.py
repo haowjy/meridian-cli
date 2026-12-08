@@ -96,6 +96,8 @@ from meridian.lib.ops.spawn.read import (
     spawn_status_sync,
     spawn_subagents_sync,
 )
+from meridian.lib.ops.spawn.trace import SpawnTraceInput, spawn_trace_sync
+from meridian.lib.ops.spawn.tree import SpawnTreeInput, spawn_tree_sync
 from meridian.lib.ops.spawn.wait import (
     spawn_wait_sync,
 )
@@ -1000,6 +1002,104 @@ def _spawn_children(
     )
 
 
+def _spawn_tree(
+    emit: Emitter,
+    ref: Annotated[
+        str | None,
+        Target,
+        Parameter(
+            name="ref",
+            help=(
+                f"Root of the tree: {INSPECT_REF_FORMS}. Defaults to the caller's primary, "
+                "or with --work to every primary the work item's spawns ran under."
+            ),
+        ),
+    ] = None,
+    work: Annotated[
+        str | None,
+        Parameter(
+            name="--work",
+            help="Only spawns of this work item ('current' = this session's).",
+        ),
+    ] = None,
+    depth: Annotated[
+        str,
+        Parameter(
+            name="--depth",
+            help=(
+                "Levels of spawns shown under the root (default 1: its direct children; "
+                "deeper ones are counted as (+N nested)). `all` shows every level."
+            ),
+        ),
+    ] = "1",
+    all_skills: Annotated[
+        bool,
+        Parameter(
+            name="--all-skills",
+            help="Show every skill each spawn loaded, not only the ones its spawner named.",
+        ),
+    ] = False,
+) -> None:
+    normalized_depth = depth.strip().lower()
+    if normalized_depth == "all":
+        levels = None
+    elif normalized_depth.isdigit() and int(normalized_depth) >= 1:
+        levels = int(normalized_depth)
+    else:
+        raise ValueError("--depth takes a number of levels (1 or more) or `all`.")
+    if ref is None and work is None:
+        require_own_session("`spawn tree`")
+    emit(
+        spawn_tree_sync(
+            SpawnTreeInput(ref=ref, work=work, depth=levels, all_skills=all_skills),
+            ctx=RuntimeContext.from_environment(),
+            sink=current_output_sink(),
+            prepared=_prepare_spawn_runtime_read(),
+        )
+    )
+
+
+def _spawn_trace(
+    emit: Emitter,
+    spawn_ids: Annotated[
+        tuple[str, ...],
+        Target,
+        Parameter(
+            name="spawn_ids",
+            help=(
+                f"Trace exactly these spawns and what they spawned: {INSPECT_REF_FORMS}. "
+                "Replaces the work item's spawns; not with --work."
+            ),
+        ),
+    ] = (),
+    work: Annotated[
+        str | None,
+        Parameter(
+            name="--work",
+            help="Work item to trace (default: this session's current one).",
+        ),
+    ] = None,
+    checkout: Annotated[
+        str | None,
+        Parameter(
+            name="--checkout",
+            help=(
+                "Keep only spawns that worked inside this path, for a work item that produced "
+                "several pull requests."
+            ),
+        ),
+    ] = None,
+) -> None:
+    emit(
+        spawn_trace_sync(
+            SpawnTraceInput(spawn_ids=spawn_ids, work=work, checkout=checkout),
+            ctx=RuntimeContext.from_environment(),
+            sink=current_output_sink(),
+            prepared=_prepare_spawn_runtime_read(),
+        )
+    )
+
+
 def _spawn_show(
     emit: Emitter,
     spawn_ids: Annotated[
@@ -1554,6 +1654,8 @@ def register_spawn_commands(app: App) -> None:
     handlers: dict[str, Callable[[], Callable[..., None]]] = {
         "meridian.spawn.subagents": lambda: partial(_spawn_subagents, emit),
         "meridian.spawn.children": lambda: partial(_spawn_children, emit),
+        "meridian.spawn.tree": lambda: partial(_spawn_tree, emit),
+        "meridian.spawn.trace": lambda: partial(_spawn_trace, emit),
         "meridian.spawn.list": lambda: partial(_spawn_list, emit),
         "meridian.spawn.stats": lambda: partial(_spawn_stats, emit),
         "meridian.spawn.show": lambda: partial(_spawn_show, emit),

@@ -72,7 +72,7 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         resolved_reference=reference,
         requested_model="gpt-5.4",
         requested_agent=None,
-        inherited_skills=(),
+        skills_inherited=False,
         requested_work="",
         requested_task_dir=None,
         requested_goal=None,
