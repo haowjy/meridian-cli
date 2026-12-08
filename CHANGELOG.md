@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.5] - 2026-12-08
+
+### Added
+- `meridian live --json` and `meridian spawn list --global --primary --json` now include `harness` and `cwd` on each primary row.
+
+### Changed
+- `meridian message` to an agy session prints only `Message queued for <session>`; it no longer adds a line explaining that agy reads queued messages on its next turn.
+
+### Fixed
+- A spawn given `--task-dir` (or a work item's checkout) is now told, in its `# Meridian spawn`
+  block, that its shell starts outside that checkout and that relative paths and plain `git`
+  read the wrong tree. Spawns that used relative paths read the shared checkout instead.
+
 ## [0.35.4] - 2026-12-08
 
 ### Added
