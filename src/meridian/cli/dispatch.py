@@ -10,6 +10,7 @@ from meridian.cli.app_tree import (
     completion_app,
     config_app,
     context_app,
+    dashboard_app,
     hooks_app,
     live_app,
     models_app,
@@ -215,6 +216,7 @@ def _register_misc() -> None:
         context_app=context_app,
         standing_app=standing_app,
         live_app=live_app,
+        dashboard_app=dashboard_app,
         streaming_app=streaming_app,
         test_app=test_app,
     )

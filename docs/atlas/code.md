@@ -21,7 +21,7 @@ flowchart TD
   state["state<br/><small>every file Meridian owns, and its locks</small>"]:::package
   core["core<br/><small>domain types, refs, policy types; imports nothing above</small>"]:::package
   platform["platform, safety, telemetry<br/><small>atomic writes, processes, signals, guardrails, logs</small>"]:::package
-  surfaces["extensions, plugin_api, server<br/><small>MCP and plugin surfaces</small>"]:::package
+  surfaces["extensions, plugin_api, server, dashboard<br/><small>MCP, plugin and web surfaces</small>"]:::package
   runtime["harness runtimes<br/><small>code that runs inside each harness</small>"]:::package
   tools["project tools<br/><small>artifacts, autosync, kg, mermaid, dev lints</small>"]:::package
   cli -->|"calls"| ops
@@ -89,6 +89,12 @@ fills each primary's chat, reachability, running-children count and mux terminal
 session records from the history index rather than replaying `sessions.jsonl`.
 `session_triage.py` builds the block `session export` puts above a transcript: state, the
 re-entry commands `session_reentry.py` decides, the terminal, and the first ask and last answer.
+`session_view.py` turns a transcript into turns (a tool result paired with its own call) for
+`session export` and the dashboard. `work_views.py` holds what `meridian dashboard` shows that
+no command prints: the work-item overview across projects (bounded to 25 projects or 1.5 s),
+one item's live and recent primaries, its work files (never outside the work directory) and its
+spawns' reports. It decides what counts as waiting or working and the order that puts what needs
+the person first, so the page holds no state rules.
 
 ## launch
 
@@ -207,9 +213,13 @@ The ways other programs call Meridian besides the CLI. `server/` serves the publ
 decides what the tool can run; the harness supplies its client's deadline and the
 call's working directory and environment. The call runs outside the shell sandbox. `lib/extensions/` is the extension registry and
 `plugin_api/` is the stable surface for outside plugins, kept free of state internals.
+`dashboard/` is `meridian dashboard`: a FastAPI server on 127.0.0.1 whose routes each call one
+`lib/ops/` function and return its model as JSON, and a static page (plain HTML, CSS and JS) that
+renders it. Its one transformation is rendering the models' Markdown fields (`MarkdownText`) to
+HTML with raw HTML off, because transcripts and reports are untrusted text.
 
 - Kind: package
-- Paths: `src/meridian/server`, `src/meridian/lib/mcp`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`
+- Paths: `src/meridian/server`, `src/meridian/lib/mcp`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`, `src/meridian/dashboard`
 
 ## runtime
 

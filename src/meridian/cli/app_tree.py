@@ -77,6 +77,7 @@ ext_app = _group_app("ext")
 context_app = _group_app("context")
 standing_app = _group_app("standing")
 live_app = _group_app("live")
+dashboard_app = _group_app("dashboard")
 
 app.command(spawn_app, name="spawn")
 spawn_app.command(report_app, name="report")
@@ -105,6 +106,7 @@ app.command(completion_app, name="completion")
 app.command(context_app, name="context")
 app.command(standing_app, name="standing")
 app.command(live_app, name="live")
+app.command(dashboard_app, name="dashboard")
 
 for _group_name, _group_app_obj in {
     "spawn": spawn_app,
@@ -115,6 +117,7 @@ for _group_name, _group_app_obj in {
     "context": context_app,
     "standing": standing_app,
     "live": live_app,
+    "dashboard": dashboard_app,
     "hooks": hooks_app,
     "task-dir": task_dir_app,
     "models": models_app,
@@ -142,6 +145,7 @@ __all__ = [
     "completion_app",
     "config_app",
     "context_app",
+    "dashboard_app",
     "ext_app",
     "hooks_app",
     "idle_app",

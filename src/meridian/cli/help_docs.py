@@ -17,6 +17,7 @@ COMMAND_PAGES: dict[tuple[str, ...], tuple[str, str | None]] = {
     ("spawn", "subagents"): ("agents.md", "See your agents and pick a model for one run"),
     ("session",): ("reference/commands.md", "Sessions and history"),
     ("live",): ("spawning.md", "See which sessions are live"),
+    ("dashboard",): ("dashboard.md", None),
     ("work",): ("work.md", None),
     ("task-dir",): ("work.md", None),
     ("statusline",): ("statusline.md", "Preview and customize"),

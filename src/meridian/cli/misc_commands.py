@@ -29,6 +29,7 @@ def register_misc_commands(
     context_app: App,
     standing_app: App,
     live_app: App,
+    dashboard_app: App,
     streaming_app: App,
     test_app: App,
 ) -> None:
@@ -180,6 +181,29 @@ def register_misc_commands(
 
         emit(live_sync(LiveInput(details=details)))
 
+    def dashboard_cmd(
+        port: Annotated[
+            int,
+            Parameter(name="--port", help="Port on 127.0.0.1; 0 picks a free one."),
+        ] = 42021,
+        open_browser: Annotated[
+            bool,
+            Parameter(name="--open", help="Open the page in your browser."),
+        ] = False,
+    ) -> None:
+        """Serve a read-only page of your work items and sessions on 127.0.0.1."""
+
+        from meridian.dashboard.server import run
+        from meridian.lib.machines.caller import named_project
+        from meridian.lib.state.project_identity import resolve_project_identity, state_id
+
+        named = named_project()
+        run(
+            port=port,
+            open_browser=open_browser,
+            project_id=state_id(resolve_project_identity(named)) if named else None,
+        )
+
     completion_app.command(completion_bash, name="bash")
     completion_app.command(completion_zsh, name="zsh")
     completion_app.command(completion_fish, name="fish")
@@ -188,3 +212,4 @@ def register_misc_commands(
     context_app.default(context_cmd)
     standing_app.default(standing_cmd)
     live_app.default(live_cmd)
+    dashboard_app.default(dashboard_cmd)

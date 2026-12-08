@@ -1,0 +1,856 @@
+"""Work items as the dashboard shows them: what needs Jimmy across projects, one item's
+sessions, its work directory's files and its spawns' reports.
+
+Each function returns the model the dashboard sends as JSON. The rules about what state
+means (what counts as working, the order that puts what needs Jimmy on top) live here, so
+the page only renders.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import sqlite3
+import stat
+import time
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, is_active_spawn_status
+from meridian.lib.core.refs import is_project_id_form
+from meridian.lib.core.spawn_start import resolve_spawn_display_label
+from meridian.lib.machines.caller import command_for_reader, machine_label
+from meridian.lib.markdown.types import MarkdownText
+from meridian.lib.ops.runtime import ResolvedRoots, resolve_roots_for_read
+from meridian.lib.ops.spawn.models import SpawnIdle, SpawnListEntry, SpawnListOutput
+from meridian.lib.ops.spawn.owed import resolve_owed_finished_rows
+from meridian.lib.ops.work_membership import recorded_work_id
+from meridian.lib.platform.mux import MuxTerminal, attach_command
+from meridian.lib.state import work_store
+from meridian.lib.state.history_index import HistoryIndex, HistoryIndexBusy, indexed_spawn_scan
+from meridian.lib.state.paths import LaunchPaths
+from meridian.lib.state.project_identity import (
+    ADHOC_PROJECT_ID_PREFIX,
+    ProjectNames,
+    project_folder,
+)
+from meridian.lib.state.runtime_root import runtime_root_project_id
+from meridian.lib.state.session_fold import SessionRecord
+from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.spawn_ownership import owned_parent_ids
+from meridian.lib.state.spawn_status import overlay_derived, read_derived
+from meridian.lib.state.spawn_tree import iter_ancestor_ids
+from meridian.lib.state.user_paths import get_project_home, get_user_home
+from meridian.lib.state.work_state import validate_work_slug
+
+# "All projects" reads the most recently active ones until either bound is reached: reading
+# every project's history took 5.26 s for 346 projects.
+_OVERVIEW_MAX_PROJECTS = 25
+_OVERVIEW_DEADLINE_SECS = 1.5
+_RECENT_SESSIONS = 20
+_MAX_LISTED_FILES = 1000
+_MAX_FILE_BYTES = 2 * 1024 * 1024
+_MAX_REPORTS = 40
+_MAX_REPORT_BYTES = 256 * 1024
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+
+# A project read that fails part way (pruned, rebuilt, its index busy) is left out.
+_PROJECT_READ_ERRORS = (OSError, HistoryIndexBusy, sqlite3.Error)
+
+
+class ProjectRef(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    name: str
+    folder: str
+
+
+@dataclass(frozen=True)
+class _Project:
+    ref: ProjectRef
+    roots: ResolvedRoots
+
+
+def _project_dirs() -> list[tuple[str, Path]]:
+    """Each project's ID and runtime root, most recently active first.
+
+    Activity is the newest of the session log's and the spawn directory's times: a stat
+    each, no project's rows are read.
+    """
+
+    def activity(root: Path) -> float:
+        newest = 0.0
+        for name in ("sessions.jsonl", "spawns"):
+            with contextlib.suppress(OSError):
+                newest = max(newest, (root / name).stat().st_mtime)
+        return newest
+
+    try:
+        roots = [
+            path
+            for path in (get_user_home() / "projects").iterdir()
+            if path.is_dir() and not path.name.startswith(".")
+        ]
+    except FileNotFoundError:
+        return []
+    roots.sort(key=activity, reverse=True)
+    return [(runtime_root_project_id(root) or root.name, root) for root in roots]
+
+
+def _is_project_id(project_id: str) -> bool:
+    return is_project_id_form(project_id) or (
+        project_id.startswith(ADHOC_PROJECT_ID_PREFIX)
+        and "/" not in project_id
+        and project_id.isprintable()
+    )
+
+
+def _open_project(project_id: str, names: ProjectNames) -> _Project | None:
+    """The project and its roots; ``None`` when this machine holds no single folder of it."""
+
+    if not _is_project_id(project_id) or not get_project_home(project_id).is_dir():
+        return None
+    folder = project_folder(project_id)
+    roots = resolve_roots_for_read(folder.as_posix()) if folder is not None else None
+    if folder is None or roots is None:
+        return None
+    return _Project(
+        ProjectRef(id=project_id, name=names.of(project_id, folder), folder=folder.as_posix()),
+        roots,
+    )
+
+
+def _project(project_id: str) -> _Project:
+    project = _open_project(project_id, ProjectNames())
+    if project is None:
+        raise LookupError(f"No project {project_id!r} with a folder on {machine_label()}.")
+    return project
+
+
+def project_ref(project_id: str) -> ProjectRef:
+    """The project ``project_id`` names; ``LookupError`` when this machine has no folder of it."""
+
+    return _project(project_id).ref
+
+
+class ProjectsView(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    projects: tuple[ProjectRef, ...]
+    """Every project with a folder on this machine, most recently active first."""
+
+
+def recent_projects() -> ProjectsView:
+    names = ProjectNames()
+    opened = (_open_project(project_id, names) for project_id, _ in _project_dirs())
+    return ProjectsView(projects=tuple(project.ref for project in opened if project is not None))
+
+
+# Live primaries
+
+
+PrimaryState = Literal["waiting", "working", "idle", "unreachable"]
+
+
+def _primary_state(entry: SpawnListEntry) -> PrimaryState:
+    """Waiting on the person, working, idle, or out of reach of a message.
+
+    A primary whose own turn is idle while spawns run under it is working.
+    """
+
+    primary = entry.primary
+    assert primary is not None
+    if not primary.reachable:
+        return "unreachable"
+    if entry.activity == "waiting":
+        return "waiting"
+    if entry.idle is None or primary.active_children:
+        return "working"
+    return "idle"
+
+
+def _is_warm(idle: SpawnIdle | None, now: datetime) -> bool:
+    if idle is None or idle.warm_until is None:
+        return False
+    return now < datetime.fromisoformat(idle.warm_until.replace("Z", "+00:00"))
+
+
+def _project_entries(project: _Project, listing: SpawnListOutput) -> dict[str, SpawnListEntry]:
+    """The listing's primaries that run in ``project``, by spawn ID.
+
+    An ad-hoc project's rows carry no project ID, so they are matched by folder.
+    """
+
+    folder = Path(project.ref.folder)
+    adhoc = project.ref.id.startswith(ADHOC_PROJECT_ID_PREFIX)
+    found: dict[str, SpawnListEntry] = {}
+    for entry in listing.spawns:
+        located = entry.located
+        if entry.primary is None or located is None:
+            continue
+        if adhoc:
+            if located.project_id is not None or not located.project_root:
+                continue
+            if Path(located.project_root).resolve() != folder.resolve():
+                continue
+        elif located.project_id != project.ref.id:
+            continue
+        found[entry.spawn_id] = entry
+    return found
+
+
+def _running_by_work(runtime_root: Path) -> dict[str, set[str]]:
+    """For each work item, the primaries with a running spawn recorded on it.
+
+    A running spawn's ancestors are running too (closing a spawn cancels those under it), so
+    only running rows are read.
+    """
+
+    rows = overlay_derived(
+        runtime_root, indexed_spawn_scan(runtime_root, statuses=set(ACTIVE_SPAWN_STATUSES)).records
+    )
+    running = {row.id: row for row in rows if is_active_spawn_status(row.status)}
+
+    def parent_of(spawn_id: str) -> str | None:
+        row = running.get(spawn_id)
+        return row.parent_id if row is not None else None
+
+    found: dict[str, set[str]] = {}
+    for row in running.values():
+        work_id = recorded_work_id(row.kind, row.work_id)
+        if work_id is None:
+            continue
+        primary = next(
+            (up for up in iter_ancestor_ids(row.id, parent_of) if running[up].kind == "primary"),
+            None,
+        )
+        if primary is not None:
+            found.setdefault(work_id, set()).add(primary)
+    return found
+
+
+def _unread(runtime_root: Path, entry: SpawnListEntry) -> int:
+    """Finished background children the primary has not been shown yet."""
+
+    chat_id = entry.primary.chat_id if entry.primary is not None else None
+    if not chat_id:
+        return 0
+    parents = owned_parent_ids(
+        runtime_root,
+        read_derived(runtime_root, entry.spawn_id),
+        chat_id=chat_id,
+        caller_spawn_id=entry.spawn_id,
+    )
+    if not parents:
+        return 0
+    return len(
+        resolve_owed_finished_rows(
+            runtime_root=runtime_root,
+            chat_id=chat_id,
+            caller_spawn_id=entry.spawn_id,
+            parent_ids=parents,
+            excluded_refs=(),
+        )
+    )
+
+
+class LiveSession(BaseModel):
+    """A running primary, with the row fields `meridian live --json` uses for the same facts."""
+
+    model_config = ConfigDict(frozen=True)
+
+    chat_id: str | None
+    spawn_id: str
+    agent: str | None
+    model: str
+    harness: str | None
+    work_id: str | None
+    activity: str | None
+    idle: SpawnIdle | None
+    reachable: bool
+    active_children: int
+    mux_terminal: MuxTerminal | None
+    state: PrimaryState
+    warm: bool
+    unread: int
+    now_on: str | None = None
+    """Its current work item, when it is listed under another for the spawns it runs there."""
+    attach_command: str | None
+    message_command: str | None
+
+
+def _live_session(
+    project: _Project, entry: SpawnListEntry, *, now: datetime, now_on: str | None = None
+) -> LiveSession:
+    primary = entry.primary
+    assert primary is not None
+    term = primary.mux_terminal
+    folder = Path(project.ref.folder)
+    return LiveSession(
+        chat_id=primary.chat_id,
+        spawn_id=entry.spawn_id,
+        agent=entry.agent,
+        model=entry.model,
+        harness=primary.harness,
+        work_id=entry.work_id,
+        activity=entry.activity,
+        idle=entry.idle,
+        reachable=primary.reachable,
+        active_children=primary.active_children,
+        mux_terminal=term,
+        state=_primary_state(entry),
+        warm=_is_warm(entry.idle, now),
+        unread=_unread(project.roots.runtime_root, entry),
+        now_on=now_on,
+        attach_command=attach_command(term, os.environ) if term is not None else None,
+        message_command=(
+            command_for_reader(f'meridian message {primary.chat_id} "..."', project=folder)
+            if primary.chat_id and primary.reachable
+            else None
+        ),
+    )
+
+
+_STATE_ORDER: dict[PrimaryState, int] = {"waiting": 0, "working": 1, "idle": 2, "unreachable": 3}
+
+
+def _by_attention(sessions: Iterable[LiveSession]) -> tuple[LiveSession, ...]:
+    """Waiting first, then working; idle ones warm before COLD, the most recently idle first."""
+
+    rows = sorted(sessions, key=lambda s: s.idle.since if s.idle else "", reverse=True)
+    rows.sort(key=lambda s: (_STATE_ORDER[s.state], not s.warm))
+    return tuple(rows)
+
+
+# The overview
+
+
+Attention = Literal["waiting", "working", "unread", "warm", "cold", "quiet"]
+_ATTENTION_ORDER: tuple[Attention, ...] = ("waiting", "working", "unread", "warm", "cold", "quiet")
+
+
+class WorkOverviewItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    project: ProjectRef
+    name: str
+    headline: str | None
+    """The item's goal, else its description."""
+    status: str
+    attention: Attention
+    """What its live primaries say, the most pressing first; ``quiet`` when none runs."""
+    waiting: int
+    working: int
+    idle: int
+    unread: int
+    last_active: str | None
+    """When the newest spawn recorded on it started, else when the item was made."""
+
+
+class UnattachedSessions(BaseModel):
+    """A project's live primaries on no work item."""
+
+    model_config = ConfigDict(frozen=True)
+
+    project: ProjectRef
+    attention: Attention
+    online: int
+
+
+class WorkOverview(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    items: tuple[WorkOverviewItem, ...]
+    """Open work items, what needs Jimmy first."""
+    unattached: tuple[UnattachedSessions, ...]
+    omitted_projects: int = 0
+    """Projects "all" left unread to stay within its bounds."""
+
+
+def _attention(sessions: Sequence[LiveSession]) -> Attention:
+    states = {session.state for session in sessions}
+    if "waiting" in states:
+        return "waiting"
+    if "working" in states:
+        return "working"
+    if any(session.unread for session in sessions):
+        return "unread"
+    if any(session.warm for session in sessions if session.state == "idle"):
+        return "warm"
+    return "cold" if sessions else "quiet"
+
+
+def _overview_of(
+    project: _Project, listing: SpawnListOutput, now: datetime
+) -> tuple[list[WorkOverviewItem], UnattachedSessions | None]:
+    root = project.roots.runtime_root
+    entries = _project_entries(project, listing)
+    sessions = {
+        spawn_id: _live_session(project, entry, now=now) for spawn_id, entry in entries.items()
+    }
+    members: dict[str, set[str]] = {}
+    for spawn_id, entry in entries.items():
+        if entry.work_id:
+            members.setdefault(entry.work_id, set()).add(spawn_id)
+    for work_id, primaries in _running_by_work(root).items():
+        members.setdefault(work_id, set()).update(primaries & sessions.keys())
+    last_spawn: dict[str, str] = {}
+    for link in HistoryIndex(root).spawn_links():
+        work_id = recorded_work_id(link.kind, link.work_id)
+        if work_id is not None and link.started > last_spawn.get(work_id, ""):
+            last_spawn[work_id] = link.started
+    work_items, _warnings = work_store.list_work_items(project.roots.project_state_dir)
+    items: list[WorkOverviewItem] = []
+    for item in work_items:
+        live = [sessions[spawn_id] for spawn_id in members.get(item.name, ())]
+        states = [session.state for session in live]
+        items.append(
+            WorkOverviewItem(
+                project=project.ref,
+                name=item.name,
+                headline=(item.goal or "").strip() or item.description.strip() or None,
+                status=item.display_status,
+                attention=_attention(live),
+                waiting=states.count("waiting"),
+                working=states.count("working"),
+                idle=states.count("idle") + states.count("unreachable"),
+                unread=sum(session.unread for session in live),
+                last_active=last_spawn.get(item.name) or item.created_at or None,
+            )
+        )
+    loose = [session for session in sessions.values() if not session.work_id]
+    unattached = (
+        UnattachedSessions(project=project.ref, attention=_attention(loose), online=len(loose))
+        if loose
+        else None
+    )
+    return items, unattached
+
+
+def work_overview(project_id: str | None, listing: SpawnListOutput) -> WorkOverview:
+    """One project's open work items, or with ``None`` those of the most recently active
+    projects (every project with a live primary first).
+
+    ``listing`` is `meridian live`'s, shared so several readers cost one read of it.
+    """
+
+    now = datetime.now(UTC)
+    if project_id is not None:
+        project = _project(project_id)
+        items, unattached = _overview_of(project, listing, now)
+        return WorkOverview(
+            items=_sorted_items(items), unattached=(unattached,) if unattached else ()
+        )
+
+    live_ids = {entry.located.project_id for entry in listing.spawns if entry.located}
+    dirs = _project_dirs()
+    dirs.sort(key=lambda pair: pair[0] not in live_ids)  # stable: live first, then by activity
+    deadline = time.monotonic() + _OVERVIEW_DEADLINE_SECS
+    names = ProjectNames()
+    items: list[WorkOverviewItem] = []
+    loose: list[UnattachedSessions] = []
+    read = 0
+    for index, (project_id_, _root) in enumerate(dirs):
+        if read >= _OVERVIEW_MAX_PROJECTS or time.monotonic() > deadline:
+            rest = dirs[index:]
+            omitted = sum(1 for pid, _ in rest if project_folder(pid) is not None)
+            return _overview(items, loose, omitted=omitted)
+        project = _open_project(project_id_, names)
+        if project is None:
+            continue
+        try:
+            found, unattached = _overview_of(project, listing, now)
+        except _PROJECT_READ_ERRORS:
+            continue
+        read += 1
+        items.extend(found)
+        if unattached is not None:
+            loose.append(unattached)
+    return _overview(items, loose, omitted=0)
+
+
+def _overview(
+    items: list[WorkOverviewItem], loose: list[UnattachedSessions], *, omitted: int
+) -> WorkOverview:
+    loose.sort(key=lambda row: (_ATTENTION_ORDER.index(row.attention), -row.online))
+    return WorkOverview(
+        items=_sorted_items(items), unattached=tuple(loose), omitted_projects=omitted
+    )
+
+
+def _sorted_items(items: list[WorkOverviewItem]) -> tuple[WorkOverviewItem, ...]:
+    """What needs Jimmy first; the most recently active first within each kind."""
+
+    rows = sorted(items, key=lambda item: item.last_active or "", reverse=True)
+    rows.sort(key=lambda item: _ATTENTION_ORDER.index(item.attention))
+    return tuple(rows)
+
+
+# One work item's sessions
+
+
+class WorkHeader(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    goal: str | None
+    description: str
+    status: str
+    created_at: str
+    work_dir: str
+
+
+class RecentSession(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    chat_id: str
+    agent: str
+    model: str
+    harness: str
+    started_at: str
+    stopped_at: str | None
+    mux_terminal: MuxTerminal | None
+
+
+class WorkSessionsView(BaseModel):
+    """A work item's primaries, or with no item those on none: working, idle and recent."""
+
+    model_config = ConfigDict(frozen=True)
+
+    project: ProjectRef
+    work: WorkHeader | None
+    working: tuple[LiveSession, ...]
+    idle: tuple[LiveSession, ...]
+    recent: tuple[RecentSession, ...]
+    """Primaries no longer running, newest first."""
+    file_count: int
+    report_count: int
+
+
+def _work_item(project: _Project, work_id: str) -> work_store.WorkItem:
+    validate_work_slug(work_id)
+    item = work_store.get_work_item(project.roots.project_state_dir, work_id)
+    if item is None:
+        raise LookupError(f"No work item {work_id!r} in {project.ref.name}.")
+    return item
+
+
+def _work_dir(project: _Project, work_id: str) -> Path:
+    return work_store.work_scratch_dir(project.roots.project_state_dir, work_id)
+
+
+def _recent(
+    index: HistoryIndex, chat_ids: set[str] | None, live: set[str]
+) -> tuple[RecentSession, ...]:
+    if chat_ids is not None:
+        page = index.recent_sessions(limit=_RECENT_SESSIONS + len(live), chat_ids=chat_ids)
+    else:
+        # Sessions on no work item: read further back, most recent ones are on items.
+        page = index.recent_sessions(limit=_RECENT_SESSIONS * 4, status="active")
+    rows: list[RecentSession] = []
+    for record in page.records:
+        if not isinstance(record, SessionRecord) or record.chat_id in live:
+            continue
+        if chat_ids is None and (record.active_work_id or "").strip():
+            continue
+        rows.append(
+            RecentSession(
+                chat_id=record.chat_id,
+                agent=record.agent,
+                model=record.model,
+                harness=record.harness,
+                started_at=record.started_at,
+                stopped_at=record.stopped_at,
+                mux_terminal=record.mux_terminal,
+            )
+        )
+    return tuple(rows[:_RECENT_SESSIONS])
+
+
+def work_sessions_view(
+    project_id: str, work_id: str | None, listing: SpawnListOutput
+) -> WorkSessionsView:
+    """``work_id``'s primaries; with ``None``, the project's primaries on no work item.
+
+    A live primary that runs spawns on the item but has since switched to another stays
+    listed, marked with the item it is on now. Child chats are not the item's sessions: they
+    show in the spawn tree.
+    """
+
+    project = _project(project_id)
+    item = _work_item(project, work_id) if work_id is not None else None
+    root = project.roots.runtime_root
+    now = datetime.now(UTC)
+    entries = _project_entries(project, listing)
+    live: list[LiveSession] = []
+    for entry in entries.values():
+        if (entry.work_id or None) == work_id:
+            live.append(_live_session(project, entry, now=now))
+    if work_id is not None:
+        listed = {session.spawn_id for session in live}
+        for spawn_id in sorted(_running_by_work(root).get(work_id, set()) - listed):
+            entry = entries.get(spawn_id)
+            if entry is not None:
+                live.append(_live_session(project, entry, now=now, now_on=entry.work_id))
+    index = HistoryIndex(root)
+    chats = index.work_chat_ids(work_id) if work_id is not None else None
+    live_chats = {session.chat_id for session in live if session.chat_id}
+    ordered = _by_attention(live)
+    return WorkSessionsView(
+        project=project.ref,
+        work=(
+            WorkHeader(
+                name=item.name,
+                goal=item.goal,
+                description=item.description,
+                status=item.display_status,
+                created_at=item.created_at,
+                work_dir=_work_dir(project, item.name).as_posix(),
+            )
+            if item is not None
+            else None
+        ),
+        working=tuple(s for s in ordered if s.state in ("waiting", "working")),
+        idle=tuple(s for s in ordered if s.state in ("idle", "unreachable")),
+        recent=_recent(index, chats, live_chats),
+        file_count=len(_list_files(_work_dir(project, item.name))[0]) if item else 0,
+        report_count=len(_work_spawn_ids(root, item.name)) if item else 0,
+    )
+
+
+# Files
+
+
+class WorkFile(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    """Relative to the work directory, with ``/``."""
+    size: int
+    modified: str
+
+
+class WorkFiles(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    work_dir: str
+    files: tuple[WorkFile, ...]
+    """Newest first."""
+    truncated: bool
+
+
+class WorkFileContent(BaseModel):
+    """One work file: ``markdown`` for a Markdown file, else ``text``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    size: int
+    modified: str
+    markdown: MarkdownText | None = None
+    text: str | None = None
+
+
+def _iso(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, UTC).isoformat().replace("+00:00", "Z")
+
+
+def _list_files(work_dir: Path) -> tuple[list[WorkFile], bool]:
+    """The work directory's regular files, dot-names left out, symlinks not followed."""
+
+    files: list[WorkFile] = []
+    if not work_dir.is_dir():
+        return files, False
+    for current, dirs, names in os.walk(work_dir):
+        dirs[:] = sorted(name for name in dirs if not name.startswith("."))
+        for name in names:
+            if name.startswith("."):
+                continue
+            path = Path(current, name)
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            files.append(
+                WorkFile(
+                    path=path.relative_to(work_dir).as_posix(),
+                    size=info.st_size,
+                    modified=_iso(info.st_mtime),
+                )
+            )
+            if len(files) >= _MAX_LISTED_FILES:
+                return files, True
+    return files, False
+
+
+def work_files(project_id: str, work_id: str) -> WorkFiles:
+    project = _project(project_id)
+    _work_item(project, work_id)
+    work_dir = _work_dir(project, work_id)
+    files, truncated = _list_files(work_dir)
+    files.sort(key=lambda file: file.modified, reverse=True)
+    return WorkFiles(work_dir=work_dir.as_posix(), files=tuple(files), truncated=truncated)
+
+
+def work_file(project_id: str, work_id: str, path: str) -> WorkFileContent:
+    """One file of the work directory, read in place.
+
+    Refused: a path that leaves the directory (``..``, an absolute path, a symlink out of
+    it), a dot-name, anything but a regular file, a file over 2 MB, a binary file.
+    """
+
+    project = _project(project_id)
+    _work_item(project, work_id)
+    parts = Path(path).parts
+    if not path or "\0" in path or Path(path).is_absolute():
+        raise ValueError("Name a file inside the work directory.")
+    if ".." in parts:
+        raise ValueError(f"{path!r} leads outside the work directory.")
+    if any(part.startswith(".") for part in parts):
+        raise ValueError("Dot-names in the work directory are not shown.")
+    base = _work_dir(project, work_id).resolve()
+    try:
+        target = (base / path).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise LookupError(f"No file {path!r} in the work directory.") from exc
+    if not target.is_relative_to(base):
+        raise ValueError(f"{path!r} leads outside the work directory.")
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise LookupError(f"No file {path!r} in the work directory.") from exc
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_FILE_BYTES:
+        os.close(fd)
+        if stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path!r} is over 2 MB; open it in an editor.")
+        raise ValueError(f"{path!r} is not a file.")
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read(_MAX_FILE_BYTES + 1)
+    try:
+        if b"\0" in data[:8192]:
+            raise UnicodeDecodeError("utf-8", data, 0, 1, "NUL byte")
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path!r} is not a text file.") from exc
+    shown = target.relative_to(base).as_posix()
+    markdown = target.suffix.lower() in _MARKDOWN_SUFFIXES
+    return WorkFileContent(
+        path=shown,
+        size=info.st_size,
+        modified=_iso(info.st_mtime),
+        markdown=text if markdown else None,
+        text=None if markdown else text,
+    )
+
+
+# Reports
+
+
+class SpawnReport(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    spawn_id: str
+    agent: str | None
+    model: str | None
+    status: str
+    started_at: str | None
+    duration_secs: float | None
+    desc: str | None
+    report: MarkdownText | None
+    truncated: bool = False
+
+
+class WorkReports(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    reports: tuple[SpawnReport, ...]
+    """Newest first."""
+    omitted: int
+    """Older spawns not listed."""
+
+
+def _work_spawn_ids(runtime_root: Path, work_id: str) -> list[str]:
+    """The non-primary spawns recorded on the item, newest first."""
+
+    links = [
+        link
+        for link in HistoryIndex(runtime_root).spawn_links()
+        if recorded_work_id(link.kind, link.work_id) == work_id
+    ]
+    links.sort(key=lambda link: link.started, reverse=True)
+    return [link.spawn_id for link in links]
+
+
+def _report(runtime_root: Path, row: SpawnRecord) -> tuple[str | None, bool]:
+    try:
+        with LaunchPaths.for_row(runtime_root, row).report.open("rb") as handle:
+            data = handle.read(_MAX_REPORT_BYTES + 1)
+    except OSError:
+        return None, False
+    text = data[:_MAX_REPORT_BYTES].decode("utf-8", errors="replace").strip()
+    return text or None, len(data) > _MAX_REPORT_BYTES
+
+
+def work_reports(project_id: str, work_id: str) -> WorkReports:
+    project = _project(project_id)
+    _work_item(project, work_id)
+    root = project.roots.runtime_root
+    ids = _work_spawn_ids(root, work_id)
+    shown = ids[:_MAX_REPORTS]
+    rows = {
+        row.id: row for row in overlay_derived(root, HistoryIndex(root).spawns(spawn_id=set(shown)))
+    }
+    reports: list[SpawnReport] = []
+    for spawn_id in shown:
+        row = rows.get(spawn_id)
+        if row is None:
+            continue
+        report, truncated = _report(root, row)
+        reports.append(
+            SpawnReport(
+                spawn_id=row.id,
+                agent=row.agent or None,
+                model=row.model,
+                status=row.status,
+                started_at=row.started_at,
+                duration_secs=row.total_usage.duration_secs,
+                desc=resolve_spawn_display_label(row.goal, row.desc, row.display_label),
+                report=report,
+                truncated=truncated,
+            )
+        )
+    return WorkReports(reports=tuple(reports), omitted=len(ids) - len(shown))
+
+
+__all__ = [
+    "LiveSession",
+    "ProjectRef",
+    "ProjectsView",
+    "RecentSession",
+    "SpawnReport",
+    "UnattachedSessions",
+    "WorkFile",
+    "WorkFileContent",
+    "WorkFiles",
+    "WorkHeader",
+    "WorkOverview",
+    "WorkOverviewItem",
+    "WorkReports",
+    "WorkSessionsView",
+    "project_ref",
+    "recent_projects",
+    "work_file",
+    "work_files",
+    "work_overview",
+    "work_reports",
+    "work_sessions_view",
+]

@@ -173,6 +173,14 @@ _GROUP_HELP: dict[str, GroupHelp] = {
             ("meridian live --json", "for scripts"),
         ),
     ),
+    "dashboard": GroupHelp(
+        summary="Serve a read-only page of your work items and sessions.",
+        long_help="Serve a web page on 127.0.0.1 that shows your open work items across projects, what needs you first: each item's live and recent primary sessions, its work-directory files and its spawns' reports, a session's spawn tree and conversation, and every live primary. It only reads; commands on the page are copy buttons. It runs until Ctrl+C.\n\nWith `--project <id>` the page opens on that project. To open it from another machine, forward the port over ssh (`ssh -L 42021:127.0.0.1:42021 <host>`) and open `http://localhost:42021/`.",
+        examples=(
+            ("meridian dashboard", "serve on port 42021"),
+            ("meridian dashboard --port 0 --open", "a free port, opened in your browser"),
+        ),
+    ),
     "standing": GroupHelp(
         summary="Show standing orders and current work.",
         long_help="Print the standing orders for you on this project (hand-written Markdown files, shared and on this machine), then the goal and status of your work item. Run it when you start, and again after a compaction or `meridian work switch`. It only reads: edit the files themselves to change an order.\n\nPass a spawn or chat ID to see what another session sees: its project's orders, its agent's orders and its chat's work item, wherever the session lives. A chat ID names the run live in it now, else the spawn that ran it.",
@@ -376,6 +384,12 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
     ),
     "live": CommandGroupSpec(
         help=_GROUP_HELP["live"],
+        human_root_order=1,
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "dashboard": CommandGroupSpec(
+        help=_GROUP_HELP["dashboard"],
         human_root_order=1,
         registration_bucket="misc",
         has_group_app=True,

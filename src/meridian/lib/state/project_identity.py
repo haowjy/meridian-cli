@@ -415,6 +415,14 @@ def _known_folders(project_id: str) -> _Folders:
     )
 
 
+def project_folder(project_id: str) -> Path | None:
+    """The one folder on this machine that holds *project_id* and is no git worktree; ``None``
+    when there is none or several. The same folder ``--project`` picks, without its errors."""
+
+    live = _known_folders(project_id).live
+    return live[0] if len(live) == 1 else None
+
+
 def find_project_root(project_id: str, *, current_root: Path, machine: str) -> Path | None:
     """The folder ``--project <id>`` names on this machine: ``None`` when it is the project at
     *current_root* (nothing to install), else its one live folder that is no git worktree.
@@ -594,6 +602,7 @@ __all__ = [
     "get_committed_project_id",
     "mint_committed_identity",
     "nearest_ancestor_project_marker",
+    "project_folder",
     "project_identity_was_created",
     "record_project_root",
     "resolve_project_identity",

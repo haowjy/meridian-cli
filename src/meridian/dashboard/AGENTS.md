@@ -1,0 +1,17 @@
+# Dashboard
+
+`meridian dashboard` is replaced by the Rust rewrite, so keep it thin: a route validates its
+input, calls one `lib/ops/` function and sends that model. State rules (what counts as working,
+sort order, what a file read refuses) belong in `lib/ops/work_views.py`, never in `app.js`.
+
+It serves untrusted text (transcripts, reports, work files) to a browser. Keep:
+
+- `127.0.0.1` only, `GET`/`HEAD` only, the trusted-host list, no CORS headers, no auth and no
+  remote access of its own. Port forwarding is how it is reached from elsewhere, so every URL
+  the page uses stays relative.
+- Markdown rendered in Python (`render_markdown`, raw HTML off, images as links). A model field
+  the page shows as Markdown is typed `MarkdownText`; the page sets `innerHTML` only from those.
+- The CSP: no inline script or style, no remote fetch. Nothing on the page types into a
+  terminal or changes state; commands are copy buttons.
+- Read objects built per request (plain `def` routes run on worker threads); only the `live`
+  listing is shared, for three seconds.

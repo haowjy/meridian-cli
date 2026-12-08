@@ -110,4 +110,6 @@ case in `test_pi_rpc.py`, and `tests/unit/idle/`.
 
 **Gaps.** Nothing checks guardrail stripping or `config show` redaction. Telemetry has
 no redaction pass: what an event records is up to its emitter. Idle excerpts sit in plain text in the idle state file, a second
-copy of turn text beside the harness's own.
+copy of turn text beside the harness's own. `meridian dashboard` shows transcripts, reports and work
+files to anyone who reaches `127.0.0.1` on its port, any local user included; it has no
+login (`src/meridian/dashboard/AGENTS.md`).

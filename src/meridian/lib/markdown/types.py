@@ -2,9 +2,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 LinkKind = Literal["link", "image", "wikilink"]
+
+
+class MarkdownSource:
+    """Marks a model field whose text is Markdown, for a reader that renders it."""
+
+
+MarkdownText = Annotated[str, MarkdownSource()]
+"""Markdown from an untrusted source (a transcript, a report, a work file). The dashboard
+renders these fields to HTML in Python, with raw HTML off, before they reach the page."""
 
 
 @dataclass
@@ -54,4 +63,6 @@ __all__ = [
     "ExtractedLink",
     "FencedBlock",
     "LinkKind",
+    "MarkdownSource",
+    "MarkdownText",
 ]

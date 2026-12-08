@@ -12,6 +12,7 @@ from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.harness.transcript import TranscriptMessage
 from meridian.lib.launch.spawn_guidance import strip_launch_facts
 from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.markdown.types import MarkdownText
 from meridian.lib.ops.locate import Located, SpawnHit
 from meridian.lib.ops.session_reentry import decide_start_from, record_reentry
 from meridian.lib.platform.mux import MuxTerminal, attach_command
@@ -41,8 +42,8 @@ class SessionTriage(BaseModel):
     start_from_command: str | None = None
     mux_terminal: MuxTerminal | None = None
     attach_command: str | None = None
-    asked: str | None = None
-    ended: str | None = None
+    asked: MarkdownText | None = None
+    ended: MarkdownText | None = None
 
 
 def _clip(text: str) -> str:
