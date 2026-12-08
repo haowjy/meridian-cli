@@ -9,6 +9,7 @@ are untrusted text, so raw HTML stays off and images become plain links.
 from __future__ import annotations
 
 import importlib.metadata
+import logging
 import os
 import re
 import socket
@@ -33,17 +34,21 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from meridian import __version__
 from meridian.env_registry import project_scoped_env_names
 from meridian.lib.platform import get_home_path
+from meridian.lib.state.history_changes import HistoryCoordinationError
+from meridian.lib.state.history_index import HistoryIndexIncomplete
 
 if TYPE_CHECKING:
     from markdown_it.renderer import RendererHTML
     from markdown_it.token import Token
     from markdown_it.utils import EnvType, OptionsDict
 from meridian.lib.markdown.types import MarkdownSource
-from meridian.lib.ops.live import LiveInput, LiveOutput, live_sync
+from meridian.lib.ops.live import LiveInput, live_sync
 from meridian.lib.ops.session_view import SessionViewInput, session_view_sync
+from meridian.lib.ops.spawn.models import SpawnListOutput
 from meridian.lib.ops.spawn.trace import SpawnTraceInput, spawn_trace_sync
 from meridian.lib.ops.spawn.tree import SpawnTreeInput, spawn_tree_sync
 from meridian.lib.ops.work_views import (
+    live_primaries,
     project_ref,
     recent_projects,
     work_file,
@@ -53,6 +58,7 @@ from meridian.lib.ops.work_views import (
     work_sessions_view,
 )
 
+_LOG = logging.getLogger(__name__)
 _STATIC = Path(__file__).with_name("static")
 _LIVE_TTL_SECS = 3.0
 _SPAWN_REF = re.compile(r"^[cp]\d+$")
@@ -135,14 +141,14 @@ def _send(model: BaseModel) -> JSONResponse:
 class _Shared:
     """A read computed at most once per ``ttl`` and shared by every request in that time."""
 
-    def __init__(self, compute: Callable[[], LiveOutput], ttl: float) -> None:
+    def __init__(self, compute: Callable[[], SpawnListOutput], ttl: float) -> None:
         self._compute = compute
         self._ttl = ttl
         self._lock = threading.Lock()
         self._at = float("-inf")
-        self._value: LiveOutput | None = None
+        self._value: SpawnListOutput | None = None
 
-    def get(self) -> LiveOutput:
+    def get(self) -> SpawnListOutput:
         with self._lock:
             if self._value is None or time.monotonic() - self._at > self._ttl:
                 self._value = self._compute()
@@ -151,7 +157,7 @@ class _Shared:
 
 
 # Several open tabs poll `meridian live`'s listing; they share one read of it.
-_live = _Shared(lambda: live_sync(LiveInput()), _LIVE_TTL_SECS)
+_live = _Shared(lambda: live_sync(LiveInput()).listing, _LIVE_TTL_SECS)
 
 
 def _installed_version() -> str | None:
@@ -165,7 +171,13 @@ async def _guard(request: Request, call_next: RequestResponseEndpoint) -> Respon
     if request.method not in ("GET", "HEAD"):
         response: Response = JSONResponse({"error": "The dashboard only reads."}, 405)
     else:
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # Caught here, not by Starlette's outermost handler, so the response still
+            # carries the headers below; the restart notice matters most when reads fail.
+            _LOG.exception("%s %s failed", request.method, request.url.path)
+            response = JSONResponse({"error": "The dashboard failed to read this."}, 500)
     response.headers.update(_HEADERS)
     # The page and its script revalidate (ETag), so a restarted, upgraded server's page loads.
     response.headers["Cache-Control"] = "no-cache"
@@ -184,6 +196,12 @@ def _not_found(_request: Request, exc: Exception) -> Response:
 
 def _bad_request(_request: Request, exc: Exception) -> Response:
     return JSONResponse({"error": str(exc)}, 400)
+
+
+def _index_unavailable(_request: Request, exc: Exception) -> Response:
+    """A project's history index that is mid-rebuild, or was written by a newer build."""
+
+    return JSONResponse({"error": str(exc)}, 503)
 
 
 # Routes
@@ -208,12 +226,12 @@ def projects() -> JSONResponse:
 
 @router.get("/api/work")
 def overview(project: str = "all") -> JSONResponse:
-    return _send(work_overview(None if project == "all" else project, _live.get().listing))
+    return _send(work_overview(None if project == "all" else project, _live.get()))
 
 
 @router.get("/api/work/sessions")
 def sessions(project: str, work: str | None = None) -> JSONResponse:
-    return _send(work_sessions_view(project, work or None, _live.get().listing))
+    return _send(work_sessions_view(project, work or None, _live.get()))
 
 
 @router.get("/api/work/files")
@@ -233,7 +251,7 @@ def reports(project: str, work: str) -> JSONResponse:
 
 @router.get("/api/live")
 def live() -> JSONResponse:
-    return _send(_live.get())
+    return _send(live_primaries(_live.get()))
 
 
 @router.get("/api/tree")
@@ -245,7 +263,7 @@ def tree(
 ) -> JSONResponse:
     if not _SPAWN_REF.match(ref):
         raise ValueError(f"{ref!r} is no chat or spawn ID.")
-    folder = project_ref(project).folder
+    folder = project_ref(project, work or None).folder
     return _send(
         spawn_tree_sync(
             SpawnTreeInput(ref=ref, work=work or None, depth=depth, project_root=folder)
@@ -255,7 +273,7 @@ def tree(
 
 @router.get("/api/trace")
 def trace(project: str, work: str) -> JSONResponse:
-    folder = project_ref(project).folder
+    folder = project_ref(project, work).folder
     return _send(spawn_trace_sync(SpawnTraceInput(work=work, project_root=folder)))
 
 
@@ -279,6 +297,8 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory=_STATIC), name="static")
     app.add_exception_handler(LookupError, _not_found)
     app.add_exception_handler(ValueError, _bad_request)
+    app.add_exception_handler(HistoryIndexIncomplete, _index_unavailable)
+    app.add_exception_handler(HistoryCoordinationError, _index_unavailable)
     app.add_middleware(BaseHTTPMiddleware, dispatch=_guard)
     # Added last so it runs first: a page on another site that rebinds its name to
     # 127.0.0.1 sends its own Host and is refused. Any port passes, so a tunnel that

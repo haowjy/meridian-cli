@@ -13,5 +13,8 @@ It serves untrusted text (transcripts, reports, work files) to a browser. Keep:
   the page shows as Markdown is typed `MarkdownText`; the page sets `innerHTML` only from those.
 - The CSP: no inline script or style, no remote fetch. Nothing on the page types into a
   terminal or changes state; commands are copy buttons.
+- Every response, errors included, passes `_guard`, which adds the security headers and the
+  restart notice's version header: a failing read is when the notice matters most, so an error
+  is a JSON response from a handler or `_guard`, never Starlette's bare 500.
 - Read objects built per request (plain `def` routes run on worker threads); only the `live`
   listing is shared, for three seconds.

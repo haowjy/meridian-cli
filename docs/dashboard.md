@@ -79,8 +79,8 @@ item: the Markdown you post as one comment on the pull request and edit after ea
 ## Read a work item's files and reports
 
 **Files** lists the work directory, newest first, and shows a file in place: Markdown rendered,
-other text as text. Binary files, files over 2 MB, dot-files and anything a symlink takes outside
-the work directory are not shown.
+other text as text. Binary files, files over 2 MB, dot-files, symlinks and anything else that is
+not a regular file are not shown.
 
 **Reports** lists the item's spawns, newest first, with each one's report rendered in place.
 

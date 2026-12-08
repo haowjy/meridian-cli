@@ -301,6 +301,11 @@ class HistoryIndexBusy(HistoryIndexIncomplete):
     """Transient contention prevented a complete history-index read."""
 
 
+# What reading one project's index can fail with while other projects stay readable: a newer
+# build's schema, a rebuild between generations, contention, a pruned or corrupt file.
+INDEX_READ_ERRORS = (OSError, HistoryIndexIncomplete, HistoryCoordinationError, sqlite3.Error)
+
+
 @dataclass(frozen=True)
 class IndexCoverage:
     generation: str

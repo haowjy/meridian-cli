@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sqlite3
 import stat
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,12 +31,17 @@ from meridian.lib.ops.spawn.owed import resolve_owed_finished_rows
 from meridian.lib.ops.work_membership import recorded_work_id
 from meridian.lib.platform.mux import MuxTerminal, attach_command
 from meridian.lib.state import work_store
-from meridian.lib.state.history_index import HistoryIndex, HistoryIndexBusy, indexed_spawn_scan
+from meridian.lib.state.history_index import (
+    INDEX_READ_ERRORS,
+    HistoryIndex,
+    indexed_spawn_scan,
+)
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.project_identity import (
     ADHOC_PROJECT_ID_PREFIX,
     ProjectNames,
     project_folder,
+    resolve_project_identity,
 )
 from meridian.lib.state.runtime_root import runtime_root_project_id
 from meridian.lib.state.session_fold import SessionRecord
@@ -58,9 +62,6 @@ _MAX_FILE_BYTES = 2 * 1024 * 1024
 _MAX_REPORTS = 40
 _MAX_REPORT_BYTES = 256 * 1024
 _MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
-
-# A project read that fails part way (pruned, rebuilt, its index busy) is left out.
-_PROJECT_READ_ERRORS = (OSError, HistoryIndexBusy, sqlite3.Error)
 
 
 class ProjectRef(BaseModel):
@@ -111,12 +112,15 @@ def _is_project_id(project_id: str) -> bool:
     )
 
 
-def _open_project(project_id: str, names: ProjectNames) -> _Project | None:
-    """The project and its roots; ``None`` when this machine holds no single folder of it."""
+def _open_project(
+    project_id: str, names: ProjectNames, folder: Path | None = None
+) -> _Project | None:
+    """The project and its roots, read through ``folder`` or else its one folder on this
+    machine; ``None`` when there is no such folder."""
 
     if not _is_project_id(project_id) or not get_project_home(project_id).is_dir():
         return None
-    folder = project_folder(project_id)
+    folder = folder or project_folder(project_id)
     roots = resolve_roots_for_read(folder.as_posix()) if folder is not None else None
     if folder is None or roots is None:
         return None
@@ -133,10 +137,16 @@ def _project(project_id: str) -> _Project:
     return project
 
 
-def project_ref(project_id: str) -> ProjectRef:
-    """The project ``project_id`` names; ``LookupError`` when this machine has no folder of it."""
+def project_ref(project_id: str, work_id: str | None = None) -> ProjectRef:
+    """The project ``project_id`` names, holding work item ``work_id`` when one is given.
 
-    return _project(project_id).ref
+    ``LookupError`` when this machine has no folder of the project or it has no such item.
+    """
+
+    project = _project(project_id)
+    if work_id is not None:
+        _work_item(project, work_id)
+    return project.ref
 
 
 class ProjectsView(BaseModel):
@@ -181,27 +191,29 @@ def _is_warm(idle: SpawnIdle | None, now: datetime) -> bool:
     return now < datetime.fromisoformat(idle.warm_until.replace("Z", "+00:00"))
 
 
-def _project_entries(project: _Project, listing: SpawnListOutput) -> dict[str, SpawnListEntry]:
-    """The listing's primaries that run in ``project``, by spawn ID.
+def _entry_project_id(entry: SpawnListEntry) -> str | None:
+    """The project a listed row runs in, ad-hoc ones included.
 
-    An ad-hoc project's rows carry no project ID, so they are matched by folder.
+    `meridian live` prints no ID for an ad-hoc project (it names no project off this
+    machine), so its ID is derived again from the row's folder.
     """
 
-    folder = Path(project.ref.folder)
-    adhoc = project.ref.id.startswith(ADHOC_PROJECT_ID_PREFIX)
-    found: dict[str, SpawnListEntry] = {}
+    located = entry.located
+    if located is None or located.project_id is not None:
+        return located.project_id if located is not None else None
+    if not located.project_root:
+        return None
+    return resolve_project_identity(Path(located.project_root)).id
+
+
+def _primaries_by_project(listing: SpawnListOutput) -> dict[str, dict[str, SpawnListEntry]]:
+    """The listing's primaries, by project ID and then spawn ID."""
+
+    found: dict[str, dict[str, SpawnListEntry]] = {}
     for entry in listing.spawns:
-        located = entry.located
-        if entry.primary is None or located is None:
-            continue
-        if adhoc:
-            if located.project_id is not None or not located.project_root:
-                continue
-            if Path(located.project_root).resolve() != folder.resolve():
-                continue
-        elif located.project_id != project.ref.id:
-            continue
-        found[entry.spawn_id] = entry
+        project_id = _entry_project_id(entry) if entry.primary is not None else None
+        if project_id is not None:
+            found.setdefault(project_id, {})[entry.spawn_id] = entry
     return found
 
 
@@ -320,12 +332,54 @@ def _live_session(
 _STATE_ORDER: dict[PrimaryState, int] = {"waiting": 0, "working": 1, "idle": 2, "unreachable": 3}
 
 
-def _by_attention(sessions: Iterable[LiveSession]) -> tuple[LiveSession, ...]:
+def _by_attention[T](rows: Iterable[T], session: Callable[[T], LiveSession]) -> tuple[T, ...]:
     """Waiting first, then working; idle ones warm before COLD, the most recently idle first."""
 
-    rows = sorted(sessions, key=lambda s: s.idle.since if s.idle else "", reverse=True)
-    rows.sort(key=lambda s: (_STATE_ORDER[s.state], not s.warm))
-    return tuple(rows)
+    def since(row: T) -> str:
+        idle = session(row).idle
+        return idle.since if idle else ""
+
+    ordered = sorted(rows, key=since, reverse=True)
+    ordered.sort(key=lambda row: (_STATE_ORDER[session(row).state], not session(row).warm))
+    return tuple(ordered)
+
+
+class LivePrimary(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    project: ProjectRef
+    session: LiveSession
+
+
+class LivePrimaries(BaseModel):
+    """Every live primary on this machine, what needs Jimmy first."""
+
+    model_config = ConfigDict(frozen=True)
+
+    primaries: tuple[LivePrimary, ...]
+
+
+def live_primaries(listing: SpawnListOutput) -> LivePrimaries:
+    """``listing``'s primaries, each with its project.
+
+    A project with several folders on this machine is read through the row's own folder.
+    """
+
+    now = datetime.now(UTC)
+    names = ProjectNames()
+    rows: list[LivePrimary] = []
+    for project_id, entries in _primaries_by_project(listing).items():
+        for entry in entries.values():
+            located = entry.located
+            folder = Path(located.project_root) if located and located.project_root else None
+            project = _open_project(project_id, names) or (
+                _open_project(project_id, names, folder) if folder else None
+            )
+            if project is not None:
+                rows.append(
+                    LivePrimary(project=project.ref, session=_live_session(project, entry, now=now))
+                )
+    return LivePrimaries(primaries=_by_attention(rows, lambda row: row.session))
 
 
 # The overview
@@ -387,10 +441,11 @@ def _attention(sessions: Sequence[LiveSession]) -> Attention:
 
 
 def _overview_of(
-    project: _Project, listing: SpawnListOutput, now: datetime
+    project: _Project, entries: dict[str, SpawnListEntry], now: datetime
 ) -> tuple[list[WorkOverviewItem], UnattachedSessions | None]:
+    """``project``'s work items, given its live primaries ``entries``."""
+
     root = project.roots.runtime_root
-    entries = _project_entries(project, listing)
     sessions = {
         spawn_id: _live_session(project, entry, now=now) for spawn_id, entry in entries.items()
     }
@@ -441,16 +496,16 @@ def work_overview(project_id: str | None, listing: SpawnListOutput) -> WorkOverv
     """
 
     now = datetime.now(UTC)
+    primaries = _primaries_by_project(listing)
     if project_id is not None:
         project = _project(project_id)
-        items, unattached = _overview_of(project, listing, now)
+        items, unattached = _overview_of(project, primaries.get(project_id, {}), now)
         return WorkOverview(
             items=_sorted_items(items), unattached=(unattached,) if unattached else ()
         )
 
-    live_ids = {entry.located.project_id for entry in listing.spawns if entry.located}
     dirs = _project_dirs()
-    dirs.sort(key=lambda pair: pair[0] not in live_ids)  # stable: live first, then by activity
+    dirs.sort(key=lambda pair: pair[0] not in primaries)  # stable: live first, then by activity
     deadline = time.monotonic() + _OVERVIEW_DEADLINE_SECS
     names = ProjectNames()
     items: list[WorkOverviewItem] = []
@@ -465,8 +520,8 @@ def work_overview(project_id: str | None, listing: SpawnListOutput) -> WorkOverv
         if project is None:
             continue
         try:
-            found, unattached = _overview_of(project, listing, now)
-        except _PROJECT_READ_ERRORS:
+            found, unattached = _overview_of(project, primaries.get(project_id_, {}), now)
+        except INDEX_READ_ERRORS:
             continue
         read += 1
         items.extend(found)
@@ -587,7 +642,7 @@ def work_sessions_view(
     item = _work_item(project, work_id) if work_id is not None else None
     root = project.roots.runtime_root
     now = datetime.now(UTC)
-    entries = _project_entries(project, listing)
+    entries = _primaries_by_project(listing).get(project_id, {})
     live: list[LiveSession] = []
     for entry in entries.values():
         if (entry.work_id or None) == work_id:
@@ -601,7 +656,7 @@ def work_sessions_view(
     index = HistoryIndex(root)
     chats = index.work_chat_ids(work_id) if work_id is not None else None
     live_chats = {session.chat_id for session in live if session.chat_id}
-    ordered = _by_attention(live)
+    ordered = _by_attention(live, lambda s: s)
     return WorkSessionsView(
         project=project.ref,
         work=(
@@ -703,8 +758,9 @@ def work_files(project_id: str, work_id: str) -> WorkFiles:
 def work_file(project_id: str, work_id: str, path: str) -> WorkFileContent:
     """One file of the work directory, read in place.
 
-    Refused: a path that leaves the directory (``..``, an absolute path, a symlink out of
-    it), a dot-name, anything but a regular file, a file over 2 MB, a binary file.
+    Refused, as the file list leaves them out: a path that leaves the directory (``..``, an
+    absolute path), a dot-name, a symlink anywhere on the path, anything but a regular file,
+    a file over 2 MB, a binary file.
     """
 
     project = _project(project_id)
@@ -721,10 +777,11 @@ def work_file(project_id: str, work_id: str, path: str) -> WorkFileContent:
         target = (base / path).resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise LookupError(f"No file {path!r} in the work directory.") from exc
-    if not target.is_relative_to(base):
-        raise ValueError(f"{path!r} leads outside the work directory.")
+    if target != base / path:
+        raise ValueError(f"{path!r} goes through a symlink; the dashboard follows none.")
     try:
-        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        # Non-blocking, or opening a FIFO waits for a writer.
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         raise LookupError(f"No file {path!r} in the work directory.") from exc
     info = os.fstat(fd)
@@ -735,6 +792,8 @@ def work_file(project_id: str, work_id: str, path: str) -> WorkFileContent:
         raise ValueError(f"{path!r} is not a file.")
     with os.fdopen(fd, "rb") as handle:
         data = handle.read(_MAX_FILE_BYTES + 1)
+    if len(data) > _MAX_FILE_BYTES:
+        raise ValueError(f"{path!r} is over 2 MB; open it in an editor.")
     try:
         if b"\0" in data[:8192]:
             raise UnicodeDecodeError("utf-8", data, 0, 1, "NUL byte")
@@ -832,6 +891,8 @@ def work_reports(project_id: str, work_id: str) -> WorkReports:
 
 
 __all__ = [
+    "LivePrimaries",
+    "LivePrimary",
     "LiveSession",
     "ProjectRef",
     "ProjectsView",
@@ -846,6 +907,7 @@ __all__ = [
     "WorkOverviewItem",
     "WorkReports",
     "WorkSessionsView",
+    "live_primaries",
     "project_ref",
     "recent_projects",
     "work_file",

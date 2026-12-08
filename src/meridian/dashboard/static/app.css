@@ -217,7 +217,7 @@ h2:first-child { margin-top: 0; }
 a.row:hover { background: var(--surface); text-decoration: none; }
 .row-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .row-sub { margin-top: 3px; color: var(--muted); font-size: 13px; }
-.row .id { font-family: var(--mono); font-size: 12.5px; color: var(--text); }
+.id { font-family: var(--mono); font-size: 12.5px; }
 .row .who { font-weight: 600; }
 .dim { color: var(--faint); font-size: 12.5px; }
 .tag {
@@ -232,6 +232,7 @@ a.row:hover { background: var(--surface); text-decoration: none; }
   font-size: 12.5px;
 }
 .cmd-label { color: var(--faint); }
+.copy-row { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; }
 .cmd code {
   overflow-x: auto; white-space: nowrap;
   padding: 3px 6px; border-radius: 4px; background: var(--code-bg); color: var(--text);
@@ -265,7 +266,6 @@ a.row:hover { background: var(--surface); text-decoration: none; }
 
 .node { border-bottom: 1px solid var(--line); }
 .node-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 7px 0; }
-.node-row .id { font-family: var(--mono); font-size: 12.5px; }
 .node-desc { flex-basis: 100%; color: var(--muted); font-size: 13px; }
 .node-children { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 12px; }
 .nested { font-size: 12.5px; color: var(--accent); }

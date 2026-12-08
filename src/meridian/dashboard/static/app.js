@@ -8,6 +8,10 @@ const QUIET_DAYS = 7;
 const ui = {
   overviewKey: "",
   mainKey: "",
+  // Each load counts up its own counter; a response whose load is no longer the newest is dropped,
+  // so a slow read for a view the user left never draws over the view they are on.
+  railLoad: 0,
+  mainLoad: 0,
   mainPolls: null, // a function that refreshes the open view, when it is one that changes
   showOlder: false,
   treeAll: false,
@@ -132,18 +136,18 @@ function size(bytes) {
 
 const ACTIVITY = { turn_active: "working", starting: "starting", finalizing: "stopping", unknown: "running" };
 
-// A live primary's state, from the same fields `meridian live --json` prints.
-function liveState(row) {
-  if (!row.reachable) return { cls: "cold", text: "no route" };
-  if (row.activity === "waiting") return { cls: "waiting", text: "waiting on you" };
-  if (row.idle && !row.active_children) {
-    const warm = row.warm ?? (row.idle.warm_until ? Date.parse(row.idle.warm_until) > Date.now() : false);
-    return warm
-      ? { cls: "warm", text: `idle ${ago(row.idle.since)}, warm` }
-      : { cls: "cold", text: `idle ${ago(row.idle.since)}, COLD` };
+// A live primary's state word; the state itself is decided in Meridian's ops.
+function sessionState(session) {
+  switch (session.state) {
+    case "unreachable":
+      return stateWord("cold", "no route");
+    case "waiting":
+      return stateWord("waiting", "waiting on you");
+    case "idle":
+      return session.warm ? stateWord("warm", `idle ${ago(session.idle.since)}, warm`) : stateWord("cold", `idle ${ago(session.idle.since)}, COLD`);
+    default:
+      return stateWord("working", session.idle ? "its spawns run" : ACTIVITY[session.activity] || session.activity || "running");
   }
-  if (row.idle) return { cls: "working", text: "its spawns run" };
-  return { cls: "working", text: ACTIVITY[row.activity] || row.activity || "running" };
 }
 
 function spawnState(status) {
@@ -175,10 +179,6 @@ function attentionWord(item) {
     default:
       return stateWord("quiet", ago(item.last_active));
   }
-}
-
-function agentText(agent, model) {
-  return [agent || "-", model ? h("span", { class: "dim" }, model) : null];
 }
 
 // --- Copying ---------------------------------------------------------------------------------
@@ -298,8 +298,10 @@ async function loadProjects() {
 async function loadOverview() {
   const r = route();
   const rail = $("rail");
+  const load = ++ui.railLoad;
   try {
     const body = await api("work", { project: r.project });
+    if (load !== ui.railLoad) return true;
     const key = JSON.stringify(body) + JSON.stringify(r) + ui.showOlder;
     if (key !== ui.overviewKey) {
       ui.overviewKey = key;
@@ -307,6 +309,7 @@ async function loadOverview() {
     }
     return true;
   } catch (error) {
+    if (load !== ui.railLoad) return true;
     if (!rail.childElementCount) fill(rail, h("p", { class: "rail-note error" }, `Couldn't read work items: ${error.message}`));
     setStatus(`Couldn't refresh: ${error.message}`);
     return false;
@@ -410,18 +413,27 @@ async function renderMain() {
   ui.mainPolls = null;
   ui.mainKey = "";
   main.scrollTop = 0;
+  const load = ++ui.mainLoad;
+  const view = { main, r, current: () => load === ui.mainLoad };
   try {
-    if (r.view === "live" || !(r.p && (r.ref || r.work || r.loose))) await showLive(main, r);
-    else if (r.ref) await showSession(main, r);
-    else await showWork(main, r);
+    if (r.view === "live" || !(r.p && (r.ref || r.work || r.loose))) await showLive(view);
+    else if (r.ref) await showSession(view);
+    else await showWork(view);
   } catch (error) {
-    fill(main, backLink(), h("p", { class: "error" }, `Couldn't read this: ${error.message}`));
+    if (view.current()) fill(main, backLink(), h("p", { class: "error" }, `Couldn't read this: ${error.message}`));
   }
 }
 
+// Install the open view's poller, unless the user has left the view.
+function polls(view, refresh) {
+  if (view.current()) ui.mainPolls = refresh;
+}
+
 // Replace the open view only when what it shows changed, so polling keeps scroll and selection.
-function swap(main, key, build) {
-  if (key === ui.mainKey) return;
+// A view the user has left is not drawn.
+function swap(view, key, build) {
+  const { main } = view;
+  if (!view.current() || key === ui.mainKey) return;
   ui.mainKey = key;
   const top = main.scrollTop;
   fill(main, ...build());
@@ -430,19 +442,19 @@ function swap(main, key, build) {
 
 // All live primaries
 
-async function showLive(main, r) {
-  fill(main, h("p", { class: "loading" }, "Reading live sessions…"));
+async function showLive(view) {
+  fill(view.main, h("p", { class: "loading" }, "Reading live sessions…"));
   const refresh = async () => {
     const body = await api("live");
-    swap(main, JSON.stringify(body), () => liveTable(body, r));
+    swap(view, JSON.stringify(body), () => liveTable(body, view.r));
   };
   await refresh();
-  ui.mainPolls = refresh;
+  polls(view, refresh);
 }
 
 function liveTable(body, r) {
-  const rows = body.spawns.filter((row) => row.kind === "primary" && (r.project === "all" || row.project_id === r.project));
-  const reachable = rows.filter((row) => row.reachable).length;
+  const rows = body.primaries.filter((row) => r.project === "all" || row.project.id === r.project);
+  const reachable = rows.filter((row) => row.session.reachable).length;
   const counts = [`${reachable} reachable`];
   if (rows.length > reachable) counts.push(`${rows.length - reachable} no route`);
   const head = [backLink(), h("h1", {}, "Live primaries"), h("div", { class: "meta" }, rows.length ? counts.join(", ") : "")];
@@ -457,19 +469,19 @@ function liveTable(body, r) {
     h(
       "tbody",
       {},
-      ...rows.map((row) => {
-        const state = liveState(row);
-        const chat = row.chat_id || row.spawn_id;
+      ...rows.map(({ project, session }) => {
+        const chat = session.chat_id || session.spawn_id;
+        const term = session.mux_terminal;
         return h(
           "tr",
           {},
-          h("td", { class: "mono" }, row.project_id ? h("a", { href: href({ p: row.project_id, ref: chat, work: row.work_id }) }, chat) : chat),
-          h("td", {}, stateWord(state.cls, state.text)),
-          h("td", {}, row.agent || "-", " ", h("span", { class: "dim" }, row.model || "")),
-          h("td", {}, row.work_id && row.project_id ? h("a", { href: href({ p: row.project_id, work: row.work_id }) }, row.work_id) : row.work_id || "-"),
-          h("td", {}, row.project_name || "-"),
-          h("td", {}, row.active_children ? `${row.active_children} running` : "-"),
-          h("td", { class: "mono" }, row.mux_terminal ? row.mux_terminal.name || row.mux_terminal.id || "-" : "-"),
+          h("td", { class: "mono" }, h("a", { href: href({ p: project.id, ref: chat, work: session.work_id }) }, chat)),
+          h("td", {}, sessionState(session)),
+          h("td", {}, session.agent || "-", " ", h("span", { class: "dim" }, session.model || "")),
+          h("td", {}, session.work_id ? h("a", { href: href({ p: project.id, work: session.work_id }) }, session.work_id) : "-"),
+          h("td", {}, project.name),
+          h("td", {}, session.active_children ? `${session.active_children} running` : "-"),
+          h("td", { class: "mono" }, term ? term.name || term.id || "-" : "-"),
         );
       }),
     ),
@@ -483,22 +495,22 @@ function liveTable(body, r) {
 
 // A work item, or a project's sessions on no work item
 
-async function showWork(main, r) {
+async function showWork(view) {
+  const { main, r } = view;
   fill(main, h("p", { class: "loading" }, "Reading the work item…"));
-  const sessionsView = await api("work/sessions", { project: r.p, work: r.loose ? null : r.work });
-  const header = workHeader(sessionsView, r);
+  const read = () => api("work/sessions", { project: r.p, work: r.loose ? null : r.work });
+  const sessionsView = await read();
   if (r.loose || r.tab === "sessions") {
-    const draw = (view) => [...header, ...sessionGroups(view, r)];
-    swap(main, JSON.stringify(sessionsView), () => draw(sessionsView));
-    ui.mainPolls = async () => {
-      const view = await api("work/sessions", { project: r.p, work: r.loose ? null : r.work });
-      swap(main, JSON.stringify(view), () => [...workHeader(view, r), ...sessionGroups(view, r)]);
-    };
+    const draw = (body) => swap(view, JSON.stringify(body), () => [...workHeader(body, r), ...sessionGroups(body, r)]);
+    draw(sessionsView);
+    polls(view, async () => draw(await read()));
     return;
   }
+  if (!view.current()) return;
+  const header = workHeader(sessionsView, r);
   fill(main, ...header, h("p", { class: "loading" }, "Reading…"));
   const body = r.tab === "files" ? await filesTab(r) : await reportsTab(r);
-  fill(main, ...header, ...body);
+  if (view.current()) fill(main, ...header, ...body);
 }
 
 function workHeader(view, r) {
@@ -533,7 +545,6 @@ function workHeader(view, r) {
 }
 
 function liveRow(session, r) {
-  const state = liveState(session);
   const term = session.mux_terminal;
   const chat = session.chat_id || session.spawn_id;
   return h(
@@ -546,7 +557,7 @@ function liveRow(session, r) {
       h("span", { class: "who" }, session.agent || "-"),
       h("span", { class: "dim" }, session.model),
       session.harness ? h("span", { class: "dim" }, session.harness) : null,
-      stateWord(state.cls, state.text),
+      sessionState(session),
       session.active_children ? h("span", { class: "tag" }, `${session.active_children} running under it`) : null,
       session.unread ? stateWord("unread", `${session.unread} unread`) : null,
       session.now_on ? h("span", { class: "tag" }, `now on ${session.now_on}`) : null,
@@ -669,7 +680,7 @@ async function reportsTab(r) {
 
 // A session: its triage, its spawn tree, its conversation
 
-async function showSession(main, r) {
+async function showSession({ main, r }) {
   const triageBox = h("section", {}, h("p", { class: "loading" }, "Reading the conversation…"));
   const treeBox = h("section", {});
   const turnsBox = h("section", {});
@@ -767,7 +778,7 @@ async function drawTree(box, r) {
       );
     tools.append(
       h("div", { class: "switch", role: "group", "aria-label": "Which spawns" }, choice(`On ${r.work}`, false), choice("All", true)),
-      h("span", { class: "cmd" }, h("span", { class: "cmd-label" }, "PR trace"), copyButton(async () => (await api("trace", { project: r.p, work: r.work })).markdown, "PR trace")),
+      h("span", { class: "copy-row" }, h("span", { class: "cmd-label" }, "PR trace"), copyButton(async () => (await api("trace", { project: r.p, work: r.work })).markdown, "PR trace")),
     );
   }
   const nodes = body.groups.flatMap((group) => group.spawns);
