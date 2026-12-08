@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.14] - 2026-12-08
+
+### Changed
+- `meridian spawn -h --advanced` is the only help with an `--advanced` tier. `meridian session -h --advanced` and `meridian work -h --advanced` are deprecated: `--advanced` is accepted and ignored on those groups (scheduled for removal in 0.37.0), and plain `-h` shows every command they list for agents. In `meridian spawn -h`, `--skills`, `--fork`, `--fork-fresh` and `--dry-run` move from the Advanced panel to the main one, and `--ignore-direnv` moves to Advanced.
+
+### Fixed
+- Agent help (`meridian --mode agent -h`, and any `-h` an agent runs) now lists the commands Meridian's own prompts and skills tell agents to run: `task-dir`, `qi`, `doctor`, `config show|get`, `kg`, `mermaid`, `sync status|now`, `live`, `spawn subagents|tree|trace|report|children|cancel-all`, `session index` and `work rename|reopen|delete`, plus the root `--json`, `--format` and `-v` options. `meridian spawn -h` ends with `More options: meridian spawn -h --advanced`, and its agent notes are a short guide to calling `spawn` instead of a copy of the spawn prompt. The root Quick start passes `--bg` and starts with `meridian spawn subagents`.
+
 ## [0.35.13] - 2026-12-08
 
 ### Changed
