@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.4] - 2026-12-08
+
+### Added
+- `meridian live` lists every running primary session on this machine, in every project: its chat, project, agent, work item, state (`working`, `waiting on you`, `idle 17m (warm)`, `idle 47m (COLD)`, `no route`), running children and the tmux pane or herdr terminal it runs in. `(you)` marks your own session, and when no row is reachable the footer names the likely cause, a sandbox with its own `/tmp`; `--details` adds each session's spawn, harness, directory and attach command; `--json` prints the same rows as `spawn list --global --primary --json`. See [See which sessions are live](https://github.com/haowjy/meridian-cli/blob/main/docs/spawning.md#see-which-sessions-are-live).
+- `meridian session export` starts with a triage block: whether the session still runs, the command that continues or forks it, the `--from` command, the terminal it ran in with its attach command, what it was first asked (for a spawn, its brief, without the launch facts Meridian put above it) and where it ended. See [Decide whether to continue a session](https://github.com/haowjy/meridian-cli/blob/main/docs/spawning.md#decide-whether-to-continue-a-session).
+
+### Changed
+- `spawn list --json` rows for a primary carry `chat_id`, `reachable`, `active_children`, `is_caller` and `mux_terminal`.
+- `spawn list` reads each chat's work item from the history index instead of replaying the project's session log: `spawn list --global --primary` takes 0.77 s instead of 1.08 s, and `spawn list` 0.74 s instead of 0.93 s, on a machine with 366 projects.
+- `session browse` gives a session with a recorded harness session but no bound native session the reason its picker already gave (`unbound native session; cannot resume or fork`), from the one re-entry rule both now use. A session with no harness session recorded still says so.
+
 ## [0.35.3] - 2026-12-08
 
 ### Fixed
