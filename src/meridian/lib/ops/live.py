@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict, model_serializer
 
@@ -13,13 +11,9 @@ from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, ALL_SPAWN_STATUSES
 from meridian.lib.core.formatting import tabular
 from meridian.lib.core.util import FormatContext
 from meridian.lib.machines.caller import machine_label
-from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.ops.spawn.models import SpawnListEntry, SpawnListInput, SpawnListOutput
 from meridian.lib.ops.spawn.read import spawn_list_sync
 from meridian.lib.platform.mux import attach_command
-from meridian.lib.state.paths import LaunchPaths
-from meridian.lib.state.primary_meta import read_primary_surface_metadata
-from meridian.lib.state.spawn_status import read_derived
 
 
 class LiveInput(BaseModel):
@@ -28,20 +22,11 @@ class LiveInput(BaseModel):
     details: bool = False
 
 
-class PrimaryLaunch(NamedTuple):
-    """What `--details` adds about a primary's launch; text only, so not in the JSON rows."""
-
-    harness: str
-    cwd: str
-
-
 class LiveOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     listing: SpawnListOutput
     details: bool = False
-    launches: dict[str, PrimaryLaunch] = {}
-    """``--details``' launch facts by spawn ID."""
 
     @model_serializer(mode="plain")
     def _serialize(self) -> object:
@@ -62,7 +47,7 @@ class LiveOutput(BaseModel):
         table.extend(_row(entry) for entry in rows)
         lines = [title, "", tabular(table)]
         if self.details:
-            lines.extend(["", *_details(rows, self.launches)])
+            lines.extend(["", *_details(rows)])
         lines.extend(
             [
                 "",
@@ -140,7 +125,7 @@ def _row(entry: SpawnListEntry) -> list[str]:
     ]
 
 
-def _details(rows: list[SpawnListEntry], launches: Mapping[str, PrimaryLaunch]) -> list[str]:
+def _details(rows: list[SpawnListEntry]) -> list[str]:
     """One block per primary, each value whole on its line so it copies cleanly."""
 
     blocks: list[str] = []
@@ -149,14 +134,13 @@ def _details(rows: list[SpawnListEntry], launches: Mapping[str, PrimaryLaunch]) 
         assert primary is not None
         term = primary.mux_terminal
         attach = attach_command(term, os.environ) if term is not None else None
-        launch = launches.get(entry.spawn_id)
         blocks.append(
             "\n".join(
                 [
                     primary.chat_id or entry.spawn_id,
                     f"  spawn:   {entry.spawn_id}",
-                    f"  harness: {(launch.harness if launch else '') or '-'}",
-                    f"  cwd:     {(launch.cwd if launch else '') or '-'}",
+                    f"  harness: {primary.harness or '-'}",
+                    f"  cwd:     {primary.cwd or '-'}",
                     f"  attach:  {attach or '-'}",
                 ]
             )
@@ -176,26 +160,7 @@ def live_sync(payload: LiveInput) -> LiveOutput:
     return LiveOutput(
         listing=listing,
         details=payload.details,
-        launches=_launches(listing.spawns) if payload.details else {},
     )
-
-
-def _launches(entries: Sequence[SpawnListEntry]) -> dict[str, PrimaryLaunch]:
-    """Each listed primary's harness and launch directory, read from its own project."""
-
-    launches: dict[str, PrimaryLaunch] = {}
-    for entry in entries:
-        project_root = entry.located.project_root if entry.located else None
-        roots = resolve_roots_for_read(project_root) if project_root else None
-        row = read_derived(roots.runtime_root, entry.spawn_id) if roots else None
-        if roots is None or row is None:
-            continue
-        metadata = read_primary_surface_metadata(LaunchPaths.for_row(roots.runtime_root, row))
-        launches[entry.spawn_id] = PrimaryLaunch(
-            harness=row.harness or "",
-            cwd=metadata.launch_cwd or row.execution_cwd or row.task_cwd or "",
-        )
-    return launches
 
 
 __all__ = ["LiveInput", "LiveOutput", "live_sync"]

@@ -794,6 +794,8 @@ class PrimaryFacts(BaseModel):
     is_caller: bool
     """The session that ran the command."""
     mux_terminal: MuxTerminal | None
+    harness: str | None = None
+    cwd: str | None = None
 
 
 class SpawnListEntry(BaseModel):
