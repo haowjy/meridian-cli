@@ -243,8 +243,8 @@ Only direct children are listed: deeper ones are counted as `(+N nested)`, and `
 
 In a terminal narrower than the table, the tree leaves out skills, then the nested and launch
 marks, then the model, then the duration, and shortens labels to fit, so each spawn stays on one
-line. Output an agent reads keeps every column whole. To get every column yourself, for a file,
-a script or `less -S`, add `--mode agent` (or `--json`).
+line. Output that goes to a pipe or a file keeps every column whole, so `meridian spawn tree |
+less -S` or a redirect to a file shows them all; `--json` gives every field.
 
 `--work SLUG` keeps the spawns of one work item. Without a `REF` it shows every primary that the
 item's spawns ran under, and spawns whose primary is gone go under `(no primary)`.
@@ -334,7 +334,7 @@ In a terminal narrower than the table, `meridian live` leaves out TERM, then CHI
 AGENT, and shortens AGENT and WORK, so each session stays on one line; an empty column goes
 first. With typical rows, an 80-column terminal keeps every column but TERM and CHILDREN, and a
 60-column one keeps CHAT, PROJECT, WORK and STATE; `--details` still shows each agent and
-model. Output an agent reads keeps every column; add `--mode agent` to get them all yourself.
+model. Piped or redirected output keeps every column (`meridian live | less -S`).
 
 `--details` adds a block per session with its spawn ID, agent and model, harness, working
 directory and the

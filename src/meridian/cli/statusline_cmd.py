@@ -8,7 +8,8 @@ from typing import Annotated, Literal
 
 from cyclopts import App, Parameter
 
-from meridian.cli.invocation import emit, emit_error, get_global_options, is_agent_mode
+from meridian.cli.invocation import emit, emit_error, get_global_options
+from meridian.lib.core.depth import is_managed_meridian_session
 from meridian.lib.statusline.fast_config import load_fast_statusline_config
 from meridian.lib.statusline.install import (
     get_statusline_statuses,
@@ -23,7 +24,7 @@ def statusline() -> None:
     if (
         not options.no_input
         and options.output.format != "json"
-        and not is_agent_mode()
+        and not is_managed_meridian_session()
         and sys.stdin.isatty()
         and sys.stdout.isatty()
     ):

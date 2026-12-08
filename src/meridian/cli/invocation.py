@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -12,7 +13,7 @@ from typing import Never, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.cli.mode import RenderMode, is_agent_render_mode
+from meridian.cli.mode import RenderMode
 from meridian.cli.output import (
     CLIOutputProtocol,
     OutputConfig,
@@ -89,8 +90,8 @@ def get_global_options() -> GlobalOptions:
 def invocation_scope(options: GlobalOptions) -> Generator[None]:
     """Install *options* for one CLI invocation and restore the prior context."""
 
-    # Human text output is fitted to the terminal; agents and JSON get every column.
-    fit = options.render_mode == "human" and options.output.format == "text"
+    # Text written to a terminal is fitted to it; a pipe, a file and JSON get every column.
+    fit = options.output.format == "text" and sys.stdout.isatty()
     width = shutil.get_terminal_size().columns if fit else None
     with warning_cache_scope(), fit_tables_to(width):
         token = _GLOBAL_OPTIONS.set(options)
@@ -111,12 +112,6 @@ def current_output_sink() -> OutputSink:
 
     sink, _ = _resolve_sink(get_global_options())
     return sink
-
-
-def is_agent_mode() -> bool:
-    """Return whether the current invocation renders in agent mode."""
-
-    return is_agent_render_mode(get_global_options().render_mode)
 
 
 def emit(payload: object, *, format_ctx: FormatContext | None = None) -> None:
@@ -155,5 +150,4 @@ __all__ = [
     "emit_error",
     "get_global_options",
     "invocation_scope",
-    "is_agent_mode",
 ]
