@@ -644,6 +644,12 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _author_project(("config", "reset"), "Reset config value."),
     _read_project(("context",), "Show context paths.", effect="none"),
     _read_runtime(("standing",), "Show standing orders and current work.", effect="none"),
+    _read_runtime(
+        ("live",),
+        "Show the live primary sessions on this machine.",
+        effect="none",
+        needs_project=_never,
+    ),
     replace(
         _read_rootless(("doctor",), "Run doctor checks.", agent_route="tool"),
         tool_excluded_options=("prune", "global_", "kill_orphans"),

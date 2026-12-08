@@ -101,7 +101,7 @@ Code (meridian-comms): `src/core/route.rs`, `src/jev.rs`.
 
 `meridian spawn list --global --primary --json` on the bot host, which asks every saved machine
 too. Each row's `activity` and `idle` fields say whether the session is working or idle on a
-warm cache.
+warm cache, and `chat_id` and `reachable` whether a message can reach it.
 
 - Kind: module
 - Paths: `src/meridian/cli/spawn.py`, `src/meridian/lib/machines`

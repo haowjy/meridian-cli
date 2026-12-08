@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.transcript import ToolCall, TranscriptMessage, preview
 from meridian.lib.ops.locate import ChatHit, Located, SpawnHit
 from meridian.lib.ops.session_transcript import read_session_transcript
+from meridian.lib.ops.session_triage import session_triage, triage_markdown
 from meridian.lib.state import session_identity
 from meridian.lib.state.history_index import indexed_spawn_scan
 from meridian.lib.state.paths import LaunchPaths
@@ -252,6 +254,7 @@ def _render_markdown(
     session_id: str,
     source: str,
     metadata: list[str],
+    triage: str,
     messages: list[TranscriptMessage],
     display: Callable[[str], str],
     appendices: list[str],
@@ -261,6 +264,7 @@ def _render_markdown(
     if meta:
         parts.extend(meta)
         parts.append("")
+    parts.append(triage)
     parts.extend(_render_messages(messages, display))
     if appendices:
         parts.extend(["", "## Spawn Reports", "", *appendices])
@@ -292,11 +296,14 @@ def session_export_sync(
         if payload.include_spawns and runtime_root is not None
         else []
     )
+    messages = _flatten_segments(transcript.segments, transcript.segment_setups)
+    triage = session_triage(subject, messages, transcript.parser.display, os.environ)
     markdown = _render_markdown(
         session_id=transcript.target.source.session_id,
         source=transcript.target.source.source_label,
         metadata=_session_metadata(subject),
-        messages=_flatten_segments(transcript.segments, transcript.segment_setups),
+        triage=triage_markdown(triage),
+        messages=messages,
         display=transcript.parser.display,
         appendices=appendices,
     )

@@ -1,7 +1,7 @@
 """Read-only spawn operations: list, children, stats, show, status, subagents."""
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from meridian.lib.bootstrap.services import (
@@ -20,6 +20,7 @@ from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.message.reply import can_receive_reply
 from meridian.lib.ops.locate import (
     locate_chat,
     resolve_spawn_target,
@@ -33,8 +34,8 @@ from meridian.lib.ops.work_attachment import resolve_current_work_alias
 from meridian.lib.ops.work_membership import work_spawns
 from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.state import history_index, session_store
-from meridian.lib.state.caller import same_runtime_root
-from meridian.lib.state.history_index import indexed_spawn_scan
+from meridian.lib.state.caller import caller_in, same_runtime_root
+from meridian.lib.state.history_index import HistoryIndex, indexed_spawn_scan
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.machine_ids import recent_claim_roots
 from meridian.lib.state.paths import LaunchPaths
@@ -43,15 +44,17 @@ from meridian.lib.state.primary_meta import (
 )
 from meridian.lib.state.project_identity import ADHOC_PROJECT_ID_PREFIX, ProjectNames
 from meridian.lib.state.runtime_root import runtime_root_project_id
+from meridian.lib.state.session_fold import SessionRecord
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import (
     overlay_derived,
 )
-from meridian.lib.state.spawn_tree import collect_descendants
+from meridian.lib.state.spawn_tree import collect_descendants, iter_descendant_ids
 from meridian.lib.state.user_paths import get_user_home, project_lifetime_lock_path
 
 from .models import (
     ModelStats,
+    PrimaryFacts,
     SpawnChildrenInput,
     SpawnDetailOutput,
     SpawnListEntry,
@@ -87,18 +90,56 @@ def _surface_primary_activity(status: str, activity: str | None) -> str | None:
     return (activity or "").strip() or "unknown"
 
 
-def _chat_work_ids(runtime_root: Path, rows: Sequence[SpawnRecord]) -> dict[str, str | None]:
-    """Each row's chat's current work item, as `spawn show` reports it (the row keeps launch-time).
+def _chat_records(runtime_root: Path, rows: Sequence[SpawnRecord]) -> dict[str, SessionRecord]:
+    """Each row's entry chat's session record, from the history index.
 
-    One pass over the session store for all rows.
+    The record holds the chat's current work item, as `spawn show` reports it (the row keeps
+    the launch-time one), and where a primary's terminal is. The index, not a replay of
+    ``sessions.jsonl``: that file holds every chat the project ever had, and replaying it
+    cost a busy project 300 ms per list.
     """
 
+    chat_ids = {row.entry_chat_id for row in rows if row.entry_chat_id}
     return {
-        record.chat_id: record.active_work_id
-        for record in session_store.get_session_records(
-            runtime_root, {row.entry_chat_id for row in rows if row.entry_chat_id}
-        )
+        record.chat_id: record for record in HistoryIndex(runtime_root).sessions(chat_ids=chat_ids)
     }
+
+
+def _active_children(runtime_root: Path) -> Callable[[str], int]:
+    """Counts the running spawns under a spawn, at any depth.
+
+    Only running rows are read: closing a spawn cancels the spawns under it, so a running
+    spawn's ancestors are running too.
+    """
+
+    rows = overlay_derived(
+        runtime_root, indexed_spawn_scan(runtime_root, statuses=set(ACTIVE_SPAWN_STATUSES)).records
+    )
+    children: dict[str, list[str]] = {}
+    for row in rows:
+        if row.parent_id and is_active_spawn_status(row.status):
+            children.setdefault(row.parent_id, []).append(row.id)
+    return lambda spawn_id: sum(1 for _ in iter_descendant_ids(spawn_id, children))
+
+
+def _primary_facts(
+    runtime_root: Path,
+    row: SpawnRecord,
+    session: SessionRecord | None,
+    launch_cwd: str | None,
+    *,
+    active_children: Callable[[str], int],
+    caller: str | None,
+) -> PrimaryFacts:
+    return PrimaryFacts(
+        chat_id=row.continue_chat_id,
+        reachable=can_receive_reply(row, runtime_root),
+        active_children=active_children(row.id),
+        is_caller=row.id == caller,
+        mux_terminal=session.mux_terminal if session is not None else None,
+        harness=row.harness or "",
+        cwd=launch_cwd or row.execution_cwd or row.task_cwd or "",
+    )
 
 
 def _spawn_display_label(row: SpawnRecord) -> str | None:
@@ -151,7 +192,7 @@ def _listed_rows(runtime_root: Path, payload: SpawnListInput) -> list[SpawnRecor
 def _list_entries(
     runtime_root: Path, rows: Sequence[SpawnRecord], *, machine: str | None, names: ProjectNames
 ) -> list[SpawnListEntry]:
-    chat_work = _chat_work_ids(runtime_root, rows)
+    chats = _chat_records(runtime_root, rows)
     project_id = runtime_root_project_id(runtime_root)
     # An ad-hoc project's rows show no ID, but its name needs it to tell its folder's own.
     name_id = (
@@ -159,19 +200,32 @@ def _list_entries(
         if project_id is None and runtime_root.name.startswith(ADHOC_PROJECT_ID_PREFIX)
         else project_id
     )
+    has_primary = any((row.kind or "").strip() == "primary" for row in rows)
+    active_children = _active_children(runtime_root) if has_primary else None
+    caller = caller_in(runtime_root)
     entries: list[SpawnListEntry] = []
     for row in rows:
         kind = "primary" if (row.kind or "").strip() == "primary" else None
         managed_backend = False
         activity: str | None = None
         surfaced_activity: str | None = None
+        primary: PrimaryFacts | None = None
         session_id = row.harness_session_id
-        if kind == "primary":
+        chat = chats.get(row.entry_chat_id or "")
+        if kind == "primary" and active_children is not None:
             metadata = read_primary_surface_metadata(LaunchPaths.for_row(runtime_root, row))
             managed_backend = metadata.managed_backend
             activity = metadata.activity
             session_id = metadata.harness_session_id or session_id
             surfaced_activity = _surface_primary_activity(row.status, activity)
+            primary = _primary_facts(
+                runtime_root,
+                row,
+                chat,
+                metadata.launch_cwd,
+                active_children=active_children,
+                caller=caller,
+            )
         entries.append(
             SpawnListEntry(
                 spawn_id=row.id,
@@ -184,7 +238,7 @@ def _list_entries(
                 model=row.model or "",
                 agent=row.agent or None,
                 desc=_spawn_display_label(row),
-                work_id=chat_work.get(row.entry_chat_id or ""),
+                work_id=chat.active_work_id if chat is not None else None,
                 idle=spawn_idle(row, session_id, activity),
                 kind=kind,
                 activity=surfaced_activity,
@@ -199,6 +253,7 @@ def _list_entries(
                     ),
                     machine=machine,
                 ),
+                primary=primary,
             )
         )
     return entries
@@ -382,14 +437,14 @@ def spawn_children_sync(
             )
         )
     )
-    chat_work = _chat_work_ids(runtime_root, children)
+    chats = _chat_records(runtime_root, children)
     entries = tuple(
         SpawnListEntry(
             spawn_id=row.id,
             status=row.status,
             model=row.model or "",
             agent=row.agent or None,
-            work_id=chat_work.get(row.entry_chat_id or ""),
+            work_id=(chat.active_work_id if (chat := chats.get(row.entry_chat_id or "")) else None),
             idle=spawn_idle(row, row.harness_session_id, None),
             desc=_spawn_display_label(row),
             duration_secs=row.total_usage.duration_secs,

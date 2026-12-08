@@ -7,8 +7,8 @@ and a reply command when one is available.
 ## Send a message and read the reply
 
 Two sessions, a lead and a reviewer, both running. Each session's chat ID is in its
-environment (`echo $MERIDIAN_CHAT_ID`), and `meridian spawn list --global --json` lists
-every running session on the machine with its `chat_id`. The lead sends:
+environment (`echo $MERIDIAN_CHAT_ID`), and `meridian live` lists every running primary
+session on the machine with its chat ID (`--json` for scripts). The lead sends:
 
 ```bash
 meridian message c20391 "The API change is merged; rebase before you review."

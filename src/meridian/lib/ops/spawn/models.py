@@ -18,6 +18,7 @@ from meridian.lib.launch.request import NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.mars import MarsModelRow, MarsRoute
 from meridian.lib.platform import get_home_path
+from meridian.lib.platform.mux import MuxTerminal
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
 
 
@@ -780,6 +781,35 @@ class SpawnLocation(BaseModel):
     machine: str | None
 
 
+class PrimaryFacts(BaseModel):
+    """What a listed primary adds: how to reach it and what runs under it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    chat_id: str | None
+    reachable: bool
+    """A message to it would find a route: it runs and its control socket exists."""
+    active_children: int
+    """Running spawns under it, at any depth."""
+    is_caller: bool
+    """The session that ran the command."""
+    mux_terminal: MuxTerminal | None
+    # Text-only: `meridian live --details` prints them; JSON leaves them out.
+    harness: str = ""
+    cwd: str = ""
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "chat_id": self.chat_id,
+            "reachable": self.reachable,
+            "active_children": self.active_children,
+            "is_caller": self.is_caller,
+            "mux_terminal": (
+                self.mux_terminal.model_dump() if self.mux_terminal is not None else None
+            ),
+        }
+
+
 class SpawnListEntry(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -797,6 +827,7 @@ class SpawnListEntry(BaseModel):
     duration_secs: float | None
     cost_usd: float | None
     located: SpawnLocation | None = None
+    primary: PrimaryFacts | None = None
 
     def display_status(self) -> str:
         shown = (self.status_display or "").strip()
@@ -869,6 +900,8 @@ class SpawnListOutput(BaseModel):
                 payload_entry["managed_backend"] = True
             if entry.located is not None:
                 payload_entry.update(entry.located.model_dump())
+            if entry.primary is not None:
+                payload_entry.update(entry.primary.as_json())
             serialized_spawns.append(payload_entry)
 
         payload: dict[str, object] = {
