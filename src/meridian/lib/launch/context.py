@@ -1779,6 +1779,11 @@ def bind_launch_context(
         chat_id=launching_chat_id,
         work_link=None if is_primary_launch else bound_work_link,
         task_link=None if is_primary_launch else bound_task_link,
+        shell_cwd=(
+            resolved_control_root
+            if directory_context.logical_task_cwd != resolved_control_root
+            else None
+        ),
         shell_env=prompt_policy.meridian_shell_env,
     )
     conversation_intent = resolved_request.session.conversation_intent
