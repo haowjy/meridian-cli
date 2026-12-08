@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.16] - 2026-12-08
+
+### Added
+- Per-session Spend & cache hit popover (`$X.XX ▾`) in the dashboard's session header, summing reported cost, raw input/output/cache tokens, cumulative cache hit rate, and per-spawn share from `SpawnRecord.total_usage`.
+
+### Changed
+- Reworked `meridian dashboard` with a warm-grey chrome / paper sheet visual system (Light and Dark toggle), centered layout, distinct Work containers on the live triage landing view (laptop and phone), one-line active work items in the left rail with `Recent` and `Idle / COLD` folded by default, clickable `herdr`/`tmux` attach copy on rows, hover `Copy message`, and a triage-first session detail layout (Spawns and Where it ended above the fold; What it was asked and secondary commands folded).
+
 ## [0.35.15] - 2026-12-08
 
 ### Fixed
