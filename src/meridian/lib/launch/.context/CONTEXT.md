@@ -191,6 +191,12 @@ Do not inherit `MERIDIAN_TASK_DIR` itself: in a managed run it names the launche
 link. A checkout derived from an item follows later work switches. Pass literal paths to the
 Meridian MCP tool; it does not expand shell variables or follow a shell's working directory.
 
+The harness still starts in the control root, where Mars output loads (#282). A spawn whose
+checkout is elsewhere reads the control root through every relative path, so its
+`# Meridian spawn` block says so beside the task link, the one place it is per-launch.
+Showing the resolved directory instead would give it a second path to write, one that goes
+stale on the next switch.
+
 An item's task directory that is not a folder here (deleted, or recorded on another
 machine; `work_store.task_dir_here`) resolves exactly as if none were set, plus the reader's
 note, without changing stored work state; `cwd.py` looks items up through `_ItemTaskDirs` so

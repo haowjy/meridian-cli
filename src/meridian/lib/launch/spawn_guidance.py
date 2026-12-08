@@ -146,6 +146,15 @@ def _task_link_line(task_link: Path, *, detail: str = "", note: str = "", env: b
     )
 
 
+def _shell_cwd_warning(shell_cwd: Path, *, env: bool = True) -> str:
+    return (
+        f"- Your shell starts in `{shell_cwd.as_posix()}`"
+        f"{_env_ref('MERIDIAN_PROJECT_DIR', shown=env)}, not in the source checkout: "
+        "relative paths and plain `git` read the wrong tree. Put the source checkout path "
+        "in every command."
+    )
+
+
 def _chat_lines(chat_id: str | None, project_root: Path, *, env: bool = True) -> list[str]:
     resolved_chat_id = (chat_id or "").strip()
     if not resolved_chat_id:
@@ -278,13 +287,13 @@ def build_capabilities_prompt(
             )
         )
     elif paths_in_user_turn:
-        # The user turn names the link; naming the directory it resolves to here would
-        # be a second answer to "where do I work".
+        # The user turn names the link, and warns there when the shell starts outside the
+        # checkout; naming either directory here would be a second answer to "where do I
+        # work", and would split the cache prefix sibling spawns share.
         lines.append(
-            f"- Shell cwd is `{control_path}`{project_env}; your work directory and "
-            "source checkout are the links in this spawn's `# Meridian spawn` block. Write "
-            "those literal paths, never the directories they resolve to; inspect: "
-            f"`meridian task-dir`{spawn_suffix}."
+            "- Your work directory and source checkout are the links in this spawn's "
+            "`# Meridian spawn` block. Write those literal paths, never the directories "
+            f"they resolve to; inspect: `meridian task-dir`{spawn_suffix}."
         )
     elif task_dir == control_root:
         lines.append(
@@ -336,8 +345,11 @@ def build_launch_facts_prompt(
     chat_id: str | None = None,
     work_link: Path | None = None,
     task_link: Path | None = None,
+    shell_cwd: Path | None = None,
     shell_env: bool = True,
 ) -> str:
+    """``shell_cwd`` is where the harness shell starts, given only when it is not the checkout."""
+
     lines: list[str] = []
     own_spawn_id = (spawn_id or "").strip()
     if own_spawn_id:
@@ -358,6 +370,8 @@ def build_launch_facts_prompt(
         lines.append(_work_link_line(work_link, env=shell_env))
     if task_link is not None:
         lines.append(_task_link_line(task_link, env=shell_env))
+        if shell_cwd is not None:
+            lines.append(_shell_cwd_warning(shell_cwd, env=shell_env))
     if not lines:
         return ""
     return "\n".join((_LAUNCH_FACTS_HEADING, "", *lines))
