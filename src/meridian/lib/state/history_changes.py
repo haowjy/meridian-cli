@@ -31,10 +31,14 @@ from meridian.lib.state.session_fold import SUPPORTED_SESSION_EVENT_VERSIONS
 # never validate rows they cannot read.
 SCHEMA_VERSION = 16
 
+# (index schema, session event format): orders namespaces from older to newer builds.
+HistoryNamespace = tuple[int, int]
+CURRENT_NAMESPACE: HistoryNamespace = (SCHEMA_VERSION, max(SUPPORTED_SESSION_EVENT_VERSIONS))
 
-def versioned(stem: str) -> str:
-    session_version = max(SUPPORTED_SESSION_EVENT_VERSIONS)
-    return f"{stem}-v{SCHEMA_VERSION}-sessions-v{session_version}"
+
+def versioned(stem: str, namespace: HistoryNamespace = CURRENT_NAMESPACE) -> str:
+    schema, sessions = namespace
+    return f"{stem}-v{schema}-sessions-v{sessions}"
 
 
 class HistoryCoordinationError(ValueError):

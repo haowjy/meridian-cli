@@ -139,10 +139,12 @@ there (`work_store.path_here`).
 ## index
 
 `history-index/`: the SQLite index used for listings and search. It finds new spawns by listing
-the root's `spawns/` directory. Deleting it loses nothing.
+the root's `spawns/` directory. Deleting it loses nothing. Each index format has its own files;
+an older format's are removed once no build has used them for a week.
 
 - Kind: store
-- Paths: `src/meridian/lib/state/history_index.py`, `src/meridian/lib/state/native_search_index.py`
+- Paths: `src/meridian/lib/state/history_index.py`, `src/meridian/lib/state/history_index_gc.py`,
+  `src/meridian/lib/state/native_search_index.py`
 
 ## roots
 

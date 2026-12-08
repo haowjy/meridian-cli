@@ -20,6 +20,18 @@ would bring the version bumps back. A new `mux_terminal` kind is different: this
 reads an unknown kind as no terminal, and the row it rewrites loses the value, so a new
 kind needs a new version or a `kind` this build already accepts.
 
+## Removing older namespaces
+
+`history_index_gc.py` removes a namespace older than this build's, run with the lock GC at
+primary launch and in doctor. Newer ones stay: a newer build may run after a downgrade. Locks
+cannot show an installed build that will query again, so the namespace must also be idle a week
+(mtime of its files; the database's atime where relatime records reads). An older build that
+queries after removal rebuilds its index, which is correct but slow. Removal holds the namespace's
+catch-up, database and marker locks, unlinked last, and runs in an order that is safe to stop at
+any step: the initialization latch first (left alone it would block the rebuild), a non-empty WAL
+folded in before the database goes (a stale WAL would be replayed into a rebuilt file), then the
+marker queue. A new namespaced file must be added to that module's list or it is left behind.
+
 ## Initialization and read budgets
 
 Cold builds have a separate initialization budget and latch an exhausted build;
