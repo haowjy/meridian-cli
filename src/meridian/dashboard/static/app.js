@@ -249,14 +249,17 @@ function sessionDotClass(session) {
   return session.warm ? "warm" : "cold";
 }
 
+// `state_words` is what `meridian live` prints for the session; unread and children sit beside it.
 function sessionStateLabel(session) {
-  if (session.state === "waiting") return h("span", { class: "state-text waiting" }, session.state_words);
-  if (session.unread > 0) return h("span", { class: "state-text unread" }, `${session.unread} unread`);
-  if (session.active_children > 0) {
-    return h("span", { class: "state-text working" }, `${session.active_children} ${session.active_children === 1 ? "child" : "children"}`);
-  }
-  if (session.state === "working") return h("span", { class: "state-text working" }, "working");
-  return h("span", { class: `state-text ${session.warm ? "warm" : "cold"}` }, session.state_words);
+  const cls = session.state === "waiting" || session.state === "working" ? session.state : session.warm ? "warm" : "cold";
+  const kids = session.active_children;
+  return h(
+    "span",
+    { class: "state-group" },
+    session.unread > 0 ? h("span", { class: "state-text unread" }, `${session.unread} unread`) : null,
+    kids > 0 ? h("span", { class: "state-text working" }, `${kids} ${kids === 1 ? "child" : "children"}`) : null,
+    h("span", { class: `state-text ${cls}` }, session.state_words),
+  );
 }
 
 function spawnState(status) {
@@ -299,13 +302,26 @@ async function copyText(text) {
   return ok;
 }
 
-function flashCopied(el, originalText, ok) {
-  el.textContent = ok ? "Copied" : "Failed";
-  el.classList.toggle("copied", ok);
-  setTimeout(() => {
-    el.textContent = originalText;
-    el.classList.remove("copied");
-  }, 1300);
+// Wires `button` to copy `getText` (a string or an async function) and flash the result on
+// `textEl`. The button is captured up front: `ev.currentTarget` is null once the handler awaits.
+function copyAction(button, getText, label, textEl = button) {
+  button.addEventListener("click", async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    let ok = false;
+    try {
+      ok = await copyText(typeof getText === "function" ? await getText() : getText);
+    } catch (error) {
+      setStatus(String(error.message || error));
+    }
+    textEl.textContent = ok ? "Copied" : "Failed";
+    button.classList.toggle("copied", ok);
+    setTimeout(() => {
+      textEl.textContent = label;
+      button.classList.remove("copied");
+    }, 1300);
+  });
+  return button;
 }
 
 function termCopyButton(term, attachCmd) {
@@ -315,44 +331,18 @@ function termCopyButton(term, attachCmd) {
     return h("span", { class: "term-copy", title: `${term.kind} ${label}` }, icon("term"), label);
   }
   const textSpan = h("span", {}, label);
-  return h(
+  const button = h(
     "button",
-    {
-      class: "term-copy",
-      type: "button",
-      title: `Copy: ${attachCmd}`,
-      "aria-label": `Copy attach command for ${label}`,
-      onclick: async (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const ok = await copyText(attachCmd);
-        flashCopied(textSpan, label, ok);
-        ev.currentTarget.classList.toggle("copied", ok);
-        setTimeout(() => ev.currentTarget.classList.remove("copied"), 1300);
-      },
-    },
+    { class: "term-copy", type: "button", title: `Copy: ${attachCmd}`, "aria-label": `Copy attach command for ${label}` },
     icon("term"),
     textSpan,
   );
+  return copyAction(button, attachCmd, label, textSpan);
 }
 
 function hoverMessageButton(cmd) {
   if (!cmd) return null;
-  return h(
-    "button",
-    {
-      class: "hover-act",
-      type: "button",
-      title: `Copy: ${cmd}`,
-      onclick: async (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const ok = await copyText(cmd);
-        flashCopied(ev.currentTarget, "Copy message", ok);
-      },
-    },
-    "Copy message",
-  );
+  return copyAction(h("button", { class: "hover-act", type: "button", title: `Copy: ${cmd}` }, "Copy message"), cmd, "Copy message");
 }
 
 // --- Popovers (close on outside click or Escape) ---------------------------------------------
@@ -883,18 +873,7 @@ async function filesTab(r, work) {
         "div",
         { class: "path-bar" },
         h("code", { title: work.work_dir }, work.work_dir),
-        h(
-          "button",
-          {
-            class: "btn",
-            type: "button",
-            onclick: async (ev) => {
-              const ok = await copyText(work.work_dir);
-              flashCopied(ev.currentTarget, "Copy path", ok);
-            },
-          },
-          "Copy path",
-        ),
+        copyAction(h("button", { class: "btn", type: "button" }, "Copy path"), work.work_dir, "Copy path"),
       )
     : null;
 
@@ -1041,20 +1020,7 @@ function moreMenuAnchor(view, r) {
   const trigger = h("button", { class: "btn", type: "button" }, "More ▾");
   const items = [];
 
-  const copyItem = (label, getText) =>
-    h(
-      "button",
-      {
-        class: "menu-item",
-        type: "button",
-        onclick: async (ev) => {
-          const text = typeof getText === "function" ? await getText() : getText;
-          const ok = await copyText(text);
-          flashCopied(ev.currentTarget, label, ok);
-        },
-      },
-      label,
-    );
+  const copyItem = (label, getText) => copyAction(h("button", { class: "menu-item", type: "button" }, label), getText, label);
 
   if (t.message_command) items.push(copyItem("Copy message", t.message_command));
   if (t.resume_command) {
@@ -1112,36 +1078,9 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
 
   // Primary action button: Attach when terminal exists, else Continue/Fork
   let primaryBtn = null;
-  if (term && t.attach_command) {
-    primaryBtn = h(
-      "button",
-      {
-        class: "btn primary",
-        type: "button",
-        title: `Copy: ${t.attach_command}`,
-        onclick: async (ev) => {
-          const ok = await copyText(t.attach_command);
-          flashCopied(ev.currentTarget, "Attach", ok);
-        },
-      },
-      "Attach",
-    );
-  } else if (t.resume_command) {
-    const label = t.resume_command.includes(" --fork ") ? "Fork" : "Continue";
-    primaryBtn = h(
-      "button",
-      {
-        class: "btn primary",
-        type: "button",
-        title: `Copy: ${t.resume_command}`,
-        onclick: async (ev) => {
-          const ok = await copyText(t.resume_command);
-          flashCopied(ev.currentTarget, label, ok);
-        },
-      },
-      label,
-    );
-  }
+  const primary = (label, cmd) => copyAction(h("button", { class: "btn primary", type: "button", title: `Copy: ${cmd}` }, label), cmd, label);
+  if (term && t.attach_command) primaryBtn = primary("Attach", t.attach_command);
+  else if (t.resume_command) primaryBtn = primary(t.resume_command.includes(" --fork ") ? "Fork" : "Continue", t.resume_command);
 
   fill(
     headBox,
@@ -1237,9 +1176,12 @@ async function drawTree(box, r) {
       const body = await api("tree", { project: r.p, ref: r.ref, work: scoped ? r.work : null });
       const nodes = body.groups.flatMap((group) => group.spawns);
       count = nodes.length;
+      // Scoped to a work item, an empty list keeps the panel so "All" stays reachable.
       shown = nodes.length
         ? h("div", {}, ...nodes.map((node) => treeNode(node, r, scoped)))
-        : null;
+        : scoped
+          ? h("p", { class: "empty" }, `It spawned nothing on ${r.work}.`)
+          : null;
     } catch (error) {
       shown = h("p", { class: "error" }, error.message);
     }

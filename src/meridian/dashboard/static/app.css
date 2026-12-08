@@ -447,6 +447,7 @@ button {
   align-items: center;
   gap: 12px;
 }
+.state-group { display: inline-flex; align-items: center; gap: 8px; }
 
 .term-copy {
   display: inline-flex;
@@ -977,6 +978,9 @@ h1 {
   .sess-row { flex-wrap: wrap; gap: 6px 10px; padding: 10px 12px; }
   .sess-right { width: 100%; justify-content: space-between; padding-left: 17px; }
   .hover-act { display: none; }
-  .popover, .menu-pop { width: min(280px, calc(100vw - 28px)); }
+  /* The actions take their own row under the title; popovers open from its left edge. */
+  .head-actions { width: 100%; }
+  .popover-anchor { position: static; }
+  .popover, .menu-pop { left: 0; right: auto; width: min(280px, calc(100vw - 28px)); }
   .btn, .spend-pill, .icon-btn { min-height: 36px; }
 }
