@@ -126,11 +126,7 @@ def emit(payload: object, *, format_ctx: FormatContext | None = None) -> None:
     sink, flush_after = _resolve_sink(options)
     if isinstance(payload, CLIOutputProtocol):
         emit_output(
-            payload.to_cli_output(
-                format=options.output.format,
-                explicit_format=options.explicit_format,
-                agent_mode=is_agent_mode(),
-            ),
+            payload.to_cli_output(format=options.output.format),
             sink=sink,
             format_ctx=format_ctx,
         )

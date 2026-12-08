@@ -268,11 +268,7 @@ _LAUNCH_COMMANDS = ("spawn.create", "spawn.continue")
 
 
 class SpawnActionOutput(BaseModel):
-    """Spawn action result with distinct CLI and implicit agent projections.
-
-    ``to_cli_wire()`` is the explicit JSON contract. ``to_agent_wire()`` is
-    intentionally narrower for implicit agent-mode background spawns.
-    """
+    """Spawn action result: ``to_cli_wire()`` is its JSON contract."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -467,39 +463,13 @@ class SpawnActionOutput(BaseModel):
     def to_cli_wire(self) -> dict[str, object]:
         return self.to_wire()
 
-    def to_agent_wire(self) -> dict[str, object]:
-        if not (self.background and self.status == "running"):
-            return self.to_cli_wire()
-
-        wire: dict[str, object] = {"status": self.status}
-        if self.spawn_id is not None:
-            wire["spawn_id"] = self.spawn_id
-            wire.update(self._background_wait_fields(self.spawn_id))
-        if self.warning is not None:
-            wire["warning"] = self.warning
-            wire["warnings"] = self.warning.splitlines()
-        if self._has_distinct_task_cwd() and self.task_cwd is not None:
-            wire["task_cwd"] = self.task_cwd
-            if self.task_cwd_source is not None:
-                wire["task_cwd_source"] = self.task_cwd_source
-            if self.task_cwd_work_item is not None:
-                wire["task_cwd_work_item"] = self.task_cwd_work_item
-            if self.reference_anchor is not None:
-                wire["reference_anchor"] = self.reference_anchor
-        return wire
-
     def to_cli_output(
         self,
         *,
         format: str,
-        explicit_format: str | None,
-        agent_mode: bool,
     ) -> object:
-        _ = agent_mode
         if format != "json":
             return self
-        if explicit_format is None:
-            return self.to_agent_wire()
         return self.to_cli_wire()
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
@@ -1299,11 +1269,7 @@ class SpawnDetailOutput(BaseModel):
         self,
         *,
         format: str,
-        explicit_format: str | None,
-        agent_mode: bool,
     ) -> object:
-        _ = explicit_format
-        _ = agent_mode
         if format != "json":
             return self
         return self.to_cli_wire()
@@ -2035,11 +2001,7 @@ class SpawnWaitMultiOutput(BaseModel):
         self,
         *,
         format: str,
-        explicit_format: str | None,
-        agent_mode: bool,
     ) -> object:
-        _ = explicit_format
-        _ = agent_mode
         if format != "json":
             return self
         return self.to_cli_wire()

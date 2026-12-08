@@ -312,11 +312,7 @@ class WorkShowOutput(BaseModel):
         self,
         *,
         format: str,
-        explicit_format: str | None,
-        agent_mode: bool,
     ) -> object:
-        _ = explicit_format
-        _ = agent_mode
         if format != "json":
             return self
         return self.to_cli_wire()

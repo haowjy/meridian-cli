@@ -20,7 +20,6 @@ class OutputConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     format: OutputFormat
-    suppress_events: bool = False
 
 
 @runtime_checkable
@@ -31,8 +30,6 @@ class CLIOutputProtocol(Protocol):
         self,
         *,
         format: str,
-        explicit_format: str | None,
-        agent_mode: bool,
     ) -> object: ...
 
 
@@ -97,12 +94,10 @@ class TextSink:
         format: OutputFormat = "text",
         stdout: TextIO | None = None,
         stderr: TextIO | None = None,
-        emit_events: bool = True,
     ) -> None:
         self._format = format
         self._stdout = sys.stdout if stdout is None else stdout
         self._stderr = sys.stderr if stderr is None else stderr
-        self._emit_events = emit_events
 
     def result(self, payload: Any) -> None:
         self._render_result(payload, format_ctx=None)
@@ -138,15 +133,6 @@ class TextSink:
         _ = (exit_code, kind)
         print(f"error: {message}", file=self._stderr)
 
-    def event(self, payload: dict[str, Any]) -> None:
-        if not self._emit_events:
-            return
-        print(
-            json.dumps(_to_json_value(payload), separators=(",", ":")),
-            file=self._stderr,
-            flush=True,
-        )
-
     def flush(self) -> None:
         self._stdout.flush()
         self._stderr.flush()
@@ -158,13 +144,11 @@ class JsonSink:
         *,
         stdout: TextIO | None = None,
         stderr: TextIO | None = None,
-        emit_events: bool = True,
     ) -> None:
         self._stdout = sys.stdout if stdout is None else stdout
         self._stderr = sys.stderr if stderr is None else stderr
         self._result: JSONValue | str | None = None
         self._has_result = False
-        self._emit_events = emit_events
 
     def result(self, payload: Any) -> None:
         self._result = _to_json_value(payload)
@@ -197,15 +181,6 @@ class JsonSink:
             file=self._stderr,
         )
 
-    def event(self, payload: dict[str, Any]) -> None:
-        if not self._emit_events:
-            return
-        print(
-            json.dumps(_to_json_value(payload), separators=(",", ":")),
-            file=self._stderr,
-            flush=True,
-        )
-
     def flush(self) -> None:
         if self._has_result:
             print(json.dumps(self._result, sort_keys=True), file=self._stdout)
@@ -218,9 +193,9 @@ _NULL_SINK = NullSink()
 
 def create_sink(config: OutputConfig) -> OutputSink:
     if config.format == "json":
-        return JsonSink(emit_events=not config.suppress_events)
+        return JsonSink()
     if config.format == "text":
-        return TextSink(format=config.format, emit_events=not config.suppress_events)
+        return TextSink(format=config.format)
     return _NULL_SINK
 
 
