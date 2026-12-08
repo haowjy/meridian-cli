@@ -65,10 +65,10 @@ def record_reentry(record: SessionRecord, *, live: bool) -> SessionReentryDecisi
 
     if record.record_mode == "historical":
         return Blocked("historical record; read-only, cannot resume or fork")
-    if record.native_key() is None:
-        return Blocked("unbound native session; cannot resume or fork")
     if not _has_harness_session(record):
         return Blocked("no harness session recorded; cannot resume or fork")
+    if record.native_key() is None:
+        return Blocked("unbound native session; cannot resume or fork")
     if is_plugin_hosted(record.harness):
         # Resuming starts the plugin-held command; a chat whose plugin still holds it is open in a
         # terminal, and a fork of it would be a conversation Meridian cannot create.

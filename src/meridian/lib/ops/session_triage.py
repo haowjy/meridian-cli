@@ -84,6 +84,22 @@ def _subject_records(
     return root, chat, spawn
 
 
+def _asked(
+    messages: Sequence[TranscriptMessage], display: Callable[[str], str], *, spawned: bool
+) -> str | None:
+    """The first user turn without what Meridian put above it.
+
+    Only a spawn's first turn starts with the launch facts; a primary's starts with what the user
+    typed, so stripping it there could cut their first paragraph. Either can carry ``--from``.
+    """
+
+    def text(raw: str) -> str:
+        shown = display(raw)
+        return strip_context_refs(strip_launch_facts(shown) if spawned else shown)
+
+    return _turn(messages, "user", text)
+
+
 def session_triage(
     subject: Located | None,
     messages: Sequence[TranscriptMessage],
@@ -92,14 +108,11 @@ def session_triage(
 ) -> SessionTriage:
     """The triage facts for ``subject``; only the turns when the transcript is a bare file."""
 
-    # A spawn's first turn starts with what Meridian put above its brief.
-    asked = _turn(
-        messages, "user", lambda text: strip_context_refs(strip_launch_facts(display(text)))
-    )
     ended = _turn(list(reversed(messages)), "assistant", display)
     if subject is None:
-        return SessionTriage(asked=asked, ended=ended)
+        return SessionTriage(asked=_asked(messages, display, spawned=True), ended=ended)
     root, chat, spawn = _subject_records(subject)
+    asked = _asked(messages, display, spawned=chat is None or chat.kind != "primary")
     project = subject.project_root
     term = chat.mux_terminal if chat is not None else None
     facts: dict[str, object] = {
