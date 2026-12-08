@@ -40,7 +40,6 @@ from .execute_bg import (
 from .execute_init import (
     _announce_reserved_spawn,
     _build_params_request_metadata,
-    _emit_subrun_event,
     _materialize_spawn_work_item,
     _reserve_spawn,
     _spawn_background_worker_env,
@@ -233,13 +232,7 @@ def _prepare_then_reserve(
         payload=payload,
         project_root=project_paths.project_root,
     )
-    _announce_reserved_spawn(
-        context=context,
-        request=request,
-        runtime=runtime,
-        project_root=project_paths.project_root,
-        ctx=resolved_context,
-    )
+    _announce_reserved_spawn(context=context, project_root=project_paths.project_root)
     return context, preparation
 
 
@@ -617,28 +610,10 @@ def execute_spawn_blocking(
         if row is not None:
             status = row.status
         done_secs = duration
-        tokens_total: int | None = None
         if row is not None and row.terminal is not None:
             row_duration = row.terminal.duration_secs
             if row_duration is not None:
                 done_secs = row_duration
-            input_tokens = row.terminal.input_tokens
-            output_tokens = row.terminal.output_tokens
-            if input_tokens is not None and output_tokens is not None:
-                tokens_total = input_tokens + output_tokens
-        _emit_subrun_event(
-            {
-                "t": "meridian.spawn.done",
-                "id": spawn_id_text,
-                "exit": exit_code,
-                "secs": done_secs,
-                "tok": tokens_total,
-                "d": context.current_depth,
-            },
-            sink=runtime.sink,
-            ctx=resolved_context,
-        )
-
         return SpawnActionOutput(
             command="spawn.create",
             status=status,

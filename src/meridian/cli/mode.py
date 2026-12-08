@@ -73,29 +73,10 @@ def extract_forced_render_mode(argv: Sequence[str]) -> RenderMode | None:
     return forced
 
 
-def strip_mode_flags(argv: Sequence[str]) -> list[str]:
-    """Remove ``--mode`` global flags and their values from argv."""
-
-    cleaned: list[str] = []
-    index = 0
-    while index < len(argv):
-        token = argv[index]
-        if token == "--mode":
-            index += 2
-            continue
-        if token.startswith("--mode="):
-            index += 1
-            continue
-        cleaned.append(token)
-        index += 1
-    return cleaned
-
-
 __all__ = [
     "RenderMode",
     "extract_forced_render_mode",
     "is_agent_render_mode",
     "parse_render_mode",
     "resolve_render_mode",
-    "strip_mode_flags",
 ]

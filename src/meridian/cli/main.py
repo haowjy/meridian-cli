@@ -239,15 +239,14 @@ def _resolve_named_project(
     return options.model_copy(update={"project_named": True, "project_root": root})
 
 
-def _record_typed_path(render_mode: RenderMode) -> None:
+def _record_typed_path() -> None:
     """Record ``PATH`` for commands other machines send here (``machines.typed_path``), when a
     person typed this one: an agent's call, a hook's or a test's is not what a shell on this
     machine gives, and neither is a ``uv run`` from a checkout, whose environment's scripts
     come first."""
 
     if (
-        render_mode != "human"
-        or not (sys.stdin.isatty() and sys.stdout.isatty())
+        not (sys.stdin.isatty() and sys.stdout.isatty())
         or has_session_env(os.environ)
         or _runs_from_project_environment()
     ):
@@ -495,15 +494,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
         explicit_format=options.explicit_format,
         render_mode=options.render_mode,
     )
-    suppress_events = effective_agent_mode and options.explicit_format is None
-    options = options.model_copy(
-        update={
-            "output": OutputConfig(
-                format=resolved_format,
-                suppress_events=suppress_events,
-            )
-        }
-    )
+    options = options.model_copy(update={"output": OutputConfig(format=resolved_format)})
 
     descriptor = COMMAND_CATALOG.get(resolution.command_path) or classify_invocation(
         cleaned_args, COMMAND_CATALOG
@@ -532,7 +523,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
 
     # An SSH receiver can have a terminal without a person's shell PATH.
     if resolution.command_path != ("machine", "run"):
-        _record_typed_path(options.render_mode)
+        _record_typed_path()
     # Decide the machine before local project setup: the sender must not chdir to a remote path.
     with invocation_scope(options), project_named_scope(options.project_named):
         parsed = forward_or_parse(raw_args, resolution, descriptor)

@@ -1,5 +1,4 @@
 import json
-import time
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,6 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.depth import current_meridian_depth
 from meridian.lib.core.domain import PrimarySessionMetadata, Spawn
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import SpawnStartMetadata
 from meridian.lib.core.types import ModelId
 from meridian.lib.launch.continue_launch import ContinueHold
@@ -80,23 +78,6 @@ class _SpawnContext(BaseModel):
     @property
     def runtime_root(self) -> Path:
         return self.launch.runtime_root
-
-
-def _emit_subrun_event(
-    payload: dict[str, Any],
-    *,
-    sink: OutputSink,
-    ctx: RuntimeContext | None = None,
-) -> None:
-    resolved_context = runtime_context(ctx)
-    if not resolved_context.is_nested:
-        return
-    event_payload = dict(payload)
-    event_payload["v"] = 1
-    parent_id = str(resolved_context.spawn_id or "")
-    event_payload["parent"] = parent_id or None
-    event_payload["ts"] = time.time()
-    sink.event(event_payload)
 
 
 def _spawn_background_worker_env(
@@ -270,42 +251,9 @@ def _materialize_spawn_work_item(
     return context.model_copy(update={"work_id": final_work_id})
 
 
-def _emit_spawn_start_subrun_event(
-    *,
-    spawn_id: str,
-    request: SpawnRequest,
-    current_depth: int,
-    sink: OutputSink,
-    ctx: RuntimeContext | None = None,
-) -> None:
-    run_start_event: dict[str, Any] = {
-        "t": "meridian.spawn.start",
-        "id": spawn_id,
-        "model": request.model or "",
-        "d": current_depth,
-    }
-    if request.agent is not None:
-        run_start_event["agent"] = request.agent
-    _emit_subrun_event(run_start_event, sink=sink, ctx=ctx)
-
-
-def _announce_reserved_spawn(
-    *,
-    context: _SpawnContext,
-    request: SpawnRequest,
-    runtime: OperationRuntime,
-    project_root: Path,
-    ctx: RuntimeContext | None = None,
-) -> None:
+def _announce_reserved_spawn(*, context: _SpawnContext, project_root: Path) -> None:
     service = build_spawn_lifecycle_service_from_roots(project_root, context.runtime_root)
     service.announce(str(context.spawn.spawn_id))
-    _emit_spawn_start_subrun_event(
-        spawn_id=str(context.spawn.spawn_id),
-        request=request,
-        current_depth=context.current_depth,
-        sink=runtime.sink,
-        ctx=ctx,
-    )
 
 
 def _build_params_request_metadata(
@@ -386,7 +334,6 @@ __all__ = [
     "_SpawnContext",
     "_announce_reserved_spawn",
     "_build_params_request_metadata",
-    "_emit_subrun_event",
     "_materialize_spawn_work_item",
     "_reserve_spawn",
     "_spawn_background_worker_env",

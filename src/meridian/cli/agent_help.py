@@ -18,9 +18,6 @@ from attrs import evolve
 from cyclopts.help.formatters.plain import PlainFormatter
 
 from meridian.cli.command_groups import (
-    AGENT_CORE_SUBCOMMANDS,
-    AGENT_HELP_SUPPLEMENTS,
-    AGENT_VISIBLE_SUBCOMMANDS,
     GROUPS,
     group_app,
     group_apps_with_static_apps,
@@ -362,9 +359,6 @@ def print_curated_group_help(
 
 
 __all__ = [
-    "AGENT_CORE_SUBCOMMANDS",
-    "AGENT_HELP_SUPPLEMENTS",
-    "AGENT_VISIBLE_SUBCOMMANDS",
     "ALIGNED_PLAIN_FORMATTER",
     "AlignedPlainFormatter",
     "curated_group_help_target",

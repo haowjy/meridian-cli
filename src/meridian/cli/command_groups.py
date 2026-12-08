@@ -626,24 +626,6 @@ COMMAND_REGISTRATION: dict[str, str] = {
     if spec.registration_bucket is not None
 }
 
-AGENT_VISIBLE_SUBCOMMANDS: dict[str, tuple[str, ...]] = {
-    name: spec.help.agent_subcommands
-    for name, spec in COMMAND_GROUP_SPECS.items()
-    if spec.help.agent_subcommands is not None
-}
-
-AGENT_CORE_SUBCOMMANDS: dict[str, tuple[str, ...]] = {
-    name: spec.help.agent_core_subcommands
-    for name, spec in COMMAND_GROUP_SPECS.items()
-    if spec.help.agent_core_subcommands is not None
-}
-
-AGENT_HELP_SUPPLEMENTS: dict[str, str] = {
-    name: spec.help.agent_notes
-    for name, spec in COMMAND_GROUP_SPECS.items()
-    if spec.help.agent_notes is not None
-}
-
 
 def register_group_app(name: str, app: App) -> None:
     """Record a Cyclopts group ``App`` for curated help lookup."""
@@ -693,11 +675,8 @@ def render_group_help(group_name: str, *, agent_mode: bool, advanced: bool = Fal
 
 
 __all__ = [
-    "AGENT_CORE_SUBCOMMANDS",
     "AGENT_DESCRIPTION_OVERRIDES",
-    "AGENT_HELP_SUPPLEMENTS",
     "AGENT_ROOT_COMMANDS",
-    "AGENT_VISIBLE_SUBCOMMANDS",
     "COMMAND_GROUP_SPECS",
     "COMMAND_REGISTRATION",
     "GROUPS",
