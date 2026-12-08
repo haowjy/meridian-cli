@@ -77,8 +77,9 @@ An agent whose profile sets [`cross-family: lab`](reference/agent-profile.md#cro
 avoids running on a model from the same lab as the spawning session: when its default shares your
 session's lab, a fresh spawn takes the first eligible backup from another lab instead (in the
 profile's `models` order, skipping `no-fallback` entries and unavailable models). Pass `-m MODEL`
-to override it for one spawn. `meridian spawn subagents NAME` shows the substitution before you
-launch:
+to override it for one spawn, or turn it off for every agent with `cross-family = []` under
+`[settings]` in `~/.mars/config.toml` ([how](reference/agent-profile.md#cross-family)).
+`meridian spawn subagents NAME` shows the substitution before you launch:
 
 ```text
 reviewer runs on neon (gemini-4-neon) · agy · medium, in place of its default opus (same lab as your model)   [~/project/.mars/agents/reviewer.md]

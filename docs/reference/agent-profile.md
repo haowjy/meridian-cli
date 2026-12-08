@@ -181,8 +181,12 @@ excluded) and picks the first eligible backup from another lab.
   `mode: primary`. Direct primary launches (`meridian -a NAME`), `--continue`, `--fork` (including
   `--fork-fresh`), and sessions whose launch model Meridian does not know skip cross-family
   selection and keep ordinary model resolution.
+- Turn it off for every agent with `cross-family = []` under `[settings]` in `~/.mars/config.toml`
+  (or a project's `mars.toml` / `mars.local.toml`), with `min_mars_version = "0.46.1"` in the same
+  file. Agents a package adds later are covered too.
 - Turn it on or off for one agent in `mars.toml`, `mars.local.toml` or `~/.mars/config.toml` with
-  `cross-family = "lab"` or `cross-family = []` under `[agents.NAME]`.
+  `cross-family = "lab"` or `cross-family = []` under `[agents.NAME]`. This beats `[settings]`, so
+  one agent can keep it while the rest are off.
 
 `meridian spawn subagents NAME` shows what a spawn from the current session will run and why a
 same-lab default was passed over:
