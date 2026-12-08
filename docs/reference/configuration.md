@@ -531,14 +531,14 @@ setting them (except `MERIDIAN_PROJECT_DIR`, `MERIDIAN_HOME` and `MERIDIAN_CONFI
 | `MERIDIAN_CHAT_ID` | The chat of the session that launched this run; a launch snapshot (commands read the run's own chat row, which follows `/clear` and `/resume`) |
 | `MERIDIAN_ACTIVE_WORK_ID` | The attached work item's slug, informational (commands read the item from the chat row) |
 | `MERIDIAN_ACTIVE_WORK_DIR` | A stable per-chat symlink (`sessions/<chat>/work`) to the work directory; follows `work start`, `switch`, `rename`, the archive on `done` and back on `reopen` |
-| `MERIDIAN_TASK_DIR` | A stable per-chat symlink (`sessions/<chat>/task`) to the source checkout; follows `meridian task-dir`, `work task-dir` and `work switch`. Outside a managed run an exported value is an explicit checkout, like `--task-dir` |
+| `MERIDIAN_TASK_DIR` | A stable per-chat symlink (`sessions/<chat>/task`) to the task directory, where the work happens; follows `meridian task-dir`, `work task-dir` and `work switch`. Outside a managed run an exported value is an explicit checkout, like `--task-dir` |
 | `MERIDIAN_CONTEXT_<NAME>_DIR` | The directory of each named context (`work`, `kb`, `[context.NAME]`) |
 
 Every session points `MERIDIAN_ACTIVE_WORK_DIR` and `MERIDIAN_TASK_DIR` at those symlinks. A harness
 that matches file-permission rules against literal paths (Claude Code) does not follow them: a
 profile's scoped `Edit` grant on the real path does not authorize a write through the link, so a
 scoped rule needs the link's parent (`sessions/<chat>/`). Meridian's own grant covers the runtime
-root, which holds both links. Precedence for the source checkout and how work items use these links:
+root, which holds both links. Precedence for the task directory and how work items use these links:
 [Organizing work](../work.md).
 
 **Runtime policy.** These override the profile for one spawn; they sit above project config and below

@@ -394,7 +394,7 @@ Teaching: [Organizing work](../work.md).
 | Command | Does |
 | --- | --- |
 | `meridian work` | Dashboard: active work items and spawns |
-| `meridian work start LABEL [--task-dir PATH]` | Create a work item if missing, or switch to it; optionally set its source checkout |
+| `meridian work start LABEL [--task-dir PATH]` | Create a work item if missing, or switch to it; optionally set its task directory |
 | `meridian work list [--done] [--all] [-n N]` | List work items; `--done` shows done and archived ones (10 by default) |
 | `meridian work show [SLUG]` | One item, its directory, its active spawns, a count of finished ones and the `spawn list --work` command that lists them. In `--json`, `spawns` holds active spawns and `spawn_counts` the totals by status. No attached item: exit 0 and JSON `null` |
 | `meridian work current` | The active work directory (a primary's attached item, otherwise its launch-bound or ambient scope) |
