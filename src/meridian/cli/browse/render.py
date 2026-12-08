@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 _AGE_WIDTH = 4
 _GAP = "  "
 LIST_HEADER_HEIGHT = 3
-DETAIL_HEADER_HEIGHT = 6
 
 
 def _age(row: SessionListRow) -> str:
@@ -223,11 +222,32 @@ def _stamp(iso: str) -> str:
     return f"{local:%Y-%m-%d %H:%M} ({relative_time(iso)})"
 
 
+_ATTACH_LABEL = " attach "
+
+
+def _attach_lines(state: DetailState, width: int) -> list[StyleAndTextTuples]:
+    """The attach command whole, wrapped rather than clipped so it can be copied."""
+
+    term = state.row.mux_terminal if state.row is not None else None
+    command = (attach_command(term, os.environ) if term is not None else None) or "-"
+    # Continuation rows start at column 0: an indent would put spaces inside the
+    # copied command.
+    first = max(1, width - len(_ATTACH_LABEL))
+    rest = command[first:]
+    lines: list[StyleAndTextTuples] = [[("class:label", _ATTACH_LABEL), ("", command[:first])]]
+    step = max(1, width)
+    for at in range(0, len(rest), step):
+        lines.append([("", rest[at : at + step])])
+    return lines
+
+
+def detail_header_height(state: DetailState, width: int) -> int:
+    return 5 + len(_attach_lines(state, width))
+
+
 def detail_header(state: DetailState, width: int) -> StyleAndTextTuples:
     row = state.row
     harness = row.harness if row is not None else ""
-    term = row.mux_terminal if row is not None else None
-    attach = (attach_command(term, os.environ) if term is not None else None) or "-"
     work = (row.work_label if row else None) or "-"
     agent = (row.agent if row else "") or "-"
     model = state.model or (row.model if row else "") or "-"
@@ -249,7 +269,7 @@ def detail_header(state: DetailState, width: int) -> StyleAndTextTuples:
     lines: list[StyleAndTextTuples] = [
         [("bold", f" {state.chat_id}"), ("", f"  {harness}")],
         pair(("term", (row.term_label if row else "") or "-"), ("work", work)),
-        [("class:label", " attach "), ("", clip(attach, max(0, width - len(" attach "))))],
+        *_attach_lines(state, width),
         pair(("agent", agent), ("model", model)),
         pair(("created", created), ("last turn", last)),
         [("class:hint", clip(f"──{shown} ".ljust(width, "─"), width))],

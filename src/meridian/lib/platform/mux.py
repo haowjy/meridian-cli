@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 from collections.abc import Mapping
 from typing import Literal, cast
@@ -25,7 +26,8 @@ class MuxTerminal(BaseModel):
     ``id`` is empty for a record an older build wrote, which kept only the tmux name.
     """
 
-    model_config = ConfigDict(frozen=True, extra="ignore")
+    # Fields a newer build adds survive this build's session index rows.
+    model_config = ConfigDict(frozen=True, extra="allow")
 
     kind: Literal["tmux", "herdr"]
     id: str = ""
@@ -47,6 +49,10 @@ def valid_id(kind: Literal["tmux", "herdr"], value: str) -> bool:
     return bool((_TMUX_PANE if kind == "tmux" else _HERDR_TERMINAL).fullmatch(value))
 
 
+def _tmux_socket(env: Mapping[str, str]) -> str:
+    return env.get("TMUX", "").partition(",")[0]
+
+
 def current_mux_terminal(env: Mapping[str, str]) -> MuxTerminal | None:
     """The mux terminal ``env`` runs in, from the environment alone."""
 
@@ -54,7 +60,7 @@ def current_mux_terminal(env: Mapping[str, str]) -> MuxTerminal | None:
     if pane := env.get("TMUX_PANE"):
         if not valid_id("tmux", pane):
             return None
-        return MuxTerminal(kind="tmux", id=pane, socket=env.get("TMUX", "").partition(",")[0])
+        return MuxTerminal(kind="tmux", id=pane, socket=_tmux_socket(env))
     if (terminal := env.get("HC_TERMINAL_ID")) and valid_id("herdr", terminal):
         return MuxTerminal(kind="herdr", id=terminal)
     return None
@@ -70,7 +76,7 @@ def _run(argv: list[str]) -> str | None:
     return result.stdout
 
 
-def _tmux_argv(term: MuxTerminal, *args: str) -> list[str]:
+def tmux_argv(term: MuxTerminal, *args: str) -> list[str]:
     return ["tmux", *(("-S", term.socket) if term.socket else ()), *args]
 
 
@@ -96,7 +102,7 @@ def with_name(term: MuxTerminal | None) -> MuxTerminal | None:
     if term is None or not term.id:
         return term
     if term.kind == "tmux":
-        output = _run(_tmux_argv(term, "display-message", "-p", "-t", term.id, "#S:#W"))
+        output = _run(tmux_argv(term, "display-message", "-p", "-t", term.id, "#S:#W"))
         name = (output or "").strip()
         # tmux succeeds for a vanished pane but expands its session and window as ":".
         if not name.partition(":")[0]:
@@ -108,16 +114,26 @@ def with_name(term: MuxTerminal | None) -> MuxTerminal | None:
 
 
 def attach_command(term: MuxTerminal, env: Mapping[str, str]) -> str | None:
-    """The command that puts a reader running in ``env`` on ``term``."""
+    """The shell command that puts a reader running in ``env`` on ``term``."""
 
     if not term.id:
         return None
     if term.kind == "herdr":
-        return f"hc attach {term.id}"
-    socket = f"-S {term.socket} " if term.socket else ""
-    # switch-client outside tmux fails with "no current client".
-    verb = "switch-client" if env.get("TMUX") else "attach"
-    return f"tmux {socket}{verb} -t {term.id}"
+        return shlex.join(["hc", "attach", term.id])
+    if term.socket and term.socket == _tmux_socket(env):
+        # The reader's own server: move its client rather than nest a second one.
+        return shlex.join(tmux_argv(term, "switch-client", "-t", term.id))
+    # From inside another tmux server, switch-client would move that server's
+    # client, and a nested attach is refused while TMUX is set.
+    prefix = ["env", "-u", "TMUX"] if env.get("TMUX") else []
+    return shlex.join([*prefix, *tmux_argv(term, "attach", "-t", term.id)])
 
 
-__all__ = ["MuxTerminal", "attach_command", "current_mux_terminal", "valid_id", "with_name"]
+__all__ = [
+    "MuxTerminal",
+    "attach_command",
+    "current_mux_terminal",
+    "tmux_argv",
+    "valid_id",
+    "with_name",
+]

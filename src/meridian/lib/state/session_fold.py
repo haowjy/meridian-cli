@@ -128,18 +128,24 @@ class MuxTerminalFields(BaseModel):
         if not isinstance(data, dict):
             return data
         fields = cast("dict[str, object]", data)
-        term, target = fields.get("mux_terminal"), fields.get("tmux_target")
+        target = fields.get("tmux_target")
+        try:
+            term = MuxTerminal.model_validate(fields.get("mux_terminal"))
+        except ValidationError:
+            # Another build wrote it (a kind this one doesn't know): show no terminal
+            # rather than lose the session.
+            term = None
         if term is None and isinstance(target, str) and target:
-            return {**fields, "mux_terminal": MuxTerminal(kind="tmux", name=target)}
-        if term is not None and target is None:
-            term = MuxTerminal.model_validate(term)
-            tmux_name = term.name if term.kind == "tmux" else ""
-            return {**fields, "mux_terminal": term, "tmux_target": tmux_name or None}
-        return fields
+            term = MuxTerminal(kind="tmux", name=target)
+        elif term is not None and target is None:
+            target = (term.name if term.kind == "tmux" else "") or None
+        return {**fields, "mux_terminal": term, "tmux_target": target}
 
 
 class SessionRecord(SessionSettings, MuxTerminalFields):
-    model_config = ConfigDict(frozen=True)
+    # Fields a newer build wrote ride along into the index and back, so a new
+    # session field needs no new index schema.
+    model_config = ConfigDict(frozen=True, extra="allow")
 
     chat_id: PersistedChatId
     history_id: uuid.UUID | None = None
@@ -166,7 +172,7 @@ class SessionRecord(SessionSettings, MuxTerminalFields):
 
 
 class SessionStartEvent(SessionSettings, MuxTerminalFields):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="allow")
 
     history_id: uuid.UUID | None = None
     v: int = 1
@@ -427,7 +433,13 @@ def parse_event(
 
 
 def _record_from_start_event(event: SessionStartEvent) -> SessionRecord:
+    unknown = {
+        name: value
+        for name, value in (event.model_extra or {}).items()
+        if name not in SessionRecord.model_fields
+    }
     return SessionRecord(
+        **unknown,
         chat_id=event.chat_id,
         history_id=event.history_id,
         kind=event.kind,

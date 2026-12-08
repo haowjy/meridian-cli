@@ -58,8 +58,9 @@ def build_session_label(
     env = os.environ if environ is None else environ
     working_directory = Path.cwd() if cwd is None else cwd
     term = name_mux_terminal(current_mux_terminal(env))
-    mux_terminal = _clean(term.session) if term is not None else None
-    tmux_session = mux_terminal if term is not None and term.kind == "tmux" else None
+    terminal_name = _clean(term.session) if term is not None else None
+    terminal_kind = term.kind if terminal_name is not None and term is not None else None
+    tmux_session = terminal_name if terminal_kind == "tmux" else None
     project_path = _clean(env.get("MERIDIAN_PROJECT_DIR"))
     project_root = Path(project_path) if project_path else working_directory
     agent = _clean(env.get("MERIDIAN_SESSION_AGENT"))
@@ -95,7 +96,8 @@ def build_session_label(
     except (OSError, ValueError, HistoryIndexIncomplete, sqlite3.Error):
         pass
     return SessionLabel(
-        mux_terminal=mux_terminal,
+        terminal_kind=terminal_kind,
+        terminal_name=terminal_name,
         tmux_session=tmux_session,
         project=ProjectNames().of(project_id, project_root),
         work_id=work_id,

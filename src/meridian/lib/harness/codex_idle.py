@@ -7,7 +7,7 @@ import subprocess
 import tomllib
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import suppress
-from typing import Protocol, cast
+from typing import cast
 
 from meridian.lib.harness.codex_bootstrap import is_bootstrap_turn_prompt
 from meridian.lib.harness.codex_rollout import resolve_codex_home
@@ -19,36 +19,25 @@ from meridian.lib.harness.idle_types import (
     NativeIdleHook,
     PinnedIdleSession,
 )
-from meridian.lib.platform.mux import current_mux_terminal
+from meridian.lib.platform.mux import MuxTerminal, current_mux_terminal, tmux_argv
 
 IDLE_NOTIFY_COMMAND = ("meridian", "idle", "event", "--harness", "codex")
 
 
-class TmuxClient(Protocol):
-    """Small async boundary around the tmux pane capture used for busy state."""
-
-    async def capture(self, pane: str) -> str | None: ...
-
-
-class _Tmux:
-    async def capture(self, pane: str) -> str | None:
-        try:
-            process = await asyncio.create_subprocess_exec(
-                "tmux",
-                "capture-pane",
-                "-p",
-                "-t",
-                pane,
-                stdin=subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
-            stdout, _ = await process.communicate()
-        except (OSError, ValueError):
-            return None
-        if process.returncode != 0:
-            return None
-        return stdout.decode("utf-8", errors="replace")
+async def _capture(term: MuxTerminal) -> str | None:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *tmux_argv(term, "capture-pane", "-p", "-t", term.id),
+            stdin=subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        stdout, _ = await process.communicate()
+    except (OSError, ValueError):
+        return None
+    if process.returncode != 0:
+        return None
+    return stdout.decode("utf-8", errors="replace")
 
 
 def pane_busy(capture: str) -> bool:
@@ -155,16 +144,10 @@ class CodexIdleSensor:
 
     external_events = True
 
-    def __init__(
-        self,
-        ctx: IdleSensorContext,
-        *,
-        tmux: TmuxClient | None = None,
-    ) -> None:
+    def __init__(self, ctx: IdleSensorContext) -> None:
         self._ctx = ctx
-        self._tmux = tmux or _Tmux()
         term = current_mux_terminal(ctx.env)
-        self._pane = term.id if term is not None and term.kind == "tmux" else None
+        self._term = term if term is not None and term.kind == "tmux" else None
 
     def on_raw_event(self, event: RawHarnessEvent) -> None:
         _ = event
@@ -175,10 +158,10 @@ class CodexIdleSensor:
             yield
 
     async def busy(self) -> bool:
-        pane = self._pane
-        if pane is None or not self._ctx.tui_alive():
+        term = self._term
+        if term is None or not self._ctx.tui_alive():
             return False
-        capture = await self._tmux.capture(pane)
+        capture = await _capture(term)
         return pane_busy(capture or "")
 
 

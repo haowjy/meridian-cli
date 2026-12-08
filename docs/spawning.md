@@ -263,8 +263,11 @@ are now:
  attach tmux -S /tmp/tmux-1000/default switch-client -t %12
 ```
 
-Inside tmux the command is `switch-client`, outside it `attach`; for herdr it is
-`hc attach <id>`. Run it, then `meridian --continue c1002` in that terminal. Meridian doesn't
+From inside the same tmux server the command is `switch-client`, which moves your client
+to the pane. From outside tmux it is `attach`, and from inside a different tmux server it is
+`env -u TMUX tmux -S … attach -t …`, which opens the pane nested in your current one (tmux
+refuses a nested attach while `TMUX` is set). For herdr it is `hc attach <id>`. A command
+wider than the terminal wraps onto more lines rather than being cut off. Run it, then `meridian --continue c1002` in that terminal. Meridian doesn't
 type the command for you: the record says where the session started, not what that terminal
 shows now, and a restarted tmux server numbers its panes from `%0` again. A session recorded
 by Meridian 0.35 or older shows its tmux name with no `attach` command, since only the name was

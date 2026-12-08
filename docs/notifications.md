@@ -130,9 +130,10 @@ default row for that event is gone. Run `hooks check` to catch a typo.
   `notification` object (`title`, `body`, `priority`, `email`, `label`, `attachments`) on
   stdin and `MERIDIAN_NOTIFICATION_TITLE`, `_BODY` and `_PRIORITY` in its environment, so a
   desktop or Slack channel is one row and a script. `label` holds the sender's parts as
-  strings: `mux_terminal` (the tmux session or herdr terminal name), `project`, `work_id`,
-  `agent`, `harness`, the `child_*` fields, `sender` and `headline`. `tmux_session` still
-  holds the tmux session until 0.36.0; read `mux_terminal` instead.
+  strings: `terminal_kind` (`tmux` or `herdr`), `terminal_name` (the tmux session or herdr
+  terminal name), `project`, `work_id`, `agent`, `harness`, the `child_*` fields, `sender`
+  and `headline`. `tmux_session` still holds the tmux session until 0.36.0; read
+  `terminal_name` where `terminal_kind` is `tmux` instead.
 
   ```toml
   # ~/.meridian/config.toml

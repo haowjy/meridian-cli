@@ -155,7 +155,7 @@ class _Browser:
 
     def header_height(self) -> int:
         if isinstance(self.view, DetailState):
-            return render.DETAIL_HEADER_HEIGHT
+            return render.detail_header_height(self.view, self.size()[0])
         return render.LIST_HEADER_HEIGHT
 
     def body_height(self) -> int:

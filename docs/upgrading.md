@@ -17,8 +17,8 @@ it.
 - **`session browse`.** The TMUX column is now TERM and shows herdr terminals as well. The
   session view gains an `attach` line.
 - **JSON.** `session browse --json` rows gain `mux_terminal`. `tmux_target` is deprecated and
-  still printed until 0.36.0. Notification labels sent to `command` hooks gain `mux_terminal`;
-  `tmux_session` is deprecated and still filled under tmux until 0.36.0.
+  still printed until 0.36.0. Notification labels sent to `command` hooks gain `terminal_kind`
+  and `terminal_name`; `tmux_session` is deprecated and still filled under tmux until 0.36.0.
 - **Search index.** The history index moves to a new file (`history-v16-…`), because 0.35.0
   would drop `mux_terminal` from rows it indexes. The first command that reads it after
   upgrading rebuilds it once: about 8 seconds on a project with 1,000 primary sessions. The
