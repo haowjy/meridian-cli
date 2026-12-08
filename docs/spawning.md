@@ -109,6 +109,7 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn status ID` | The same without the report body (`--full` adds it) |
 | `meridian spawn list` | Running and recent spawns, each with its label. Filter with `--view`, `--status`, `--profile`, `--work`, `--primary`, `--global` |
 | `meridian spawn children [ID]` | Direct children |
+| `meridian live` | Every running primary session on this machine, in every project; see [See which sessions are live](#see-which-sessions-are-live) |
 | `meridian spawn tree [REF]` | A primary and the spawns under it; see [See what a session spawned](#see-what-a-session-spawned) |
 | `meridian spawn trace` | The work item's spawns as Markdown for a pull request comment |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
@@ -283,6 +284,63 @@ worked inside that checkout, and `spawn trace p12 p30` traces exactly those spaw
 spawned. A trace of named spawns names no work item in its header, since they may belong to
 several, and it doesn't take `--work`. `--json` prints the trace as data, with the Markdown in `markdown`.
 
+### See which sessions are live
+
+`meridian live` lists every primary session running on this machine, across all your projects,
+so you can see which ones are working, which wait on you, and where each one is:
+
+```console
+$ meridian live
+LIVE PRIMARIES (this machine · 4 reachable)
+
+CHAT    PROJECT       AGENT                           WORK           STATE            CHILDREN  TERM
+c21569  live-probe-h  claude-haiku-5-5                -              idle             -         live-probe-h
+c21568  live-probe    claude-haiku-5-5                -              working          -         probe:tmux
+c21559  voluma        product-lead (claude-opus-5-5)  -              idle 17m (warm)  -         -
+c21545  meridian-cli  tech-lead (claude-opus-5-5)     session-views  idle 3m (warm)   1 active  -
+
+Message: meridian message <chat_id> "..."  (add --wake for a COLD session)
+More: --details (spawn, harness, cwd, attach command)
+```
+
+STATE says what the session is doing:
+
+| State | Means |
+| --- | --- |
+| `working` | A turn is running |
+| `waiting on you` | The harness is asking you something, such as a permission |
+| `idle 17m (warm)` | Idle for 17 minutes, its prompt cache still warm: a message is cheap |
+| `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless you add `--wake` |
+| `idle` | Idle, with no turn timed yet |
+| `no route` | Running, but a message could not reach it |
+
+When every row reads `no route`, `meridian live` most likely ran in a sandbox with its own
+`/tmp`, which hides every session's message socket, and the footer says so. Run it through the
+`meridian` MCP tool, or from a terminal, to see the real state.
+
+`(you)` marks the session that ran the command. CHILDREN counts the spawns running under the
+session at any depth; `meridian spawn tree <chat>` shows them. TERM is the tmux
+`session:window` or herdr terminal the session runs in, recorded when Meridian started it, so a
+session started before 0.35.1 shows `-`.
+
+`--details` adds a block per session with its spawn ID, harness, working directory and the
+command that puts your terminal on it (see
+[Go back to the terminal a session ran in](#go-back-to-the-terminal-a-session-ran-in)):
+
+```text
+c21568
+  spawn:   p22569
+  harness: claude
+  cwd:     /tmp/live-probe
+  attach:  tmux -S /tmp/tmux-1000/liveprobe attach -t %0
+```
+
+`meridian live --json` prints the same rows as `meridian spawn list --global --primary --json`.
+Each primary row carries `chat_id`, `reachable`, `active_children`, `is_caller` and
+`mux_terminal`, so a script can pick a session to message without parsing the table. The
+list has no row limit. `meridian live --machine NAME` lists a saved machine's sessions; see
+[Reach another machine](messaging.md#reach-another-machine).
+
 ## Pick up earlier work
 
 Four flags start a spawn from earlier work. Each takes a spawn ID (`p12`), a chat ID
@@ -323,6 +381,46 @@ the transcript.
 until the process exits, even after `/clear` moved the conversation to `c130`. Meridian
 waits about two seconds, then names the holder. Wait for it to exit, or branch with
 `--fork c123`. The other `--continue` errors are in [troubleshooting.md](troubleshooting.md).
+
+### Decide whether to continue a session
+
+`meridian session export REF` writes the whole conversation as Markdown, and starts it with a
+triage block: whether the session still runs, the command that continues or forks it, the
+`--from` command that starts fresh from it, the terminal it ran in with its attach command, what
+it was first asked and where it ended. Write it to a file and read the top to decide whether to
+pick the session up, hand it to a new session or leave it:
+
+```console
+$ meridian session export c21569 > c21569.md
+$ head -20 c21569.md
+# Session bceb64bc-9fe7-4d19-930c-bd73e770e5e6
+
+- Source: claude transcript
+
+- Date: 2026-12-08T01:05:41Z
+
+## Triage
+
+- State: stopped
+- Continue it: `meridian --continue c21569 -C /tmp/live-probe-h`
+- Start fresh from it: `meridian --from c21569 -C /tmp/live-probe-h`
+- Terminal: herdr live-probe-h, attach with `hc attach t13h`
+
+### What it was asked
+
+> Run this bash command and nothing else: for i in $(seq 1 40); do sleep 1; done; echo done
+
+### Where it ended
+
+> The command finished and printed `done`. It waited 40 seconds.
+```
+
+A running primary can't be continued while it runs, so its block offers `--fork` instead. For a
+spawn the commands are `meridian spawn --continue` and `--from`, and a running spawn's block
+says to message it. Each command is on one line, ready to paste; `-C` is added when you are not
+in the session's project. For a spawn, "What it was asked" quotes its brief: the launch facts
+and `--from` context Meridian put above the brief are left out. The asked and ended turns are
+cut at 15 lines; the full text follows in the transcript.
 
 ### Go back to the terminal a session ran in
 

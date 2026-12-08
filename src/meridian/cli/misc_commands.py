@@ -28,6 +28,7 @@ def register_misc_commands(
     completion_app: App,
     context_app: App,
     standing_app: App,
+    live_app: App,
     streaming_app: App,
     test_app: App,
 ) -> None:
@@ -164,6 +165,21 @@ def register_misc_commands(
             sink.warning(warning)
         emit(output)
 
+    def live_cmd(
+        details: Annotated[
+            bool,
+            Parameter(
+                name="--details",
+                help="Add each session's spawn, harness, directory and attach command.",
+            ),
+        ] = False,
+    ) -> None:
+        """Show the live primary sessions on this machine, in every project."""
+
+        from meridian.lib.ops.live import LiveInput, live_sync
+
+        emit(live_sync(LiveInput(details=details)))
+
     completion_app.command(completion_bash, name="bash")
     completion_app.command(completion_zsh, name="zsh")
     completion_app.command(completion_fish, name="fish")
@@ -171,3 +187,4 @@ def register_misc_commands(
     streaming_app.command(streaming_serve_cmd, name="serve")
     context_app.default(context_cmd)
     standing_app.default(standing_cmd)
+    live_app.default(live_cmd)

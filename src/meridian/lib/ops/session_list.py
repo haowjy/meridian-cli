@@ -9,17 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.formatting import relative_time, tabular
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.idle.deadline import cache_deadline
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.ops.reference_recovery import recover_recorded_chat_harness_session_ids
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.ops.session_reentry import (
     Blocked,
     SessionReentryDecision,
     StartFromDecision,
-    decide_reentry,
     decide_start_from,
+    record_reentry,
 )
 from meridian.lib.platform.mux import MuxTerminal
 from meridian.lib.state import session_store
@@ -252,11 +250,6 @@ def session_list_sync(
     for key in identities - idle_states.keys():
         idle_states[key] = idle_store.read(*key)
 
-    recorded_harness_sessions = recover_recorded_chat_harness_session_ids(
-        roots.runtime_root,
-        [record for record in visible_records if isinstance(record, session_store.SessionRecord)],
-    )
-
     rows: list[SessionListRow] = []
     for record in visible_records:
         if isinstance(record, SpawnRecord):
@@ -322,24 +315,8 @@ def session_list_sync(
                 last_turn_at=last_turn,
                 cache_deadline=cache_deadline,
                 activity_at=record.stopped_at or record.started_at,
-                reentry=Blocked("historical record; read-only, cannot resume or fork")
-                if record.record_mode == "historical"
-                else decide_reentry(
-                    chat_id=record.chat_id,
-                    live=live,
-                    harness=record.harness,
-                    plugin_held=holds_row(record),
-                    has_harness_session=(
-                        record.chat_id in recorded_harness_sessions
-                        and record.native_key() is not None
-                    ),
-                ),
-                start_from=decide_start_from(
-                    chat_id=record.chat_id,
-                    # Not ``recorded_harness_sessions``: that excludes historical records,
-                    # which `--from` still reads.
-                    has_harness_session=bool((record.harness_session_id or "").strip()),
-                ),
+                reentry=record_reentry(record, live=live),
+                start_from=decide_start_from(record),
                 agent=record.agent,
                 model=row_model,
                 work_label=record.active_work_id or "",

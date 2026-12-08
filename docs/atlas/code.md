@@ -84,6 +84,12 @@ foreground and background spawns meet at one function (`AGENTS.md` there). `tree
 (`spawn_links`) with `state/spawn_tree.py`'s cycle-safe walks; that costs a fraction of reading
 every record, and records are loaded only for the spawns they show.
 
+`live.py` (`meridian live`) is `spawn list --global --primary` with its own table: `read.py`
+fills each primary's chat, reachability, running-children count and mux terminal, reading
+session records from the history index rather than replaying `sessions.jsonl`.
+`session_triage.py` builds the block `session export` puts above a transcript: state, the
+re-entry commands `session_reentry.py` decides, the terminal, and the first ask and last answer.
+
 ## launch
 
 `lib/launch/`: turns a request into a launch. Prepare it once, then bind it for each preview or

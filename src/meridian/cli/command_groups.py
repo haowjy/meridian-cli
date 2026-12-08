@@ -164,6 +164,15 @@ _GROUP_HELP: dict[str, GroupHelp] = {
         summary="Show context paths for work and knowledge.",
         long_help="Resolve context paths for handoffs and artifact placement — the active work dir and knowledge-base roots. With no args it prints the set; pass --name for one path.",
     ),
+    "live": GroupHelp(
+        summary="Show the live primary sessions on this machine.",
+        long_help="List every running primary session on this machine, in every project: its chat, project, agent, work item, state, running children and the tmux pane or herdr terminal it runs in. It only reads, and prints the table once.\n\nSTATE is `working`, `waiting on you`, `idle <age> (warm)` or `idle <age> (COLD)` (its prompt cache has expired, so a message needs `--wake`), or `no route` when a message could not reach it. `(you)` marks the session that ran the command. `--details` adds each session's spawn, harness, directory and the command that attaches your terminal to it. `--json` prints the same rows as `meridian spawn list --global --primary --json`. To list another machine's sessions, add `--machine NAME`.",
+        examples=(
+            ("meridian live", "the table"),
+            ("meridian live --details", "with attach commands"),
+            ("meridian live --json", "for scripts"),
+        ),
+    ),
     "standing": GroupHelp(
         summary="Show standing orders and current work.",
         long_help="Print the standing orders for you on this project (hand-written Markdown files, shared and on this machine), then the goal and status of your work item. Run it when you start, and again after a compaction or `meridian work switch`. It only reads: edit the files themselves to change an order.\n\nPass a spawn or chat ID to see what another session sees: its project's orders, its agent's orders and its chat's work item, wherever the session lives. A chat ID names the run live in it now, else the spawn that ran it.",
@@ -363,6 +372,12 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
         agent_root=True,
         human_root_order=1,
         registration_bucket="session",
+        has_group_app=True,
+    ),
+    "live": CommandGroupSpec(
+        help=_GROUP_HELP["live"],
+        human_root_order=1,
+        registration_bucket="misc",
         has_group_app=True,
     ),
     "work": CommandGroupSpec(

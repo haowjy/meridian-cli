@@ -327,6 +327,9 @@ def build_capabilities_prompt(
     return "\n".join(lines)
 
 
+_LAUNCH_FACTS_HEADING = "# Meridian spawn"
+
+
 def build_launch_facts_prompt(
     *,
     spawn_id: str | None = None,
@@ -357,7 +360,17 @@ def build_launch_facts_prompt(
         lines.append(_task_link_line(task_link, env=shell_env))
     if not lines:
         return ""
-    return "\n".join(("# Meridian spawn", "", *lines))
+    return "\n".join((_LAUNCH_FACTS_HEADING, "", *lines))
+
+
+def strip_launch_facts(user_turn: str) -> str:
+    """``user_turn`` without the launch-facts block ``build_launch_facts_prompt`` put first."""
+
+    text = user_turn.lstrip()
+    if not text.startswith(_LAUNCH_FACTS_HEADING + "\n\n"):
+        return user_turn
+    # The block is the heading, a blank line and its bullet lines, which hold no blank line.
+    return text.split("\n\n", 2)[2] if text.count("\n\n") >= 2 else ""
 
 
 def build_session_facts_prompt(
@@ -476,4 +489,5 @@ __all__ = [
     "build_launch_facts_prompt",
     "build_session_facts_prompt",
     "build_spawn_usage_contract",
+    "strip_launch_facts",
 ]

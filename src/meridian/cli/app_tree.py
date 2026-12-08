@@ -76,6 +76,7 @@ completion_app = _group_app("completion")
 ext_app = _group_app("ext")
 context_app = _group_app("context")
 standing_app = _group_app("standing")
+live_app = _group_app("live")
 
 app.command(spawn_app, name="spawn")
 spawn_app.command(report_app, name="report")
@@ -103,6 +104,7 @@ app.command(telemetry_app, name="telemetry")
 app.command(completion_app, name="completion")
 app.command(context_app, name="context")
 app.command(standing_app, name="standing")
+app.command(live_app, name="live")
 
 for _group_name, _group_app_obj in {
     "spawn": spawn_app,
@@ -112,6 +114,7 @@ for _group_name, _group_app_obj in {
     "statusline": statusline_app,
     "context": context_app,
     "standing": standing_app,
+    "live": live_app,
     "hooks": hooks_app,
     "task-dir": task_dir_app,
     "models": models_app,
@@ -144,6 +147,7 @@ __all__ = [
     "idle_app",
     "inbox_app",
     "kg_app",
+    "live_app",
     "machine_app",
     "mermaid_app",
     "message_app",

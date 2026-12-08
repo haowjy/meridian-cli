@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from meridian.lib.harness.plugin_hosted import holds_row, is_plugin_hosted
-from meridian.lib.ops.reference_recovery import recover_recorded_chat_harness_session_id
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.state.session_store import (
+    SessionRecord,
     chat_record,
     is_session_lease_owner_alive,
 )
@@ -56,36 +56,39 @@ type StartFromDecision = StartFrom | Blocked
 type Launch = Resume | Fork | StartFromLaunch
 
 
-def decide_reentry(
-    *,
-    chat_id: str,
-    live: bool,
-    has_harness_session: bool,
-    harness: str | None,
-    plugin_held: bool,
-) -> SessionReentryDecision:
+def _has_harness_session(record: SessionRecord) -> bool:
+    return bool((record.harness_session_id or "").strip())
 
-    if not has_harness_session:
+
+def record_reentry(record: SessionRecord, *, live: bool) -> SessionReentryDecision:
+    """How a primary's chat ``record`` can be re-entered; ``live`` when its lease is held."""
+
+    if record.record_mode == "historical":
+        return Blocked("historical record; read-only, cannot resume or fork")
+    if not _has_harness_session(record):
         return Blocked("no harness session recorded; cannot resume or fork")
-    if is_plugin_hosted(harness):
+    if record.native_key() is None:
+        return Blocked("unbound native session; cannot resume or fork")
+    if is_plugin_hosted(record.harness):
         # Resuming starts the plugin-held command; a chat whose plugin still holds it is open in a
         # terminal, and a fork of it would be a conversation Meridian cannot create.
         if live:
-            if plugin_held:
-                return Blocked(f"open in {harness} already; close it there, then resume")
+            if holds_row(record):
+                return Blocked(f"open in {record.harness} already; close it there, then resume")
             return Blocked("running already; wait for it to finish, then resume")
-        return Resume(chat_id)
+        return Resume(record.chat_id)
     if live:
-        return Fork(chat_id)
-    return Resume(chat_id)
+        return Fork(record.chat_id)
+    return Resume(record.chat_id)
 
 
-def decide_start_from(*, chat_id: str, has_harness_session: bool) -> StartFromDecision:
-    """``--from`` reads recorded state only, so running, stopped and restored chats all qualify."""
+def decide_start_from(record: SessionRecord) -> StartFromDecision:
+    """``--from`` reads recorded state only, so running, stopped, restored and historical chats
+    all qualify."""
 
-    if not has_harness_session:
+    if not _has_harness_session(record):
         return Blocked("no harness session recorded; cannot start from it")
-    return StartFrom(chat_id)
+    return StartFrom(record.chat_id)
 
 
 def resolve_session_reentry(project_root: str, chat_id: str) -> SessionReentryDecision:
@@ -96,22 +99,7 @@ def resolve_session_reentry(project_root: str, chat_id: str) -> SessionReentryDe
     record = chat_record(roots.runtime_root, chat_id)
     if record is None or record.kind != "primary":
         return Blocked("session is no longer available")
-    if record.record_mode == "historical":
-        return Blocked("historical record; read-only, cannot resume or fork")
-    if record.native_key() is None:
-        return Blocked("unbound native session; cannot resume or fork")
-    return decide_reentry(
-        chat_id=chat_id,
-        live=is_session_lease_owner_alive(roots.runtime_root, chat_id),
-        harness=record.harness,
-        plugin_held=holds_row(record),
-        has_harness_session=recover_recorded_chat_harness_session_id(
-            roots.runtime_root,
-            chat_id,
-            session=record,
-        )
-        is not None,
-    )
+    return record_reentry(record, live=is_session_lease_owner_alive(roots.runtime_root, chat_id))
 
 
 __all__ = [
@@ -123,7 +111,7 @@ __all__ = [
     "StartFrom",
     "StartFromDecision",
     "StartFromLaunch",
-    "decide_reentry",
     "decide_start_from",
+    "record_reentry",
     "resolve_session_reentry",
 ]
