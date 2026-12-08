@@ -33,8 +33,8 @@ OPTIONS: tuple[Option, ...] = (
         f"Force harness id ({harness_names_text()}).",
         False,
     ),
-    Option("--format TEXT", "Set output format: text or json.", False),
-    Option("--json", "Emit command output as JSON.", False),
+    Option("--format TEXT", "Set output format: text or json.", True),
+    Option("--json", "Emit command output as JSON.", True),
     Option(
         "-C, --directory PATH",
         "Run in the project at this path instead of the working directory, as `git -C` does.",
@@ -58,7 +58,7 @@ OPTIONS: tuple[Option, ...] = (
     ),
     Option("--config TEXT", "Path to a user config TOML overlay.", False),
     Option("-h, --help", "Show this message and exit.", False),
-    Option("-v, --version", "Show the application version.", False),
+    Option("-v, --version", "Show the application version.", True),
 )
 
 LAUNCH_EXAMPLES: tuple[tuple[str, str], ...] = (
@@ -91,13 +91,13 @@ AGENT_ORIENTATION: tuple[str, ...] = (
 HUMAN_TAGLINE = "Multi-agent orchestration across Claude, Codex, and OpenCode."
 
 QUICK_START_EXAMPLES: tuple[tuple[str, str], ...] = (
-    ("meridian work path prompts/task.md", "resolve and write the prompt"),
+    ("meridian spawn subagents", "the agents you can launch"),
+    ("meridian work path prompts/task.md", "write the brief at the printed path"),
     (
-        "meridian spawn -a coder --prompt-file /absolute/work/path/prompts/task.md",
+        "meridian spawn -a NAME --bg --prompt-file /absolute/work/path/prompts/task.md",
         "paste the printed path literally",
     ),
-    ("meridian spawn wait", ""),
-    ("meridian mars models list", ""),
+    ("meridian spawn wait", "collect the results"),
 )
 
 
@@ -158,13 +158,7 @@ def render_root_help(*, agent_mode: bool) -> str:
 
     if agent_mode:
         sections.append(f"Quick start:\n{_render_table(list(QUICK_START_EXAMPLES))}")
-        sections.append(
-            "For details on any command:\n"
-            "  `meridian spawn -h`\n"
-            "  `meridian work -h`\n"
-            "  `meridian session -h`\n"
-            "  `meridian context -h`"
-        )
+        sections.append("Run `meridian COMMAND -h` for a command's options and notes.")
     else:
         harness_prefixes = "/".join(harness.value for harness in HarnessId)
         sections.append(

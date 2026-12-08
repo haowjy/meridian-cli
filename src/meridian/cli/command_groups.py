@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from meridian.cli.startup.catalog import COMMAND_CATALOG
+
 if TYPE_CHECKING:
     from cyclopts import App
 
@@ -24,18 +26,25 @@ class GroupHelp:
     long_help: str | None = None
     examples: tuple[tuple[str, str], ...] = ()
     agent_notes: str | None = None
-    agent_notes_brief: str | None = None
-    agent_subcommands: tuple[str, ...] | None = None
-    agent_core_subcommands: tuple[str, ...] | None = None
+    # Agent help shows these instead of ``examples`` when set.
+    agent_examples: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
 class CommandGroupSpec:
-    """Metadata for one top-level CLI command group."""
+    """Metadata for one top-level CLI command group.
+
+    Agent help shows a command when the catalog grants agents some form of it
+    (``CommandDescriptor.route``); the ``agent_*`` fields override that per group.
+    """
 
     help: GroupHelp
     agent_root_description: str | None = None
-    agent_root: bool = False
+    agent_hidden: bool = False
+    agent_shown_subcommands: tuple[str, ...] = ()
+    agent_hidden_subcommands: tuple[str, ...] = ()
+    # `-h --advanced` reveals the group's Advanced parameter panel.
+    advanced_help: bool = False
     human_root_order: int | None = None
     registration_bucket: str | None = None
     has_group_app: bool = False
@@ -84,71 +93,38 @@ _GROUP_HELP: dict[str, GroupHelp] = {
             ),
             ("meridian spawn wait", ""),
         ),
-        agent_notes="Core loop: launch detached (the default), then drain with no-arg `meridian spawn wait`. A primary runs that wait in its harness's background execution, so it can keep working and reply while it blocks; if the harness doesn't report a finished background command, it reads the wait's result before ending its turn. A spawned parent can instead end its turn: it stays open while its children run, and is woken with their report paths once all have finished. Closing cancels children still running.\n\nCompletion handshake: Meridian may ask a child to confirm before it closes. Inside that child, run `meridian spawn done` when it is finished, or `meridian spawn rearm --reason \"...\"` to stay; add `--long` for a wait Meridian can't see. At the idle limit a reply without `rearm` closes the child and is its report. The inherited spawn id targets the current child, so omit it.\n\nLifecycle: running → terminal. A spawn is running until it ends; terminal is succeeded, failed, cancelled, or timed_out.\n\nPrompt passing: write the brief under the active work directory's `prompts/` and pass its absolute path to --prompt-file. Inline -p is for short, trivial briefs only because shell quoting mutates prompts ($vars, backticks, quotes, multiline) before meridian sees them. Run `meridian work path prompts/<name>.md`, write to the printed path, then pass that literal in a separate spawn call (no /tmp, command substitution, or shell variable).\n\nProfile vs model: prefer -a <profile> when a role fits; use -m <model> for one-offs. Put recurring model choices in profiles or config, not hardcoded spawn commands.\n\nContext refs: prefer a folder over a file bundle. A folder tells the agent where to work; it does not inline everything. Normal shape: one folder plus at most one source-of-truth file. Use --from for prior reasoning that is not in files.\n\nTask dir: the work happens in the work item's task directory (check: `meridian task-dir`). --task-dir points one spawn at another directory, e.g. a git worktree lane; `meridian work task-dir <path>` rebinds the work item itself.\n\n--goal is a verifiable exit state, not a restatement of the task.\n\nParallel work: launch several detached spawns, then one no-arg `meridian spawn wait` drains all. Don't babysit with repeated `spawn show` or `session log`; wait when you need results.\n\nReuse decision: --continue resumes the same session; --fork branches while preserving identity; --fork-fresh branches and allows identity changes, with weaker cache locality; --from starts fresh while carrying prior context as reference.\n\nInspect a run: `meridian session log <id>`; `meridian spawn tree` shows what this session spawned, nested.\nMessage a running spawn or another live session: `meridian message`; read `meridian skills messaging__meridian`.",
-        agent_notes_brief="--goal is a verifiable exit state, not a task restatement.\n\nContext: --continue resumes and keeps the spawn ID; --fork branches with the same identity; --fork-fresh allows identity changes; --from starts fresh with prior context.\n\nDo not poll with `spawn show` or `session log`; `spawn wait` returns when results are ready.\n\nMore: `meridian spawn -h --advanced`.",
-        agent_subcommands=(
-            "show",
-            "wait",
-            "list",
-            "children",
-            "report",
-            "done",
-            "rearm",
-            "cancel",
-            "cancel-all",
+        agent_notes=(
+            "Pass `--bg` on every launch, even where the project turns automatic detachment off. "
+            "Launch parallel spawns first, then collect them all with one no-arg `meridian spawn wait`, "
+            "run where your spawn rules say. Don't poll with `spawn show` or `session log`.\n\n"
+            "Write the brief to the path `meridian work path prompts/<name>.md` prints and pass that "
+            "literal path to `--prompt-file`; shell quoting mangles a long `-p`.\n\n"
+            "Choose an agent with `-a` from `meridian spawn subagents`; `-m` overrides its model.\n\n"
+            "`--goal` is a state you can check, not the task restated.\n\n"
+            "Build on earlier work: `--continue` resumes a spawn under its ID; `--fork` branches it "
+            "with the same agent, model and skills; `--fork-fresh` branches and lets them change; "
+            "`--from` starts fresh with its context as reference.\n\n"
+            "When a spawn is refused access, read `meridian skills escalation__meridian`."
         ),
-        agent_core_subcommands=("wait", "show", "list", "done", "rearm", "cancel"),
+        agent_examples=(
+            ("meridian spawn subagents", "the agents you can launch"),
+            ("meridian work path prompts/fix-auth.md", "write the brief at the printed path"),
+            (
+                "meridian spawn -a NAME --bg --prompt-file /absolute/work/path/prompts/fix-auth.md",
+                "",
+            ),
+            ("meridian spawn wait", ""),
+        ),
     ),
     "session": GroupHelp(
         summary="Browse sessions or inspect transcripts and progress logs.",
         long_help="Read back what a session did — its conversation and progress logs — to recover a subagent's reasoning or find what was decided.\n\nRefs take five forms: chat ids (c123), spawn ids (p123), raw harness session ids, a history UUID, or @latest / @last-failed / @last-completed. `log` and `export` need a ref (or `--file`); omitting it is an error. `search` without a ref searches the whole project's sessions instead of one. A chat id names that chat's own session; pass a spawn id to read one spawn's transcript.",
-        agent_notes="Use `session search` to find transcript text; each hit prints a deterministic Open command you can run directly. `session log` numbers entries once across the session, so its pages run across compactions; its header lists where each compaction starts, and `--segment N` jumps to one. `--user` lists only the user's messages.\n\nRecover decisions across a work item's sessions with `meridian work sessions WORK_ID --all`.",
-        agent_subcommands=(
-            "browse",
-            "log",
-            "search",
-            "export",
-            "archive",
-            "import",
-            "restore",
-            "index",
-        ),
-        agent_core_subcommands=("browse", "log", "search", "export"),
+        agent_notes="Use `session search` to find transcript text; each hit prints a deterministic Open command you can run directly. `session log` numbers entries once across the session, so its pages run across compactions; its header lists where each compaction starts, and `--segment N` jumps to one. `--user` lists only the user's messages.\n\n`session browse` needs `--plain` here: its picker is for a person's terminal.\n\nRecover decisions across a work item's sessions with `meridian work sessions WORK_ID --all`; for how, read `meridian skills sessions__meridian`.",
     ),
     "work": GroupHelp(
         summary="Work item dashboard and coordination.",
         long_help="Group related runs under a work item — a shared id that keeps spawns, sessions, and scratch artifacts together so you can find them later. This view lists active runs grouped by work item; unassigned spawns appear under '(no work)'.",
-        agent_subcommands=(
-            "start",
-            "current",
-            "root",
-            "path",
-            "task-dir",
-            "update",
-            "done",
-            "sessions",
-            "list",
-            "show",
-            "switch",
-            "clear",
-            "rename",
-            "reopen",
-            "delete",
-        ),
-        agent_core_subcommands=(
-            "start",
-            "current",
-            "root",
-            "path",
-            "task-dir",
-            "update",
-            "done",
-            "sessions",
-            "list",
-            "show",
-            "switch",
-            "clear",
-        ),
+        agent_notes="`meridian work path prompts/<name>.md` prints an absolute path to write a brief to and pass to `spawn --prompt-file`.\n\nFor when to start, update, finish or archive a work item, read `meridian skills work__meridian`.",
     ),
     "statusline": GroupHelp(
         summary="Preview and set up harness statuslines.",
@@ -158,7 +134,6 @@ _GROUP_HELP: dict[str, GroupHelp] = {
         summary="Show resolved configuration and sources.",
         long_help="Repository-level config (meridian.toml) for default agent, model, harness, timeouts, idle notifications, and output verbosity.\n\nResolved values are evaluated independently per field -- a CLI override on one field does not pull other fields from the same source. Use `meridian config show` to see each value with its source annotation.",
         agent_notes="Resolution is per field:\nCLI flag > env var > profile > project > user > harness default\n\nA CLI model override (-m) also drives harness routing.",
-        agent_subcommands=("show", "get", "set", "init"),
     ),
     "context": GroupHelp(
         summary="Show context paths for work and knowledge.",
@@ -279,7 +254,6 @@ _GROUP_HELP: dict[str, GroupHelp] = {
         long_help="Serve a local directory over Tailscale as a temporary, tailnet-scoped URL.",
         examples=(("meridian artifact serve .", ""), ("meridian artifact list", "")),
         agent_notes="URLs are tailnet-only — the recipient must be on your tailnet; use --funnel for a public URL (rare). Serves expire after 2h by default; --persistent keeps one, stop/gc remove them. Point it at a built structured-artifact directory to share with a human or another agent.",
-        agent_subcommands=("serve", "list", "stop", "gc"),
     ),
     "notify": GroupHelp(
         summary="Send a push and optional email notification.",
@@ -319,23 +293,11 @@ _GROUP_HELP: dict[str, GroupHelp] = {
             ('meridian message jimyao-minibox/c2041 "the PR is up"', "message a session there"),
         ),
         agent_notes="A claimed ID (`c2041`) needs no `-C` there; an older one needs `--machine <name> -C <path on that machine>`, and so does any other command that works in a project. A reference a command only reads (`spawn --from`, `inbox offer`'s session) doesn't move the command. Nothing tells you when a spawn there finishes: wait on it. Error `kind`s tell whether to retry: `maybe_delivered` means it may have run there.",
-        agent_subcommands=("list", "add", "remove", "status", "name", "rename"),
     ),
     "idle": GroupHelp(
         summary="Manage harness idle schedules.",
         long_help="Adapter-facing idle scheduling and safety decisions. Idle handling runs only in an interactive primary session, and keepwarm and the state reminder only where the harness can submit a prompt at the cache warning: the Claude mod and agy today.",
         agent_notes="Called by harness adapters; humans use `idle status`.",
-        agent_subcommands=(
-            "config",
-            "arm",
-            "activity",
-            "return",
-            "needs-permission",
-            "fire",
-            "event",
-            "status",
-            "mod-path",
-        ),
     ),
     "telemetry": GroupHelp(
         summary="Telemetry inspection: tail, query, and status over local segments.",
@@ -361,15 +323,16 @@ _GROUP_HELP: dict[str, GroupHelp] = {
         summary="Inline knowledge navigation: AGENTS.md and .context/ locations.",
         long_help="Inline knowledge navigation: AGENTS.md and .context/ locations.",
         agent_notes="Use `meridian qi graph <path>` before editing local knowledge files.",
-        agent_subcommands=("graph", "list", "check"),
     ),
 }
 
 COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
     "spawn": CommandGroupSpec(
         help=_GROUP_HELP["spawn"],
-        agent_root_description="Hand a task to a subagent. Runs in the background; you keep working\nand collect the result later. (`wait`, `report`)",
-        agent_root=True,
+        agent_root_description="Hand a task to a subagent. Runs in the background; you keep working\nand collect the result later. (`subagents`, `--bg`, `wait`, `report`)",
+        # Internal plumbing, a removed alias, and reads `show` covers.
+        agent_hidden_subcommands=("collect", "ack", "context", "log", "status", "stats"),
+        advanced_help=True,
         human_root_order=0,
         registration_bucket="spawn",
         has_group_app=True,
@@ -377,67 +340,74 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
     "session": CommandGroupSpec(
         help=_GROUP_HELP["session"],
         agent_root_description="Read the full transcript of any spawn — what it did, what it found —\nso you build on it instead of redoing it.",
-        agent_root=True,
         human_root_order=1,
         registration_bucket="session",
-        has_group_app=True,
-    ),
-    "live": CommandGroupSpec(
-        help=_GROUP_HELP["live"],
-        human_root_order=1,
-        registration_bucket="misc",
-        has_group_app=True,
-    ),
-    "dashboard": CommandGroupSpec(
-        help=_GROUP_HELP["dashboard"],
-        human_root_order=1,
-        registration_bucket="misc",
         has_group_app=True,
     ),
     "work": CommandGroupSpec(
         help=_GROUP_HELP["work"],
         agent_root_description="Tie related spawns to one goal with a shared folder and history, so\na multi-step effort holds together across handoffs.",
-        agent_root=True,
-        human_root_order=2,
+        human_root_order=4,
         registration_bucket="work",
         has_group_app=True,
     ),
-    "statusline": CommandGroupSpec(
-        help=_GROUP_HELP["statusline"],
-        human_root_order=8,
-        registration_bucket="statusline",
-        has_group_app=True,
-    ),
-    "config": CommandGroupSpec(
-        help=_GROUP_HELP["config"],
-        human_root_order=8,
-        registration_bucket="config",
+    "task-dir": CommandGroupSpec(
+        help=_GROUP_HELP["task-dir"],
+        human_root_order=6,
+        registration_bucket="task-dir",
         has_group_app=True,
     ),
     "context": CommandGroupSpec(
         help=_GROUP_HELP["context"],
         agent_root_description="Show the folders (as env vars) where shared files and project\nknowledge live, so you read and write them in the right place.",
-        agent_root=True,
         registration_bucket="misc",
         has_group_app=True,
     ),
     "standing": CommandGroupSpec(
         help=_GROUP_HELP["standing"],
         agent_root_description="Re-orient: the standing orders for you on this project, then your\nwork item's goal and status.",
-        agent_root=True,
         registration_bucket="misc",
         has_group_app=True,
     ),
-    "doctor": CommandGroupSpec(
-        help=_GROUP_HELP["doctor"],
-        human_root_order=18,
-        registration_bucket="doctor",
+    "live": CommandGroupSpec(
+        help=_GROUP_HELP["live"],
+        human_root_order=2,
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "message": CommandGroupSpec(
+        help=_GROUP_HELP["message"],
+        agent_root_description="Message a running session or a person.",
+        human_root_order=27,
+        registration_bucket="message",
+        has_group_app=True,
+    ),
+    "inbox": CommandGroupSpec(
+        help=_GROUP_HELP["inbox"],
+        agent_root_description="Read and take messages addressed to no session.",
+        human_root_order=28,
+        registration_bucket="inbox",
+        has_group_app=True,
+    ),
+    "notify": CommandGroupSpec(
+        help=_GROUP_HELP["notify"],
+        agent_root_description="Send the human a notification.",
+        human_root_order=24,
+        registration_bucket="notify",
+        has_group_app=True,
+    ),
+    "machine": CommandGroupSpec(
+        help=_GROUP_HELP["machine"],
+        agent_shown_subcommands=("add", "remove", "rename"),
+        agent_root_description="Machines this one can reach; run reads and messages on them.",
+        human_root_order=29,
+        registration_bucket="machine",
+        has_group_app=True,
     ),
     "mars": CommandGroupSpec(
         help=_GROUP_HELP["mars"],
         agent_root_description="List the models, agents, and skills available, so you pick real ones\nwhen you delegate. (`meridian mars models list`)",
-        agent_root=True,
-        human_root_order=15,
+        human_root_order=19,
     ),
     "skills": CommandGroupSpec(
         help=_GROUP_HELP["skills"],
@@ -445,153 +415,175 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
             "Read Meridian-specific judgment only when its trigger applies. "
             "(`meridian skills list`)"
         ),
-        agent_root=True,
-        human_root_order=16,
+        human_root_order=20,
         registration_bucket="skills",
-    ),
-    "ext": CommandGroupSpec(
-        help=_GROUP_HELP["ext"],
-        agent_root_description="Run project-specific extension commands.",
-        agent_root=True,
-        human_root_order=20,
-        registration_bucket="ext",
-        has_group_app=True,
-    ),
-    "hooks": CommandGroupSpec(
-        help=_GROUP_HELP["hooks"],
-        human_root_order=3,
-        registration_bucket="hooks",
-        has_group_app=True,
-    ),
-    "task-dir": CommandGroupSpec(
-        help=_GROUP_HELP["task-dir"],
-        human_root_order=4,
-        registration_bucket="task-dir",
-        has_group_app=True,
-    ),
-    "sync": CommandGroupSpec(
-        help=_GROUP_HELP["sync"],
-        human_root_order=5,
-        registration_bucket="sync",
-    ),
-    "models": CommandGroupSpec(
-        help=_GROUP_HELP["models"],
-        human_root_order=6,
-        registration_bucket="models",
-        has_group_app=True,
-    ),
-    "streaming": CommandGroupSpec(
-        help=_GROUP_HELP["streaming"],
-        human_root_order=7,
-        registration_bucket="misc",
-        has_group_app=True,
-    ),
-    "test": CommandGroupSpec(
-        help=_GROUP_HELP["test"],
-        human_root_order=8,
-        registration_bucket="misc",
-        has_group_app=True,
-    ),
-    "workspace": CommandGroupSpec(
-        help=_GROUP_HELP["workspace"],
-        human_root_order=9,
-        registration_bucket="workspace",
-        has_group_app=True,
-    ),
-    "kg": CommandGroupSpec(
-        help=_GROUP_HELP["kg"],
-        human_root_order=10,
-        registration_bucket="kg",
-        has_group_app=True,
-    ),
-    "mermaid": CommandGroupSpec(
-        help=_GROUP_HELP["mermaid"],
-        human_root_order=11,
-        registration_bucket="mermaid",
-        has_group_app=True,
-    ),
-    "artifact": CommandGroupSpec(
-        help=_GROUP_HELP["artifact"],
-        agent_root_description="Share a directory as a temporary Tailscale URL for humans or other agents.",
-        agent_root=True,
-        human_root_order=17,
-        registration_bucket="artifact",
-        has_group_app=True,
-    ),
-    "notify": CommandGroupSpec(
-        help=_GROUP_HELP["notify"],
-        agent_root_description="Send the human a notification.",
-        agent_root=True,
-        human_root_order=18,
-        registration_bucket="notify",
-        has_group_app=True,
-    ),
-    "message": CommandGroupSpec(
-        help=_GROUP_HELP["message"],
-        agent_root_description="Message a running session or a person.",
-        agent_root=True,
-        human_root_order=20,
-        registration_bucket="message",
-        has_group_app=True,
-    ),
-    "inbox": CommandGroupSpec(
-        help=_GROUP_HELP["inbox"],
-        agent_root_description="Read and take messages addressed to no session.",
-        agent_root=True,
-        human_root_order=21,
-        registration_bucket="inbox",
-        has_group_app=True,
-    ),
-    "machine": CommandGroupSpec(
-        help=_GROUP_HELP["machine"],
-        agent_root_description="Machines this one can reach; run reads and messages on them.",
-        agent_root=True,
-        human_root_order=22,
-        registration_bucket="machine",
-        has_group_app=True,
-    ),
-    "idle": CommandGroupSpec(
-        help=_GROUP_HELP["idle"],
-        registration_bucket="idle",
-        has_group_app=True,
-        hidden_from_root_help=True,
-    ),
-    "telemetry": CommandGroupSpec(
-        help=_GROUP_HELP["telemetry"],
-        human_root_order=12,
-        registration_bucket="telemetry",
-        has_group_app=True,
-    ),
-    "completion": CommandGroupSpec(
-        help=_GROUP_HELP["completion"],
-        human_root_order=13,
-        registration_bucket="misc",
-        has_group_app=True,
-    ),
-    "serve": CommandGroupSpec(
-        help=_GROUP_HELP["serve"],
-        human_root_order=14,
-    ),
-    "init": CommandGroupSpec(
-        help=_GROUP_HELP["init"],
-        human_root_order=16,
-    ),
-    "bootstrap": CommandGroupSpec(
-        help=_GROUP_HELP["bootstrap"],
-        human_root_order=19,
-        registration_bucket="bootstrap",
     ),
     "qi": CommandGroupSpec(
         help=_GROUP_HELP["qi"],
         registration_bucket="qi",
         has_group_app=True,
     ),
+    "kg": CommandGroupSpec(
+        help=_GROUP_HELP["kg"],
+        human_root_order=14,
+        registration_bucket="kg",
+        has_group_app=True,
+    ),
+    "mermaid": CommandGroupSpec(
+        help=_GROUP_HELP["mermaid"],
+        human_root_order=15,
+        registration_bucket="mermaid",
+        has_group_app=True,
+    ),
+    "artifact": CommandGroupSpec(
+        help=_GROUP_HELP["artifact"],
+        agent_shown_subcommands=("serve", "stop", "gc"),
+        agent_root_description="Share a directory as a temporary Tailscale URL for humans or other agents.",
+        human_root_order=22,
+        registration_bucket="artifact",
+        has_group_app=True,
+    ),
+    "config": CommandGroupSpec(
+        help=_GROUP_HELP["config"],
+        human_root_order=11,
+        registration_bucket="config",
+        has_group_app=True,
+    ),
+    "doctor": CommandGroupSpec(
+        help=_GROUP_HELP["doctor"],
+        human_root_order=23,
+        registration_bucket="doctor",
+    ),
+    "sync": CommandGroupSpec(
+        help=_GROUP_HELP["sync"],
+        agent_root_description="Check or run this project's git context sync. (`status`, `now`)",
+        agent_shown_subcommands=("now",),
+        human_root_order=7,
+        registration_bucket="sync",
+    ),
+    "ext": CommandGroupSpec(
+        help=_GROUP_HELP["ext"],
+        agent_shown_subcommands=("run",),
+        agent_root_description="Run project-specific extension commands.",
+        human_root_order=26,
+        registration_bucket="ext",
+        has_group_app=True,
+    ),
+    "dashboard": CommandGroupSpec(
+        help=_GROUP_HELP["dashboard"],
+        human_root_order=3,
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "statusline": CommandGroupSpec(
+        help=_GROUP_HELP["statusline"],
+        agent_hidden=True,
+        human_root_order=10,
+        registration_bucket="statusline",
+        has_group_app=True,
+    ),
+    "hooks": CommandGroupSpec(
+        help=_GROUP_HELP["hooks"],
+        agent_hidden=True,
+        human_root_order=5,
+        registration_bucket="hooks",
+        has_group_app=True,
+    ),
+    "models": CommandGroupSpec(
+        help=_GROUP_HELP["models"],
+        agent_hidden=True,
+        human_root_order=8,
+        registration_bucket="models",
+        has_group_app=True,
+    ),
+    "streaming": CommandGroupSpec(
+        help=_GROUP_HELP["streaming"],
+        human_root_order=9,
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "test": CommandGroupSpec(
+        help=_GROUP_HELP["test"],
+        human_root_order=12,
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "workspace": CommandGroupSpec(
+        help=_GROUP_HELP["workspace"],
+        human_root_order=13,
+        registration_bucket="workspace",
+        has_group_app=True,
+    ),
+    "idle": CommandGroupSpec(
+        help=_GROUP_HELP["idle"],
+        agent_hidden=True,
+        registration_bucket="idle",
+        has_group_app=True,
+        hidden_from_root_help=True,
+    ),
+    "telemetry": CommandGroupSpec(
+        help=_GROUP_HELP["telemetry"],
+        agent_hidden=True,
+        human_root_order=16,
+        registration_bucket="telemetry",
+        has_group_app=True,
+    ),
+    "completion": CommandGroupSpec(
+        help=_GROUP_HELP["completion"],
+        agent_hidden=True,
+        human_root_order=17,
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "serve": CommandGroupSpec(
+        help=_GROUP_HELP["serve"],
+        human_root_order=18,
+    ),
+    "init": CommandGroupSpec(
+        help=_GROUP_HELP["init"],
+        human_root_order=21,
+    ),
+    "bootstrap": CommandGroupSpec(
+        help=_GROUP_HELP["bootstrap"],
+        human_root_order=25,
+        registration_bucket="bootstrap",
+    ),
 }
 
 GROUPS: dict[str, GroupHelp] = {name: spec.help for name, spec in COMMAND_GROUP_SPECS.items()}
 
+
+def _catalog_grants(path: tuple[str, ...]) -> bool:
+    """Whether the catalog grants agents some command at or under ``path``."""
+
+    return any(
+        descriptor.route is not None and descriptor.command_path[: len(path)] == path
+        for descriptor in COMMAND_CATALOG.all_descriptors()
+    )
+
+
+def agent_help_shows(path: tuple[str, ...]) -> bool:
+    """Whether default agent help lists the command at ``path``.
+
+    Agent help curates the top two levels; a deeper command shows with its parent.
+    A hidden group stays off the root list, but its own help lists what it grants.
+    """
+
+    spec = COMMAND_GROUP_SPECS.get(path[0]) if path else None
+    if spec is None:
+        return False
+    if len(path) == 1:
+        return not spec.agent_hidden and (
+            bool(spec.agent_shown_subcommands) or _catalog_grants(path)
+        )
+    name = path[1]
+    if name in spec.agent_hidden_subcommands:
+        return False
+    return name in spec.agent_shown_subcommands or _catalog_grants(path[:2])
+
+
 AGENT_ROOT_COMMANDS: tuple[str, ...] = tuple(
-    name for name, spec in COMMAND_GROUP_SPECS.items() if spec.agent_root
+    name for name in COMMAND_GROUP_SPECS if agent_help_shows((name,))
 )
 
 HUMAN_ROOT_ORDER: tuple[str, ...] = tuple(
@@ -645,30 +637,28 @@ def group_apps_with_static_apps() -> dict[str, App]:
 
 def supports_advanced_help(group_name: str) -> bool:
     spec = COMMAND_GROUP_SPECS.get(group_name)
-    return spec is not None and spec.help.agent_core_subcommands is not None
+    return spec is not None and spec.advanced_help
 
 
-def render_group_help(group_name: str, *, agent_mode: bool, advanced: bool = False) -> str:
+def render_group_help(group_name: str, *, agent_mode: bool) -> str:
     """Render the group description for human or agent help mode."""
 
     group = GROUPS[group_name]
     sections = [group.long_help or group.summary]
-    lean = agent_mode and not advanced and group.agent_notes_brief is not None
+    examples = group.examples
+    if agent_mode and group.agent_examples is not None:
+        examples = group.agent_examples
 
-    if group.examples and not lean:
+    if examples:
         example_lines: list[str] = []
-        for invocation, note in group.examples:
+        for invocation, note in examples:
             if note:
                 example_lines.append(f"  {invocation}  # {note}")
             else:
                 example_lines.append(f"  {invocation}")
         sections.append("Usage examples:\n\n" + "\n\n".join(example_lines))
 
-    if lean:
-        agent_notes_brief = group.agent_notes_brief
-        if agent_notes_brief is not None:
-            sections.append("Playbook:\n\n" + agent_notes_brief.rstrip())
-    elif agent_mode and group.agent_notes:
+    if agent_mode and group.agent_notes:
         sections.append("Agent Notes:\n\n" + group.agent_notes.rstrip())
 
     return "\n\n".join(sections)
@@ -685,6 +675,7 @@ __all__ = [
     "HUMAN_ROOT_ORDER",
     "CommandGroupSpec",
     "GroupHelp",
+    "agent_help_shows",
     "group_app",
     "group_apps_with_static_apps",
     "register_group_app",

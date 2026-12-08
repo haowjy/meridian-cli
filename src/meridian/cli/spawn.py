@@ -343,7 +343,10 @@ def _spawn_create(
     *extra_positional: Annotated[str, Parameter(show=False)],
     ignore_direnv: Annotated[
         bool | None,
-        Parameter(help="Undo inherited direnv changes before launching the harness."),
+        Parameter(
+            group=ADVANCED_PARAMS,
+            help="Undo inherited direnv changes before launching the harness.",
+        ),
     ] = None,
     prompt: Annotated[
         str | None,
@@ -414,7 +417,6 @@ def _spawn_create(
         str | None,
         Parameter(
             name=["--skills", "-s"],
-            group=ADVANCED_PARAMS,
             help="Comma-separated ad-hoc skills to load. Merged with agent profile skills.",
         ),
     ] = None,
@@ -458,9 +460,7 @@ def _spawn_create(
     ] = None,
     dry_run: Annotated[
         bool,
-        Parameter(
-            name="--dry-run", group=ADVANCED_PARAMS, help="Preview without executing harness."
-        ),
+        Parameter(name="--dry-run", help="Preview without executing harness."),
     ] = False,
     verbose: Annotated[
         bool,
@@ -637,7 +637,6 @@ def _spawn_create(
         Target,
         Parameter(
             name="--fork",
-            group=ADVANCED_PARAMS,
             help=(
                 "Fork from a chat ID, spawn ID, or native session ID and keep its agent, "
                 "model and skills. With -a, -m or --skills, acts as --fork-fresh."
@@ -649,7 +648,6 @@ def _spawn_create(
         Target,
         Parameter(
             name="--fork-fresh",
-            group=ADVANCED_PARAMS,
             help=(
                 "Fork from a session ref and allow launch identity changes "
                 "(agent/model/skills). This may reduce prompt-cache locality."

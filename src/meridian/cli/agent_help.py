@@ -19,13 +19,14 @@ from cyclopts.help.formatters.plain import PlainFormatter
 
 from meridian.cli.command_groups import (
     GROUPS,
+    agent_help_shows,
     group_app,
     group_apps_with_static_apps,
     render_group_help,
 )
 from meridian.cli.cyclopts_internals import assemble_help_panels
 from meridian.cli.help_docs import command_footer
-from meridian.cli.help_tiers import ADVANCED_PARAMS, advanced_params_visibility
+from meridian.cli.help_tiers import ADVANCED_PARAMS, advanced_params_revealed
 
 if TYPE_CHECKING:
     from cyclopts import App, Group
@@ -224,23 +225,6 @@ def leaf_help_rendering_scope(
             group_app.help_epilogue = saved_epilogue
 
 
-def _visible_subcommands(
-    group_name: str,
-    *,
-    agent_mode: bool,
-    advanced: bool,
-) -> tuple[str, ...] | None:
-    if not agent_mode:
-        return None
-
-    group = GROUPS[group_name]
-    if advanced:
-        return group.agent_subcommands
-    if group.agent_core_subcommands is not None:
-        return group.agent_core_subcommands
-    return group.agent_subcommands
-
-
 def _command_entry_name(entry: HelpEntry) -> str:
     if entry.positive_names:
         return entry.positive_names[0]
@@ -253,11 +237,8 @@ def _assemble_help_panels(
     root_app: App,
     tokens: list[str],
     help_format: str,
-    *,
-    agent_mode: bool,
-    advanced: bool,
 ) -> list[tuple[Group | None, HelpPanel]]:
-    with advanced_params_visibility(agent_mode=agent_mode, advanced=advanced):
+    with advanced_params_revealed():
         return assemble_help_panels(root_app, tokens, help_format)
 
 
@@ -267,9 +248,11 @@ def _filter_help_panels(
     group_name: str,
     agent_mode: bool,
     advanced: bool,
-) -> list[tuple[Group | None, HelpPanel]]:
-    visible = _visible_subcommands(group_name, agent_mode=agent_mode, advanced=advanced)
+) -> tuple[list[tuple[Group | None, HelpPanel]], bool]:
+    """Return the panels this mode shows, and whether it dropped the Advanced panel."""
+
     filtered: list[tuple[Group | None, HelpPanel]] = []
+    dropped_advanced = False
 
     for group, panel in panels:
         if (
@@ -278,17 +261,53 @@ def _filter_help_panels(
             and agent_mode
             and not advanced
         ):
+            dropped_advanced = True
             continue
 
-        if panel.format == "command" and visible is not None:
-            index_map = {name: index for index, name in enumerate(visible)}
-            entries = [entry for entry in panel.entries if _command_entry_name(entry) in index_map]
-            entries.sort(key=lambda entry: index_map[_command_entry_name(entry)])
+        if panel.format == "command" and agent_mode:
+            entries = [
+                entry
+                for entry in panel.entries
+                if agent_help_shows((group_name, _command_entry_name(entry)))
+            ]
             panel = evolve(panel, entries=entries)
 
         filtered.append((group, panel))
 
-    return filtered
+    return filtered, dropped_advanced
+
+
+def agent_help_surface(
+    root_app: App,
+    path: Sequence[str],
+    *,
+    registered_groups: set[str],
+    advanced: bool = False,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """The subcommands and options agent ``-h`` shows for the command at ``path``."""
+
+    tokens = list(path)
+    help_format = root_app.help_format or "plaintext"
+    if curated_group_help_target(
+        [*tokens, "-h"], root_app=root_app, registered_groups=registered_groups
+    ):
+        panels, _ = _filter_help_panels(
+            _assemble_help_panels(root_app, tokens, help_format),
+            group_name=tokens[0],
+            agent_mode=True,
+            advanced=advanced,
+        )
+    else:
+        panels = assemble_help_panels(root_app, tokens, help_format)
+    commands: set[str] = set()
+    options: set[str] = set()
+    for _, panel in panels:
+        for entry in panel.entries:
+            if panel.format == "command":
+                commands.update(entry.all_options)
+            else:
+                options.update(entry.all_options)
+    return frozenset(commands), frozenset(options)
 
 
 def print_curated_group_help(
@@ -324,17 +343,11 @@ def print_curated_group_help(
         usage = None
 
     description = InlineText.from_format(
-        render_group_help(group_name, agent_mode=agent_mode, advanced=advanced),
+        render_group_help(group_name, agent_mode=agent_mode),
         format=help_format,
     )
-    panels = _filter_help_panels(
-        _assemble_help_panels(
-            root_app,
-            tokens,
-            help_format,
-            agent_mode=agent_mode,
-            advanced=advanced,
-        ),
+    panels, dropped_advanced = _filter_help_panels(
+        _assemble_help_panels(root_app, tokens, help_format),
         group_name=group_name,
         agent_mode=agent_mode,
         advanced=advanced,
@@ -354,6 +367,9 @@ def print_curated_group_help(
             panel_formatter = formatter
         panel_formatter(console, console.options, panel)
 
+    if dropped_advanced:
+        print(f"More options: meridian {group_name} -h --advanced")
+
     if footer := command_footer(tokens):
         print(footer)
 
@@ -361,6 +377,7 @@ def print_curated_group_help(
 __all__ = [
     "ALIGNED_PLAIN_FORMATTER",
     "AlignedPlainFormatter",
+    "agent_help_surface",
     "curated_group_help_target",
     "group_apps_for_help",
     "leaf_help_rendering_scope",
