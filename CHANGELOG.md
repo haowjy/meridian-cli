@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.15] - 2026-12-08
+
+### Fixed
+- When a spawn changes a work item, Meridian's note now says the change was made, instead of reading like a refusal.
+
 ## [0.35.14] - 2026-12-08
 
 ### Changed
