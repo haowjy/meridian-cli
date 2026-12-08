@@ -171,7 +171,7 @@ def register_misc_commands(
             bool,
             Parameter(
                 name="--details",
-                help="Add each session's spawn, harness, directory and attach command.",
+                help="Add each session's spawn, agent, harness, directory and attach command.",
             ),
         ] = False,
     ) -> None:

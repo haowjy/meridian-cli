@@ -852,7 +852,10 @@ def format_spawn_identity_table(entries: Sequence[SpawnListEntry], *, detailed: 
             row.append(f"{entry.duration_secs:.1f}s" if entry.duration_secs is not None else "-")
             row.append(entry.desc or "-")
         rows.append(row)
-    return tabular(rows, free_text=(5,) if detailed else ())
+    if not detailed:
+        return tabular(rows)
+    # Narrow terminals lose duration, then model, before desc clips.
+    return tabular(rows, free_text=(5,), drop=(4, 2), header=True)
 
 
 class SpawnListOutput(BaseModel):
@@ -921,7 +924,13 @@ class SpawnListOutput(BaseModel):
             rows[0].append("desc")
             for row, entry in zip(rows[1:], self.spawns, strict=True):
                 row.append(entry.desc or "-")
-            result = tabular(rows, free_text=(len(rows[0]) - 1,))
+            # Narrow terminals lose duration, model, then project (--global) before desc clips.
+            result = tabular(
+                rows,
+                free_text=(len(rows[0]) - 1,),
+                drop=(3, 2, 4) if self.show_project else (3, 2),
+                header=True,
+            )
         if self.truncated and self.total_count is not None:
             result += (
                 f"\n({len(self.spawns)} of {self.total_count} shown — use --limit to see more)"

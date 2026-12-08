@@ -91,13 +91,15 @@ class SpawnTreeOutput(BaseModel):
                 )
             ]
             if rows:
-                lines.append(tabular(rows, free_text=(len(rows[0]) - 1,)))
+                # Narrow terminals lose skills, marks, model, then duration before the
+                # description clips.
+                lines.append(tabular(rows, free_text=(7,), drop=(5, 6, 2, 4)))
             else:
                 lines.append("(no spawns)")
         counts = ", ".join(f"{count} {status}" for status, count in self.statuses.items())
         noun = "spawn" if self.total == 1 else "spawns"
         summary = f"{self.total} {noun}" + (f" ({counts})" if counts else "")
-        lines.extend(["", f"{summary} · PR trace: meridian spawn trace"])
+        lines.extend(["", summary, "PR trace: meridian spawn trace"])
         return "\n".join(lines)
 
 
