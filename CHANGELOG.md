@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.11] - 2026-12-08
+
+### Added
+- `spawn.builtin_agents = false` (or `MERIDIAN_SPAWN_BUILTIN_AGENTS=false`) turns off Meridian's built-in `explorer`, `session-miner` and `web-researcher`. `meridian spawn subagents --all` stops listing them, `meridian spawn -a explorer` fails with "agent `explorer` not found", and `meridian config set spawn.builtin_agents false` also runs `meridian mars sync`, which removes them from `.agy/agents/` (after a hand edit or with the variable, run it yourself; if the sync fails, the setting is still saved and a warning names the command to run again). A later plain `mars sync` keeps them out. A session with no `subagents:` list is sent to `meridian spawn subagents --all` instead of being offered them by name. An agent of the same name that you or a package define keeps working. `inbox-router` and Meridian's skills are not affected. See [Built-in agents](https://github.com/haowjy/meridian-cli/blob/main/docs/reference/configuration.md#built-in-agents).
+
+### Changed
+- Meridian now requires Mars 0.47.0 or later, and bundles it.
+
+### Fixed
+- `meridian config set` puts a key its table doesn't have yet under its commented default in that table, instead of under the next table's heading comment. `meridian config reset` no longer deletes a table's commented defaults, and the next section's heading, along with its last key.
+- A spawn that fails before it starts because its agent isn't installed, or because the session may not spawn, no longer suggests the model or harness is the problem.
+
 ## [0.35.10] - 2026-12-08
 
 ### Changed
