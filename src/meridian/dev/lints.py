@@ -1232,6 +1232,29 @@ def doc_pointer_violations(sources: Sources) -> list[Violation]:
     return violations
 
 
+# tmux and herdr variables name a terminal only together: inside tmux, HC_TERMINAL_ID
+# names the outer herdr terminal, not the pane. One module decides which applies.
+_MUX_ENV_OWNER = "meridian/lib/platform/mux.py"
+_MUX_ENV_NAMES = frozenset({"TMUX", "TMUX_PANE", "HC_TERMINAL_ID"})
+
+
+def mux_env_violations(sources: Sources) -> list[Violation]:
+    """Reject naming a tmux or herdr variable outside ``lib/platform/mux.py``."""
+
+    return [
+        Violation(
+            module.path,
+            node.lineno,
+            f"{value} is read only by meridian.lib.platform.mux: call "
+            "current_mux_terminal(env) for the terminal this process runs in.",
+        )
+        for module in sources.python_modules
+        if module.path != _MUX_ENV_OWNER and not module.path.startswith(_DEV_PREFIX)
+        for node, value in module.string_constants
+        if value in _MUX_ENV_NAMES
+    ]
+
+
 CHECKS: tuple[Check, ...] = (
     machine_label_violations,
     command_marker_violations,
@@ -1250,6 +1273,7 @@ CHECKS: tuple[Check, ...] = (
     context_env_read_violations,
     stale_context_env_allowlist,
     caller_env_read_violations,
+    mux_env_violations,
     version_location_violations,
     fast_path_import_violations,
     doc_pointer_violations,

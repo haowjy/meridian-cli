@@ -51,9 +51,10 @@ stateDiagram-v2
 ## State reminder compaction
 
 At registration the hook writes `terminal` in the process's `requests/<conversation>.json`.
-The address comes from inherited `HC_TERMINAL_ID` for herdr or `TMUX_PANE` and the socket
-path in `TMUX` for tmux. In tmux inside herdr the pane is the target, not the outer
-terminal. Without a `terminal` field, the sensor can still send a reminder but cannot
+The address is `current_mux_terminal` (`lib/platform/mux.py`): the tmux pane and socket, else
+the herdr terminal. In tmux inside herdr the pane is the target, not the outer terminal. The
+file keeps its `tmux_pane`, `tmux_socket` and `herdr_terminal` keys, so a hook from a newer
+build can register with a sensor still running the older one. Without a `terminal` field, the sensor can still send a reminder but cannot
 offer `compact-now`.
 
 The sensor reads the newest `PLANNER_RESPONSE` before the reminder and adds its

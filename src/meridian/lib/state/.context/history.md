@@ -10,6 +10,8 @@ The index and coordination namespace changes with schema and session format:
 an older runner may still need its own index after an upgrade. Do not migrate or
 reset another version's projection in place. Version 15 also separates the reader that
 rejects obsolete spawn shapes from older projections that upgraded those rows in memory.
+A session row stores the record as its build's model dumps it, so a field an older build
+drops needs a new version: version 16 keeps `mux_terminal`, which 0.35 strips.
 
 ## Initialization and read budgets
 

@@ -19,6 +19,7 @@ from meridian.lib.harness.idle_types import (
     NativeIdleHook,
     PinnedIdleSession,
 )
+from meridian.lib.platform.mux import current_mux_terminal
 
 IDLE_NOTIFY_COMMAND = ("meridian", "idle", "event", "--harness", "codex")
 
@@ -162,6 +163,8 @@ class CodexIdleSensor:
     ) -> None:
         self._ctx = ctx
         self._tmux = tmux or _Tmux()
+        term = current_mux_terminal(ctx.env)
+        self._pane = term.id if term is not None and term.kind == "tmux" else None
 
     def on_raw_event(self, event: RawHarnessEvent) -> None:
         _ = event
@@ -172,7 +175,7 @@ class CodexIdleSensor:
             yield
 
     async def busy(self) -> bool:
-        pane = self._ctx.tmux_pane
+        pane = self._pane
         if pane is None or not self._ctx.tui_alive():
             return False
         capture = await self._tmux.capture(pane)

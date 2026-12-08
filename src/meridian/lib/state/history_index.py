@@ -244,7 +244,9 @@ def _metadata_match(
     haystack = func.lower(
         func.coalesce(chat, "")
         .concat(" ")
-        .concat(field(session_json, "$.tmux_target"))
+        .concat(field(session_json, "$.mux_terminal.name", "$.tmux_target"))
+        .concat(" ")
+        .concat(field(session_json, "$.mux_terminal.id"))
         .concat(" ")
         .concat(field(record_json, "$.active_work_id", "$.work_id"))
         .concat(" ")

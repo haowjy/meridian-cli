@@ -56,6 +56,7 @@ from meridian.lib.harness.agy.user_settings import agy_user_settings
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
+from meridian.lib.platform.mux import current_mux_terminal
 
 _ERROR_LOG_LIMIT = 256 * 1024
 
@@ -325,14 +326,13 @@ def _register(
         "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "registered_at": time.time(),
     }
-    # Inside tmux, HC_TERMINAL_ID identifies the outer terminal, not this pane.
-    if pane := os.environ.get("TMUX_PANE"):
-        request["terminal"] = {
-            "tmux_pane": pane,
-            "tmux_socket": os.environ.get("TMUX", "").partition(",")[0],
-        }
-    elif terminal := os.environ.get("HC_TERMINAL_ID"):
-        request["terminal"] = {"herdr_terminal": terminal}
+    # The request file keeps these keys: an upgraded hook writes it for a sensor still
+    # running the previous build.
+    term = current_mux_terminal(os.environ)
+    if term is not None and term.kind == "tmux":
+        request["terminal"] = {"tmux_pane": term.id, "tmux_socket": term.socket}
+    elif term is not None:
+        request["terminal"] = {"herdr_terminal": term.id}
     quiet_path(proc_dir, conversation).unlink(missing_ok=True)
     write_private_json(request_path(proc_dir, conversation), request)
     return request

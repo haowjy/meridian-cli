@@ -264,7 +264,6 @@ class PrimaryAttachLauncher:
             harness_id=self._connection.harness_id,
             harness_session_id=session_id,
             env=MappingProxyType(dict(env)),
-            tmux_pane=env.get("TMUX_PANE"),
             tui_alive=lambda: not launch_task.done(),
             launch=self._launch,
         )

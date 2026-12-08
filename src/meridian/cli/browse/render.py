@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -18,6 +19,7 @@ from meridian.cli.browse.model import (
 from meridian.cli.browse.text import cell
 from meridian.lib.core.formatting import clip, relative_time
 from meridian.lib.ops.session_list import SessionListRow
+from meridian.lib.platform.mux import attach_command
 
 if TYPE_CHECKING:
     from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -25,7 +27,7 @@ if TYPE_CHECKING:
 _AGE_WIDTH = 4
 _GAP = "  "
 LIST_HEADER_HEIGHT = 3
-DETAIL_HEADER_HEIGHT = 5
+DETAIL_HEADER_HEIGHT = 6
 
 
 def _age(row: SessionListRow) -> str:
@@ -88,7 +90,7 @@ def _choice(options: tuple[str, ...], current: str, focused: bool) -> StyleAndTe
 
 
 class _Layout(NamedTuple):
-    tmux: int
+    term: int
     agent: int  # 0 when the AGENT column is dropped
     with_model: bool
     work: int  # WORK is last and takes whatever width remains
@@ -98,7 +100,7 @@ _WORK_MIN = 6
 
 
 def _fit(rows: tuple[SessionListRow, ...], budget: int) -> _Layout:
-    """Lay out TMUX, AGENT, IDLE and WORK in ``budget`` columns.
+    """Lay out TERM, AGENT, IDLE and WORK in ``budget`` columns.
 
     Narrow terminals shrink WORK first, then drop the ``(model)`` part, then AGENT.
     """
@@ -106,23 +108,23 @@ def _fit(rows: tuple[SessionListRow, ...], budget: int) -> _Layout:
     def natural(values: list[str], low: int, high: int) -> int:
         return max(low, min(high, max([0, *map(len, values)])))
 
-    tmux = natural([r.tmux_target or "" for r in rows], 4, 20)
+    term = natural([r.term_label for r in rows], 4, 20)
     full = natural([r.agent_label() for r in rows], 5, 34)
     short = natural([r.agent_label(with_model=False) for r in rows], 5, 20)
 
-    def used(tmux: int, agent: int) -> int:
-        return tmux + len(_GAP) + (agent + len(_GAP) if agent else 0) + _AGE_WIDTH + len(_GAP)
+    def used(term: int, agent: int) -> int:
+        return term + len(_GAP) + (agent + len(_GAP) if agent else 0) + _AGE_WIDTH + len(_GAP)
 
     for agent, with_model in ((full, True), (short, False)):
-        if budget - used(tmux, agent) >= _WORK_MIN:
-            return _Layout(tmux, agent, with_model, budget - used(tmux, agent))
-    tmux = max(4, tmux - max(0, _WORK_MIN - (budget - used(tmux, 0))))
-    return _Layout(tmux, 0, False, max(0, budget - used(tmux, 0)))
+        if budget - used(term, agent) >= _WORK_MIN:
+            return _Layout(term, agent, with_model, budget - used(term, agent))
+    term = max(4, term - max(0, _WORK_MIN - (budget - used(term, 0))))
+    return _Layout(term, 0, False, max(0, budget - used(term, 0)))
 
 
 def _cells(row: SessionListRow, layout: _Layout) -> str:
 
-    parts = [cell(row.tmux_target or "", layout.tmux)]
+    parts = [cell(row.term_label, layout.term)]
     if layout.agent:
         parts.append(cell(row.agent_label(with_model=layout.with_model), layout.agent))
     parts.append(cell(_age(row), _AGE_WIDTH, right=True))
@@ -131,7 +133,7 @@ def _cells(row: SessionListRow, layout: _Layout) -> str:
 
 
 def _cell_headers(layout: _Layout) -> str:
-    parts = [cell("TMUX", layout.tmux)]
+    parts = [cell("TERM", layout.term)]
     if layout.agent:
         parts.append(cell("AGENT", layout.agent))
     parts.append(cell("IDLE", _AGE_WIDTH, right=True))
@@ -224,7 +226,8 @@ def _stamp(iso: str) -> str:
 def detail_header(state: DetailState, width: int) -> StyleAndTextTuples:
     row = state.row
     harness = row.harness if row is not None else ""
-    tmux = (row.tmux_target if row else None) or "-"
+    term = row.mux_terminal if row is not None else None
+    attach = (attach_command(term, os.environ) if term is not None else None) or "-"
     work = (row.work_label if row else None) or "-"
     agent = (row.agent if row else "") or "-"
     model = state.model or (row.model if row else "") or "-"
@@ -245,7 +248,8 @@ def detail_header(state: DetailState, width: int) -> StyleAndTextTuples:
 
     lines: list[StyleAndTextTuples] = [
         [("bold", f" {state.chat_id}"), ("", f"  {harness}")],
-        pair(("tmux", tmux), ("work", work)),
+        pair(("term", (row.term_label if row else "") or "-"), ("work", work)),
+        [("class:label", " attach "), ("", clip(attach, max(0, width - len(" attach "))))],
         pair(("agent", agent), ("model", model)),
         pair(("created", created), ("last turn", last)),
         [("class:hint", clip(f"──{shown} ".ljust(width, "─"), width))],

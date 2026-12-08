@@ -35,9 +35,14 @@ def test_session_label_resolves_agent_harness_work_and_tmux_from_launch_env() ->
             "TMUX_PANE": "%3",
         },
         cwd=Path("/fallback"),
-        resolve_tmux_session=lambda pane: "main" if pane == "%3" else None,
+        name_mux_terminal=lambda term: (
+            term.model_copy(update={"name": "main:2"})
+            if term is not None and term.id == "%3"
+            else term
+        ),
     )
 
     assert label.sender == "main: tech-lead (codex)"
     assert label.headline == 'main: tech-lead (codex) on work: "idle-cache-notify"'
+    assert label.to_dict()["mux_terminal"] == "main"
     assert label.to_dict()["tmux_session"] == "main"
