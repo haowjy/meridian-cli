@@ -1232,6 +1232,196 @@ def doc_pointer_violations(sources: Sources) -> list[Violation]:
     return violations
 
 
+# Text agents read: launch prompts and their errors, the MCP tool, and bundled skills.
+_AGENT_TEXT_PREFIXES = ("meridian/lib/launch/", "meridian/lib/mcp/")
+_AGENT_SKILLS_DIR = "meridian/mars/skills"
+_MERIDIAN_CALL = re.compile(r"(?<![\w/.$-])meridian[ \t]+([^\n]*)")
+_ALWAYS_SHOWN_OPTIONS = frozenset({"-h", "--help"})
+_ROOT_VALUE_OPTIONS = frozenset(
+    {"-C", "--directory", "--project", "--machine", "--format", "--config", "--mode"}
+)
+
+
+def _call_tokens(rest: str, *, opener: str) -> list[str]:
+    """Tokenize one `meridian ...` call up to its enclosing delimiter, shell operator, or `#`."""
+
+    tokens: list[str] = []
+    current: list[str] = []
+    arg_quote: str | None = None
+    index = 0
+    while index < len(rest):
+        char = rest[index]
+        if arg_quote is not None:
+            if char == "\\" and index + 1 < len(rest):
+                index += 2
+                continue
+            if char == arg_quote:
+                arg_quote = None
+                tokens.append("<quoted>")
+            index += 1
+            continue
+        if opener in {"`", '"', "'"} and char == opener:
+            break
+        if char in "`|;&":
+            break
+        if char == "#" and not current:
+            break
+        if char in {'"', "'"} and not current:
+            arg_quote = char
+            index += 1
+            continue
+        if char.isspace():
+            if current:
+                tokens.append("".join(current))
+                current.clear()
+        else:
+            current.append(char)
+        index += 1
+    if current:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _docstring_nodes(tree: ast.Module) -> set[int]:
+    return {
+        id(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    }
+
+
+def _agent_texts(sources: Sources) -> list[tuple[str, int, str, str]]:
+    """Every (path, line, where, paragraph) of agent-facing text, rendered help included."""
+
+    from meridian.cli.command_groups import AGENT_ROOT_COMMANDS, render_group_help
+    from meridian.cli.startup.help import render_root_help
+
+    texts: list[tuple[str, int, str, str]] = [
+        ("meridian/cli/startup/help.py", 0, " in `meridian -h`", render_root_help(agent_mode=True))
+    ]
+    texts.extend(
+        (
+            "meridian/cli/command_groups.py",
+            0,
+            f" in `meridian {name} -h`",
+            render_group_help(name, agent_mode=True),
+        )
+        for name in AGENT_ROOT_COMMANDS
+    )
+    for module in sources.python_modules:
+        if not module.path.startswith(_AGENT_TEXT_PREFIXES):
+            continue
+        docstrings = _docstring_nodes(module.tree)
+        texts.extend(
+            (module.path, node.lineno, "", value)
+            for node, value in module.string_constants
+            if id(node) not in docstrings and "meridian " in value
+        )
+    skills = sources.repo_root / "src" / _AGENT_SKILLS_DIR
+    for path in sorted(skills.rglob("*.md")) if skills.is_dir() else ():
+        relative = f"{_AGENT_SKILLS_DIR}/{path.relative_to(skills).as_posix()}"
+        texts.append((relative, 1, "", path.read_text(encoding="utf-8")))
+    paragraphs: list[tuple[str, int, str, str]] = []
+    for path, line, where, text in texts:
+        offset = 0
+        for paragraph in re.split(r"\n[ \t]*\n", text):
+            paragraphs.append((path, line + offset if line else 0, where, paragraph))
+            offset += paragraph.count("\n") + 2
+    return paragraphs
+
+
+def agent_help_reference_violations(sources: Sources) -> list[Violation]:
+    """Agent-facing text names only commands and options default agent ``-h`` shows.
+
+    A paragraph that also names `--advanced` may name options `-h --advanced` reveals.
+    """
+
+    if not any(module.path == "meridian/cli/dispatch.py" for module in sources.python_modules):
+        return []
+    from functools import cache
+
+    from meridian.cli.agent_help import agent_help_surface
+    from meridian.cli.app_tree import app
+    from meridian.cli.command_groups import supports_advanced_help
+    from meridian.cli.dispatch import register_all_commands, registered_command_groups
+    from meridian.cli.startup.help import AGENT_ROOT_COMMANDS, OPTIONS
+
+    register_all_commands()
+    root_options = frozenset(
+        name.split(" ")[0]
+        for option in OPTIONS
+        if option.agent
+        for name in option.flags.split(", ")
+    )
+
+    @cache
+    def surface(path: tuple[str, ...], advanced: bool) -> tuple[frozenset[str], frozenset[str]]:
+        if not path:
+            return frozenset(AGENT_ROOT_COMMANDS), root_options
+        return agent_help_surface(
+            app, path, registered_groups=set(registered_command_groups), advanced=advanced
+        )
+
+    def hidden(tokens: list[str], *, advanced: bool) -> list[str]:
+        node, path, words_done, skip_value = app, (), False, False
+        flags: list[str] = []
+        for raw in tokens:
+            token = raw.rstrip(".,:)")
+            if token == "--":
+                break
+            if skip_value:
+                skip_value = False
+                continue
+            if token == "-":
+                words_done = words_done or bool(path)
+                continue
+            if token.startswith("-"):
+                flags.append(token.split("=")[0])
+                if not path and token in _ROOT_VALUE_OPTIONS:
+                    skip_value = True
+                continue
+            if words_done:
+                continue
+            if token not in node:
+                if not path:
+                    return []  # Prose after `meridian`, not a command call.
+                words_done = True
+                continue
+            if token not in surface(path, False)[0]:
+                return [f"`{' '.join(('meridian', *path, token))}`"]
+            node, path = node[token], (*path, token)
+            if path == ("mars",):
+                return []  # Mars owns the rest of the line.
+        # A bare `meridian` launches a primary for a person; agent help leaves that out.
+        if not path:
+            return []
+        shown = _ALWAYS_SHOWN_OPTIONS | root_options | surface(path, advanced)[1]
+        if len(path) == 1 and supports_advanced_help(path[0]):
+            shown |= {"--advanced"}
+        return [
+            f"`{flag}` of `{' '.join(('meridian', *path))}`" for flag in flags if flag not in shown
+        ]
+
+    violations: set[Violation] = set()
+    for path, line, where, paragraph in _agent_texts(sources):
+        advanced = "--advanced" in paragraph
+        for match in _MERIDIAN_CALL.finditer(paragraph):
+            opener = paragraph[match.start() - 1] if match.start() > 0 else ""
+            tokens = _call_tokens(match.group(1), opener=opener)
+            violations.update(
+                Violation(
+                    path,
+                    line + paragraph[: match.start()].count("\n") if line else 0,
+                    f"agent text{where} names {problem}, which agent -h hides: show it in "
+                    "agent help or stop naming it",
+                )
+                for problem in hidden(tokens, advanced=advanced)
+            )
+    return sorted(violations)
+
+
 # tmux and herdr variables name a terminal only together: inside tmux, HC_TERMINAL_ID
 # names the outer herdr terminal, not the pane. One module decides which applies.
 _MUX_ENV_OWNER = "meridian/lib/platform/mux.py"
@@ -1277,6 +1467,7 @@ CHECKS: tuple[Check, ...] = (
     version_location_violations,
     fast_path_import_violations,
     doc_pointer_violations,
+    agent_help_reference_violations,
 )
 
 

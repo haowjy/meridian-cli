@@ -35,3 +35,8 @@
   `lib/ops/session_search.py` stops appending "N runtime roots not searched (deadline
   exceeded)" to JSON `errors` (`roots_not_searched` carries it): delete
   `_roots_not_searched_error` and the filter on it in `SessionSearchOutput.format_text`.
+- In 0.37.0, remove `_DEPRECATED_ADVANCED_HELP_GROUPS` (`session`, `work`) in
+  `command_resolution.py` so `meridian session -h --advanced` and
+  `meridian work -h --advanced` fail as unknown options, and drop their rows from
+  `tests/unit/harness/test_agy_tool_authorization.py`.
+

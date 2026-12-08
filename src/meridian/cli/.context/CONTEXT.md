@@ -31,6 +31,20 @@ target environment.
 Help hides generated negation aliases that do not change the default in the
 formatter, preserving those forms in the parser for compatibility.
 
+Agent help (`--mode agent`) lists a command when the catalog grants agents some form of
+it (`CommandDescriptor.route`), so a new command shows to agents once its descriptor grants
+it. `CommandGroupSpec` overrides that per group: `agent_hidden` keeps a granted group off
+the root list (setup and adapter plumbing such as `statusline` and `idle`), and
+`agent_shown_subcommands` / `agent_hidden_subcommands` adjust its second level, for an
+ungranted command agents still run (`sync now`, `artifact serve`) or a granted one they
+shouldn't see (`spawn collect`). Only `spawn` uses `-h --advanced`, which reveals its
+`ADVANCED_PARAMS` panel; agent help prints the hint itself when it drops that panel.
+`session` and `work` accept and ignore `--advanced` on help during their deprecation
+window (see `TODO`).
+`meridian.dev.lints` fails when agent-facing text (rendered agent help, `lib/launch/`,
+`lib/mcp/`, bundled skills) names a command or option agent help hides. A bare `meridian`
+primary launch is exempt: agent help leaves primary launch to the person.
+
 `meridian mars hook ...` skips all of that: `entrypoint.main` execs Mars before importing
 anything heavy. Mars writes it into agy's `hooks.json` when Meridian ran the sync
 (`MERIDIAN_MANAGED=1`), and agy runs it before every tool call, so its cost is per shell
