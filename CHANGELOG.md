@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.12] - 2026-12-08
+
+### Removed
+- A spawn started from inside another spawn with `--format` or `--mode human` no longer prints `{"t":"meridian.spawn.start",...}` and `{"t":"meridian.spawn.done",...}` lines on stderr. Nothing read them, and in the default agent mode they were already dropped.
+
 ## [0.35.11] - 2026-12-08
 
 ### Added
