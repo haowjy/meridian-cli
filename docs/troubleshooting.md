@@ -379,6 +379,9 @@ files between spawns, `ls "$(meridian context kb)"`.
 Conversations live in each harness's own session files; Meridian keeps lifecycle records beside
 them and a SQLite index that is rebuilt from them and never the only copy. Each index format has
 its own file `history-index/history-v<N>-sessions-v<M>.sqlite3` with its own markers and locks.
+An upgrade starts a new file and keeps the older build's, since that build may still be running.
+`meridian doctor` and each primary launch remove an older format's files once no build has used
+them for a week; doctor lists that as `obsolete_history_indexes` under `repaired`.
 The first indexed command builds a missing index within a 60-second metadata budget, with no
 progress bar. A real failure is recorded outside the index directory, and later automatic calls
 report it instead of retrying forever.

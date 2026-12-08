@@ -20,6 +20,26 @@ would bring the version bumps back. A new `mux_terminal` kind is different: this
 reads an unknown kind as no terminal, and the row it rewrites loses the value, so a new
 kind needs a new version or a `kind` this build already accepts.
 
+## Removing older namespaces
+
+`history_index_gc.py` removes a namespace older than this build's, run with the lock GC at
+primary launch (after crash recovery) and in doctor. Newer ones stay: a newer build may run after
+a downgrade. Locks cannot show an installed build that will query again, so the namespace must
+also be idle a week, judged by the newest mtime across all its files. A query rewrites the
+database's mtime, but a read-only snapshot touches only its `-wal` and `-shm`, and on `noatime`
+mounts (this machine's) atime never moves, so checking the database alone would remove a
+namespace still read through snapshots; atime counts where it is recorded. An older build that
+queries after removal rebuilds its index (7.4 s cold on the largest project here). Removal holds
+the namespace's catch-up, database and marker locks, unlinked last, and runs in an order that is
+safe to stop at any step: the initialization latch first (left alone it would block the rebuild),
+a non-empty WAL folded in before the database goes (a stale WAL would be replayed into a rebuilt
+file), then the marker queue.
+
+The cleanup names files only through `HistoryIndex` and `HistoryChanges` built with the older
+namespace, and finds namespaces on disk by the current namespace's names with the version parts
+made variable, so a new namespaced file is defined once, in those classes. Namespace `(N, 0)` is
+a 0.10.x build's, whose names had no `-sessions-v<M>` part (`history-v10.sqlite3`).
+
 ## Initialization and read budgets
 
 Cold builds have a separate initialization budget and latch an exhausted build;

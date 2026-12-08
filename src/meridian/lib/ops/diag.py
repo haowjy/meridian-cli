@@ -42,6 +42,7 @@ from meridian.lib.ops.runtime import (
 )
 from meridian.lib.spawn.cleanup import reclaim_session_owned_scopes_for_chats
 from meridian.lib.state import spawn_store, work_repository, work_store
+from meridian.lib.state.history_index_gc import gc_obsolete_history_indexes
 from meridian.lib.state.lock_gc import LockGcStats, gc_orphaned_locks
 from meridian.lib.state.session_store import cleanup_stale_sessions
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -347,6 +348,7 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
                     [row.id for row in recovered if row.kind == "primary" and not holds_row(row)],
                 )
                 send_owed_notices()
+            gc_obsolete_history_indexes(runtime_root)
 
     threading.Thread(
         target=_run_repairs,
@@ -373,6 +375,8 @@ def _doctor_local(
     if stale_locks > 0:
         repaired.append("stale_session_locks")
     lock_gc = gc_orphaned_locks(runtime_root)
+    if gc_obsolete_history_indexes(runtime_root).removed:
+        repaired.append("obsolete_history_indexes")
 
     active_work_items, _ = work_store.list_work_items(project_state_dir)
     archived_work_items, _ = work_store.list_archived_work_items(

@@ -46,10 +46,12 @@ from meridian.lib.machines.caller import command_for_reader, named_project
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text, fsync_directory
 from meridian.lib.platform.locking import FileLockTimeout, lock_file
 from meridian.lib.state.history_changes import (
+    CURRENT_NAMESPACE,
     SCHEMA_VERSION,
     DirtySource,
     HistoryChanges,
     HistoryCoordinationError,
+    HistoryNamespace,
     HistorySource,
     versioned,
 )
@@ -441,6 +443,13 @@ def _tail(handle: BinaryIO, extent: int, count: int = 256) -> str:
 @dataclass(frozen=True)
 class HistoryIndex:
     root: Path
+    # Another namespace's files are only named, for cleanup: queries and rebuilds
+    # assume this build's schema.
+    namespace: HistoryNamespace = CURRENT_NAMESPACE
+
+    @property
+    def changes(self) -> HistoryChanges:
+        return HistoryChanges(self.root, self.namespace)
 
     @property
     def directory(self) -> Path:
@@ -449,20 +458,20 @@ class HistoryIndex:
     @property
     def path(self) -> Path:
         # Each schema gets a fresh index; older builds continue using their own file.
-        return self.directory / f"{versioned('history')}.sqlite3"
+        return self.directory / f"{versioned('history', self.namespace)}.sqlite3"
 
     @property
     def stage(self) -> Path:
         # catchup_lock owns this disposable stage, including crash residue.
-        return self.directory / f".{versioned('build')}.sqlite3"
+        return self.directory / f".{versioned('build', self.namespace)}.sqlite3"
 
     @property
     def catchup_lock(self) -> Path:
-        return self.root / "locks" / f"{versioned('history-catchup')}.lock"
+        return self.root / "locks" / f"{versioned('history-catchup', self.namespace)}.lock"
 
     @property
     def database_lock(self) -> Path:
-        return self.root / "locks" / f"{versioned('history-database')}.lock"
+        return self.root / "locks" / f"{versioned('history-database', self.namespace)}.lock"
 
     def _aliases(
         self,
@@ -889,7 +898,7 @@ class HistoryIndex:
         target: tuple[DirtySource, ...],
         deadline: float,
     ) -> tuple[list[DirtySource], list[str], list[str], bool]:
-        changes = HistoryChanges(self.root)
+        changes = self.changes
         acknowledged: list[DirtySource] = []
         pending: list[str] = []
         active: list[str] = []
@@ -1022,7 +1031,7 @@ class HistoryIndex:
         self, *, reset: bool, deadline: float
     ) -> tuple[IndexCoverage, list[DirtySource]]:
         """Project and publish while the caller owns catchup and root mutation gates."""
-        changes = HistoryChanges(self.root)
+        changes = self.changes
         if reset:
             # Full quiescent scan replaces unknown coordination; locks are never removed.
             with lock_file(changes.marker_lock, timeout=_remaining(deadline)):
@@ -1137,7 +1146,7 @@ class HistoryIndex:
         # Publication has committed. Failures here must never latch initialization failure.
         warnings = self._clear_initialization_failure()
         for marker in acknowledged:
-            HistoryChanges(self.root).acknowledge(marker)
+            self.changes.acknowledge(marker)
         return IndexCoverage(
             coverage.generation,
             coverage.build,
@@ -1153,7 +1162,7 @@ class HistoryIndex:
         with (
             lock_file(self.catchup_lock, timeout=_remaining(deadline)),
             lock_file(
-                HistoryChanges(self.root).mutation_lock,
+                self.changes.mutation_lock,
                 mode="exclusive" if reset else "shared",
                 timeout=_remaining(deadline),
             ),
@@ -1163,7 +1172,7 @@ class HistoryIndex:
 
     @property
     def failure_path(self) -> Path:
-        return self.root / f"{versioned('history-index-init-failure')}.json"
+        return self.root / f"{versioned('history-index-init-failure', self.namespace)}.json"
 
     def classify(self, *, deadline: float) -> IndexStatus:
         """Read schema/identity only; never create SQLite or alter its journal mode."""
@@ -1247,7 +1256,7 @@ class HistoryIndex:
                 f"History index is {status.baseline}; initialization/rebuild required. "
                 f"Run: {_rebuild_command()}"
             )
-        if status.generation != HistoryChanges(self.root).read_generation():
+        if status.generation != self.changes.read_generation():
             raise HistoryCoordinationError(
                 "History baseline generation mismatch; run session index rebuild --reset"
             )
@@ -1255,7 +1264,7 @@ class HistoryIndex:
     def inspect(self, *, deadline: float | None = None) -> IndexStatus:
         deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
         status = self.classify(deadline=deadline)
-        generation, _ = HistoryChanges(self.root).inspect(timeout=_remaining(deadline))
+        generation, _ = self.changes.inspect(timeout=_remaining(deadline))
         if status.baseline == "current":
             self._check_current(status)
         elif status.baseline == "absent" and (reason := self._failure_reason(generation)):
@@ -1269,7 +1278,7 @@ class HistoryIndex:
 
     def initialize(self, *, deadline: float) -> IndexCoverage | None:
         """Explicit automatic-init phase; a corpus can share its deadline across roots."""
-        changes = HistoryChanges(self.root)
+        changes = self.changes
         with (
             lock_file(self.catchup_lock, timeout=_remaining(deadline)),
             lock_file(changes.mutation_lock, mode="shared", timeout=_remaining(deadline)),
@@ -1358,7 +1367,7 @@ class HistoryIndex:
             return self._current_catch_up(deadline)
 
     def _catch_up(self, deadline: float) -> IndexCoverage:
-        changes = HistoryChanges(self.root)
+        changes = self.changes
         with (
             lock_file(self.catchup_lock, timeout=_remaining(deadline)),
             lock_file(changes.mutation_lock, mode="shared", timeout=_remaining(deadline)),
@@ -1387,7 +1396,7 @@ class HistoryIndex:
 
     def _pending_source_names(self) -> tuple[str, ...]:
         try:
-            _, pending = HistoryChanges(self.root).inspect(timeout=0)
+            _, pending = self.changes.inspect(timeout=0)
         except FileLockTimeout:
             return ()
         return tuple(
@@ -1403,7 +1412,7 @@ class HistoryIndex:
         if exc.path is None:
             return None
         path = exc.path.resolve()
-        changes = HistoryChanges(self.root)
+        changes = self.changes
         gates = {
             self.catchup_lock.resolve(): "history index catch-up gate",
             changes.mutation_lock.resolve(): "history mutation gate",
