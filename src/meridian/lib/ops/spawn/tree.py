@@ -99,7 +99,7 @@ class SpawnTreeOutput(BaseModel):
         counts = ", ".join(f"{count} {status}" for status, count in self.statuses.items())
         noun = "spawn" if self.total == 1 else "spawns"
         summary = f"{self.total} {noun}" + (f" ({counts})" if counts else "")
-        lines.extend(["", f"{summary} · PR trace: meridian spawn trace"])
+        lines.extend(["", summary, "PR trace: meridian spawn trace"])
         return "\n".join(lines)
 
 

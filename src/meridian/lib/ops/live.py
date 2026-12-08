@@ -54,11 +54,11 @@ class LiveOutput(BaseModel):
         lines.extend(
             [
                 "",
-                'Message: meridian message <chat_id> "..."  (add --wake for a COLD session)',
+                'Message: meridian message <chat_id> "..."  (--wake if COLD)',
             ]
         )
         if not self.details:
-            lines.append("More: --details (spawn, harness, cwd, attach command)")
+            lines.append("More: --details (spawn, agent, harness, cwd, attach)")
         if reachable == 0:
             # A sandbox with a private /tmp hides every control socket, and a sandbox Meridian
             # did not record (or one recorded as unconstrained) can't be detected.
@@ -164,6 +164,7 @@ def _details(rows: list[SpawnListEntry]) -> list[str]:
                 [
                     primary.chat_id or entry.spawn_id,
                     f"  spawn:   {entry.spawn_id}",
+                    f"  agent:   {_agent(entry)}",
                     f"  harness: {primary.harness or '-'}",
                     f"  cwd:     {primary.cwd or '-'}",
                     f"  attach:  {attach or '-'}",

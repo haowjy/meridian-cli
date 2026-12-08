@@ -70,12 +70,12 @@ def tabular(
 ) -> str:
     """Align columns; inside ``fit_tables_to(width)``, fit each row to that width.
 
-    Fitting drops ``drop`` columns, least valuable first, until the rest fit with every
-    free-text column at least ``_FREE_TEXT_FLOOR`` wide; a droppable column with nothing
-    in it (every cell ``-`` or empty, the header row aside) goes before the others. The
-    free-text columns then clip into the width that is left. IDs, paths and fixed fields
-    must not be listed in ``free_text``. Indentation counts toward the width; outside a fit
-    scope every column keeps its full text.
+    Fitting first drops the ``drop`` columns with nothing in them (every cell ``-`` or
+    empty, the header row aside) until the row fits unclipped, then drops the others,
+    least valuable first, until the rest fit with every free-text column at least
+    ``_FREE_TEXT_FLOOR`` wide. The free-text columns then clip into the width that is left.
+    IDs, paths and fixed fields must not be listed in ``free_text``. Indentation counts
+    toward the width; outside a fit scope every column keeps its full text.
 
     >>> tabular([["r1", "done", "5.0s"], ["r20", "failed", "21.6s"]])
     'r1   done    5.0s\\nr20  failed  21.6s'
@@ -100,12 +100,14 @@ def tabular(
     if width is not None and drop:
         body = rows[1:] if header else rows
 
-        def needed(cols: list[int]) -> int:
+        def needed(cols: list[int], floor: int | None) -> int:
             return (
                 measure(indent)
                 + measure(sep) * (len(cols) - 1)
                 + sum(
-                    min(col_widths[col], _FREE_TEXT_FLOOR) if col in free_text else col_widths[col]
+                    min(col_widths[col], floor)
+                    if floor is not None and col in free_text
+                    else col_widths[col]
                     for col in cols
                 )
             )
@@ -114,8 +116,14 @@ def tabular(
             return all(col >= len(row) or row[col].strip() in ("", "-") for row in body)
 
         kept = list(range(col_count))
-        for col in sorted(drop, key=lambda col: not empty(col)):
-            if needed(kept) <= width:
+        # An empty column goes before any free text clips; a column with content only
+        # when free text would otherwise fall below the floor.
+        for col in [col for col in drop if empty(col)]:
+            if needed(kept, None) <= width:
+                break
+            kept.remove(col)
+        for col in [col for col in drop if not empty(col)]:
+            if needed(kept, _FREE_TEXT_FLOOR) <= width:
                 break
             kept.remove(col)
         if len(kept) < col_count:

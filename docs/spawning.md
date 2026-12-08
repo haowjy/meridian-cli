@@ -229,7 +229,8 @@ c21545 / p22546  tech-lead (claude-opus-5-5)  [running]
 ├─ p22550  coder        claude-opus-5-5   running    6m16s                         lane A: mux terminal
 └─ p22551  coder        claude-opus-5-5   running    6m14s   +testing              lane B: spawn tree and trace
 
-5 spawns (3 running, 2 succeeded) · PR trace: meridian spawn trace
+5 spawns (3 running, 2 succeeded)
+PR trace: meridian spawn trace
 ```
 
 Each row is the spawn, its agent and model, its status, how long it ran (so far, while it
@@ -304,8 +305,8 @@ c21568  live-probe    claude-haiku-5-5                -              working    
 c21559  voluma        product-lead (claude-opus-5-5)  -              idle 17m (warm)  -         -
 c21545  meridian-cli  tech-lead (claude-opus-5-5)     session-views  idle 3m (warm)   1 active  -
 
-Message: meridian message <chat_id> "..."  (add --wake for a COLD session)
-More: --details (spawn, harness, cwd, attach command)
+Message: meridian message <chat_id> "..."  (--wake if COLD)
+More: --details (spawn, agent, harness, cwd, attach)
 ```
 
 STATE says what the session is doing:
@@ -331,16 +332,19 @@ session started before 0.35.1 shows `-`.
 In a terminal narrower than the table, `meridian live` leaves out TERM, then CHILDREN, then
 AGENT, and shortens AGENT and WORK, so each session stays on one line; an empty column goes
 first. With typical rows, an 80-column terminal keeps every column but TERM and CHILDREN, and a
-60-column one keeps CHAT, PROJECT, WORK and STATE. Output an agent reads, or that goes to a
+60-column one keeps CHAT, PROJECT, WORK and STATE; `--details` still shows each agent and
+model. Output an agent reads, or that goes to a
 pipe, keeps every column.
 
-`--details` adds a block per session with its spawn ID, harness, working directory and the
+`--details` adds a block per session with its spawn ID, agent and model, harness, working
+directory and the
 command that puts your terminal on it (see
 [Go back to the terminal a session ran in](#go-back-to-the-terminal-a-session-ran-in)):
 
 ```text
 c21568
   spawn:   p22569
+  agent:   claude-haiku-5-5
   harness: claude
   cwd:     /tmp/live-probe
   attach:  tmux -S /tmp/tmux-1000/liveprobe attach -t %0

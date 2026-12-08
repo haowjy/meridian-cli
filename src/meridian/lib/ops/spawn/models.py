@@ -924,7 +924,7 @@ class SpawnListOutput(BaseModel):
             rows[0].append("desc")
             for row, entry in zip(rows[1:], self.spawns, strict=True):
                 row.append(entry.desc or "-")
-            # Narrow terminals lose duration, then model, before desc clips.
+            # Narrow terminals lose duration, model, then project (--global) before desc clips.
             result = tabular(
                 rows,
                 free_text=(len(rows[0]) - 1,),
