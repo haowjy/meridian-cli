@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.13] - 2026-12-08
+
+### Changed
+- `meridian live`, `meridian spawn tree`, `spawn list` and `spawn children` fit their tables to the terminal only when output goes to a terminal: piped or redirected output keeps every column for everyone (`meridian live | less -S`), and an agent on a Codex or agy shell, which runs on a pseudo-terminal, now gets fitted tables. `--mode` no longer changes table width; it chooses only which `-h` text you get. See [See what a session spawned](https://github.com/haowjy/meridian-cli/blob/main/docs/spawning.md#see-what-a-session-spawned).
+- Inside a Meridian-managed session, bare `meridian`, the `meridian statusline` customizer and startup project preparation follow the session itself rather than `--mode`: `--mode human` there still prints help instead of launching, and `--mode agent` outside a session no longer stops `meridian` from launching.
+
 ## [0.35.12] - 2026-12-08
 
 ### Removed
