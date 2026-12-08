@@ -10,6 +10,7 @@ from pathlib import Path
 
 from meridian.lib.state.native_identity import NativeKey
 
+# Nothing removes an older version's file yet: a bump must add that (see history_index_gc.py).
 SCHEMA_VERSION = 1
 PARSER_VERSION = 8
 INDEX_FILENAME = f"native-search-v{SCHEMA_VERSION}.sqlite3"
