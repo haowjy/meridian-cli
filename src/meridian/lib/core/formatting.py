@@ -7,8 +7,9 @@ This module lives in lib/core so it can be used by lib-layer result
 models without reaching up into the CLI layer.
 """
 
-import shutil
-import sys
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 
 
@@ -33,22 +34,57 @@ def clip(value: str, width: int) -> str:
     return "".join(clipped).rstrip() + "…"
 
 
-def tabular(
-    rows: list[list[str]], sep: str = "  ", *, free_text: tuple[int, ...] = (), indent: str = ""
-) -> str:
-    """Align columns, fitting only free-text columns to stdout when it is a terminal.
+# Clipping free text narrower than this hides what it says; a droppable column goes first.
+_FREE_TEXT_FLOOR = 20
 
-    IDs, paths and fixed fields must not be listed in ``free_text``. Indentation
-    counts toward the terminal width; redirected output keeps full text.
+_FIT_WIDTH: ContextVar[int | None] = ContextVar("_FIT_WIDTH", default=None)
+
+
+@contextmanager
+def fit_tables_to(width: int | None) -> Generator[None]:
+    """Fit every table rendered in this scope to ``width`` columns; ``None`` keeps full text.
+
+    The CLI sets the terminal width for a human reading a terminal. Anything else (agent
+    mode, a pipe, a library caller) gets every column whole.
+    """
+
+    token = _FIT_WIDTH.set(width)
+    try:
+        yield
+    finally:
+        _FIT_WIDTH.reset(token)
+
+
+def fit_width() -> int | None:
+    return _FIT_WIDTH.get()
+
+
+def tabular(
+    rows: list[list[str]],
+    sep: str = "  ",
+    *,
+    free_text: tuple[int, ...] = (),
+    drop: tuple[int, ...] = (),
+    header: bool = False,
+    indent: str = "",
+) -> str:
+    """Align columns; inside ``fit_tables_to(width)``, fit each row to that width.
+
+    Fitting drops ``drop`` columns, least valuable first, until the rest fit with every
+    free-text column at least ``_FREE_TEXT_FLOOR`` wide; a droppable column with nothing
+    in it (every cell ``-`` or empty, the header row aside) goes before the others. The
+    free-text columns then clip into the width that is left. IDs, paths and fixed fields
+    must not be listed in ``free_text``. Indentation counts toward the width; outside a fit
+    scope every column keeps its full text.
 
     >>> tabular([["r1", "done", "5.0s"], ["r20", "failed", "21.6s"]])
     'r1   done    5.0s\\nr20  failed  21.6s'
     """
     if not rows:
         return ""
-    terminal = sys.stdout.isatty()
+    width = fit_width()
     measure = len
-    if terminal:
+    if width is not None:
         from prompt_toolkit.utils import get_cwidth
 
         measure = get_cwidth
@@ -61,12 +97,38 @@ def tabular(
         max((measure(row[col]) if col < len(row) else 0) for row in rows)
         for col in range(col_count)
     ]
-    if terminal and free_text:
+    if width is not None and drop:
+        body = rows[1:] if header else rows
+
+        def needed(cols: list[int]) -> int:
+            return (
+                measure(indent)
+                + measure(sep) * (len(cols) - 1)
+                + sum(
+                    min(col_widths[col], _FREE_TEXT_FLOOR) if col in free_text else col_widths[col]
+                    for col in cols
+                )
+            )
+
+        def empty(col: int) -> bool:
+            return all(col >= len(row) or row[col].strip() in ("", "-") for row in body)
+
+        kept = list(range(col_count))
+        for col in sorted(drop, key=lambda col: not empty(col)):
+            if needed(kept) <= width:
+                break
+            kept.remove(col)
+        if len(kept) < col_count:
+            rows = [[row[col] for col in kept if col < len(row)] for row in rows]
+            free_text = tuple(index for index, col in enumerate(kept) if col in free_text)
+            col_widths = [col_widths[col] for col in kept]
+            col_count = len(kept)
+    if width is not None and free_text:
         available = (
-            shutil.get_terminal_size().columns
+            width
             - measure(indent)
             - measure(sep) * (col_count - 1)
-            - sum(width for col, width in enumerate(col_widths) if col not in free_text)
+            - sum(w for col, w in enumerate(col_widths) if col not in free_text)
         )
         flexible = sorted(free_text, key=lambda col: col_widths[col])
         for index, col in enumerate(flexible):

@@ -47,7 +47,8 @@ class LiveOutput(BaseModel):
         table = [["CHAT", "PROJECT", "AGENT", "WORK", "STATE", "CHILDREN", "TERM"]]
         now = datetime.now(UTC)
         table.extend(_row(entry, now) for entry in rows)
-        lines = [title, "", tabular(table)]
+        # Narrow terminals lose TERM, CHILDREN, then AGENT; AGENT and WORK clip.
+        lines = [title, "", tabular(table, free_text=(2, 3), drop=(6, 5, 2), header=True)]
         if self.details:
             lines.extend(["", *_details(rows)])
         lines.extend(

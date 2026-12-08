@@ -91,7 +91,9 @@ class SpawnTreeOutput(BaseModel):
                 )
             ]
             if rows:
-                lines.append(tabular(rows, free_text=(len(rows[0]) - 1,)))
+                # Narrow terminals lose skills, marks, model, then duration before the
+                # description clips.
+                lines.append(tabular(rows, free_text=(7,), drop=(5, 6, 2, 4)))
             else:
                 lines.append("(no spawns)")
         counts = ", ".join(f"{count} {status}" for status, count in self.statuses.items())

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -21,6 +23,7 @@ from meridian.cli.output import (
 )
 from meridian.cli.output import emit as emit_output
 from meridian.lib.context.runtime import RuntimeContext
+from meridian.lib.core.formatting import fit_tables_to
 from meridian.lib.core.logging import warning_cache_scope
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.util import FormatContext
@@ -87,7 +90,10 @@ def get_global_options() -> GlobalOptions:
 def invocation_scope(options: GlobalOptions) -> Generator[None]:
     """Install *options* for one CLI invocation and restore the prior context."""
 
-    with warning_cache_scope():
+    # Only a person reading a terminal gets tables fitted to it; agents get every column.
+    fit = options.render_mode == "human" and options.output.format == "text" and sys.stdout.isatty()
+    width = shutil.get_terminal_size().columns if fit else None
+    with warning_cache_scope(), fit_tables_to(width):
         token = _GLOBAL_OPTIONS.set(options)
         try:
             yield

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
@@ -179,11 +178,8 @@ class WorkDashboardOutput(BaseModel):
 
         for item in self.items:
             goal = _truncated_goal(item.goal)
-            row = f"  {item.name}  {item.status}" + (f"  {goal}" if goal else "")
-            if sys.stdout.isatty():
-                cells = [item.name, item.status] + ([goal] if goal else [])
-                row = tabular([cells], free_text=tuple(range(1, len(cells))), indent="  ")
-            lines.append(row)
+            cells = [item.name, item.status] + ([goal] if goal else [])
+            lines.append(tabular([cells], free_text=tuple(range(1, len(cells))), indent="  "))
             if item.task_dir is not None:
                 lines.append(f"    Task dir: {item.task_dir}")
             lines.extend(_format_spawn_rows(item.spawns, indent="    "))

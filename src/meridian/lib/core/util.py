@@ -8,13 +8,13 @@ class FormatContext(BaseModel):
     """Parameters passed to text formatters.
 
     Provides a stable extension point so format_text() signatures never need
-    to change when new formatting knobs are added (verbosity, width, etc.).
+    to change when new formatting knobs are added. Fitting tables to a terminal is
+    ``meridian.lib.core.formatting.fit_tables_to``, not a knob here.
     """
 
     model_config = ConfigDict(frozen=True)
 
     verbosity: int = 0  # 0=normal, 1=verbose, -1=quiet
-    width: int = 80  # terminal column width hint
 
 
 @runtime_checkable

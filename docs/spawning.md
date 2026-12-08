@@ -239,6 +239,11 @@ skills; `--all-skills` shows every skill each spawn loaded instead.
 Only direct children are listed: deeper ones are counted as `(+N nested)`, and `--depth N` or
 `--depth all` opens them. A spawn continued in place is one row marked `(N launches)`.
 
+In a terminal narrower than the table, the tree leaves out skills, then the nested and launch
+marks, then the model, then the duration, and shortens labels to fit, so each spawn stays on one
+line. Output an agent reads, or that goes to a pipe or a file, keeps every column whole; to see
+everything on a narrow screen, pipe it through `less -S`.
+
 `--work SLUG` keeps the spawns of one work item. Without a `REF` it shows every primary that the
 item's spawns ran under, and spawns whose primary is gone go under `(no primary)`.
 
@@ -322,6 +327,12 @@ When every row reads `no route`, `meridian live` most likely ran in a sandbox wi
 session at any depth; `meridian spawn tree <chat>` shows them. TERM is the tmux
 `session:window` or herdr terminal the session runs in, recorded when Meridian started it, so a
 session started before 0.35.1 shows `-`.
+
+In a terminal narrower than the table, `meridian live` leaves out TERM, then CHILDREN, then
+AGENT, and shortens AGENT and WORK, so each session stays on one line; an empty column goes
+first. With typical rows, an 80-column terminal keeps every column but TERM and CHILDREN, and a
+60-column one keeps CHAT, PROJECT, WORK and STATE. Output an agent reads, or that goes to a
+pipe, keeps every column.
 
 `--details` adds a block per session with its spawn ID, harness, working directory and the
 command that puts your terminal on it (see
