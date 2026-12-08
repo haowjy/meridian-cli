@@ -19,7 +19,8 @@ from meridian.lib.catalog.mars_cli import (
     mars_location,
     provided_sync_args,
 )
-from meridian.lib.config.loader import load_config
+from meridian.lib.config.loader import load_config, load_user_config
+from meridian.lib.config.models import MeridianConfig
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.harness.plugin_hosted import delivered_agents
 from meridian.lib.machines.caller import command_for_reader
@@ -46,6 +47,8 @@ class MarsPassthroughRequest:
     # Where Mars's walk-up starts (``--root X``, typed or Meridian's project), for the probe.
     root_args: tuple[str, ...] = ()
     needs_project: bool = False
+    # Printed before Mars runs, e.g. that a lookup fell back to the built-in agents.
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -106,14 +109,32 @@ def parse_mars_passthrough(
     wants_json = mars_requested_json(mars_args) or output_format == "json"
     if wants_json and not mars_requested_json(mars_args):
         mars_args = ["--json", *mars_args]
-    if not wants_help:
-        if not user_scope and subcommand in {"agents", "skills"}:
-            mars_args.extend(mars_content_args())
-        if subcommand in MARS_SYNCING_COMMANDS and not any(
-            token == "--provided-root" or token.startswith("--provided-root=")
-            for token in mars_args
-        ):
-            mars_args.extend(provided_sync_args())
+    has_provided_root = any(
+        token == "--provided-root" or token.startswith("--provided-root=") for token in mars_args
+    )
+    delivers_agents: tuple[str, ...] | None = None
+    warning: str | None = None
+    if not wants_help and subcommand in MARS_SYNCING_COMMANDS:
+        # A sync writes what this config says, so a malformed one fails it.
+        config = _target_config(cwd=location.cwd, root_args=root_args, user_scope=user_scope)
+        delivers_agents = delivered_agents(config)
+        if not has_provided_root:
+            mars_args.extend(provided_sync_args(builtin_agents=config.builtin_agents))
+    elif not (wants_help or user_scope or has_provided_root) and subcommand in {"agents", "skills"}:
+        builtin_agents = True
+        # spawn.builtin_agents never removes a skill, so a skills lookup reads no config.
+        if subcommand == "agents":
+            # A lookup is how a user repairs a malformed config, so it must not need one.
+            try:
+                builtin_agents = _target_config(
+                    cwd=location.cwd, root_args=root_args, user_scope=False
+                ).builtin_agents
+            except ValueError as exc:
+                warning = (
+                    f"Meridian's config did not load, so this lists its built-in agents as if "
+                    f"spawn.builtin_agents were on: {exc}"
+                )
+        mars_args.extend(mars_content_args(builtin_agents=builtin_agents))
     return MarsPassthroughRequest(
         command=(executable, *mars_args),
         mars_args=tuple(mars_args),
@@ -122,12 +143,24 @@ def parse_mars_passthrough(
         user_scope=user_scope,
         root_args=root_args,
         needs_project=not user_scope and not wants_help and subcommand in _AUTO_INIT_COMMANDS,
-        delivers_agents=(
-            delivered_agents(load_config(resolve_project_root_resolution().project_root))
-            if not wants_help and subcommand in MARS_SYNCING_COMMANDS
-            else None
-        ),
+        delivers_agents=delivers_agents,
+        warning=warning,
     )
+
+
+def _target_config(*, cwd: Path, root_args: tuple[str, ...], user_scope: bool) -> MeridianConfig:
+    """The config of the level Mars will act on: the user's, ``--root``'s, or this project's."""
+
+    if user_scope:
+        return load_user_config()
+    if root_args:
+        return load_config(_root_dir(cwd, root_args))
+    return load_config(resolve_project_root_resolution().project_root)
+
+
+def _root_dir(cwd: Path, root_args: tuple[str, ...]) -> Path:
+    root = root_args[-1].removeprefix("--root=") if root_args else "."
+    return (cwd / Path(root).expanduser()).resolve()
 
 
 def _refusal(
@@ -175,8 +208,7 @@ def _refusal(
 def _new_project_dir(request: MarsPassthroughRequest) -> Path:
     """Where Mars would create the project for an add or link that finds none: --root, or cwd."""
 
-    root = request.root_args[-1].removeprefix("--root=") if request.root_args else "."
-    return (request.cwd / Path(root).expanduser()).resolve()
+    return _root_dir(request.cwd, request.root_args)
 
 
 def _home() -> Path:
@@ -196,6 +228,8 @@ def execute_mars_passthrough(
         "cwd": request.cwd,
         "env": mars_env(delivers_agents=request.delivers_agents),
     }
+    if request.warning is not None:
+        print(f"warning: {request.warning}", file=stderr_stream)
     try:
         refusal = _refusal(request, run=run)
         if refusal is not None:

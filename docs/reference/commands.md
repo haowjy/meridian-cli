@@ -116,7 +116,8 @@ agent also gets one line wherever its failure shows (`spawn show`, `spawn wait`,
 start): meridian spawn subagents <agent>`. Meridian records no "finished its first turn" fact, so
 the line shows on every such failure and its wording says when it applies. JSON carries it as
 `failure_pointer`, apart from `failure_reason`. Success, cancel and a spawn with no agent get
-none.
+none, and so does a spawn that failed before it started for any reason but finding no model to run
+it on: an agent that isn't installed, or a session that may not spawn.
 
 Inside a spawn, printing a non-empty terminal report through `spawn show`, `spawn status --full` or
 `spawn report show` consumes its pending completion notice, and `spawn cancel` consumes an outcome

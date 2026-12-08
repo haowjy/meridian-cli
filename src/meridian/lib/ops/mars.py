@@ -21,6 +21,8 @@ from meridian.lib.catalog.mars_cli import (
     mars_unknown_flag,
     parse_mars_root,
 )
+from meridian.lib.config.loader import load_config
+from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 
@@ -228,6 +230,7 @@ def _mars_agent_row(
         result = _run_agents_command(
             executable,
             location,
+            _content_args(project_root),
             ("show", name),
             exclude_harnesses,
             spawner_model=spawner_model,
@@ -260,9 +263,20 @@ def _mars_agent_row(
     return row, _json_warnings(row)
 
 
+def _content_args(project_root: Path | None) -> tuple[str, ...]:
+    """Meridian's bundle for a lookup, minus what this project's ``spawn.builtin_agents`` drops.
+
+    A malformed config raises ``ValueError``, which callers already treat as Mars not answering.
+    """
+
+    config = load_config(resolve_project_root_resolution(project_root).project_root)
+    return mars_content_args(builtin_agents=config.builtin_agents)
+
+
 def _run_agents_command(
     executable: str,
     location: MarsLocation,
+    content: tuple[str, ...],
     subcommand: tuple[str, ...],
     exclude_harnesses: Sequence[str],
     *,
@@ -273,9 +287,7 @@ def _run_agents_command(
     exclude = [arg for harness in exclude_harnesses for arg in ("--exclude-harness", harness)]
     spawner = ("--spawner-model", spawner_model) if spawner_model else ()
     return subprocess.run(
-        location.command(
-            executable, "agents", *subcommand, "--json", *exclude, *spawner, *mars_content_args()
-        ),
+        location.command(executable, "agents", *subcommand, "--json", *exclude, *spawner, *content),
         cwd=location.cwd,
         check=False,
         capture_output=True,
@@ -356,6 +368,7 @@ class MarsAgentInventory(BaseModel):
 def _list_payload(
     executable: str,
     location: MarsLocation,
+    content: tuple[str, ...],
     exclude_harnesses: Sequence[str],
     *,
     spawner_model: str | None = None,
@@ -366,6 +379,7 @@ def _list_payload(
         result = _run_agents_command(
             executable,
             location,
+            content,
             ("list",),
             exclude_harnesses,
             spawner_model=spawner_model,
@@ -423,8 +437,9 @@ def mars_agent_inventory(
     if executable is None:
         raise ValueError("mars agents list failed: mars is not installed")
     location = mars_location(project_root)
+    content = _content_args(project_root)
     payload, warnings = _list_payload(
-        executable, location, exclude_harnesses, spawner_model=spawner_model
+        executable, location, content, exclude_harnesses, spawner_model=spawner_model
     )
     # A primary's whole row from the listing without exclusions or spawner model, so its
     # `default` and `models` come from one walk.
@@ -434,7 +449,7 @@ def mars_agent_inventory(
         for row in cast("list[object]", payload["agents"])
     )
     if (exclude_harnesses or spawner_model) and has_primary:
-        unrestricted, _ = _list_payload(executable, location, ())
+        unrestricted, _ = _list_payload(executable, location, content, ())
         for row_obj in cast("list[object]", unrestricted["agents"]):
             if isinstance(row_obj, dict):
                 row = cast("dict[str, object]", row_obj)

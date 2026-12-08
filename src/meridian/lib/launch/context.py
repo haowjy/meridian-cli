@@ -157,7 +157,6 @@ from .spawn_guidance import (
     build_capabilities_prompt,
     build_guidance_blocks,
     build_launch_facts_prompt,
-    build_spawn_usage_contract,
 )
 from .text_utils import strip_stale_report_paths
 from .workspace import resolve_workspace_snapshot_for_launch
@@ -981,7 +980,6 @@ def _build_shared_composition(
     inbox_line: str | None = None,
 ) -> tuple[CompositionBlock, ...]:
     prompt_policy = policy.adapter.run_prompt_policy()
-    spawn_usage_contract = build_spawn_usage_contract(kind=kind, policy=prompt_policy)
     network = policy.execution_policy.network
     assert network is not None
     return build_guidance_blocks(
@@ -990,13 +988,13 @@ def _build_shared_composition(
         loaded_skills=frozenset(
             skill.name for skill in policy.resolved_skills.loaded_skills if skill.content.strip()
         ),
-        spawn_usage_contract=spawn_usage_contract,
+        kind=kind,
+        policy=prompt_policy,
         harness_guidance=policy.adapter.shell_network_guidance(
             sandbox=policy.execution_policy.sandbox,
             network=network,
             native_config=policy.execution_policy.native_config,
         ),
-        waiting_line=prompt_policy.child_waiting_line if kind == "child" else None,
         inbox_line=inbox_line,
     )
 
@@ -1239,7 +1237,13 @@ def prepare_launch_surface(
     kind: SpawnKind = (
         "primary" if runtime.composition_surface == LaunchCompositionSurface.PRIMARY else "child"
     )
-    spawn_access = resolve_spawn_access(profile, kind=kind)
+    spawn_access = resolve_spawn_access(
+        profile,
+        kind=kind,
+        builtin_agents=load_config_for_launch(
+            config_snapshot=runtime.config_snapshot, project_root=project_paths.project_root
+        ).builtin_agents,
+    )
     session_mode = ((request.session.primary_session_mode or "fresh").strip().lower()) or "fresh"
     guidance_blocks = ()
     if runtime.composition_surface != LaunchCompositionSurface.DIRECT:

@@ -67,7 +67,10 @@ known spawn capability is not refused.
 profile's mode if set, else primary for a root launch and subagent for a child. It uses
 the explicit spawn override if set, else grants spawning to effective primaries and
 profiles with a non-empty `subagents:` list. The result carries the mode and the offer:
-no offer if denied, `declared` if the profile lists subagents, or `builtin` otherwise.
+no offer if denied, `declared` if the profile lists subagents (the prompt sends the agent to
+`meridian spawn subagents`), else `builtin` when `spawn.builtin_agents` is on (the prompt names
+Meridian's built-ins) or `all` when it is off (the prompt sends the agent to
+`meridian spawn subagents --all`, since a bare one would list nothing).
 Guidance, shell grants and the caller boundary use that result. A root still gets
 lead-only skills even if its profile sets `mode: subagent`.
 

@@ -80,7 +80,10 @@ The MCP server is registered in agy's user config, not by Mars. Mars reads the p
 syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
 `--provided-root meridian@<version>=<dir>`, so `.agy` gets Meridian's skills. Agent and skill
 lookups and the launch bundle pass the directory as `--provided-root` too, where it answers only
-a name no installed agent or skill claims. `meridian skills` reads the skills from the wheel.
+a name no installed agent or skill claims. With `spawn.builtin_agents = false`, every one of
+these calls also passes `--exclude-provided` for `explorer`, `session-miner` and
+`web-researcher`; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a plain `mars sync`
+leaves them out too. `meridian skills` reads the skills from the wheel.
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`

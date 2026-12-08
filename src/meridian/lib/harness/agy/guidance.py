@@ -5,17 +5,19 @@ on the call that registers the conversation, and the session's own facts
 (chat ID, links) once the server holds its row. Imports are local: only a hook that has
 something to say pays for the launch stack.
 
-The static part is the same for every profile. It points to ``meridian spawn subagents``
-without making assumptions about the profile's list.
+The static part offers agents as every launch does (``resolve_spawn_access``): from the
+conversation's profile, when the hook knows its name, and ``spawn.builtin_agents``.
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from meridian.lib.harness.adapter import RunPromptPolicy
+    from meridian.lib.launch.policies import SpawnOffer
 
 # Heading the static guidance always carries, from ``build_capabilities_prompt``.
 STATIC_HEADING = "# Meridian capabilities"
@@ -46,7 +48,25 @@ def _project_root(cwd: Path) -> Path:
     return resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
 
 
-def static_guidance(cwd: Path) -> str:
+def _spawn_offer(project_root: Path, agent: str | None) -> SpawnOffer | None:
+    from meridian.lib.catalog.agent import parse_agent_profile
+    from meridian.lib.config.loader import load_config
+    from meridian.lib.launch.policies import resolve_spawn_access
+    from meridian.lib.ops.mars import mars_resolve_agent
+
+    # A broken meridian.toml or mars.toml falls back to the defaults: the session that has
+    # to fix it still gets Meridian's guidance.
+    profile = None
+    if agent is not None:
+        with suppress(ValueError, OSError):
+            profile = parse_agent_profile(mars_resolve_agent(project_root, agent))
+    builtin_agents = True
+    with suppress(ValueError, OSError):
+        builtin_agents = load_config(project_root).builtin_agents
+    return resolve_spawn_access(profile, kind="primary", builtin_agents=builtin_agents).offer
+
+
+def static_guidance(cwd: Path, agent: str | None) -> str:
     """Skills index, capabilities without per-session IDs, spawn rules and prompting."""
 
     from meridian.lib.launch.composition import (
@@ -56,13 +76,11 @@ def static_guidance(cwd: Path) -> str:
     from meridian.lib.launch.spawn_guidance import (
         build_capabilities_prompt,
         build_guidance_blocks,
-        build_spawn_usage_contract,
     )
 
     project_root = _project_root(cwd)
     policy = run_prompt_policy()
-    contract = build_spawn_usage_contract(kind="primary", policy=policy)
-    offer = "declared"
+    offer = _spawn_offer(project_root, agent)
     capabilities = build_capabilities_prompt(
         offer=offer,
         project_root=project_root,
@@ -77,7 +95,8 @@ def static_guidance(cwd: Path) -> str:
             lead=True,
             loaded_skills=frozenset(),
             excluded_skills=frozenset({"prompt-authoring__meridian", "handoff__meridian"}),
-            spawn_usage_contract=contract,
+            kind="primary",
+            policy=policy,
         ),
         new_content=capabilities,
     )

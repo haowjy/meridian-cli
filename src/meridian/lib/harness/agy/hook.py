@@ -282,7 +282,7 @@ def _guidance(
     # first row), so the static block is matched by its heading, the facts by their text.
     if (registered or recheck) and not segment.holds(guidance.STATIC_HEADING):
         try:
-            texts.append(guidance.static_guidance(cwd))
+            texts.append(guidance.static_guidance(cwd, _conversation_agent(segment)))
         except Exception:
             _log_error("static guidance")
     if row is not None and (facts_due or recheck):
@@ -316,12 +316,7 @@ def _register(
         "workspace_paths": payload.get("workspacePaths"),
         "transcript_path": payload.get("transcriptPath"),
         "model": payload.get("modelName"),
-        # The profile the hook gave the conversation, which keeps it whatever the process
-        # asks: the next ``meridian agy --continue`` replays it. Otherwise what ``meridian
-        # agy`` set in the command's environment, if the person ran it.
-        "agent": (segment.profile if is_safe_id(segment.profile) else None)
-        or os.environ.get(AGENT_ENV)
-        or None,
+        "agent": _conversation_agent(segment),
         "approval": approval,
         "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "registered_at": time.time(),
@@ -336,6 +331,16 @@ def _register(
     quiet_path(proc_dir, conversation).unlink(missing_ok=True)
     write_private_json(request_path(proc_dir, conversation), request)
     return request
+
+
+def _conversation_agent(segment: Segment) -> str | None:
+    """The profile the hook gave the conversation, which keeps it whatever the process asks:
+    the next ``meridian agy --continue`` replays it. Otherwise what ``meridian agy`` set in
+    the command's environment, if the person ran it."""
+
+    return (segment.profile if is_safe_id(segment.profile) else None) or (
+        os.environ.get(AGENT_ENV) or None
+    )
 
 
 def _is_subagent(proc_dir: Path, conversation: str, payload: dict[str, Any]) -> bool:

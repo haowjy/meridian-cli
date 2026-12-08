@@ -32,13 +32,15 @@ _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
 
 def _spawn_capabilities(*, offer: SpawnOffer) -> str:
+    # With no list and the built-in agents off, a bare `spawn subagents` lists nothing.
+    subagents = "meridian spawn subagents --all" if offer == "all" else "meridian spawn subagents"
     delegate = (
         "- Delegate with `meridian spawn --bg`: write the brief under the work directory's "
         "`prompts/` with `meridian work path` and pass its absolute path to `--prompt-file`, "
         "or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its task directory with `--task-dir`, or override its model with `-m` "
-        "(each agent's models: `meridian spawn subagents`)."
+        f"(each agent's models: `{subagents}`). Omit `-a` for a general bounded task."
     )
     if offer == "declared":
         return (
@@ -46,6 +48,8 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
             "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
             "before delegating."
         )
+    if offer == "all":
+        return f"{delegate}\n- Run `meridian spawn subagents --all` to see installed agents."
     descriptions = (
         "read-only file and history fact-finding",
         "quoting past Meridian sessions",
@@ -57,7 +61,7 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
     )
     return (
         f"{delegate}\n"
-        f"- Built-in subagents: {agents}. Omit `-a` for a general bounded task. "
+        f"- Built-in subagents: {agents}. "
         "Run `meridian spawn subagents --all` for other installed agents."
     )
 
@@ -412,7 +416,8 @@ def build_session_facts_prompt(
     )
 
 
-def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> str:
+def _spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy, offer: SpawnOffer) -> str:
+    subagents = "meridian spawn subagents --all" if offer == "all" else "meridian spawn subagents"
     if kind != "primary":
         wait_rules = f"{_CHILD_WAIT_BULLET}\n{_CHILD_CLOSE_BULLET}"
     elif policy.primary_waiting_line is not None:
@@ -428,7 +433,7 @@ def build_spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy) -> s
     return f"""\
 # Meridian spawn rules
 
-- Launch each agent `meridian spawn subagents` lists with `meridian spawn -a NAME --bg`.
+- Launch each agent `{subagents}` lists with `meridian spawn -a NAME --bg`.
   Pass `--bg` even when the project disables automatic detachment.
 {wait_rules}"""
 
@@ -438,14 +443,14 @@ def build_guidance_blocks(
     offer: SpawnOffer | None,
     lead: bool,
     loaded_skills: frozenset[str],
-    spawn_usage_contract: str,
+    kind: SpawnKind,
+    policy: RunPromptPolicy,
     harness_guidance: str | None = None,
-    waiting_line: str | None = None,
     inbox_line: str | None = None,
     excluded_skills: frozenset[str] = frozenset(),
 ) -> tuple[CompositionBlock, ...]:
-    """``waiting_line`` is a harness's sentence telling a child how to wait; ``inbox_line``
-    says messages wait in the machine's inbox, for a primary at a fresh launch."""
+    """``inbox_line`` says messages wait in the machine's inbox, for a primary at a fresh
+    launch."""
 
     blocks: list[CompositionBlock] = []
     blocks.append(
@@ -483,11 +488,13 @@ def build_guidance_blocks(
                 "spawn-contract",
                 GuidancePhase.GUIDANCE,
                 10,
-                spawn_usage_contract,
+                _spawn_usage_contract(kind=kind, policy=policy, offer=offer),
             )
         )
-    if waiting_line is not None:
-        blocks.append(CompositionBlock("waiting", GuidancePhase.GUIDANCE, 12, waiting_line))
+    if kind == "child" and policy.child_waiting_line is not None:
+        blocks.append(
+            CompositionBlock("waiting", GuidancePhase.GUIDANCE, 12, policy.child_waiting_line)
+        )
     harness_hint = (harness_guidance or "").strip()
     if harness_hint:
         blocks.append(
@@ -501,6 +508,5 @@ __all__ = [
     "build_guidance_blocks",
     "build_launch_facts_prompt",
     "build_session_facts_prompt",
-    "build_spawn_usage_contract",
     "strip_launch_facts",
 ]

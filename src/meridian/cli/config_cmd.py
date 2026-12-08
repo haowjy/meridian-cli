@@ -1,5 +1,6 @@
 """CLI command handlers for config.* operations."""
 
+import sys
 from collections.abc import Callable
 from functools import partial
 
@@ -14,6 +15,7 @@ from meridian.lib.ops.config import (
     ConfigInitInput,
     ConfigResetInput,
     ConfigSetInput,
+    MarsSync,
     config_get_sync,
     config_init_sync,
     config_reset_sync,
@@ -27,7 +29,9 @@ def _config_init(emit: Emitter) -> None:
 
 def _config_set(emit: Emitter, key: str, value: str) -> None:
     root = cli_project_root_posix()
-    emit(config_set_sync(ConfigSetInput(key=key, value=value, project_root=root)))
+    output = config_set_sync(ConfigSetInput(key=key, value=value, project_root=root))
+    emit(output)
+    _warn_mars_sync(output.mars_sync)
 
 
 def _config_get(emit: Emitter, key: str) -> None:
@@ -35,7 +39,14 @@ def _config_get(emit: Emitter, key: str) -> None:
 
 
 def _config_reset(emit: Emitter, key: str) -> None:
-    emit(config_reset_sync(ConfigResetInput(key=key, project_root=cli_project_root_posix())))
+    output = config_reset_sync(ConfigResetInput(key=key, project_root=cli_project_root_posix()))
+    emit(output)
+    _warn_mars_sync(output.mars_sync)
+
+
+def _warn_mars_sync(mars_sync: MarsSync | None) -> None:
+    if mars_sync is not None and mars_sync.warning is not None:
+        print(f"warning: {mars_sync.warning}", file=sys.stderr)
 
 
 def register_config_commands(app: App) -> None:

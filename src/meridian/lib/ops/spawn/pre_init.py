@@ -41,7 +41,9 @@ def _pre_init_output(
     error: str,
     selection_report: dict[str, object] | None = None,
     request: SpawnRequest | None = None,
+    model_failed: bool = False,
 ) -> SpawnActionOutput:
+    agent = (request.agent if request is not None else payload.agent) if model_failed else None
     return SpawnActionOutput(
         command="spawn.create",
         status="failed",
@@ -51,7 +53,9 @@ def _pre_init_output(
         model=(request.model if request is not None else payload.model) or "",
         harness_id=(request.harness if request is not None else payload.harness) or "",
         warning=request.warning if request is not None else None,
-        agent=request.agent if request is not None else payload.agent,
+        # ``agent`` brings the pointer to its model list (``failure_pointer``), which helps
+        # only when no model could run it: a missing agent or a refusal is no model's fault.
+        agent=agent,
         skills=() if request is not None else payload.skills,
         reference_files=request.reference_files if request is not None else payload.files,
         template_vars=request.template_vars if request is not None else {},
@@ -93,6 +97,7 @@ def pre_init_failed_output(
         message=f"Spawn setup failed before initialization: {exc}",
         error=selection_error.code if selection_error is not None else "pre_init_failed",
         selection_report=selection_error.selection_report if selection_error is not None else None,
+        model_failed=selection_error is not None,
     )
 
 
