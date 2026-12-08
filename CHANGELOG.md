@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.6] - 2026-12-08
+
+### Changed
+- Agent prompts call `$MERIDIAN_TASK_DIR` the "task directory, where you do the work" instead of the "source checkout", the name `meridian task-dir` and `--task-dir` already use. The warning a spawn gets when its shell starts elsewhere no longer mentions git: "relative paths read the wrong place".
+
 ## [0.35.5] - 2026-12-08
 
 ### Added
