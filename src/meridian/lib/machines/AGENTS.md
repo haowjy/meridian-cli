@@ -39,9 +39,9 @@ Calls to other machines over plain SSH.
 - `machine run` puts a directory holding only `meridian` first on its child's `PATH`, never
   the install's script directory, whose `python3` would shadow the system's in hook rows.
   After it comes the `PATH` recorded from the last `meridian` a person typed in a terminal
-  (`typed_path.py`), else SSH's. Only a person's command records: render mode `human`, both
-  ends a terminal, no session variable, not a project's environment (`uv run`). Record only
-  `PATH`, never another variable. The SSH receiver `machine run` never records: its
+  (`typed_path.py`), else SSH's. Only a person's command records: both ends a terminal, no
+  session variable, not a project's environment (`uv run`). Record only `PATH`, never another
+  variable. The SSH receiver `machine run` never records: its
   terminal doesn't make SSH's short PATH a person's shell PATH.
   `ssh -t host meridian …` still passes these tests and records SSH's PATH (#1185).
 - Build and parse caller blocks only in `caller.py`, through `build_machine_caller` and

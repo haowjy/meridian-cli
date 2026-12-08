@@ -9,9 +9,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from meridian.cli.mode import RenderMode, is_agent_render_mode, parse_render_mode
+from meridian.cli.mode import RenderMode, parse_render_mode
 from meridian.cli.startup.policy import BootstrapPlan, StateRequirement
 from meridian.lib.cli_args import TOP_LEVEL_VALUE_FLAGS
+from meridian.lib.core.depth import is_managed_meridian_session
 from meridian.lib.core.types import HarnessId
 
 _TOP_LEVEL_BOOL_FLAGS = frozenset(
@@ -338,16 +339,16 @@ def is_root_help_request(argv: Sequence[str]) -> bool:
 
 def maybe_bootstrap_runtime_state(
     *,
-    render_mode: RenderMode,
     plan: BootstrapPlan | None,
 ) -> Path | None:
     """Prepare startup state according to catalog policy and return project root.
 
     The return value lets the CLI reuse the first project-root resolution for
-    downstream startup work instead of resolving it again.
+    downstream startup work instead of resolving it again. A managed session's
+    primary already prepared the project, so its commands skip this.
     """
 
-    if is_agent_render_mode(render_mode):
+    if is_managed_meridian_session():
         return None
 
     requirement = plan.state_requirement if plan is not None else None

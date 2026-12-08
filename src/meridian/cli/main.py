@@ -397,10 +397,6 @@ def _autosync_at_startup(
             print(notice, file=sys.stderr)
 
 
-def _print_agent_root_help() -> None:
-    print(render_root_help(agent_mode=True), end="")
-
-
 def _inherited_project_is(project_root: Path) -> bool:
     """Whether the inherited ``MERIDIAN_PROJECT_DIR`` names *project_root*'s project.
 
@@ -510,10 +506,9 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
             ):
                 refuse(descriptor, "refused", spawn_refusal_text(invoked))
 
-    if effective_agent_mode and not cleaned_args:
-        _print_agent_root_help()
-        return
-    if resolution.kind == "help" and resolution.command is None:
+    # Bare `meridian` in a managed session would launch a primary inside the agent's shell.
+    bare_in_session = not cleaned_args and is_managed_meridian_session()
+    if bare_in_session or (resolution.kind == "help" and resolution.command is None):
         print(render_root_help(agent_mode=effective_agent_mode), end="")
         return
 
@@ -595,10 +590,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
         ),
     ):
         if not bootstrap_skipped:
-            bootstrap_project_root = maybe_bootstrap_runtime_state(
-                render_mode=options.render_mode,
-                plan=bootstrap_plan,
-            )
+            bootstrap_project_root = maybe_bootstrap_runtime_state(plan=bootstrap_plan)
     project_root = (
         bootstrap_project_root if bootstrap_project_root is not None else options.project_root
     )
