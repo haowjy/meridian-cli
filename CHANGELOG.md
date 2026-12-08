@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.9] - 2026-12-08
+
+### Fixed
+- `meridian live`, `meridian spawn tree`, `meridian spawn list` and `meridian spawn children` fit a narrow terminal instead of wrapping every row: they leave out the least useful columns first and shorten free text. Output an agent reads (`--mode agent`), or that goes to a pipe or file, keeps every column.
+- `meridian live --details` shows each session's agent and model.
+
 ## [0.35.8] - 2026-12-08
 
 ### Added
