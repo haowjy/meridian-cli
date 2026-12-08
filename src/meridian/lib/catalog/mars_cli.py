@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 import meridian
 from meridian import __version__
+from meridian.lib.catalog.agent import DEFAULT_BUILTIN_SUBAGENTS
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform import get_home_path
@@ -31,8 +32,9 @@ from meridian.lib.platform import get_home_path
 # ``agents list/show --json`` report routes and carry their warnings in ``warnings``; 0.42.1
 # is the first whose ``agents show`` keeps them on a not-found error. 0.46.0 is the first
 # whose ``build launch-bundle``, ``agents list`` and ``agents show`` accept
-# ``--spawner-model`` and report ``fell_back_reason`` / ``cross-family``.
-MARS_MIN_VERSION = "0.46.0"
+# ``--spawner-model`` and report ``fell_back_reason`` / ``cross-family``. 0.47.0 is the first
+# that takes ``--exclude-provided`` and keeps it in ``.mars/machine.lock``.
+MARS_MIN_VERSION = "0.47.0"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
@@ -165,15 +167,35 @@ MARS_SYNCING_COMMANDS = frozenset(
 )
 
 
-def provided_sync_args() -> tuple[str, str]:
-    """A project sync's host layer: this build's bundle, for the targets no harness launches."""
+def _provided_exclude_args(*, builtin_agents: bool) -> tuple[str, ...]:
+    # ``spawn.builtin_agents = false`` drops only the delegation agents; ``inbox-router``,
+    # the skills and the hook stay, because meridian-comms routes the inbox through it by name.
+    if builtin_agents:
+        return ()
+    return tuple(arg for name in DEFAULT_BUILTIN_SUBAGENTS for arg in ("--exclude-provided", name))
 
-    return ("--provided-root", f"meridian@{__version__}={provided_dir().as_posix()}")
+
+def provided_sync_args(*, builtin_agents: bool) -> tuple[str, ...]:
+    """A project sync's host layer: this build's bundle, for the targets no harness launches.
+
+    Mars records the exclusions in ``.mars/machine.lock``, so a plain ``mars sync`` keeps them.
+    """
+
+    return (
+        "--provided-root",
+        f"meridian@{__version__}={provided_dir().as_posix()}",
+        *_provided_exclude_args(builtin_agents=builtin_agents),
+    )
 
 
-def mars_content_args() -> tuple[str, ...]:
+def mars_content_args(*, builtin_agents: bool) -> tuple[str, ...]:
     """This build's bundle, after the layers Mars chose."""
-    return ("--provided-root", provided_dir().as_posix())
+
+    return (
+        "--provided-root",
+        provided_dir().as_posix(),
+        *_provided_exclude_args(builtin_agents=builtin_agents),
+    )
 
 
 __all__ = [

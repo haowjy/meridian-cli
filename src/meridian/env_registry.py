@@ -256,6 +256,10 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_RESIDENT_REARM_BUDGET", "Resident spawn rearm budget."),
     _public_config("MERIDIAN_SANDBOX", "Harness sandbox policy override."),
     _public_config("MERIDIAN_SPAWN_AUTO_BG", "Detach spawn launches by default."),
+    _public_config(
+        "MERIDIAN_SPAWN_BUILTIN_AGENTS",
+        "Offer the built-in explorer, session-miner, web-researcher.",
+    ),
     _public_config("MERIDIAN_STARTUP_TIMEOUT_MINUTES", "Harness startup timeout."),
     _public_config("MERIDIAN_HISTORY_ARCHIVE_AUTOMATIC", "Enable opt-in history ZIP retention."),
     _public_config("MERIDIAN_HISTORY_ARCHIVE_AFTER_DAYS", "History inactivity threshold in days."),

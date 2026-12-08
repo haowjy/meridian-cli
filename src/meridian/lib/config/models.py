@@ -633,6 +633,15 @@ class MeridianConfig(ConfigModel):
             env_vars=("MERIDIAN_SPAWN_AUTO_BG",),
         ),
     ] = True
+    builtin_agents: Annotated[
+        bool,
+        config_field(
+            "spawn.builtin_agents",
+            value_kind="bool",
+            file_aliases=(file_alias("spawn", "builtin_agents"),),
+            env_vars=("MERIDIAN_SPAWN_BUILTIN_AGENTS",),
+        ),
+    ] = True
     deny_headless_harnesses: Annotated[
         tuple[str, ...],
         config_field(

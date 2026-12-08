@@ -15,6 +15,10 @@ Mars uses this directory for profile lookup and as a sync host layer.
 an agent. The model-less `explorer`, `session-miner` and `web-researcher` profiles are
 spawn defaults when there is no declared list. `inbox-router` is for meridian-comms.
 
+`spawn.builtin_agents = false` passes Mars `--exclude-provided` for those three
+(`DEFAULT_BUILTIN_SUBAGENTS`, through `mars_content_args` and `provided_sync_args` in
+`lib/catalog/mars_cli.py`). `inbox-router` is never excluded: meridian-comms launches it by name.
+
 - Pass this directory, never its parent. A sync's host layer is what this directory holds, so
   moving or emptying a subdirectory retracts it from every project's `.agy` on the next sync;
   move it in one change with `provided_dir` in `lib/catalog/mars_cli.py`.

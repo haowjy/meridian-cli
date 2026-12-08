@@ -47,7 +47,7 @@ def mars_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
 
     monkeypatch.setattr(mars, "resolve_mars_executable", lambda: "mars")
     monkeypatch.setattr(mars, "mars_location", lambda _root=None: MarsLocation(cwd=tmp_path))
-    monkeypatch.setattr(mars, "mars_content_args", lambda: ())
+    monkeypatch.setattr(mars, "_content_args", lambda _root: ())
     monkeypatch.setattr(mars.subprocess, "run", run)
     return calls
 

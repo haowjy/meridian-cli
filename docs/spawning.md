@@ -59,7 +59,8 @@ there's no list:
 - `web-researcher` checks external docs, changelogs and upstream issues.
 
 Run `meridian spawn subagents --all` to see other installed profiles, including ones from
-packages. A package or project profile with the same name replaces the built-in.
+packages. A package or project profile with the same name replaces the built-in. To turn the
+built-ins off, see [Built-in agents](reference/configuration.md#built-in-agents).
 
 Omit `-a` for a general bounded task; the child runs with no profile and cannot spawn.
 Use `-a AGENT` to pick a profile and `-m MODEL` to override its model for one spawn.

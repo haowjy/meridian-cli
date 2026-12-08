@@ -1239,7 +1239,13 @@ def prepare_launch_surface(
     kind: SpawnKind = (
         "primary" if runtime.composition_surface == LaunchCompositionSurface.PRIMARY else "child"
     )
-    spawn_access = resolve_spawn_access(profile, kind=kind)
+    spawn_access = resolve_spawn_access(
+        profile,
+        kind=kind,
+        builtin_agents=load_config_for_launch(
+            config_snapshot=runtime.config_snapshot, project_root=project_paths.project_root
+        ).builtin_agents,
+    )
     session_mode = ((request.session.primary_session_mode or "fresh").strip().lower()) or "fresh"
     guidance_blocks = ()
     if runtime.composition_surface != LaunchCompositionSurface.DIRECT:

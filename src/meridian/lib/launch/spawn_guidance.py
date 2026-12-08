@@ -32,13 +32,15 @@ _GENERAL_CAPABILITIES = ("- Project guidance graph: `meridian qi graph`.",)
 
 
 def _spawn_capabilities(*, offer: SpawnOffer) -> str:
+    # With no list and the built-in agents off, a bare `spawn subagents` lists nothing.
+    subagents = "meridian spawn subagents --all" if offer == "all" else "meridian spawn subagents"
     delegate = (
         "- Delegate with `meridian spawn --bg`: write the brief under the work directory's "
         "`prompts/` with `meridian work path` and pass its absolute path to `--prompt-file`, "
         "or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its task directory with `--task-dir`, or override its model with `-m` "
-        "(each agent's models: `meridian spawn subagents`)."
+        f"(each agent's models: `{subagents}`). Omit `-a` for a general bounded task."
     )
     if offer == "declared":
         return (
@@ -46,6 +48,8 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
             "- Agents you can spawn, and when to use each: run `meridian spawn subagents` "
             "before delegating."
         )
+    if offer == "all":
+        return f"{delegate}\n- Run `meridian spawn subagents --all` to see installed agents."
     descriptions = (
         "read-only file and history fact-finding",
         "quoting past Meridian sessions",
@@ -57,7 +61,7 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
     )
     return (
         f"{delegate}\n"
-        f"- Built-in subagents: {agents}. Omit `-a` for a general bounded task. "
+        f"- Built-in subagents: {agents}. "
         "Run `meridian spawn subagents --all` for other installed agents."
     )
 

@@ -73,6 +73,8 @@ class BundleRequest:
 
     agent: str | None
     project_root: Path
+    # ``spawn.builtin_agents`` from the launch's config, so one launch reads one config.
+    builtin_agents: bool
     model_override: str | None = None
     spawner_model: str | None = None
     literal_model: bool = False
@@ -365,7 +367,11 @@ def _build_bundle_command(request: BundleRequest, location: MarsLocation) -> lis
         )
 
     command = location.command(
-        mars_binary, "build", "launch-bundle", "--json", *mars_content_args()
+        mars_binary,
+        "build",
+        "launch-bundle",
+        "--json",
+        *mars_content_args(builtin_agents=request.builtin_agents),
     )
 
     if request.no_refresh_models:

@@ -55,7 +55,13 @@ the file Mars chose (`parse_agent_profile` on the bundle's `agent_source_path`, 
 `mars agents show` through `ops/mars.py` where no bundle is built). A second lookup could
 pick a different file than the one that runs. Mars reads profile skills when building the
 launch bundle for the same reason. Every by-name call to Mars sends `mars_content_args`
-(`mars_cli.py`): this build's bundle directory as `--provided-root`. A missing agent is `MarsAgentNotFoundError` on every path (spawn,
+(`mars_cli.py`): this build's bundle directory as `--provided-root`, plus, with
+`spawn.builtin_agents = false`, `--exclude-provided` for each of the three delegation profiles.
+The bundle path never depends on config: a sync records it in `.mars/machine.lock`, and a plain
+`mars sync` replays that path and the exclusions, so the path must outlive any cache.
+Each caller passes the setting from the config it already holds: a launch from its config
+snapshot, a lookup from the project's config, `meridian mars` from the level it acts on
+(`--user`, `--root`, or the project). A missing agent is `MarsAgentNotFoundError` on every path (spawn,
 `--fork`, configured default) and carries Mars's message; Meridian adds only a hint that
 holds for every layer. Meridian never words its own guess at which layer was searched.
 

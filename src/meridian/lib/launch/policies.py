@@ -173,7 +173,10 @@ class ResolvedLaunchPolicy:
 ResolvedPolicies = ResolvedLaunchPolicy
 
 
-SpawnOffer = Literal["declared", "builtin"]
+# Which agents the launch prompt offers: the profile's ``subagents:`` list (``declared``),
+# Meridian's built-in agents by name (``builtin``), or, with no list and ``spawn.builtin_agents``
+# off, every installed agent through ``spawn subagents --all`` (``all``).
+SpawnOffer = Literal["declared", "builtin", "all"]
 
 
 @dataclass(frozen=True)
@@ -190,7 +193,9 @@ class SpawnAccess:
         return self.offer is not None
 
 
-def resolve_spawn_access(profile: AgentProfile | None, *, kind: SpawnKind) -> SpawnAccess:
+def resolve_spawn_access(
+    profile: AgentProfile | None, *, kind: SpawnKind, builtin_agents: bool = True
+) -> SpawnAccess:
     mode = profile.mode if profile is not None else None
     if mode is None:
         mode = "primary" if kind == "primary" else "subagent"
@@ -201,7 +206,8 @@ def resolve_spawn_access(profile: AgentProfile | None, *, kind: SpawnKind) -> Sp
         may_spawn = mode == "primary" or has_declared
     if not may_spawn:
         return SpawnAccess(mode=mode, offer=None)
-    return SpawnAccess(mode=mode, offer="declared" if has_declared else "builtin")
+    offer: SpawnOffer = "declared" if has_declared else "builtin" if builtin_agents else "all"
+    return SpawnAccess(mode=mode, offer=offer)
 
 
 def _policy_warnings(
@@ -423,6 +429,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         bundle_request = bundle_adapter.BundleRequest(
             agent=agent,
             project_root=project_root,
+            builtin_agents=surface.config.builtin_agents,
             model_override=routing.model,
             spawner_model=surface.spawner_model,
             harness_override=routing.harness,
@@ -698,6 +705,7 @@ def _ask_mars(
         bundle_adapter.BundleRequest(
             agent=agent,
             project_root=surface.catalog.project_root,
+            builtin_agents=surface.config.builtin_agents,
             model_override=model,
             literal_model=model is not None,
             harness_override=harness,
@@ -869,6 +877,7 @@ def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
             bundle_adapter.BundleRequest(
                 agent=None,
                 project_root=surface.catalog.project_root,
+                builtin_agents=surface.config.builtin_agents,
                 model_override=model,
                 literal_model=(
                     intent.literal_model or not model if intent is not None else not model
