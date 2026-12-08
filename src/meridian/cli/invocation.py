@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -90,8 +89,8 @@ def get_global_options() -> GlobalOptions:
 def invocation_scope(options: GlobalOptions) -> Generator[None]:
     """Install *options* for one CLI invocation and restore the prior context."""
 
-    # Only a person reading a terminal gets tables fitted to it; agents get every column.
-    fit = options.render_mode == "human" and options.output.format == "text" and sys.stdout.isatty()
+    # Human text output is fitted to the terminal; agents and JSON get every column.
+    fit = options.render_mode == "human" and options.output.format == "text"
     width = shutil.get_terminal_size().columns if fit else None
     with warning_cache_scope(), fit_tables_to(width):
         token = _GLOBAL_OPTIONS.set(options)
