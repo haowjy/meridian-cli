@@ -115,7 +115,8 @@ continued spawn keeps earlier launches as archives.
 ## journal
 
 `sessions.jsonl`: one append-only file per runtime root with every chat's start, stop, update
-and binding events. A chat has no file of its own, which is why a chat ID needs its claim to be
+and binding events. A primary's start event records its `mux_terminal`, the tmux pane or herdr
+terminal it ran in. A chat has no file of its own, which is why a chat ID needs its claim to be
 found from outside its project.
 
 - Kind: store

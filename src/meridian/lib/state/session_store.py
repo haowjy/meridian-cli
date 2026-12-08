@@ -25,6 +25,7 @@ from meridian.lib.platform.locking import (
     try_lock_file,
     unlink_validated_lock,
 )
+from meridian.lib.platform.mux import MuxTerminal
 from meridian.lib.state.event_store import read_events, utc_now_iso
 from meridian.lib.state.history_changes import HistoryChanges, HistorySource
 from meridian.lib.state.json_doc import read_model, write_model
@@ -570,7 +571,7 @@ def start_session(
     forked_from_history_id: uuid.UUID | None = None,
     context_from_chat_id: str | None = None,
     context_from_history_id: uuid.UUID | None = None,
-    tmux_target: str | None = None,
+    mux_terminal: MuxTerminal | None = None,
     control_root: str | None = None,
     task_cwd: str | None = None,
     execution_cwd: str | None = None,
@@ -623,7 +624,7 @@ def start_session(
             forked_from_history_id=forked_from_history_id,
             context_from_chat_id=ChatId(context_from_chat_id) if context_from_chat_id else None,
             context_from_history_id=context_from_history_id,
-            tmux_target=tmux_target,
+            mux_terminal=mux_terminal,
             model_selection_protocol=model_selection_protocol,
         )
         with session_writes(runtime_root):

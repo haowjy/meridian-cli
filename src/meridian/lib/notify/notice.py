@@ -20,9 +20,14 @@ class SessionLabel:
     """Who a notification is from: the primary session the human talks to.
 
     A spawned agent's notification names its primary (terminal, agent, harness,
-    work) and records itself in the ``child_*`` fields.
+    work) and records itself in the ``child_*`` fields. ``terminal_name`` is the
+    tmux session name or the herdr terminal name, and ``terminal_kind`` says which.
     """
 
+    terminal_kind: str | None = None
+    terminal_name: str | None = None
+    # Deprecated: the tmux session alone, for plugins that read it; remove it with the
+    # next minor release.
     tmux_session: str | None = None
     project: str | None = None
     work_id: str | None = None
@@ -36,7 +41,7 @@ class SessionLabel:
     def sender(self) -> str:
 
         actor = actor_name(self.agent, self.harness)
-        return f"{self.tmux_session}: {actor}" if self.tmux_session else actor
+        return f"{self.terminal_name}: {actor}" if self.terminal_name else actor
 
     @property
     def headline(self) -> str:
@@ -57,6 +62,8 @@ class SessionLabel:
 
     def to_dict(self) -> dict[str, str | None]:
         return {
+            "terminal_kind": self.terminal_kind,
+            "terminal_name": self.terminal_name,
             "tmux_session": self.tmux_session,
             "project": self.project,
             "work_id": self.work_id,

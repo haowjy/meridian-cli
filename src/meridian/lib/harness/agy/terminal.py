@@ -9,11 +9,12 @@ import re
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 
 import psutil
 
 from meridian.lib.harness.agy.state import process_dir_alive
+from meridian.lib.platform.mux import MuxTerminal, valid_id
 
 _SCREEN_SETTLE_POLLS = 10
 _SCREEN_POLL_SECONDS = 0.05
@@ -162,9 +163,7 @@ def _herdr_keys(text: str) -> list[str]:
 
 @dataclass(frozen=True)
 class Terminal:
-    kind: Literal["herdr", "tmux"]
-    target: str
-    socket: str = ""
+    mux: MuxTerminal
 
     @classmethod
     def from_request(cls, value: object) -> Terminal | None:
@@ -174,12 +173,12 @@ class Terminal:
         pane = fields.get("tmux_pane")
         socket = fields.get("tmux_socket")
         if isinstance(pane, str):
-            if re.fullmatch(r"%[0-9]+", pane) and isinstance(socket, str) and os.path.isabs(socket):
-                return cls("tmux", pane, socket)
+            if valid_id("tmux", pane) and isinstance(socket, str) and os.path.isabs(socket):
+                return cls(MuxTerminal(kind="tmux", id=pane, socket=socket))
             return None
         terminal = fields.get("herdr_terminal")
-        if isinstance(terminal, str) and re.fullmatch(r"t[0-9a-z]+", terminal):
-            return cls("herdr", terminal)
+        if isinstance(terminal, str) and valid_id("herdr", terminal):
+            return cls(MuxTerminal(kind="herdr", id=terminal))
         return None
 
     async def verify(self, proc_dir: Path) -> None:
@@ -187,9 +186,9 @@ class Terminal:
 
         pid = int(proc_dir.name.partition("-")[0])
         tty = None
-        if self.kind == "herdr":
+        if self.mux.kind == "herdr":
             try:
-                root: object = json.loads(await _run("hc", "get", self.target, "--json"))[
+                root: object = json.loads(await _run("hc", "get", self.mux.id, "--json"))[
                     "foreground"
                 ]["pid"]
             except (ValueError, KeyError, TypeError) as exc:
@@ -197,7 +196,7 @@ class Terminal:
         else:
             pane = (
                 await self._tmux(
-                    "display-message", "-p", "-t", self.target, "#{pane_pid} #{pane_tty}"
+                    "display-message", "-p", "-t", self.mux.id, "#{pane_pid} #{pane_tty}"
                 )
             ).split()
             if len(pane) != 2 or not pane[0].isdigit():
@@ -222,30 +221,30 @@ class Terminal:
     async def follow_live(self) -> None:
         """Leave tmux scrollback. `hc read` already reads herdr's live screen, not a viewer."""
 
-        if self.kind == "tmux":
+        if self.mux.kind == "tmux":
             mode = (
-                await self._tmux("display-message", "-p", "-t", self.target, "#{pane_mode}")
+                await self._tmux("display-message", "-p", "-t", self.mux.id, "#{pane_mode}")
             ).strip()
             if mode == "copy-mode":
-                await self._tmux("send-keys", "-t", self.target, "-X", "cancel")
+                await self._tmux("send-keys", "-t", self.mux.id, "-X", "cancel")
             elif mode:
                 raise TerminalUnavailable("tmux is showing something other than the agy pane")
 
     async def _screen(self) -> str:
-        if self.kind == "herdr":
-            return await _run("hc", "read", self.target)
+        if self.mux.kind == "herdr":
+            return await _run("hc", "read", self.mux.id)
         mode, _, screen = (
             await self._tmux(
                 "display-message",
                 "-p",
                 "-t",
-                self.target,
+                self.mux.id,
                 "#{pane_in_mode}",
                 ";",
                 "capture-pane",
                 "-p",
                 "-t",
-                self.target,
+                self.mux.id,
             )
         ).partition("\n")
         if mode != "0":
@@ -348,24 +347,24 @@ class Terminal:
         return bool(original)
 
     async def type_compact(self) -> None:
-        if self.kind == "herdr":
-            await _run("hc", "keys", self.target, *"/compact")
+        if self.mux.kind == "herdr":
+            await _run("hc", "keys", self.mux.id, *"/compact")
         else:
-            await self._tmux("send-keys", "-t", self.target, "-l", "--", "/compact")
+            await self._tmux("send-keys", "-t", self.mux.id, "-l", "--", "/compact")
 
     async def _type_draft(self, draft: Draft) -> None:
         # Captured control characters are not keystrokes. The capture cannot
         # distinguish a wrapped row from a deliberate line break.
         lines = ["".join(char for char in line if char.isprintable()) for line in draft.lines]
-        if self.kind == "herdr":
+        if self.mux.kind == "herdr":
             keys = [key for line in lines for key in (*_herdr_keys(line), "ctrl+j")][:-1]
             if keys:
                 # herdr paces named keys at 30 ms each; a fixed timeout cuts off long drafts.
-                await _run("hc", "keys", self.target, *keys, timeout=2 + 0.05 * len(keys))
+                await _run("hc", "keys", self.mux.id, *keys, timeout=2 + 0.05 * len(keys))
         elif text := "\n".join(lines):
             # Bracketed paste keeps a leading question mark from opening agy's help.
             paste = b"\x1b[200~" + text.encode() + b"\x1b[201~"
-            await self._tmux("send-keys", "-t", self.target, "-H", *paste.hex(" ").split())
+            await self._tmux("send-keys", "-t", self.mux.id, "-H", *paste.hex(" ").split())
 
     async def compacting(self) -> bool:
         screen = await self._screen()
@@ -391,10 +390,10 @@ class Terminal:
         await self._keys("enter", tmux_keys=("Enter",))
 
     async def _keys(self, *herdr_keys: str, tmux_keys: tuple[str, ...]) -> None:
-        if self.kind == "herdr":
-            await _run("hc", "keys", self.target, *herdr_keys)
+        if self.mux.kind == "herdr":
+            await _run("hc", "keys", self.mux.id, *herdr_keys)
         else:
-            await self._tmux("send-keys", "-t", self.target, *tmux_keys)
+            await self._tmux("send-keys", "-t", self.mux.id, *tmux_keys)
 
     async def _tmux(self, *args: str) -> str:
-        return await _run("tmux", "-S", self.socket, *args)
+        return await _run("tmux", "-S", self.mux.socket, *args)

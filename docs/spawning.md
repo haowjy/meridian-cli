@@ -112,7 +112,7 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn stats [REF]` | Runs, outcomes, cost and duration of a spawn and everything it spawned, or of the whole project |
 | `meridian session log REF` | The conversation's last 8 entries, in about 8 KB; see [Read a transcript](#read-a-transcript) |
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
-| `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts |
+| `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts; TERM is the terminal it ran in, see [Go back to the terminal a session ran in](#go-back-to-the-terminal-a-session-ran-in) |
 
 When you call `{"args":["spawn","wait","p12"]}` through the Meridian MCP tool,
 the wait may return a **Still pending** checkpoint before your harness's tool
@@ -248,6 +248,31 @@ the transcript.
 until the process exits, even after `/clear` moved the conversation to `c130`. Meridian
 waits about two seconds, then names the holder. Wait for it to exit, or branch with
 `--fork c123`. The other `--continue` errors are in [troubleshooting.md](troubleshooting.md).
+
+### Go back to the terminal a session ran in
+
+A primary you start inside tmux or herdr records the terminal it ran in, so you can return to
+it, for example to restart a stopped session where it was. `meridian session browse` shows it
+in the TERM column: the tmux `session:window`, or the herdr terminal's name. Space opens the
+session, and its `attach` line is the command that puts you on that terminal from where you
+are now:
+
+```text
+ c1002  claude
+ term main:review  work -
+ attach tmux -S /tmp/tmux-1000/default switch-client -t %12
+```
+
+From inside the same tmux server the command is `switch-client`, which moves your client
+to the pane. From outside tmux it is `attach`, and from inside a different tmux server it is
+`env -u TMUX tmux -S … attach -t …`, which opens the pane nested in your current one (tmux
+refuses a nested attach while `TMUX` is set). For herdr it is `hc attach <id>`. A command
+wider than the terminal wraps onto more lines rather than being cut off. Run it, then `meridian --continue c1002` in that terminal. Meridian doesn't
+type the command for you: the record says where the session started, not what that terminal
+shows now, and a restarted tmux server numbers its panes from `%0` again. A session recorded
+by Meridian 0.35 or older shows its tmux name with no `attach` command, since only the name was
+kept. `session browse --json` returns the record as `mux_terminal` (`kind`, `id`, `socket`,
+`name`); `tmux_target` is still printed until 0.36.0.
 
 ### Spawn references
 

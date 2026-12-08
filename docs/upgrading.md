@@ -2,6 +2,32 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.35.1
+
+### Sessions record the tmux pane or herdr terminal they ran in
+
+No action is needed. A primary started inside tmux or herdr now records that terminal, so
+`meridian session browse` can show it under herdr too and print the command that attaches to
+it.
+
+- **Session records.** A primary's start event in `sessions.jsonl` gains `mux_terminal`:
+  `kind` (`tmux` or `herdr`), `id` (the pane or terminal ID), `socket` (tmux only) and `name`.
+  `tmux_target` is still written beside it for tmux. Records from 0.35.0 and older read as a
+  tmux terminal with a name and no ID, so they show their name but have no attach command.
+- **`session browse`.** The TMUX column is now TERM and shows herdr terminals as well. The
+  session view gains an `attach` line.
+- **JSON.** `session browse --json` rows gain `mux_terminal`. `tmux_target` is deprecated and
+  still printed until 0.36.0. Notification labels sent to `command` hooks gain `terminal_kind`
+  and `terminal_name`; `tmux_session` is deprecated and still filled under tmux until 0.36.0.
+- **Search index.** The history index moves to a new file (`history-v16-…`), because 0.35.0
+  would drop `mux_terminal` from rows it indexes. The first command that reads it after
+  upgrading rebuilds it once: about 8 seconds on a project with 1,000 primary sessions. The
+  old file stays for 0.35.0 and can be deleted once nothing runs that build.
+
+Rollback works: 0.35.0 ignores `mux_terminal`, shows the tmux name from `tmux_target`, and
+keeps using its own index file. See
+[Go back to the terminal a session ran in](spawning.md#go-back-to-the-terminal-a-session-ran-in).
+
 ## 0.34.0
 
 ### `session log` pages are sized in bytes and numbered once per session

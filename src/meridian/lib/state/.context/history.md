@@ -10,6 +10,15 @@ The index and coordination namespace changes with schema and session format:
 an older runner may still need its own index after an upgrade. Do not migrate or
 reset another version's projection in place. Version 15 also separates the reader that
 rejects obsolete spawn shapes from older projections that upgraded those rows in memory.
+A session row stores the record as its build's model dumps it. Up to 0.35 that dump
+dropped fields the build didn't know, so 0.35 strips `mux_terminal` and version 16 exists
+to keep it. From version 16 every build carries a start event's unknown fields, and unknown
+fields inside `mux_terminal`, through the fold into the row and back (`extra="allow"` on
+`SessionStartEvent`, `SessionRecord` and `MuxTerminal`). A new session field is then a
+patch with no new version. Don't drop that setting: one stripping build sharing the file
+would bring the version bumps back. A new `mux_terminal` kind is different: this build
+reads an unknown kind as no terminal, and the row it rewrites loses the value, so a new
+kind needs a new version or a `kind` this build already accepts.
 
 ## Initialization and read budgets
 
