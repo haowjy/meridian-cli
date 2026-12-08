@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tomllib
 from collections.abc import Callable, Generator, MutableMapping
 from contextlib import contextmanager
@@ -10,7 +11,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import tomlkit
-from tomlkit.items import InlineTable
+from tomlkit.container import Container
+from tomlkit.items import AoT, Comment, InlineTable, Table
 
 from meridian.lib.config.schema import ConfigOptionDescriptor
 from meridian.lib.platform.atomic import atomic_write_text
@@ -171,7 +173,40 @@ def _write_scalar(container: _Container, key: str, value: TomlEditableScalar) ->
     # A scalar write must never replace a table: that silently drops its keys.
     if isinstance(container.get(key), MutableMapping):
         raise ValueError(f"Cannot set '{key}': it is a TOML table, not a scalar value.")
-    container[key] = tomlkit.item(value)  # pyright: ignore[reportUnknownMemberType]  # tomlkit's item factory is incompletely typed.
+    item = tomlkit.item(value)  # pyright: ignore[reportUnknownMemberType]  # tomlkit's item factory is incompletely typed.
+    body = container.value if isinstance(container, Table) else container
+    if key in container or not isinstance(body, Container):
+        container[key] = item
+        return
+    index = _new_key_index(body, key)
+    if index is None:
+        container[key] = item
+    else:
+        body._insert_at(index, key, item)  # pyright: ignore[reportPrivateUsage]  # tomlkit has no public positional insert.
+
+
+_COMMENTED_KEY = re.compile(r"#\s*([A-Za-z0-9_-]+)\s*=")
+
+
+def _new_key_index(body: Container, key: str) -> int | None:
+    """Where a new key goes: under its commented default, else after the table's last key,
+    else first. None (tomlkit appends) when that is the end of the table anyway.
+
+    tomlkit appends after the table's trailing comments, which in a file laid out by section
+    head the next table, so the key would read as part of that table.
+    """
+
+    anchor: int | None = None
+    for index, (item_key, item) in enumerate(body.body):
+        if isinstance(item, Comment):
+            match = _COMMENTED_KEY.match(item.as_string().strip())
+            if match is not None and match.group(1) == key:
+                anchor = index
+                break
+        elif item_key is not None and not isinstance(item, Table | AoT):
+            anchor = index
+    index = 0 if anchor is None else anchor + 1
+    return index if index < len(body.body) else None
 
 
 def _remove_alias(

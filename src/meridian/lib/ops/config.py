@@ -177,10 +177,12 @@ class ConfigSetOutput(BaseModel):
     path: str
     key: str
     value: object
+    mars_sync: str | None = None
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
-        return f"set {self.key} = {_format_value_for_text(self.value)} in {self.path}"
+        line = f"set {self.key} = {_format_value_for_text(self.value)} in {self.path}"
+        return _with_mars_sync(line, self.mars_sync)
 
 
 class ConfigGetInput(BaseModel):
@@ -217,11 +219,55 @@ class ConfigResetOutput(BaseModel):
     path: str
     key: str
     removed: bool
+    mars_sync: str | None = None
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
         status = "removed" if self.removed else "already-default"
-        return f"reset {self.key} ({status}) in {self.path}"
+        return _with_mars_sync(f"reset {self.key} ({status}) in {self.path}", self.mars_sync)
+
+
+def _with_mars_sync(line: str, mars_sync: str | None) -> str:
+    return line if mars_sync is None else f"{line}\n{mars_sync}"
+
+
+# The keys a Mars sync reads (``provided_sync_args``). Changing one runs the sync, so the
+# agent files in the project's harness directories follow the config now, not at whatever
+# sync comes next: a plain ``mars sync`` before then would still install what the old value
+# allowed.
+_MARS_SYNC_KEYS = frozenset({"spawn.builtin_agents"})
+
+
+def _sync_mars(project_root: Path, key: str) -> str | None:
+    """What ``meridian mars sync`` did after *key* changed; None when *key* is not one it
+    reads or no Mars project encloses *project_root*, which then has nothing installed."""
+
+    if key not in _MARS_SYNC_KEYS:
+        return None
+    from meridian.cli.mars_passthrough import execute_mars_passthrough, parse_mars_passthrough
+    from meridian.lib.catalog.mars_cli import is_project_not_found
+    from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
+
+    retry = command_for_reader("meridian mars sync", project=project_root)
+    executable = resolve_mars_executable()
+    if executable is None:
+        return f"warning: {MARS_NOT_FOUND} Then run `{retry}` to apply the change."
+    request = parse_mars_passthrough(
+        ["--root", project_root.as_posix(), "sync"], executable=executable, output_format="json"
+    )
+    result = execute_mars_passthrough(request)
+    if result.returncode == 0:
+        return f"ran `{retry}`"
+    try:
+        payload: object = json.loads(result.stdout_text)
+    except ValueError:
+        payload = None
+    if is_project_not_found(payload):
+        return None
+    error = cast("dict[str, object]", payload).get("error") if isinstance(payload, dict) else None
+    message = cast("dict[str, object]", error).get("message") if isinstance(error, dict) else None
+    detail = message if isinstance(message, str) else result.stderr_text.strip()
+    return f"warning: `{retry}` failed: {detail}\nFix that and run it to apply the change."
 
 
 def _resolve_project_config_state(project_root: Path) -> ProjectConfigState:
@@ -636,6 +682,7 @@ def config_set_sync(payload: ConfigSetInput) -> ConfigSetOutput:
         path=path.as_posix(),
         key=option.canonical_key,
         value=normalize_runtime_scalar(value),
+        mars_sync=_sync_mars(project_root, option.canonical_key),
     )
 
 
@@ -675,4 +722,5 @@ def config_reset_sync(payload: ConfigResetInput) -> ConfigResetOutput:
         path=path.as_posix(),
         key=option.canonical_key,
         removed=edit_result.removed,
+        mars_sync=_sync_mars(project_root, option.canonical_key),
     )

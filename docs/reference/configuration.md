@@ -294,10 +294,12 @@ sessions offered a second set, set `builtin_agents = false`:
 builtin_agents = false
 ```
 
-Or run `meridian config set spawn.builtin_agents false`, or set
+Or run `meridian config set spawn.builtin_agents false`, which also runs `meridian mars sync`
+so the change reaches the project's agent files at once, or set
 `MERIDIAN_SPAWN_BUILTIN_AGENTS=false` for one shell. With it off, Meridian's three profiles are
 gone everywhere: `meridian spawn subagents --all` doesn't list them, `meridian spawn -a explorer`
-fails with "agent `explorer` not found", and the next `meridian mars sync` removes them from `.agy/agents/`.
+fails with "agent `explorer` not found", and `meridian mars sync` removes them from `.agy/agents/`.
+When you edit either file by hand or set the variable, run `meridian mars sync` yourself.
 A session with no `subagents:` list is told to run `meridian spawn subagents --all` instead of being
 offered them by name. An agent of the same name that you or a package define still lists, spawns
 and syncs, with the setting on or off.
