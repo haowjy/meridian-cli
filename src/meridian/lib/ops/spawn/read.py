@@ -40,6 +40,7 @@ from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.machine_ids import recent_claim_roots
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.primary_meta import (
+    PrimarySurfaceMetadata,
     read_primary_surface_metadata,
 )
 from meridian.lib.state.project_identity import ADHOC_PROJECT_ID_PREFIX, ProjectNames
@@ -126,6 +127,7 @@ def _primary_facts(
     runtime_root: Path,
     row: SpawnRecord,
     session: SessionRecord | None,
+    metadata: PrimarySurfaceMetadata,
     *,
     active_children: Callable[[str], int],
     caller: str | None,
@@ -136,6 +138,8 @@ def _primary_facts(
         active_children=active_children(row.id),
         is_caller=row.id == caller,
         mux_terminal=session.mux_terminal if session is not None else None,
+        harness=row.harness or None,
+        cwd=metadata.launch_cwd or row.execution_cwd or row.task_cwd or None,
     )
 
 
@@ -219,6 +223,7 @@ def _list_entries(
                 runtime_root,
                 row,
                 chat,
+                metadata,
                 active_children=active_children,
                 caller=caller,
             )

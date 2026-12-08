@@ -336,10 +336,10 @@ c21568
 ```
 
 `meridian live --json` prints the same rows as `meridian spawn list --global --primary --json`.
-Each primary row carries `chat_id`, `reachable`, `active_children`, `is_caller` and
-`mux_terminal`, so a script can pick a session to message without parsing the table. The
-list has no row limit. `meridian live --machine NAME` lists a saved machine's sessions; see
-[Reach another machine](messaging.md#reach-another-machine).
+Each primary row carries `chat_id`, `reachable`, `active_children`, `is_caller`,
+`mux_terminal`, `harness` and `cwd`, so a script can pick a session to message without
+parsing the table. The list has no row limit. `meridian live --machine NAME` lists a saved
+machine's sessions; see [Reach another machine](messaging.md#reach-another-machine).
 
 ## Pick up earlier work
 
