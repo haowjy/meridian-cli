@@ -36,6 +36,8 @@ def test_tool_refuses_ungranted_catalog_actions() -> None:
         (["-C", "/tmp", "session", "repair"], None),
         (["-h", "session", "repair"], "help"),
         (["spawn", "cancel", "--help", "--advanced"], "help"),
+        (["session", "--help", "--advanced"], "help"),
+        (["work", "--help", "--advanced"], "help"),
         (["session", "repair", "--", "--help"], None),
         (["--version", "session", "repair"], "version"),
         (["session", "repair", "-v"], None),

@@ -37,8 +37,10 @@ it. `CommandGroupSpec` overrides that per group: `agent_hidden` keeps a granted 
 the root list (setup and adapter plumbing such as `statusline` and `idle`), and
 `agent_shown_subcommands` / `agent_hidden_subcommands` adjust its second level, for an
 ungranted command agents still run (`sync now`, `artifact serve`) or a granted one they
-shouldn't see (`spawn collect`). Only `spawn` takes `-h --advanced`, which reveals its
+shouldn't see (`spawn collect`). Only `spawn` uses `-h --advanced`, which reveals its
 `ADVANCED_PARAMS` panel; agent help prints the hint itself when it drops that panel.
+`session` and `work` accept and ignore `--advanced` on help during their deprecation
+window (see `TODO`).
 `meridian.dev.lints` fails when agent-facing text (rendered agent help, `lib/launch/`,
 `lib/mcp/`, bundled skills) names a command or option agent help hides. A bare `meridian`
 primary launch is exempt: agent help leaves primary launch to the person.

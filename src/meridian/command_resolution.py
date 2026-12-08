@@ -67,6 +67,10 @@ def _mars_command_path(args: Sequence[str]) -> tuple[str, ...]:
     return path
 
 
+# Deprecated in 0.35.x; remove in 0.37.0 (see cli/.context/TODO).
+_DEPRECATED_ADVANCED_HELP_GROUPS = frozenset({"session", "work"})
+
+
 def resolve_invocation(argv: Sequence[str]) -> ResolvedInvocation:
     from cyclopts import App
     from cyclopts.exceptions import CycloptsError
@@ -104,7 +108,7 @@ def resolve_invocation(argv: Sequence[str]) -> ResolvedInvocation:
     if cli.is_help_request(cleaned) and "--advanced" in cleaned:
         first = cli.first_command_token(cleaned)
         advanced = supports_advanced_help(first or "")
-        if advanced:
+        if advanced or first in _DEPRECATED_ADVANCED_HELP_GROUPS:
             cleaned = [arg for arg in cleaned if arg != "--advanced"]
         elif first is not None:
             raise InvocationResolutionError('error: Unknown option: "--advanced".', None)
