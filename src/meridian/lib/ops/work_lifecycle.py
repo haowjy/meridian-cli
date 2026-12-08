@@ -34,8 +34,8 @@ from meridian.lib.state.work_state import WorkItem, slugify
 from meridian.lib.telemetry import emit_telemetry
 
 _NESTED_WORK_WARNING = (
-    "Work coordination is primary-owned; nested agents should usually ask the orchestrator "
-    "to run this command."
+    "The change was made. Work items are normally changed by the primary session, so a "
+    "nested agent should usually ask it rather than run this command."
 )
 logger = structlog.get_logger(__name__)
 
