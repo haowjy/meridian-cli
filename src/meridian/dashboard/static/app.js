@@ -99,8 +99,10 @@ async function renderMain() {
   }
   renderBarNav(r);
 
+  const isWorkFull = !isGraph && !isPhoneItems && Boolean(r.p && (r.work || r.loose) && !r.ref);
   $("layout").classList.toggle("phone-items", isPhoneItems);
   $("sheet").classList.toggle("graph-active", isGraph);
+  $("sheet").classList.toggle("work-active", isWorkFull);
   $("phone-live").setAttribute("aria-selected", String(!isPhoneItems && !r.work && !r.ref && !r.loose));
   $("phone-items").setAttribute("aria-selected", String(isPhoneItems));
   $("phone-live").href = href({ view: null, p: null, work: null, ref: null, loose: null, mode: null });
@@ -115,7 +117,7 @@ async function renderMain() {
       work: r.work,
       ref: r.ref,
       loose: r.loose ? "1" : null,
-      tab: r.tab === "sessions" ? null : r.tab,
+      tab: r.tab,
       mode: null,
     });
     graphTab.href = href({
@@ -123,7 +125,7 @@ async function renderMain() {
       work: r.work,
       ref: r.ref,
       loose: r.loose ? "1" : null,
-      tab: r.tab === "sessions" ? null : r.tab,
+      tab: r.tab,
       mode: "graph",
     });
     if (isGraph) {

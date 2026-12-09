@@ -4,7 +4,6 @@ import {
   $,
   ago,
   api,
-  backLink,
   copyButton,
   dot,
   duration,
@@ -279,79 +278,108 @@ export async function showWork(view) {
     const body = await api("work/sessions", { project: r.p, work: r.loose ? null : r.work });
     ui.workCacheKey = cacheKey;
     ui.workCacheBody = body;
+    ui.workCacheAt = Date.now();
     return body;
   };
 
-  let sessionsView = ui.workCacheKey === cacheKey ? ui.workCacheBody : null;
+  let sessionsView = ui.workCacheKey === cacheKey && Date.now() - (ui.workCacheAt || 0) < 15000 ? ui.workCacheBody : null;
   if (!sessionsView) {
     fill(main, h("p", { class: "loading" }, "Reading work item…"));
     sessionsView = await read();
   }
   if (!view.current()) return;
 
-  if (r.loose || r.tab === "sessions") {
-    const draw = (body) => swap(view, JSON.stringify(body) + ui.showStopped, () => [...workHeader(body, r), ...workSessionsBody(body, r)]);
+  const activeTab = r.loose ? "sessions" : r.tab || (sessionsView.has_catch_up ? "catch-up" : "sessions");
+  if (r.loose || activeTab === "sessions") {
+    const draw = (body) =>
+      swap(view, JSON.stringify(body) + ui.showStopped + activeTab, () => [
+        workStrip(body, r, activeTab),
+        h("div", { class: "work-scroll" }, h("div", { class: "work-inner" }, ...workSessionsBody(body, r))),
+      ]);
     draw(sessionsView);
     polls(view, async () => draw(await read()));
     return;
   }
-  const header = workHeader(sessionsView, r);
-  fill(main, ...header, h("p", { class: "loading" }, "Reading…"));
+  const strip = workStrip(sessionsView, r, activeTab);
+  if (activeTab === "catch-up") {
+    fill(main, strip, catchUpBody(r, sessionsView));
+    return;
+  }
+  fill(main, strip, h("div", { class: "work-scroll" }, h("div", { class: "work-inner" }, h("p", { class: "loading" }, "Reading…"))));
   let body;
   try {
-    body = r.tab === "files" ? await filesTab(r, sessionsView.work) : await reportsTab(r);
+    body = activeTab === "files" ? await filesTab(r, sessionsView.work) : await reportsTab(r);
   } catch (error) {
     body = [h("p", { class: "error" }, `Couldn't read this: ${error.message}`)];
   }
-  if (view.current()) fill(main, ...header, ...body);
+  if (view.current()) fill(main, strip, h("div", { class: "work-scroll" }, h("div", { class: "work-inner" }, ...body)));
 }
 
-function workHeader(view, r) {
+function workStrip(view, r, activeTab) {
   const work = view.work;
-  const back = backLink("Live", href({ mode: null }));
   if (!work) {
-    return [
-      back,
-      h(
-        "div",
-        { class: "work-title-row" },
-        h("span", { class: "work-card-icon", "aria-hidden": "true" }, icon("folder")),
-        h("h1", {}, "No work item"),
-        h("span", { class: "work-card-proj" }, view.project.name),
-      ),
-    ];
+    return h(
+      "div",
+      { class: "work-strip" },
+      h("div", { class: "work-strip-title" }, h("span", { class: "work-card-proj" }, view.project.name), h("strong", {}, "No work item")),
+    );
   }
-  const goal = work.goal || work.description;
+  const activeCount = view.working.length + view.idle.length;
+  const defaultTab = view.has_catch_up ? "catch-up" : "sessions";
   const tab = (name, label) =>
     h(
       "a",
       {
         class: "tab",
         role: "tab",
-        href: href({ p: r.p, work: r.work, tab: name === "sessions" ? null : name, mode: null }),
-        "aria-selected": String(r.tab === name),
+        href: href({ p: r.p, work: r.work, tab: name === defaultTab ? null : name, mode: null }),
+        "aria-selected": String(activeTab === name),
       },
       label,
     );
-  return [
-    back,
-    h(
+  const catchUpLabel = view.catch_up_open > 0 ? `Catch-up (${view.catch_up_open})` : "Catch-up";
+  const sessionsLabel = activeCount > 0 ? `Sessions (${activeCount})` : "Sessions";
+  const tabs = h(
+    "div",
+    { class: "tabs work-strip-tabs", role: "tablist" },
+    view.has_catch_up ? tab("catch-up", catchUpLabel) : null,
+    tab("sessions", sessionsLabel),
+    tab("files", `Files (${view.file_count})`),
+    tab("reports", `Reports (${view.report_count})`),
+  );
+
+  let right;
+  if (activeTab === "catch-up" && view.has_catch_up) {
+    const pageUrl = `work-pages/${encodeURIComponent(r.p)}/${encodeURIComponent(r.work)}/index.html`;
+    const localPath = work.work_dir ? `${work.work_dir}/catch-up/index.html` : null;
+    right = h(
       "div",
-      { class: "work-title-row" },
-      h("span", { class: "work-card-icon", "aria-hidden": "true" }, icon("folder")),
-      h("h1", {}, work.name),
+      { class: "work-strip-actions" },
+      h("a", { class: "btn", href: pageUrl, target: "_blank", rel: "noopener noreferrer" }, "Open ↗"),
+      view.catch_up_url
+        ? h("a", { class: "btn", href: view.catch_up_url, target: "_blank", rel: "noopener noreferrer" }, "Artifact ↗")
+        : null,
+      localPath ? copyButton({ label: "Copy path", text: localPath, cmd: localPath }) : null,
+    );
+  } else {
+    right = h(
+      "span",
+      { class: "work-title-meta" },
       h("span", { class: "work-card-proj" }, view.project.name),
-      h("span", { class: "work-title-meta" }, h("span", {}, work.status), h("span", {}, `${ago(work.created_at)} ago`)),
-    ),
-    goal ? h("p", { class: "goal" }, goal) : null,
-    h(
-      "div",
-      { class: "tabs", role: "tablist" },
-      tab("sessions", "Sessions"),
-      tab("files", `Files (${view.file_count})`),
-      tab("reports", `Reports (${view.report_count})`),
-    ),
-  ].filter(Boolean);
+      h("span", {}, work.status),
+      h("span", {}, `${ago(work.created_at)} ago`),
+    );
+  }
+
+  const mobileHead = h(
+    "div",
+    { class: "work-strip-mobile" },
+    h("span", { class: "work-card-icon", "aria-hidden": "true" }, icon("folder")),
+    h("strong", {}, work.name),
+    h("span", { class: "work-card-proj" }, view.project.name),
+  );
+
+  return h("div", { class: "work-strip" }, mobileHead, tabs, h("span", { class: "bar-spacer" }), right);
 }
 
 function recentSessionRow(session, r) {
@@ -379,6 +407,8 @@ function recentSessionRow(session, r) {
 
 function workSessionsBody(view, r) {
   const out = [];
+  const goal = view.work?.goal || view.work?.description;
+  if (goal) out.push(h("p", { class: "goal" }, goal));
   const active = [...view.working, ...view.idle];
   if (active.length) {
     out.push(
@@ -405,6 +435,19 @@ function workSessionsBody(view, r) {
   return out;
 }
 
+function catchUpBody(r, view) {
+  if (!view.has_catch_up) {
+    return h("div", { class: "work-scroll" }, h("div", { class: "work-inner" }, h("div", { class: "empty-card" }, "No catch-up page in this work item yet (catch-up/index.html).")));
+  }
+  const pageUrl = `work-pages/${encodeURIComponent(r.p)}/${encodeURIComponent(r.work)}/index.html`;
+  return h("iframe", {
+    class: "catch-up-frame",
+    src: pageUrl,
+    sandbox: "allow-scripts allow-downloads",
+    title: `Catch-up page for ${r.work}`,
+  });
+}
+
 async function filesTab(r, work) {
   const pathBar = work?.work_dir
     ? h(
@@ -427,6 +470,21 @@ async function filesTab(r, work) {
         h("p", { class: "empty" }, error.message),
       ].filter(Boolean);
     }
+    const isCatchUpHtml = file.path.startsWith("catch-up/") && file.path.endsWith(".html");
+    const previewLink = !isCatchUpHtml
+      ? null
+      : file.path === "catch-up/index.html"
+        ? h("a", { class: "btn", href: href({ p: r.p, work: r.work, tab: "catch-up", mode: null }) }, "Preview page →")
+        : h(
+            "a",
+            {
+              class: "btn",
+              href: `work-pages/${encodeURIComponent(r.p)}/${encodeURIComponent(r.work)}/${file.path.slice("catch-up/".length)}`,
+              target: "_blank",
+              rel: "noopener noreferrer",
+            },
+            "Open page ↗",
+          );
     return [
       pathBar,
       h(
@@ -435,6 +493,7 @@ async function filesTab(r, work) {
         backBtn,
         h("h2", { class: "file-title" }, file.path),
         h("span", { class: "file-meta" }, `${size(file.size)} · changed ${ago(file.modified)} ago`),
+        previewLink,
       ),
       h("div", { class: "prose-box" }, file.markdown !== null ? markdown(file.markdown) : h("pre", { class: "plain-text" }, file.text)),
     ].filter(Boolean);

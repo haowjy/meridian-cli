@@ -9,7 +9,9 @@ the page only renders.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import re
 import stat
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -60,6 +62,22 @@ _OVERVIEW_DEADLINE_SECS = 1.5
 _RECENT_SESSIONS = 20
 _MAX_LISTED_FILES = 1000
 _MAX_FILE_BYTES = 2 * 1024 * 1024
+_MAX_CATCH_UP_BYTES = 10 * 1024 * 1024
+_CATCH_UP_MEDIA_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+}
 _MAX_REPORTS = 40
 _MAX_REPORT_BYTES = 256 * 1024
 _MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
@@ -628,6 +646,9 @@ class WorkSessionsView(BaseModel):
     """Primaries no longer running, newest first."""
     file_count: int
     report_count: int
+    has_catch_up: bool = False
+    catch_up_open: int = 0
+    catch_up_url: str | None = None
 
 
 def _work_item(project: _Project, work_id: str) -> work_store.WorkItem:
@@ -699,6 +720,10 @@ def work_sessions_view(
     chats = index.work_chat_ids(work_id) if work_id is not None else None
     live_chats = {session.chat_id for session in live if session.chat_id}
     ordered = _by_attention(live, lambda s: s)
+    work_dir = _work_dir(project, item.name) if item is not None else None
+    has_catch_up, catch_up_open, catch_up_url = (
+        _catch_up_meta(work_dir) if work_dir is not None else (False, 0, None)
+    )
     return WorkSessionsView(
         project=project.ref,
         work=(
@@ -708,16 +733,19 @@ def work_sessions_view(
                 description=item.description,
                 status=item.display_status,
                 created_at=item.created_at,
-                work_dir=_work_dir(project, item.name).as_posix(),
+                work_dir=work_dir.as_posix(),
             )
-            if item is not None
+            if item is not None and work_dir is not None
             else None
         ),
         working=tuple(s for s in ordered if s.state in ("waiting", "working")),
         idle=tuple(s for s in ordered if s.state in ("idle", "unreachable")),
         recent=_recent(index, chats, live_chats),
-        file_count=len(_list_files(_work_dir(project, item.name))[0]) if item else 0,
+        file_count=len(_list_files(work_dir)[0]) if work_dir is not None else 0,
         report_count=len(_work_spawn_ids(root, item.name)) if item else 0,
+        has_catch_up=has_catch_up,
+        catch_up_open=catch_up_open,
+        catch_up_url=catch_up_url,
     )
 
 
@@ -797,6 +825,105 @@ def work_files(project_id: str, work_id: str) -> WorkFiles:
     return WorkFiles(work_dir=work_dir.as_posix(), files=tuple(files), truncated=truncated)
 
 
+def _resolve_contained_file(base: Path, path: str, *, label: str) -> Path:
+    parts = Path(path).parts
+    if not path or "\0" in path or Path(path).is_absolute():
+        raise ValueError(f"Name a file inside {label}.")
+    if ".." in parts:
+        raise ValueError(f"{path!r} leads outside {label}.")
+    if any(part.startswith(".") for part in parts):
+        raise ValueError(f"Dot-names in {label} are not shown.")
+    resolved_base = base.resolve()
+    try:
+        target = (resolved_base / path).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise LookupError(f"No file {path!r} in {label}.") from exc
+    if target != resolved_base / path:
+        raise ValueError(f"{path!r} goes through a symlink; the dashboard follows none.")
+    return target
+
+
+_CATCH_UP_ITEM_RE = re.compile(r"<div\b[^>]*\bclass=[\"'][^\"']*\bitem\b[^\"']*[\"'][^>]*>")
+_DATA_ID_RE = re.compile(r"\bdata-id=[\"']([^\"']+)[\"']")
+_DATA_DONE_RE = re.compile(r"\bdata-done=")
+
+
+def _catch_up_meta(work_dir: Path) -> tuple[bool, int, str | None]:
+    try:
+        index_path = _resolve_contained_file(
+            work_dir, "catch-up/index.html", label="the work directory"
+        )
+        info = index_path.lstat()
+    except (LookupError, ValueError, OSError):
+        return False, 0, None
+    if not stat.S_ISREG(info.st_mode):
+        return False, 0, None
+
+    answered: set[str] = set()
+    try:
+        ans_path = _resolve_contained_file(
+            work_dir, "catch-up/answers.json", label="the work directory"
+        )
+        raw_ans: object = json.loads(ans_path.read_text(encoding="utf-8"))
+        if isinstance(raw_ans, dict):
+            answered = {
+                str(k)
+                for k in raw_ans  # pyright: ignore[reportUnknownVariableType]
+                if isinstance(k, str)
+            }
+    except (LookupError, ValueError, OSError):
+        answered = set()
+
+    open_count = 0
+    try:
+        html = index_path.read_text(encoding="utf-8", errors="replace")
+        for tag in _CATCH_UP_ITEM_RE.findall(html):
+            if _DATA_DONE_RE.search(tag):
+                continue
+            m = _DATA_ID_RE.search(tag)
+            if m and m.group(1) in answered:
+                continue
+            open_count += 1
+    except OSError:
+        open_count = 0
+
+    url: str | None = None
+    try:
+        artifact = _resolve_contained_file(
+            work_dir, "catch-up/artifact.json", label="the work directory"
+        )
+        raw: object = json.loads(artifact.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            candidate: object = raw.get("url")  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            if isinstance(candidate, str) and candidate.startswith("https://"):
+                url = candidate
+    except (LookupError, ValueError, OSError):
+        url = None
+    return True, open_count, url
+
+
+def work_catch_up_file(project_id: str, work_id: str, path: str) -> tuple[Path, str]:
+    """Resolve one static asset inside ``<work-dir>/catch-up/`` for sandboxed iframe serving."""
+
+    project = _project(project_id)
+    _work_item(project, work_id)
+    rel = path.lstrip("/") or "index.html"
+    work_dir = _work_dir(project, work_id)
+    target = _resolve_contained_file(work_dir, f"catch-up/{rel}", label="the catch-up directory")
+    media_type = _CATCH_UP_MEDIA_TYPES.get(target.suffix.lower())
+    if media_type is None:
+        raise ValueError(f"{rel!r} is not a supported catch-up page asset.")
+    try:
+        info = target.lstat()
+    except OSError as exc:
+        raise LookupError(f"No file {rel!r} in the catch-up directory.") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{rel!r} is not a file.")
+    if info.st_size > _MAX_CATCH_UP_BYTES:
+        raise ValueError(f"{rel!r} is over 10 MB.")
+    return target, media_type
+
+
 def work_file(project_id: str, work_id: str, path: str) -> WorkFileContent:
     """One file of the work directory, read in place.
 
@@ -807,20 +934,9 @@ def work_file(project_id: str, work_id: str, path: str) -> WorkFileContent:
 
     project = _project(project_id)
     _work_item(project, work_id)
-    parts = Path(path).parts
-    if not path or "\0" in path or Path(path).is_absolute():
-        raise ValueError("Name a file inside the work directory.")
-    if ".." in parts:
-        raise ValueError(f"{path!r} leads outside the work directory.")
-    if any(part.startswith(".") for part in parts):
-        raise ValueError("Dot-names in the work directory are not shown.")
-    base = _work_dir(project, work_id).resolve()
-    try:
-        target = (base / path).resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise LookupError(f"No file {path!r} in the work directory.") from exc
-    if target != base / path:
-        raise ValueError(f"{path!r} goes through a symlink; the dashboard follows none.")
+    base = _work_dir(project, work_id)
+    target = _resolve_contained_file(base, path, label="the work directory")
+    resolved_base = base.resolve()
     try:
         # Non-blocking, or opening a FIFO waits for a writer.
         fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -842,7 +958,7 @@ def work_file(project_id: str, work_id: str, path: str) -> WorkFileContent:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"{path!r} is not a text file.") from exc
-    shown = target.relative_to(base).as_posix()
+    shown = target.relative_to(resolved_base).as_posix()
     markdown = target.suffix.lower() in _MARKDOWN_SUFFIXES
     return WorkFileContent(
         path=shown,
@@ -1004,6 +1120,7 @@ __all__ = [
     "live_primaries",
     "project_ref",
     "recent_projects",
+    "work_catch_up_file",
     "work_file",
     "work_files",
     "work_overview",
