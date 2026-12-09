@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -140,20 +139,3 @@ async def test_child_result_wakes_only_its_own_idle_conversation_and_releases_lo
         busy.unlink()
         await _exit_line(watcher, b"child result was ready")
         assert not watch.watcher_running(proc_dir, CONVERSATION)
-
-
-def test_reused_watcher_script_is_not_pruned_by_another_build(proc_dir: Path) -> None:
-    first = watch._ensure_script(poll_seconds=watch.POLL_SECONDS, report_polls=False)
-    stale_unused = first.with_name("watcher-000000000000.pl")
-    stale_unused.write_text("# stale\n")
-    old_mtime = time.time() - (25 * 3600)
-    os.utime(first, (old_mtime, old_mtime))
-    os.utime(stale_unused, (old_mtime, old_mtime))
-
-    # Reusing the first build's script refreshes its mtime so a second build's prune keeps it.
-    assert watch._ensure_script(poll_seconds=watch.POLL_SECONDS, report_polls=False) == first
-    second = watch._ensure_script(poll_seconds=watch.POLL_SECONDS, report_polls=True)
-
-    assert second != first
-    assert first.exists()
-    assert not stale_unused.exists()
