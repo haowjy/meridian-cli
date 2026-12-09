@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.22] - 2026-12-09
+
+### Changed
+- agy's idle cache warning now uses a per-model estimate when `[harness.agy.idle] ttl_seconds` is not set: 60 minutes for Gemini models, 5 minutes for Claude models (`claude-*`, which agy runs on Anthropic's 5-minute cache), and 30 minutes for other or unknown models. Meridian reads the model from the conversation's transcript each time the session goes idle, so a mid-session switch is followed. A configured `ttl_seconds` still overrides it. With the default `warn_minutes = 10`, a Claude model in agy gets no cache warning, because the cache is gone before one could help.
+
 ## [0.35.21] - 2026-12-09
 
 ### Changed
