@@ -137,7 +137,7 @@ def _agent_breakdown(rows: list[SpawnRecord]) -> str:
     parts = [f"{n} {name}" for name, n in counts.most_common(4)]
     if len(counts) > 4:
         parts.append(f"+{len(counts) - 4} more types")
-    return " · ".join(parts)
+    return ", ".join(parts)
 
 
 def graph_view(
@@ -325,7 +325,7 @@ def graph_view(
             s_state: DisplayState = lp.session.display_state if lp is not None else "closed"
             s_state_words = (
                 (
-                    f"{lp.session.unread} unread · {lp.session.state_words}"
+                    f"{lp.session.unread} unread, {lp.session.state_words}"
                     if lp.session.unread > 0
                     else lp.session.state_words
                 )
@@ -429,7 +429,7 @@ def graph_view(
                         id=c_node_id,
                         kind="lead" if is_lead else "spawn",
                         label=child.id if is_lead else c_agent,
-                        sublabel=None if is_lead else f"{child.id} · {c_agent}",
+                        sublabel=None if is_lead else f"{child.id} {c_agent}",
                         agent=c_agent,
                         model=child.model,
                         project_id=pid,

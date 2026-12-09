@@ -4,6 +4,7 @@ from typing import Literal
 
 from meridian.lib.core.domain import TokenUsage
 from meridian.lib.core.types import HarnessId
+from meridian.lib.utils.json_shapes import json_object, loads_json_object
 
 CostSemantics = Literal["additive", "openai_inclusive"]
 
@@ -58,6 +59,163 @@ def uncached_input_tokens(
         return input_tokens
     cached = (cache_read_input_tokens or 0) + (cache_creation_input_tokens or 0)
     return max(input_tokens - cached, 0)
+
+
+def _opt_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    return None
+
+
+def _dedup_key(raw_id: object, seq: int) -> tuple[str, str | int]:
+    if isinstance(raw_id, str) and raw_id:
+        return ("id", raw_id)
+    return ("seq", seq)
+
+
+def _usage_and_key(
+    event: dict[str, object], seq: int
+) -> tuple[dict[str, object], tuple[str, str | int]] | None:
+    """Locate a per-turn usage dict and stable dedup key across Claude, Codex, Pi and OpenCode."""
+
+    msg = json_object(event.get("message"))
+    if msg is not None:
+        usage = json_object(msg.get("usage"))
+        if usage is not None:
+            # Claude streaming emits multiple events per turn sharing message.id; Pi has no
+            # message.id (its outer event["id"] is unique per entry).
+            return usage, _dedup_key(msg.get("id"), seq)
+
+    payload = json_object(event.get("payload"))
+    if payload is not None:
+        info = json_object(payload.get("info"))
+        usage = json_object(info.get("last_token_usage")) if info is not None else None
+        if usage is not None:
+            return usage, ("seq", seq)
+
+    # OpenCode V2 DB message events store tokens under event["data"]["tokens"].
+    data = json_object(event.get("data"))
+    if data is not None:
+        usage = json_object(data.get("tokens")) or json_object(data.get("usage"))
+        if usage is not None:
+            return usage, _dedup_key(data.get("id"), seq)
+
+    # OpenCode V1 DB message events store a JSON string in event["row"]["data"].
+    if event.get("table") == "message":
+        row = json_object(event.get("row"))
+        if row is not None:
+            raw_data = row.get("data")
+            row_data = (
+                loads_json_object(raw_data) if isinstance(raw_data, str) else json_object(raw_data)
+            )
+            usage = json_object(row_data.get("tokens")) if row_data is not None else None
+            if usage is not None:
+                return usage, _dedup_key(row.get("id"), seq)
+
+    usage = json_object(event.get("tokens")) or json_object(event.get("usage"))
+    if usage is not None:
+        return usage, _dedup_key(event.get("id"), seq)
+
+    return None
+
+
+def _turn_cache_bucket(
+    event: dict[str, object], harness_id: str | None, seq: int
+) -> tuple[tuple[str, str | int], int | None, int | None, int | None] | None:
+    """Extract ``(dedup_key, cache_read, cache_write, uncached_input)`` from one event."""
+
+    found = _usage_and_key(event, seq)
+    if found is None:
+        return None
+    usage, dedup_key = found
+
+    nested_cache = json_object(usage.get("cache"))
+    cache_read = _opt_int(
+        usage.get("cache_read_input_tokens")
+        if "cache_read_input_tokens" in usage
+        else usage.get("cacheReadInputTokens")
+        if "cacheReadInputTokens" in usage
+        else usage.get("cached_input_tokens")
+        if "cached_input_tokens" in usage
+        else usage.get("cachedInputTokens")
+        if "cachedInputTokens" in usage
+        else usage.get("cacheRead")
+        if "cacheRead" in usage
+        else usage.get("cache_read")
+        if "cache_read" in usage
+        else nested_cache.get("read")
+        if nested_cache is not None
+        else None
+    )
+    cache_write = _opt_int(
+        usage.get("cache_creation_input_tokens")
+        if "cache_creation_input_tokens" in usage
+        else usage.get("cacheCreationInputTokens")
+        if "cacheCreationInputTokens" in usage
+        else usage.get("cacheWrite")
+        if "cacheWrite" in usage
+        else usage.get("cache_write")
+        if "cache_write" in usage
+        else nested_cache.get("write")
+        if nested_cache is not None
+        else None
+    )
+    raw_input = _opt_int(
+        usage.get("input_tokens")
+        if "input_tokens" in usage
+        else usage.get("inputTokens")
+        if "inputTokens" in usage
+        else usage.get("input")
+    )
+    if cache_read is None and cache_write is None:
+        return None
+    uncached = uncached_input_tokens(harness_id, raw_input, cache_read, cache_write)
+    return dedup_key, cache_read, cache_write, uncached
+
+
+class CacheMissCounter:
+    """Counts main-session prompt-cache busts across a single streamed transcript pass.
+
+    A miss is a turn after Turn 0 where the prior turn had at least 5k cached/input tokens,
+    the context did not shrink by compaction (``ctx >= 0.6 * prev_ctx``), and less than half
+    of the previous context was served from cache. ``finish()`` returns ``None`` when the
+    transcript has no per-turn cache usage fields.
+    """
+
+    def __init__(self, harness_id: str | None) -> None:
+        self._harness_id = harness_id
+        self._seq = 0
+        self._by_key: dict[tuple[str, str | int], tuple[int, int, int]] = {}
+        self._order: list[tuple[str, str | int]] = []
+
+    def observe(self, event: dict[str, object]) -> None:
+        seq = self._seq
+        self._seq += 1
+        parsed = _turn_cache_bucket(event, self._harness_id, seq)
+        if parsed is None:
+            return
+        key, cr, cw, uncached = parsed
+        if key not in self._by_key:
+            self._order.append(key)
+        self._by_key[key] = (cr or 0, cw or 0, uncached or 0)
+
+    def finish(self) -> int | None:
+        if not self._order:
+            return None
+        misses = 0
+        prev_ctx = 0
+        for index, key in enumerate(self._order):
+            cr, cw, uncached = self._by_key[key]
+            ctx = cr + cw + uncached
+            if index > 0 and prev_ctx >= 5_000 and ctx >= prev_ctx * 0.6 and cr < prev_ctx * 0.5:
+                misses += 1
+            if ctx > 0:
+                prev_ctx = ctx
+        return misses
 
 
 def estimate_usage_cost(
