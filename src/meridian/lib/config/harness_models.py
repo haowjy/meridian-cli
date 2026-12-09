@@ -236,7 +236,6 @@ else:
         "agy",
         base=AgyHarnessProfileBase,
         idle_only=True,
-        idle_defaults={"ttl_seconds": 1800},
     )
 
 

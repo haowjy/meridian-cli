@@ -1,9 +1,12 @@
+import json
 from datetime import datetime
 from pathlib import Path
 
 from pytest import MonkeyPatch
 
-from meridian.lib.harness.agy.idle import AgyIdleSensor
+from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl
+from meridian.lib.harness.agy.transcript import transcript_path
+from meridian.lib.harness.idle_types import CacheTtl
 
 
 def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -39,3 +42,32 @@ def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPat
     monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (person_compact, 3))
     event = sensor._turn_end(checkpoint_only=True)
     assert event is not None and event.kind == "user_prompt" and event.implies_return
+
+
+def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
+    def detect(session_id: str) -> CacheTtl:
+        return detect_ttl(session_id=session_id, native_store=tmp_path, provider=None, env={})
+
+    assert detect("missing") == CacheTtl(1800, estimated=True)
+
+    transcript = transcript_path(tmp_path, "conv-1")
+    transcript.parent.mkdir(parents=True)
+
+    def append(step: dict[str, object]) -> None:
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(step) + "\n")
+
+    append({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium"})
+    assert detect("conv-1") == CacheTtl(3600, estimated=True)
+
+    append({"type": "CHECKPOINT", "content": "summary"})
+    assert detect("conv-1") == CacheTtl(3600, estimated=True)
+
+    append({"type": "PLANNER_RESPONSE", "model": "claude-opus-5-5-medium"})
+    assert detect("conv-1") == CacheTtl(300, estimated=True)
+
+    append({"type": "PLANNER_RESPONSE", "model": "gpt-oss-120b-medium"})
+    assert detect("conv-1") == CacheTtl(1800, estimated=True)
+
+    append({"type": "PLANNER_RESPONSE"})
+    assert detect("conv-1") == CacheTtl(1800, estimated=True)

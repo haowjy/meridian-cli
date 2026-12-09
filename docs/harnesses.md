@@ -610,13 +610,19 @@ the watcher itself if it needs results sooner.
 
 An `agy` session gets the idle push notice and cache warning like other harnesses
 ([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,
-so Meridian assumes 30 minutes (`ttl_seconds = 1800`) and warns `warn_minutes` before it ends.
-Set the values for your model:
+so Meridian reads the latest model from the conversation's transcript at each turn end and
+estimates 60 minutes (`3600` s) for Gemini models, 5 minutes (`300` s) for Claude models
+(`claude-*`, which use Anthropic's 5-minute cache), and 30 minutes (`1800` s) for other or
+unknown models. A mid-session model switch takes effect on the next turn.
+
+Set `ttl_seconds` to override that estimate for every model, or lower `warn_minutes` if you
+want a warning inside a 5-minute Claude window (the default `warn_minutes = 10` leaves no
+warning inside 300 s):
 
 ```toml
 [harness.agy.idle]
 enabled = true        # false turns off the push and the warning
-ttl_seconds = 1800    # your estimate of the model's cache lifetime
+ttl_seconds = 1800    # optional: fixed override for all models instead of per-model detection
 warn_minutes = 3      # warn this long before it ends (overrides [idle] warn_minutes)
 state_reminder = true # at the warning, ask the model to update the work item
 keepwarm = false      # true: keep the cache warm with Meridian messages after the warning

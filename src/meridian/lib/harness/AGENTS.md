@@ -326,9 +326,11 @@ same transcript reader as interactive sessions.
   environment through `env_registry.session_free_env` (injected handles and hook payload
   dropped, config inputs kept) plus the row's identity (its spawn ID, chat ID, project root
   and runtime root), and `_MERIDIAN_HARNESS=agy`; the result is
-  `SidecarContext.env`, which `IdleService` and notice delivery read. Meridian assumes an
-  agy cache TTL of 1800 s (`harness_models.py` `idle_defaults`, `idle/deadline.py`), so by
-  default the warning lands 20 min after a turn. `holds._run_loop`
+  `SidecarContext.env`, which `IdleService` and notice delivery read. Without
+  `[harness.agy.idle] ttl_seconds`, `agy/idle.py::detect_ttl` estimates the cache TTL from
+  the latest `PLANNER_RESPONSE` model in the transcript (3600 s for Gemini, 300 s for
+  `claude-*`, 1800 s for other or unknown; all `estimated=True`), while `idle/deadline.py`
+  keeps 1800 s as the fallback when no idle state exists. `holds._run_loop`
   runs each hold's coroutine on its own `new_event_loop()` and closes it without joining the
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving

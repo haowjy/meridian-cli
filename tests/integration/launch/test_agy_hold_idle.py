@@ -9,7 +9,7 @@ from types import MappingProxyType
 import pytest
 
 from meridian.lib.core.types import HarnessId, SpawnId
-from meridian.lib.harness.agy.idle import AgyIdleSensor
+from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl
 from meridian.lib.harness.agy.state import busy_path, native_store
 from meridian.lib.harness.idle_types import SidecarContext
 from meridian.lib.launch.hold_idle import run_hold_idle
@@ -65,7 +65,9 @@ class Session:
             tui_alive=lambda: True,
             launch=LaunchPaths(self.root / "runtime", SpawnId("p1"), None),
         )
-        await run_hold_idle(self.sensor, ctx, readopted=readopted, clock=self.clock)
+        await run_hold_idle(
+            self.sensor, ctx, readopted=readopted, clock=self.clock, detect_ttl=detect_ttl
+        )
 
     async def play_turn(self, *, readopted: bool, typed: bool) -> None:
         self.mark.touch()
