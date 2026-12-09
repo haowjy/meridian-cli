@@ -104,8 +104,12 @@ Markdown rendered, other text as text. A binary file or one over 2 MB is listed 
 opening it gives its full path to copy, so you can open it in another program. Dot-files,
 symlinks and anything else that is not a regular file are left out.
 
-**Reports** lists the item's spawns, newest first. Open a row to read its report in place; the
-spawn ID opens that spawn's conversation instead.
+**Reports** lists the item's spawns grouped under each primary session, newest first. Open a row
+to read its report in place; the spawn ID opens that spawn's conversation instead.
+
+**Catch-up** appears automatically when the work directory has a `catch-up/index.html` page (as
+`/catch-up-page` creates). It renders the page inside a sandboxed frame with links to open it in
+its own tab or visit its published artifact when `catch-up/artifact.json` is present.
 
 ## Open it from another machine or your phone
 

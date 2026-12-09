@@ -131,7 +131,7 @@ export function route() {
     p: p.get("p") || (project !== "all" ? project : null),
     work: p.get("work"),
     loose: p.get("loose") === "1",
-    tab: p.get("tab") || "sessions",
+    tab: p.get("tab"),
     ref: p.get("ref"),
     file: p.get("file"),
     view: p.get("view"),

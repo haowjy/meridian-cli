@@ -51,6 +51,7 @@ from meridian.lib.ops.work_views import (
     live_primaries,
     project_ref,
     recent_projects,
+    work_catch_up_file,
     work_file,
     work_files,
     work_overview,
@@ -65,6 +66,19 @@ _SPAWN_REF = re.compile(r"^[cp]\d+$")
 _HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+_WORK_PAGE_HEADERS = {
+    # Enforces an opaque sandbox origin even when opened directly in a new tab (`Open ↗`),
+    # so agent-authored pages can never read `/api/*` or dashboard storage.
+    # `unsafe-eval` is required by bundled graph layout engines (`elk.bundled.js`).
+    "Content-Security-Policy": (
+        "sandbox allow-scripts allow-downloads; "
+        "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'self'; "
+        "base-uri 'self'; form-action 'none'; connect-src 'self'"
     ),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -186,7 +200,10 @@ async def _guard(request: Request, call_next: RequestResponseEndpoint) -> Respon
             # carries the headers below; the restart notice matters most when reads fail.
             _LOG.exception("%s %s failed", request.method, request.url.path)
             response = JSONResponse({"error": "The dashboard failed to read this."}, 500)
-    response.headers.update(_HEADERS)
+    if request.url.path.startswith("/work-pages/"):
+        response.headers.update(_WORK_PAGE_HEADERS)
+    else:
+        response.headers.update(_HEADERS)
     # The page and its script revalidate (ETag), so a restarted, upgraded server's page loads.
     response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):
@@ -252,6 +269,12 @@ def files(project: str, work: str) -> JSONResponse:
 @router.get("/api/work/file")
 def file(project: str, work: str, path: str) -> JSONResponse:
     return _send(work_file(project, work, path))
+
+
+@router.get("/work-pages/{project}/{work}/{path:path}", include_in_schema=False)
+def work_page_asset(project: str, work: str, path: str) -> FileResponse:
+    target, media_type = work_catch_up_file(project, work, path)
+    return FileResponse(target, media_type=media_type)
 
 
 @router.get("/api/work/reports")
