@@ -109,7 +109,7 @@ Code (mars-agents): `src/sync/`, `src/resolve/`, `src/lock/`, `src/target/`.
 
 `mars build launch-bundle --json`: for one agent, the routed model and harness, the effort,
 approval, sandbox and network policy, typed tool rules, the loaded and missing skills, and where
-each came from. Meridian requires Mars 0.47.0 and bundle schema 4.
+each came from. Meridian requires at least Mars 0.47.0 and bundle schema 4.
 
 - Kind: service
 - Paths: `src/meridian/lib/launch/bundle_adapter.py`
@@ -138,9 +138,9 @@ Written sorted and atomically, so it reads the same on every machine.
 
 Each harness's own directory in the project. Mars writes and removes only the files a package
 ships, leaving files a user adds inside an installed skill directory alone. An installed file
-someone edited by hand is kept with a `target-divergent` warning until its package changes it,
-when sync warns and saves the edited copy under `.mars/conflicts/` before replacing it; the lock
-records which files are Mars's.
+someone edited by hand is kept with a `target-divergent` warning until its package changes it
+(or sync runs with `--force` or `mars repair`), when sync warns and saves the edited copy under
+`.mars/conflicts/` before replacing it; the lock records which files are Mars's.
 
 - Kind: files
 
