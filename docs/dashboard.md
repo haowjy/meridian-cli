@@ -66,13 +66,29 @@ Open a session to decide whether to continue it, hand it off or leave it:
 - **Spawns**: what it spawned, one level at a time, above the fold. `+3 nested` loads the next
   level. Inside a work item the tree shows that item's spawns; **All** shows every spawn of the
   session. A spawn opens the same view for its own conversation.
-- **Where it ended**: its last answer, shown right below its spawns; **What it was asked** stays
-  folded until you expand it.
-- **Show every turn** loads the whole conversation. Tool calls fold to a one-line preview and
-  open to their output; there are no diffs.
+- **Conversation**: the latest turns upfront (user, assistant, and collapsible tool calls),
+  with **Load N earlier** at the top and a **Search conversation** box that searches the full
+  transcript and jumps between matches (`Enter` / `Shift+Enter` or `↑` / `↓`).
 
 These are the same facts `meridian session export` puts at the top of its Markdown, so an
 agent can read them without the page.
+
+## Explore sessions as a network graph
+
+Switch the top-bar toggle from **List** to **Graph** on a desktop browser to see how work items,
+primary sessions, spawned leads, and leaf subagents connect in the current scope (all projects,
+one project, a work item, or one session).
+
+- **Time window (`Live | 24h | 7d`)** expands from currently active sessions to recent history
+  over the last day or week. In **Live**, finished leaf spawns fold into a per-parent **`+N`**
+  pill (hover for the agent breakdown; click to expand **`+5`** or **All** inline).
+- **Navigation:** hover any node to see its state and spend. Click a **Work**, **Session**, or
+  **Lead** node to open a draggable, resizable preview card beside it (latest turns, goal,
+  attach/message copy buttons, and **Open →**; double-click jumps straight to its full page).
+  Leaf subagent dots are hover-only.
+- **Canvas controls:** type in **Find session or work…** to highlight and jump between nodes,
+  drag nodes to untangle a cluster, drag the background to pan, scroll to zoom, or click **Fit**
+  to frame everything.
 
 ## Copy a work item's PR trace
 

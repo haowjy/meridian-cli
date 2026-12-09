@@ -402,11 +402,16 @@ def machine_label() -> str:
 
 
 def command_for_reader(
-    command: str, *, project: Path | None = None, machine: str | None = None
+    command: str,
+    *,
+    project: Path | None = None,
+    machine: str | None = None,
+    ref: str | None = None,
 ) -> str:
     """*command*, a ``meridian …`` command printed for whoever reads the output to run, as they
     run it. *project* is the project it is about, when there is one. A reader here gets ``-C``
-    with it unless their shell is in it (``_project_option_here``). In a command another
+    with it unless their shell is in it (``_project_option_here``), or *ref* is a claimed
+    machine-wide ID that already routes to its project. In a command another
     machine asked for, that reader is on the other machine: the command gets
     ``--machine <this machine>``, and ``-C`` with *project*: the reader may be in another
     project.
@@ -414,9 +419,16 @@ def command_for_reader(
     An explicit *machine* names the machine the hint is about; when it is the reader's
     own machine, no routing option is needed.
 
-    The options go as late as Meridian reads them. That is the end, so the command still
-    begins with its command words, which a harness lets out of its sandbox. For ``mars``,
-    whose arguments are all Mars's, it is before ``mars``."""
+    The options go as late as Meridian reads them, while keeping a trailing ``"..."`` or
+    ``-p "..."`` placeholder at the very end so a pasted command ends where the user types.
+    The command still begins with its command words, which a harness lets out of its sandbox.
+    For ``mars``, whose arguments are all Mars's, options go before ``mars``."""
+
+    if ref is not None and project is not None:
+        from meridian.lib.state.machine_ids import claim_root
+
+        if claim_root(ref) is not None:
+            project = None
 
     caller = machine_call_caller()
     if machine is not None:
@@ -461,6 +473,10 @@ def _with_options(command: str, options: str) -> str:
     words = command.removeprefix("meridian ")
     if words.startswith("mars "):
         return f"meridian {options} {words}"
+    # Keep a trailing message/prompt placeholder last so a pasted command ends where the user types.
+    for tail in (' -p "..."', ' "..."'):
+        if command.endswith(tail):
+            return f"{command.removesuffix(tail)} {options}{tail}"
     return f"{command} {options}"
 
 

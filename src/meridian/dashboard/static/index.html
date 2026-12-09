@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Meridian</title>
+<link rel="icon" type="image/svg+xml" href="static/favicon.svg">
 <link rel="stylesheet" href="static/app.css">
-<script src="static/app.js" defer></script>
+<script type="module" src="static/app.js"></script>
 </head>
 <body>
 <header class="bar">
@@ -14,9 +15,19 @@
   <label class="project-pick">
     <span class="visually-hidden">Project</span>
     <select id="project"><option value="all">All recent projects</option></select>
+    <svg class="chev select-chev" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.25 7 8.75l3.5-3.5"/></svg>
   </label>
+  <div class="bar-hist" id="bar-hist" role="group" aria-label="History">
+    <button class="hist-btn" id="nav-back" type="button" title="Back" aria-label="Back"><svg class="chev" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.75 3.5 5.25 7l3.5 3.5"/></svg></button>
+    <button class="hist-btn" id="nav-fwd" type="button" title="Forward" aria-label="Forward"><svg class="chev" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.25 3.5 8.75 7l-3.5 3.5"/></svg></button>
+  </div>
+  <nav class="bar-nav" id="bar-nav" aria-label="Breadcrumb"></nav>
   <span class="bar-spacer"></span>
   <span class="bar-status" id="status" role="status" aria-live="polite" hidden></span>
+  <div class="seg mode-switch" id="mode-switch" role="group" aria-label="View mode">
+    <a class="mode-tab" id="mode-list" href="#">List</a>
+    <a class="mode-tab" id="mode-graph" href="#mode=graph">Graph</a>
+  </div>
   <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch color theme" title="Switch theme"></button>
 </header>
 <div class="phone-switch" id="phone-switch" role="tablist" aria-label="Views">

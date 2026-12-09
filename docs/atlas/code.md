@@ -96,7 +96,9 @@ for `meridian live` and every dashboard view alike. `work_views.py` holds what
 `meridian dashboard` shows that no command prints: the work-item overview across projects
 (bounded to 25 projects or 1.5 s), one item's live and recent primaries, its work files (never
 outside the work directory) and its spawns' reports. It decides a work item's attention and the
-order that puts what needs the person first, so the page holds no state rules.
+order that puts what needs the person first, so the page holds no state rules. `graph_view.py`
+builds the dashboard's network graph (work hubs, primary/lead/spawn nodes, and per-parent `+N`
+pills) from `HistoryIndex.spawn_links` and `live_primaries`.
 
 ## launch
 

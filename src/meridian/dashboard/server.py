@@ -42,9 +42,9 @@ if TYPE_CHECKING:
     from markdown_it.token import Token
     from markdown_it.utils import EnvType, OptionsDict
 from meridian.lib.markdown.types import MarkdownSource
+from meridian.lib.ops.graph_view import GraphView, GraphWindow, graph_view
 from meridian.lib.ops.live import LiveInput, live_sync
 from meridian.lib.ops.session_view import SessionViewInput, session_view_sync
-from meridian.lib.ops.spawn.models import SpawnListOutput
 from meridian.lib.ops.spawn.trace import SpawnTraceInput, spawn_trace_sync
 from meridian.lib.ops.spawn.tree import SpawnTreeInput, spawn_tree_sync
 from meridian.lib.ops.work_views import (
@@ -138,17 +138,17 @@ def _send(model: BaseModel) -> JSONResponse:
 # Shared reads
 
 
-class _Shared:
+class _Shared[T]:
     """A read computed at most once per ``ttl`` and shared by every request in that time."""
 
-    def __init__(self, compute: Callable[[], SpawnListOutput], ttl: float) -> None:
+    def __init__(self, compute: Callable[[], T], ttl: float) -> None:
         self._compute = compute
         self._ttl = ttl
         self._lock = threading.Lock()
         self._at = float("-inf")
-        self._value: SpawnListOutput | None = None
+        self._value: T | None = None
 
-    def get(self) -> SpawnListOutput:
+    def get(self) -> T:
         with self._lock:
             if self._value is None or time.monotonic() - self._at > self._ttl:
                 self._value = self._compute()
@@ -158,6 +158,14 @@ class _Shared:
 
 # Several open tabs poll `meridian live`'s listing; they share one read of it.
 _live = _Shared(lambda: live_sync(LiveInput()).listing, _LIVE_TTL_SECS)
+_primaries = _Shared(lambda: live_primaries(_live.get()), _LIVE_TTL_SECS)
+_overview_all = _Shared(lambda: work_overview(None, _live.get()), 4.0)
+_graph_cache: dict[
+    tuple[str, GraphWindow, str | None, str | None, tuple[tuple[str, int], ...]],
+    tuple[float, GraphView],
+] = {}
+_graph_lock = threading.Lock()
+_GRAPH_TTL_SECS = 4.0
 
 
 def _installed_version() -> str | None:
@@ -226,7 +234,9 @@ def projects() -> JSONResponse:
 
 @router.get("/api/work")
 def overview(project: str = "all") -> JSONResponse:
-    return _send(work_overview(None if project == "all" else project, _live.get()))
+    if project == "all":
+        return _send(_overview_all.get())
+    return _send(work_overview(project, _live.get()))
 
 
 @router.get("/api/work/sessions")
@@ -251,7 +261,56 @@ def reports(project: str, work: str) -> JSONResponse:
 
 @router.get("/api/live")
 def live() -> JSONResponse:
-    return _send(live_primaries(_live.get()))
+    return _send(_primaries.get())
+
+
+@router.get("/api/graph")
+def graph(
+    project: str = "all",
+    window: GraphWindow = "live",
+    work: str | None = None,
+    ref: str | None = None,
+    expand: str | None = None,
+) -> JSONResponse:
+    if ref is not None and not _SPAWN_REF.match(ref):
+        raise ValueError(f"{ref!r} is no chat or spawn ID.")
+    expanded_map: dict[str, int] = {}
+    for raw in (expand or "").split(","):
+        part = raw.strip()
+        if not part:
+            continue
+        if ":" in part:
+            sid, raw_count = part.split(":", 1)
+            sid = sid.strip()
+            try:
+                count = max(1, min(200, int(raw_count)))
+            except ValueError:
+                continue
+        else:
+            sid, count = part, 8
+        if _SPAWN_REF.match(sid):
+            expanded_map[sid] = count
+    expanded_key = tuple(sorted(expanded_map.items()))
+    key = (project, window, work or None, ref or None, expanded_key)
+    now = time.monotonic()
+    with _graph_lock:
+        cached = _graph_cache.get(key)
+        if cached is not None and now - cached[0] < _GRAPH_TTL_SECS:
+            return _send(cached[1])
+        listing = _live.get()
+        value = graph_view(
+            project_id=None if project == "all" else project,
+            window=window,
+            listing=listing,
+            work_id=work or None,
+            ref=ref or None,
+            expanded=expanded_map,
+            primaries=_primaries.get().primaries,
+        )
+        if len(_graph_cache) >= 32:
+            _graph_cache.clear()
+        _graph_cache[key] = (time.monotonic(), value)
+    return _send(value)
 
 
 @router.get("/api/tree")
