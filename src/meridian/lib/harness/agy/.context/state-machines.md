@@ -1,8 +1,10 @@
 # State machine: an agy watcher
 
 One sandboxed background command for one agy process and conversation. The `Stop`
-hook passes the loop inline to system Perl because the sandbox hides Meridian and
-the plugin files. The command holds that conversation's watch lock until it exits.
+hook writes the loop to a content-hashed Perl script under `watch/` (atomically, only
+when missing, pruning older hashes) and asks the model to run it with system Perl,
+because the sandbox hides Meridian and the plugin files. The command holds that
+conversation's watch lock until it exits.
 Only agy wakes the model, in response to the exit of a command the model started.
 The watcher uses `IsDaemon true`: a non-daemon watcher makes agy 1.5.19+ resume
 every 30 minutes, so each extra turn resets the cache-warning clock.

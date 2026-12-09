@@ -200,10 +200,12 @@ same transcript reader as interactive sessions.
   `CHECKPOINT`.
 - Idle wake (`watch.py`; the `Stop` hook and `guard.sh` are its other halves). `agy` wakes the
   agent when the daemon command it started exits. A non-daemon watcher makes agy 1.5.19+
-  resume every 30 minutes, resetting the cache-warning timer. The hook gives it a self-contained
-  Perl command: the sandbox exposes system Perl but hides the installed Meridian and
-  Mars's `.agy` hook files. The command opens its lock in `watch/` (which `Stop` creates)
-  read-only and holds its `flock` until it exits. It exits when the session is idle and
+  resume every 30 minutes, resetting the cache-warning timer. The hook writes the Perl loop
+  atomically to a content-hashed script (`watch/watcher-<hash>.pl`) when missing, prunes
+  older hashes, and asks the model to run `/usr/bin/perl <script> <process> <conversation>`:
+  the sandbox exposes system Perl and `watch/` but hides the installed Meridian and
+  Mars's `.agy` hook files. The script derives `watch/` from `$0`, opens its lock in `watch/`
+  (which `Stop` creates) read-only and holds its `flock` until it exits. It exits when the session is idle and
   an inbox or child-result stamp is new. See [the agy watcher state machine](agy/.context/state-machines.md)
   for how the MCP server and hook share result ownership and delivery with `spawn collect`.
   Keepwarm pings and the state reminder arrive as inbox messages and ask for a restart.
@@ -234,11 +236,12 @@ same transcript reader as interactive sessions.
   which models refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
   read-only, through `read_file(<watch_root()>)` in `permissions.allow` of agy's own
   `settings.json` (`user_settings.py`). **Every sandboxed command of every agy session can
-  read and list `watch/`, so only the watcher's inputs go there**: per process
+  read and list `watch/`, so only the watcher script and its inputs go there**: the
+  content-hashed `watch/watcher-<hash>.pl`, per process
   `watch/<pid>-<birth>/<conversation>.lock` (created by `watcher_running` outside the sandbox)
   and `busy/<conversation>` (`guard.sh`), and per conversation `watch/stamps/<conversation>`,
   an empty file `inbox.py` keeps in step with the inbox (present while it holds entries,
-  replaced on every change). Never message text, a sender, a request, a script or a secret.
+  replaced on every change). Never message text, a sender, a request or a secret.
   The watcher waits on stamps, never on the inbox or spawn rows. Child-result stamps are
   empty files in the process's `children/` directory; never put child IDs or reports there.
   A listing shows conversation IDs and
@@ -254,10 +257,9 @@ same transcript reader as interactive sessions.
   open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
   also read the busy mark and lock at their old places in the process directory, for a
   project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.
-  The old `harness-watch agy` command still works outside the sandbox and runs the
-  same loop; `--agy-pid` is a deprecated spelling (`commands.py`). These files live in the `agy` process
-  directory and its part of `watch/`, so the notice sweep's removal of both is their only
-  cleanup. Messages and child results arrive through `PreInvocation`.
+  These files live in the `agy` process directory and its part of `watch/`, so the notice
+  sweep's removal of both is their only cleanup. Messages and child results arrive through
+  `PreInvocation`.
 - `harness-mcp agy` (`mcp_server.py`, `holds.py`): the shared tool in `lib/mcp/server.py`
   checks the command before row lookup or subprocess creation. agy's default shell sandbox
   makes `~/.meridian` read-only or hidden, so catalog reads need this route too. The server

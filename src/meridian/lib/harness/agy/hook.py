@@ -202,9 +202,9 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                         {
                             "decision": "continue",
                             "reason": (
-                                "Meridian: before you end this turn, start this session's "
-                                "watcher, so messages and finished spawns can wake you while you "
-                                f"are idle. {start_instructions(proc_dir.name, conversation)}"
+                                "Meridian: start this session's watcher so messages and finished "
+                                "spawns can wake you while idle. "
+                                f"{start_instructions(proc_dir.name, conversation)}"
                             ),
                         }
                     )
