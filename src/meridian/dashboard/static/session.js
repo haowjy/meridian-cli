@@ -279,6 +279,7 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
         return 0;
       }
       if (!loadedAll) await ensureFullLoaded();
+      if (search.input.value.trim() !== q) return 0;
       highlightMatches(q);
       return { count: marks.length, startAt: Math.max(0, marks.length - 1) };
     },

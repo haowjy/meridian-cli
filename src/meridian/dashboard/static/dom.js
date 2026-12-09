@@ -407,6 +407,7 @@ export function createSearchJump({ placeholder, ariaLabel, debounceMs = 0, onQue
   let total = 0;
   let idx = -1;
   let timer = 0;
+  let querySeq = 0;
 
   function setControlsVisible(hasQuery) {
     countEl.hidden = !hasQuery;
@@ -433,6 +434,7 @@ export function createSearchJump({ placeholder, ariaLabel, debounceMs = 0, onQue
   }
 
   async function runQuery() {
+    const seq = ++querySeq;
     const q = input.value.trim();
     if (!q) {
       total = 0;
@@ -445,6 +447,7 @@ export function createSearchJump({ placeholder, ariaLabel, debounceMs = 0, onQue
       return;
     }
     const res = await onQuery(q);
+    if (seq !== querySeq) return;
     total = typeof res === "number" ? res : res.count;
     const startAt = typeof res === "object" && res.startAt !== undefined ? res.startAt : 0;
     jump(startAt);

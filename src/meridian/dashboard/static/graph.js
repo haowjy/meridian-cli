@@ -43,6 +43,7 @@ export async function showGraph(view) {
   const expanded = new Map();
   let readSeq = 0;
   let pendingOrigin = null;
+  let pendingBody = null;
   let selectedId = null;
   let liveGraph = null;
 
@@ -383,6 +384,11 @@ export async function showGraph(view) {
       liveGraph.update(body);
       return;
     }
+    if (liveGraph && liveGraph.isInteracting()) {
+      pendingBody = body;
+      return;
+    }
+    pendingBody = null;
     const prev = liveGraph ? liveGraph.snapshot() : null;
     const origin = pendingOrigin;
     pendingOrigin = null;
@@ -404,6 +410,13 @@ export async function showGraph(view) {
       closeDrawer,
       onPinChange: (hasPinned) => {
         resetBtn.hidden = !hasPinned;
+      },
+      onInteractEnd: () => {
+        if (pendingBody) {
+          const deferred = pendingBody;
+          pendingBody = null;
+          draw(deferred);
+        }
       },
     });
     if (search.input.value.trim()) search.refresh();
@@ -439,6 +452,7 @@ function mountGraphSvg({
   openNodeDrawer,
   closeDrawer,
   onPinChange,
+  onInteractEnd,
 }) {
   const svg = svgEl("svg", { class: "graph-svg", role: "img", "aria-label": `Session graph for ${body.scope_label}` });
   const viewport = svgEl("g", {});
@@ -649,9 +663,9 @@ function mountGraphSvg({
       n.vy = 0;
       paintPositions();
     });
-    g.addEventListener("pointerup", () => {
+    const endNodeDrag = (cancelled) => {
       if (dragged !== n) return;
-      if (didDrag) {
+      if (!cancelled && didDrag) {
         n.pinned = true;
         n.fixed = true;
         if (onPinChange) onPinChange(true);
@@ -659,7 +673,7 @@ function mountGraphSvg({
         n.fixed = n.pinned;
       }
       dragged = null;
-      if (!didDrag && n.kind !== "spawn") {
+      if (!cancelled && !didDrag && n.kind !== "spawn") {
         const { sx, sy } = toScreen(n.x, n.y);
         if (n.kind === "more") {
           const hiddenCount = parseInt(n.label.replace(/\D/g, ""), 10) || GRAPH_EXPAND_STEP;
@@ -675,7 +689,10 @@ function mountGraphSvg({
           openNodeDrawer(n, sx, sy);
         }
       }
-    });
+      if (onInteractEnd) onInteractEnd();
+    };
+    g.addEventListener("pointerup", () => endNodeDrag(false));
+    g.addEventListener("pointercancel", () => endNodeDrag(true));
     if (n.kind !== "spawn" && n.kind !== "more") {
       g.addEventListener("dblclick", (ev) => {
         ev.stopPropagation();
@@ -708,10 +725,14 @@ function mountGraphSvg({
     cam.y = ev.clientY - panning.y;
     applyCam();
   });
-  svg.addEventListener("pointerup", () => {
-    if (panning && !panMoved) closeDrawer();
+  const endPan = (cancelled) => {
+    if (!panning) return;
+    if (!cancelled && !panMoved) closeDrawer();
     panning = null;
-  });
+    if (onInteractEnd) onInteractEnd();
+  };
+  svg.addEventListener("pointerup", () => endPan(false));
+  svg.addEventListener("pointercancel", () => endPan(true));
   svg.addEventListener(
     "wheel",
     (ev) => {
@@ -912,6 +933,7 @@ function mountGraphSvg({
 
   return {
     fit: fitGraph,
+    isInteracting: () => Boolean(dragged || panning),
     resetLayout() {
       for (const n of nodes) {
         n.pinned = false;
