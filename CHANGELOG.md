@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.18] - 2026-12-09
+
+### Added
+- `meridian dashboard` desktop **Graph** view (`List | Graph`, `Live | 24h | 7d`) showing work items, primary sessions, promoted leads, active subagents, and per-parent `+N` pills ordered by activity and recency. Clicking a node opens a draggable, resizable HTML preview card; dragging any node pins it in place (`Reset` restores activity order); **Find session or work…** highlights and jumps between matches.
+- `meridian dashboard` **Conversation** thread on session pages with latest turns upfront, **Load N earlier** preserving scroll position, collapsible tool-call groups and compaction/carried-context summaries, and sticky **Search conversation…** highlighting and jumping inside folded sections.
+- Top-bar `<` `>` history buttons, clickable breadcrumbs (`Live / work / session` and `Live / work / Files / file.md`), instant `Copy: <cmd>` hover previews on copy buttons, and primary-session grouping on work **Reports**.
+
+### Fixed
+- `meridian dashboard` left rail no longer flickers truncated project lists when `work_overview()` hits its 1.5s deadline during SQLite catchup; live projects are never skipped and `/api/work?project=all` shares a 4s read.
+- Switching tabs or opening files inside a work item reuses the work header instead of re-fetching `/api/work/sessions`.
+- `meridian message` copy buttons omit redundant `-C` for machine-wide IDs, and `command_for_reader()` places `-C` / `--machine` before trailing `"..."` / `-p "..."` placeholders.
+
 ## [0.35.17] - 2026-12-09
 
 ### Fixed
