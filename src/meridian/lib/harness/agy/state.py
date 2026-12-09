@@ -136,16 +136,6 @@ def process_dir(pid: int) -> Path | None:
 _PROCESS_NAME = re.compile(r"([0-9]+)-([A-Za-z0-9_]+)")
 
 
-def named_process_dir(name: str) -> Path | None:
-    """The process directory a name like ``process_dir``'s picks, or None for any other name.
-
-    The watcher gets the name on a command line the model types, and finds its directory
-    by it rather than by the ``agy`` PID, which ``agy``'s terminal sandbox hides on Linux.
-    """
-
-    return agy_root() / name if _PROCESS_NAME.fullmatch(name) else None
-
-
 def process_dir_alive(path: Path) -> bool:
     match = _PROCESS_NAME.fullmatch(path.name)
     return match is not None and process_birth(int(match[1])) == match[2]
@@ -213,10 +203,10 @@ def watch_root() -> Path:
     """The one part of ``agy_root()`` that ``agy``'s terminal sandbox can read.
 
     ``user_settings.py`` grants ``read_file`` on it so the watcher can run in the sandbox.
-    It holds only what the watcher reads: per ``agy`` process, the watch locks and busy
-    marks and child-result stamps; per conversation, the inbox stamp. Never put message text,
-    a sender, a request, a script or anything secret in it: every sandboxed command of
-    every ``agy`` session can read and list it.
+    It holds only the content-hashed watcher script and what the watcher reads: per ``agy``
+    process, the watch locks and busy marks and child-result stamps; per conversation, the
+    inbox stamp. Never put message text, a sender, a request or anything secret in it: every
+    sandboxed command of every ``agy`` session can read and list it.
     """
 
     return agy_root() / "watch"
@@ -366,7 +356,6 @@ __all__ = [
     "is_safe_id",
     "legacy_busy_path",
     "legacy_watch_lock_path",
-    "named_process_dir",
     "native_store",
     "open_conversations",
     "process_birth",

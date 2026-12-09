@@ -537,8 +537,8 @@ session's attached item. If that shell can read Meridian's state, pass the item 
   sandbox, which hides `~/.meridian`, and MCP tools require approval unless allowed. So
   `meridian agy`, `meridian spawn` and the plugin (when a conversation registers) add
   `read_file(<home>/.meridian/agy/watch)` and `mcp(meridian/meridian)` to `permissions.allow` in
-  `~/.gemini/antigravity-cli/settings.json`. That folder holds only lock and timestamp files:
-  message text and senders stay outside the sandbox. Every other key in the file is kept, a file
+  `~/.gemini/antigravity-cli/settings.json`. That folder holds only the watcher script, lock files
+  and empty timestamp files: message text, senders and secrets stay outside the sandbox. Every other key in the file is kept, a file
   Meridian cannot parse is left alone, and the rules are added again if `agy`'s `/config` removes
   them. `agy` reads the file only at start, so restart an `agy` that began before the rules existed.
 - **Reading.** `meridian session log`, `session search` and `spawn --from <chat>` work on an

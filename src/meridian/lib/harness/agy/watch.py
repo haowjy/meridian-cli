@@ -1,37 +1,51 @@
-"""Form the sandboxed watcher command and probe its shared read-only lock."""
+"""Write the sandboxed watcher script, form its command, and probe its read-only lock."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
+from contextlib import suppress
 from pathlib import Path
 
 from meridian.lib.harness.agy.state import (
-    is_safe_id,
     legacy_watch_lock_path,
-    named_process_dir,
     watch_lock_path,
     watch_root,
 )
 from meridian.lib.platform import fcntl
+from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
 POLL_SECONDS = 1.0
-_DONT_RETRY = "Tell the user once, and don't start the watcher again this turn."
 
-# agy's sandbox hides both the installed CLI and the plugin directory. The command
-# carries the loop itself; system Perl supplies flock and subsecond stat on Linux and
-# macOS. Paths are relative to the one read-only subtree granted in user_settings.py.
-_WATCHER = r"""
-my ($root, $proc, $id, $poll) = @ARGV;
+# agy's sandbox hides both the installed CLI and the plugin directory, exposing only
+# watch_root() (read-only, granted in user_settings.py) and system Perl. The hook writes
+# the loop into watch_root() under a content-hashed name so the model's instruction stays
+# short and an upgrade never rewrites a script an older or running watcher reads.
+_WATCHER = r"""use strict;
+use warnings;
+use Fcntl qw(:flock);
+use File::Basename qw(dirname);
+use Time::HiRes qw(stat sleep);
+
+my ($proc, $id) = @ARGV;
+unless (defined($proc) && defined($id) && length($proc) && length($id)) {
+    print "Meridian watcher requires process and conversation arguments.\n";
+    exit;
+}
+my $poll = __POLL__;
+my $root = dirname($0);
 my $parent = getppid();
 my ($busy, $inbox, $child) = ("$proc/busy/$id", "stamps/$id", "$proc/children/$id");
 $| = 1;
+
 sub signature {
     my ($path, $cutoff) = @_;
     my @s = stat($path);
     return "" unless @s && (!defined($cutoff) || $s[9] <= $cutoff);
     return sprintf("%s:%.9f", $s[1], $s[9]);
 }
+
 unless (chdir($root)) {
     print "Meridian cannot see its watch directory. "
         . "Restart agy after Meridian adds its read permission.\n";
@@ -72,7 +86,7 @@ while (1) {
 """
 
 
-def _command(process: str, conversation: str, *, report_polls: bool = False) -> list[str]:
+def _script_source(*, poll_seconds: float, report_polls: bool) -> str:
     # Instrument the observations without substituting a different decision loop.
     busy = (
         'if (-e $busy) { print "busy ", join(" ", map { signature($_) } @stamps), "\\n"; }'
@@ -80,34 +94,37 @@ def _command(process: str, conversation: str, *, report_polls: bool = False) -> 
         else ""
     )
     idle = 'print "idle poll\\n" unless $has_message || $has_result;' if report_polls else ""
-    watcher = _WATCHER.replace("# BUSY_POLL", busy).replace("# IDLE_POLL", idle)
-    return [
-        "/usr/bin/perl",
-        "-MFcntl=:flock",
-        "-MTime::HiRes=stat,sleep",
-        "-e",
-        " ".join(line.strip() for line in watcher.splitlines() if line.strip()),
-        "--",
-        str(watch_root()),
-        process,
-        conversation,
-        str(POLL_SECONDS),
-    ]
+    return (
+        _WATCHER.replace("__POLL__", repr(poll_seconds))
+        .replace("# BUSY_POLL", busy)
+        .replace("# IDLE_POLL", idle)
+    )
+
+
+def _ensure_script(*, poll_seconds: float, report_polls: bool) -> Path:
+    source = _script_source(poll_seconds=poll_seconds, report_polls=report_polls)
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    root = watch_root()
+    path = root / f"watcher-{digest}.pl"
+    if not path.exists():
+        atomic_write_text(path, source, durable=False, permissions=PRIVATE_FILE_MODE)
+        # Running Perl processes already read their script into memory, so older hashes can go.
+        for old in root.glob("watcher-*.pl"):
+            if old != path:
+                with suppress(OSError):
+                    old.unlink()
+    return path
+
+
+def _command(process: str, conversation: str, *, report_polls: bool = False) -> list[str]:
+    script = _ensure_script(poll_seconds=POLL_SECONDS, report_polls=report_polls)
+    return ["/usr/bin/perl", script.as_posix(), process, conversation]
 
 
 def start_instructions(process: str, conversation: str) -> str:
     return (
-        f"Run `{shlex.join(_command(process, conversation))}` exactly as given with run_command, "
-        "WaitMsBeforeAsync 500 and IsDaemon true, so it runs in the background without keeping "
-        "the turn active. "
-        "Then end your turn without waiting for it or polling it."
-    )
-
-
-def cannot_watch(reason: str) -> str:
-    return (
-        f"This Meridian watcher cannot watch, so Meridian messages will wait until the user "
-        f"types: {reason} {_DONT_RETRY}"
+        f"Run `{shlex.join(_command(process, conversation))}` with run_command "
+        "(IsDaemon true, WaitMsBeforeAsync 500), then end your turn without waiting for it."
     )
 
 
@@ -146,16 +163,4 @@ def watcher_running(proc_dir: Path, conversation: str, *, create: bool = True) -
     return _held(path, create=create) or _held(legacy_watch_lock_path(proc_dir, conversation))
 
 
-def run(process: str, conversation: str) -> int:
-    """Serve a watcher command an earlier hook already gave to the model."""
-
-    if not is_safe_id(conversation):
-        return 0
-    if named_process_dir(process) is None:
-        print(cannot_watch("The process name is not valid. Use the exact command the hook gives."))
-        return 0
-    argv = _command(process, conversation)
-    os.execv(argv[0], argv)
-
-
-__all__ = ["cannot_watch", "run", "start_instructions", "watcher_running"]
+__all__ = ["start_instructions", "watcher_running"]

@@ -5,15 +5,14 @@ The harness's plugin writes and holds each row; no Meridian runner owns the sess
 Headless spawns have a runner and use process ports instead.
 
 Their package holds what runs inside the person's session: ``commands.run_command(argv)``
-for ``meridian harness-hook|harness-mcp|harness-watch <harness> ...``, and
+for ``meridian harness-hook|harness-mcp <harness> ...``, and
 ``notices.send_owed_notices()`` for work a closed session left. It also says where the
 sessions live: ``state.native_store()``; the package's ``adapter.py`` reads them. And
 whether its plugin delivers agent profiles, so Mars writes no native agent files for it:
 ``state.delivers_agents(config)``. A shell with no Meridian IDs asks ``shell_session.resolve(env)``
 for the held spawn, chat and project. Callers use this module and never name a harness. A new
 one is a package with those and its name in ``core/types.PLUGIN_HOSTED``.
-``harness-watch`` is the background command that wakes an idle session; ``harness-hook`` also
-runs at the end of every turn. Imports nothing heavy: both dispatch from ``cli/entrypoint.py``
+Imports nothing heavy: ``harness-hook`` and ``harness-mcp`` dispatch from ``cli/entrypoint.py``
 and the hook runs before every model call.
 """
 
@@ -33,7 +32,7 @@ if TYPE_CHECKING:
     from meridian.lib.state.session_store import SessionRecord
     from meridian.lib.state.spawn_store import SpawnRecord
 
-_COMMANDS = ("harness-hook", "harness-mcp", "harness-watch")
+_COMMANDS = ("harness-hook", "harness-mcp")
 _PACKAGES = {name: f"meridian.lib.harness.{name}" for name in PLUGIN_HOSTED}
 
 
