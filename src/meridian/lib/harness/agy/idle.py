@@ -19,7 +19,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,16 +32,17 @@ from meridian.lib.harness.agy.context import is_typed_step, typed_since
 from meridian.lib.harness.agy.state import (
     busy_since,
     conversation_present,
-    native_store,
+    is_safe_id,
     quiet_path,
     read_json,
     request_path,
 )
+from meridian.lib.harness.agy.state import native_store as _native_store
 from meridian.lib.harness.agy.terminal import Draft, DraftChanged, Terminal, TerminalUnavailable
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
-from meridian.lib.harness.idle_types import CompactionOutcome, IdleEvent
+from meridian.lib.harness.idle_types import CacheTtl, CompactionOutcome, IdleEvent
 from meridian.lib.state.primary_meta import TurnActivity
 from meridian.lib.utils.jsonl import reverse_json_objects
 
@@ -94,6 +95,47 @@ def prompt_text(
         + " Then end your reply with a last line that is exactly one of:\n"
         + "\n".join([*choices, "- anything else: leave the conversation as it is."])
     )
+
+
+_GEMINI_TTL_SECONDS = 3600
+_CLAUDE_TTL_SECONDS = 300
+_DEFAULT_TTL_SECONDS = 1800
+
+
+def _latest_model(transcript: Path) -> str | None:
+    try:
+        with transcript.open("rb") as handle:
+            for step in reverse_json_objects(handle):
+                if step.get("type") != "PLANNER_RESPONSE":
+                    continue
+                model = step.get("model")
+                return model.strip() if isinstance(model, str) and model.strip() else None
+    except OSError:
+        return None
+    return None
+
+
+def _ttl_for_model(model: str | None) -> CacheTtl:
+    normalized = (model or "").strip().lower()
+    if normalized.startswith("gemini-") or normalized == "gemini":
+        return CacheTtl(_GEMINI_TTL_SECONDS, estimated=True)
+    if normalized.startswith("claude-") or normalized == "claude":
+        return CacheTtl(_CLAUDE_TTL_SECONDS, estimated=True)
+    return CacheTtl(_DEFAULT_TTL_SECONDS, estimated=True)
+
+
+def detect_ttl(
+    *,
+    session_id: str,
+    native_store: Path | None,
+    provider: str | None,
+    env: Mapping[str, str],
+) -> CacheTtl:
+    _ = provider, env
+    if not is_safe_id(session_id):
+        return CacheTtl(_DEFAULT_TTL_SECONDS, estimated=True)
+    store = native_store if native_store is not None else _native_store()
+    return _ttl_for_model(_latest_model(transcript_path(store, session_id)))
 
 
 def _context_tokens(transcript: Path) -> int | None:
@@ -229,7 +271,7 @@ class TurnState:
     def _query(self, sql: str, *params: int) -> list[tuple[Any, ...]] | None:
         """The rows of a read-only query on the conversation's database, None when it fails."""
 
-        database = native_store().parent / "conversations" / f"{self._conversation}.db"
+        database = _native_store().parent / "conversations" / f"{self._conversation}.db"
         try:
             with closing(
                 sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=0.2)
@@ -327,7 +369,7 @@ class AgyIdleSensor:
         self._turn = TurnState(proc_dir, conversation)
         self._poll_seconds = poll_seconds
         self._clock = clock if clock is not None else RealClock()
-        self._transcript = transcript_path(native_store(), conversation)
+        self._transcript = transcript_path(_native_store(), conversation)
         # None until the first read, which takes the whole transcript.
         self._offset: int | None = None
         # A sensor that restarts mid-session must not take a wake for a return: only a typed
@@ -749,4 +791,4 @@ class AgyIdleSensor:
         return steps, offset + len(complete)
 
 
-__all__ = ["AgyIdleSensor"]
+__all__ = ["AgyIdleSensor", "detect_ttl"]

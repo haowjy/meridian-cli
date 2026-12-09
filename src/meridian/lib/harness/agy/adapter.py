@@ -30,6 +30,7 @@ from meridian.lib.harness.adapter_base import BaseHarnessAdapter
 from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.content import project_headless_content
 from meridian.lib.harness.agy.events import AGY_EXTRACTOR, AGY_SEMANTICS
+from meridian.lib.harness.agy.idle import detect_ttl
 from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_permissions
 from meridian.lib.harness.agy.process_identity import agy_rows_dir
 from meridian.lib.harness.agy.state import (
@@ -455,5 +456,9 @@ register_harness(
         semantics=AGY_SEMANTICS,
         plugin_primary=_PLUGIN_PRIMARY,
     ),
-    ProcessPorts(extractor=AGY_EXTRACTOR, connections={TransportId.STREAMING: AgyConnection}),
+    ProcessPorts(
+        extractor=AGY_EXTRACTOR,
+        connections={TransportId.STREAMING: AgyConnection},
+        detect_ttl=detect_ttl,
+    ),
 )

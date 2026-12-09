@@ -20,11 +20,11 @@ def test_a_harness_warn_minutes_overrides_the_global_one_for_that_harness_only()
     assert effective("warn_minutes", "agy", config, env) == 2
 
 
-def test_agy_defaults_to_a_thirty_minute_cache_that_the_person_can_override() -> None:
+def test_agy_leaves_config_ttl_unset_for_detection_unless_overridden() -> None:
     def ttl(config: dict[str, object]) -> object:
         return resolve_policy("agy", MeridianConfig.model_validate(config), {}).ttl_seconds
 
-    assert ttl({}) == 1800
+    assert ttl({}) is None
     assert ttl({"harness": {"agy": {"idle": {"ttl_seconds": 400}}}}) == 400
     assert resolve_policy("agy", MeridianConfig.model_validate({}), {}).warn_minutes == 10
 

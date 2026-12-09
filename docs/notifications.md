@@ -198,7 +198,7 @@ keepwarm = true
 | Codex | Fixed 1800-second TTL |
 | OpenCode | 2.x `openai`: estimated 30-minute TTL. Other providers, and 1.x: push only |
 | Pi | `anthropic`, `openai-codex`, `openai` (long retention). Other providers: push only. Meridian sets `PI_CACHE_RETENTION=long` for interactive primaries unless you do |
-| agy | Built-in 1800-second window; change `[harness.agy.idle] ttl_seconds` and `warn_minutes` |
+| agy | Estimated from the transcript's latest model: 3600 s (Gemini), 300 s (`claude-*`), 1800 s (other/unknown); `[harness.agy.idle] ttl_seconds` overrides |
 
 The OpenAI estimates are per provider, assume GPT-5.6 or later, and need `ttl_seconds` set
 for an older model. To get the same notices in a Claude TUI Meridian didn't start:
