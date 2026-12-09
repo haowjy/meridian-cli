@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.17] - 2026-12-09
+
+### Fixed
+- Bundled Mars moves from `0.47.0` to `0.47.4`:
+  - Files you add inside an installed skill directory in a linked target (such as `.claude/skills/<skill>/notes.md`) now stay untouched through `meridian mars sync`, package updates and `meridian mars unlink`, with no warning.
+  - Installed files you edit in a linked target (skills or native agent files) are kept until their package changes them, with a `target-divergent` warning instead of being overwritten on routine syncs.
+  - Before `meridian mars sync` (including `--force` and `meridian mars repair`) replaces an edited file or removes a dropped package's edited `.mars/` copy, Mars warns and saves your version under `.mars/conflicts/<timestamp>/` (`~/.mars/conflicts/` at the user level), keeping the newest 10 folders. See Mars's [Getting an edit back](https://github.com/haowjy/mars-agents/blob/main/docs/troubleshooting.md#getting-an-edit-back).
+  - Interrupted `meridian mars sync` writes now recover cleanly on the next sync even if `mars.lock` changed in between (such as after `git pull` or a merge), and interrupted target skill writes finish via `.mars/pending-targets.json` without false conflict warnings.
+  - An agent whose tool policy leaves no harness tools allowed—such as `tools: {'*': deny}` on `.agy` or an allowlist naming only a retired tool like `NotebookRead` on `.claude` or `.agy`—now compiles with `tools: []` instead of omitting the `tools:` key (which let Claude grant every tool and `agy` grant its default read/web tools). `meridian spawn --dry-run` now reports native enforcement on `agy` for those agents.
+
 ## [0.35.16] - 2026-12-08
 
 ### Added
