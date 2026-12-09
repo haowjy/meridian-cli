@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shlex
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from meridian.lib.platform import fcntl
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
 POLL_SECONDS = 1.0
+_STALE_SCRIPT_SECONDS = 24 * 60 * 60
 
 # agy's sandbox hides both the installed CLI and the plugin directory, exposing only
 # watch_root() (read-only, granted in user_settings.py) and system Perl. The hook writes
@@ -108,10 +110,13 @@ def _ensure_script(*, poll_seconds: float, report_polls: bool) -> Path:
     path = root / f"watcher-{digest}.pl"
     if not path.exists():
         atomic_write_text(path, source, durable=False, permissions=PRIVATE_FILE_MODE)
-        # Running Perl processes already read their script into memory, so older hashes can go.
+        # Another installed build (a dev checkout beside the release) may have just handed
+        # its model a script of its own, so only scripts a day old go; a running Perl has
+        # already read its file.
+        cutoff = time.time() - _STALE_SCRIPT_SECONDS
         for old in root.glob("watcher-*.pl"):
-            if old != path:
-                with suppress(OSError):
+            with suppress(OSError):
+                if old != path and old.stat().st_mtime < cutoff:
                     old.unlink()
     return path
 
