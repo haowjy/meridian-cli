@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.19] - 2026-12-09
+
+### Added
+- `meridian dashboard` **Catch-up** tab on work items: appears automatically when `<work-dir>/catch-up/index.html` exists, opens by default with the count of unanswered `.item` questions (`Catch-up (N)`), and renders the page full-frame inside a sandboxed `<iframe>` served from `GET /work-pages/{project}/{work}/{path}` with HTTP CSP `sandbox allow-scripts allow-downloads` so agent-authored pages stay in an opaque origin even when opened in a new tab (`Open ↗`).
+- Unified 44px work header strip across **Catch-up**, **Sessions**, **Files**, and **Reports** with counts on every tab (`Catch-up (N)`, `Sessions (N)`, `Files (N)`, `Reports (N)`), zero vertical jump across tabs on desktop and phone, and `Preview page →` / `Open page ↗` links when viewing `catch-up/*.html` in **Files**.
+
 ## [0.35.18] - 2026-12-09
 
 ### Added
