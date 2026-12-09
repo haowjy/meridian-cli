@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.20] - 2026-12-09
+
+### Changed
+- Show main-session prompt-cache misses (`0 cache misses` / `N cache misses`, excluding compactions) in the Spend & cache popover instead of `% cache hit`, so the only percentages shown are spawn cost shares.
+- Reorder Spend & cache token totals to `cache / in / out`, align dollar amounts and percentage columns cleanly, and remove decorative `·` separators across the dashboard.
+- Open session detail on **Conversation** first with a **Conversation | Spawns (N)** tab bar (URL-persisted so Back returns to the active tab) and progressively load earlier turns in batches (`Load earlier (N left)`) instead of fetching the whole transcript at once.
+
 ## [0.35.19] - 2026-12-09
 
 ### Added
