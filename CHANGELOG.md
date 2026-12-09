@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.21] - 2026-12-09
+
+### Changed
+- agy's end-of-turn request to start Meridian's idle watcher is now one short line: the hook writes the watcher loop to `~/.meridian/agy/watch/watcher-<hash>.pl` and asks the model to run `/usr/bin/perl <that file> <process> <conversation>`, instead of pasting about 1.6 KB of inline Perl. Nothing to do on upgrade: the watch folder's existing read permission covers the script.
+
+### Removed
+- The internal `meridian harness-watch agy` entry point, unused since v0.32.0 moved the watcher into Perl.
+
 ## [0.35.20] - 2026-12-09
 
 ### Changed
