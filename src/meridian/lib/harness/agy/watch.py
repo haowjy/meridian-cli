@@ -108,7 +108,11 @@ def _ensure_script(*, poll_seconds: float, report_polls: bool) -> Path:
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
     root = watch_root()
     path = root / f"watcher-{digest}.pl"
-    if not path.exists():
+    try:
+        # Refresh mtime on reuse so an active build installed over a day ago is not pruned
+        # when another build (e.g. a dev checkout) writes a different hash.
+        os.utime(path, None)
+    except FileNotFoundError:
         atomic_write_text(path, source, durable=False, permissions=PRIVATE_FILE_MODE)
         # Another installed build (a dev checkout beside the release) may have just handed
         # its model a script of its own, so only scripts a day old go; a running Perl has
