@@ -29,17 +29,23 @@ _LONG_TOOL_RESULT_PREVIEW_LINES = 5
 _DEFAULT_TAIL_MESSAGES = 6
 
 
-def _tail_turns(turns: tuple[SessionTurn, ...], count: int) -> tuple[SessionTurn, ...]:
-    """Return the tail of ``turns`` containing the last ``count`` user/assistant messages
-    (plus any tool calls/annotations between and after them)."""
+def _slice_turns(
+    turns: tuple[SessionTurn, ...], before: int | None, count: int
+) -> tuple[int, tuple[SessionTurn, ...]]:
+    """Return ``(start_index, slice)`` ending at ``before`` (or the end of ``turns``)
+    and covering the preceding ``count`` user/assistant messages plus any tool calls
+    or annotations between them."""
 
+    end = len(turns) if before is None else max(0, min(before, len(turns)))
+    if end == 0:
+        return 0, ()
     seen = 0
-    for idx in range(len(turns) - 1, -1, -1):
+    for idx in range(end - 1, -1, -1):
         if turns[idx].role in ("user", "assistant"):
             seen += 1
             if seen >= count:
-                return turns[idx:]
-    return turns
+                return idx, turns[idx:end]
+    return 0, turns[:end]
 
 
 class SessionTurn(BaseModel):
@@ -133,6 +139,8 @@ class SessionViewInput(BaseModel):
 
     ref: str
     full: bool = False
+    before: int | None = None
+    limit: int | None = None
     project_root: str | None = None
 
 
@@ -162,6 +170,7 @@ class SessionSpend(BaseModel):
     cache_read_input_tokens: int | None = None
     cache_creation_input_tokens: int | None = None
     cache_hit_pct: int | None = None
+    main_cache_misses: int | None = None
     parts: tuple[SpendPart, ...] = ()
 
 
@@ -175,7 +184,11 @@ def _sum_cost(values: Sequence[float | None]) -> float | None:
     return round(sum(present), 4) if present else None
 
 
-def _session_spend(subject: Located | None) -> SessionSpend | None:
+def _session_spend(
+    subject: Located | None,
+    *,
+    main_cache_misses: int | None = None,
+) -> SessionSpend | None:
     if subject is None:
         return None
     root_spawn_id = subject.spawn.id if isinstance(subject, SpawnHit) else subject.chat.spawn_id
@@ -228,7 +241,7 @@ def _session_spend(subject: Located | None) -> SessionSpend | None:
         if cost is None or cost <= 0:
             continue
         who = row.agent or row.model or row.id
-        label = f"{who} (this session)" if row is root else f"{who} · {row.id}"
+        label = f"{who} (this session)" if row is root else f"{who} {row.id}"
         parts_raw.append((row.id, label, cost))
     parts_raw.sort(key=lambda item: item[2] or 0.0, reverse=True)
 
@@ -251,6 +264,7 @@ def _session_spend(subject: Located | None) -> SessionSpend | None:
         cache_read_input_tokens=cache_read,
         cache_creation_input_tokens=cache_create,
         cache_hit_pct=cache_hit_pct,
+        main_cache_misses=main_cache_misses,
         parts=parts,
     )
 
@@ -264,6 +278,7 @@ class SessionView(BaseModel):
     triage: SessionTriage
     spend: SessionSpend | None = None
     turns: tuple[SessionTurn, ...] | None = None
+    turns_start: int = 0
     total_turns: int = 0
     notes: tuple[str, ...] = ()
     """Why the transcript may be incomplete or read from somewhere unexpected."""
@@ -318,11 +333,24 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
     display = transcript.parser.display
     messages = flatten_segments(transcript.segments, transcript.segment_setups)
     all_turns = session_turns(messages, display)
+    if payload.full:
+        turns_start, turns_slice = 0, all_turns
+    else:
+        turns_start, turns_slice = _slice_turns(
+            all_turns, payload.before, payload.limit or _DEFAULT_TAIL_MESSAGES
+        )
+    skip_spend = payload.full or payload.before is not None
     return SessionView(
         session_id=transcript.target.source.session_id,
         triage=session_triage(transcript.target.located, messages, display, os.environ),
-        spend=None if payload.full else _session_spend(transcript.target.located),
-        turns=all_turns if payload.full else _tail_turns(all_turns, _DEFAULT_TAIL_MESSAGES),
+        spend=None
+        if skip_spend
+        else _session_spend(
+            transcript.target.located,
+            main_cache_misses=transcript.main_cache_misses,
+        ),
+        turns=turns_slice,
+        turns_start=turns_start,
         total_turns=len(all_turns),
         notes=tuple(
             note for note in (transcript.target.view_label, *transcript.read_reasons) if note

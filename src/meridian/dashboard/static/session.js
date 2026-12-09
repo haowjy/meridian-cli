@@ -30,15 +30,15 @@ function spendPopoverAnchor(spend) {
 
   const trigger = h(
     "button",
-    { class: "spend-pill", type: "button", title: "Per-session spend and cache hit rate" },
+    { class: "spend-pill", type: "button", title: "Per-session spend and main-session cache misses" },
     h("span", {}, pillLabel),
     icon("chev"),
   );
 
   const tokParts = [
+    spend.cache_read_input_tokens !== null ? `${fmtTokens(spend.cache_read_input_tokens)} cache` : null,
     spend.input_tokens !== null ? `${fmtTokens(spend.input_tokens)} in` : null,
     spend.output_tokens !== null ? `${fmtTokens(spend.output_tokens)} out` : null,
-    spend.cache_read_input_tokens !== null ? `${fmtTokens(spend.cache_read_input_tokens)} cache` : null,
   ].filter(Boolean);
 
   let barSvg = null;
@@ -58,24 +58,33 @@ function spendPopoverAnchor(spend) {
       ? Math.max(0, spend.total_cost_usd - spend.own_cost_usd)
       : null;
 
+  const misses = spend.main_cache_misses;
+  const missBadge =
+    misses !== null && misses !== undefined
+      ? h(
+          "span",
+          {
+            class: misses > 0 ? "pop-cache pop-cache-warn" : "pop-cache",
+            title: "Main-session prompt-cache misses across turns (compactions excluded)",
+          },
+          `${misses} ${misses === 1 ? "cache miss" : "cache misses"}`,
+        )
+      : null;
+
   const pop = h(
     "div",
     { class: "popover", hidden: true, role: "dialog", "aria-label": "Session spend and cache" },
-    h(
-      "div",
-      { class: "pop-head" },
-      h("span", { class: "pop-title" }, "Spend & cache"),
-      spend.cache_hit_pct !== null ? h("span", { class: "pop-cache" }, `${spend.cache_hit_pct}% cache hit`) : null,
-    ),
+    h("div", { class: "pop-head" }, h("span", { class: "pop-title" }, "Spend & cache"), missBadge),
     h("div", { class: "pop-big" }, pillLabel),
-    tokParts.length ? h("div", { class: "pop-sub" }, tokParts.join(" · ")) : null,
+    tokParts.length ? h("div", { class: "pop-sub" }, ...tokParts.map((part) => h("span", {}, part))) : null,
     barSvg,
     ...spend.parts.map((part) =>
       h(
         "div",
         { class: "pop-row" },
         h("span", { class: "pop-row-label" }, part.label),
-        h("span", { class: "pop-row-val" }, `${fmtUsd(part.cost_usd) || "-"} · ${part.share_pct}%`),
+        h("span", { class: "pop-row-amt" }, fmtUsd(part.cost_usd) || "-"),
+        h("span", { class: "pop-row-pct" }, `${part.share_pct}%`),
       ),
     ),
     spend.own_cost_usd !== null && spawnsCost !== null && spawnsCost > 0
@@ -112,17 +121,46 @@ function moreMenuAnchor(view, r) {
 
 export async function showSession({ main, r }) {
   const headBox = h("div", {});
-  const treeBox = h("section", {});
   const triageBox = h("section", {}, h("p", { class: "loading" }, "Reading conversation…"));
   const turnsBox = h("section", {});
+  const convPane = h("div", { role: "tabpanel" }, triageBox, turnsBox);
+  const treeBox = h("section", { role: "tabpanel", hidden: true });
+
+  const convTab = h("button", { class: "tab", type: "button", role: "tab", "aria-selected": "true" }, "Conversation");
+  const spawnsTab = h("button", { class: "tab", type: "button", role: "tab", "aria-selected": "false", hidden: true }, "Spawns");
+  const tabBar = h("div", { class: "tabs session-tabs", role: "tablist", "aria-label": "Session views" }, convTab, spawnsTab);
+
+  let active = r.tab === "spawns" ? "spawns" : "conversation";
+  const selectTab = (which, { syncUrl = true } = {}) => {
+    active = which;
+    const isConv = which === "conversation";
+    convTab.setAttribute("aria-selected", String(isConv));
+    spawnsTab.setAttribute("aria-selected", String(!isConv));
+    convPane.hidden = !isConv;
+    treeBox.hidden = isConv;
+    if (syncUrl) {
+      const next = href({ p: r.p, ref: r.ref, work: r.work, mode: null, tab: isConv ? null : "spawns" });
+      if (location.hash !== next) history.replaceState(null, "", next);
+    }
+  };
+  selectTab(active, { syncUrl: false });
+  convTab.addEventListener("click", () => selectTab("conversation"));
+  spawnsTab.addEventListener("click", () => selectTab("spawns"));
 
   const backTarget = r.work ? href({ p: r.p, work: r.work, mode: null }) : href({ mode: null });
   const backText = r.work ? r.work : "Live";
 
-  fill(main, backLink(backText, backTarget), headBox, treeBox, triageBox, turnsBox);
+  fill(main, backLink(backText, backTarget), headBox, tabBar, convPane, treeBox);
   fill(headBox, h("div", { class: "page-head" }, h("h1", { class: "mono" }, r.ref)));
 
-  await Promise.all([drawSessionData(headBox, triageBox, turnsBox, r), drawTree(treeBox, r)]);
+  await Promise.all([
+    drawSessionData(headBox, triageBox, turnsBox, r),
+    drawTree(treeBox, r, (count, hasPanel) => {
+      spawnsTab.hidden = !hasPanel;
+      spawnsTab.textContent = count > 0 ? `Spawns (${count})` : "Spawns";
+      if (!hasPanel && active === "spawns") selectTab("conversation");
+    }),
+  ]);
 }
 
 async function drawSessionData(headBox, triageBox, turnsBox, r) {
@@ -136,7 +174,7 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
   const t = view.triage;
   const term = t.mux_terminal;
   const modelShort = shortModel(t.model);
-  const fullAgent = [t.agent, t.model, t.harness].filter(Boolean).join(" · ");
+  const fullAgent = [t.agent, t.model, t.harness].filter(Boolean).join(" / ");
 
   let primaryBtn = null;
   if (term && t.attach_command) {
@@ -178,23 +216,68 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
     return;
   }
 
-  let loadedAll = initialTurns.length >= totalTurns;
+  let shownCount = initialTurns.length;
+  let startIdx = typeof view.turns_start === "number" ? view.turns_start : Math.max(0, totalTurns - initialTurns.length);
+  let loadedAll = startIdx <= 0;
+  let pageLoading = false;
   let allLoading = null;
   let marks = [];
 
   const isSpawnRef = Boolean(r.ref && r.ref.startsWith("p"));
-  const countLabel = (shown, total) => (shown >= total ? `${total}` : `last ${shown} of ${total}`);
-  const countSpan = h("span", { class: "sec-count" }, countLabel(initialTurns.length, totalTurns));
+  const countLabel = (shown, total, all) => (all || shown >= total ? `${shown}` : `last ${shown} of ${total}`);
+  const earlierLabel = (left) => `Load earlier (${left} left)`;
+  const countSpan = h("span", { class: "sec-count" }, countLabel(shownCount, totalTurns, loadedAll));
   const earlierBtn = h(
     "button",
     { class: "load-earlier", type: "button", hidden: loadedAll },
-    `Load ${totalTurns - initialTurns.length} earlier`,
+    earlierLabel(startIdx),
   );
   const threadList = h("div", { class: "conv-thread" });
 
   function renderTurns(list) {
     const els = buildTurnElements(list, { isSpawnRef, startsAtBeginning: loadedAll });
     fill(threadList, earlierBtn, ...els);
+  }
+
+  async function loadEarlierChunk() {
+    if (loadedAll || pageLoading || allLoading) return;
+    pageLoading = true;
+    earlierBtn.disabled = true;
+    earlierBtn.textContent = "Loading earlier…";
+    try {
+      const sheet = $("sheet");
+      const page = await api("session", { project: r.p, ref: r.ref, before: startIdx, limit: 10 });
+      if (loadedAll) return;
+      const chunk = page.turns || [];
+      if (!chunk.length) {
+        startIdx = 0;
+        loadedAll = true;
+        earlierBtn.hidden = true;
+        countSpan.textContent = countLabel(shownCount, totalTurns, true);
+        return;
+      }
+      startIdx = typeof page.turns_start === "number" ? page.turns_start : Math.max(0, startIdx - chunk.length);
+      shownCount += chunk.length;
+      loadedAll = startIdx <= 0;
+      const prevHeight = sheet.scrollHeight;
+      const prevTop = sheet.scrollTop;
+      const els = buildTurnElements(chunk, { isSpawnRef, startsAtBeginning: loadedAll });
+      earlierBtn.after(...els);
+      countSpan.textContent = countLabel(shownCount, Math.max(totalTurns, page.total_turns || totalTurns), loadedAll);
+      if (loadedAll) {
+        earlierBtn.hidden = true;
+      } else {
+        earlierBtn.disabled = false;
+        earlierBtn.textContent = earlierLabel(startIdx);
+      }
+      const delta = sheet.scrollHeight - prevHeight;
+      if (delta > 0 && prevTop > 0) sheet.scrollTop = prevTop + delta;
+    } catch (error) {
+      earlierBtn.disabled = false;
+      earlierBtn.textContent = `Couldn't load earlier: ${error.message}`;
+    } finally {
+      pageLoading = false;
+    }
   }
 
   async function ensureFullLoaded() {
@@ -205,12 +288,14 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
     allLoading = (async () => {
       try {
         const sheet = $("sheet");
+        const full = await api("session", { project: r.p, ref: r.ref, mode: "full" });
         const prevHeight = sheet.scrollHeight;
         const prevTop = sheet.scrollTop;
-        const full = await api("session", { project: r.p, ref: r.ref, mode: "full" });
+        startIdx = 0;
+        shownCount = full.turns.length;
         loadedAll = true;
         earlierBtn.hidden = true;
-        countSpan.textContent = countLabel(full.turns.length, full.turns.length);
+        countSpan.textContent = countLabel(full.turns.length, full.turns.length, true);
         renderTurns(full.turns);
         const delta = sheet.scrollHeight - prevHeight;
         if (delta > 0 && prevTop > 0) sheet.scrollTop = prevTop + delta;
@@ -224,7 +309,7 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
     return allLoading;
   }
 
-  earlierBtn.addEventListener("click", () => ensureFullLoaded());
+  earlierBtn.addEventListener("click", () => loadEarlierChunk());
 
   function clearMarks() {
     for (const mark of marks) {
@@ -318,7 +403,7 @@ function buildTurnElements(list, opts = {}) {
       out.push(turn(toolBuf[0]));
     } else {
       const first = toolBuf[0].command || "tool";
-      const label = `${toolBuf.length} tool calls · ${truncate(first, 56)}`;
+      const label = `${toolBuf.length} tool calls: ${truncate(first, 56)}`;
       out.push(
         h(
           "details",
@@ -391,11 +476,9 @@ function turn(item, opts = {}) {
 
 // --- Spawn tree ------------------------------------------------------------------------------
 
-async function drawTree(box, r) {
+async function drawTree(box, r, onCount) {
   const list = h("div", {}, h("p", { class: "loading" }, "Reading spawns…"));
   const head = h("div", { class: "panel-head" });
-  const countSpan = h("span", { class: "sec-count" }, "");
-  head.append(h("span", { class: "conv-title" }, h("span", {}, "Spawns"), countSpan));
 
   let load = 0;
   let seg = null;
@@ -425,13 +508,8 @@ async function drawTree(box, r) {
     }
     if (mine !== load) return;
     list.removeAttribute("aria-busy");
-    if (!shown) {
-      box.hidden = true;
-      return;
-    }
-    box.hidden = false;
-    countSpan.textContent = String(count);
-    fill(list, shown);
+    if (onCount) onCount(count, Boolean(shown));
+    if (shown) fill(list, shown);
   };
 
   if (r.work) {
@@ -451,7 +529,7 @@ async function drawTree(box, r) {
     seg = h("div", { class: "seg", role: "group", "aria-label": "Which spawns" }, choice(`On ${r.work}`, false), choice("All", true));
     head.append(seg);
   }
-  fill(box, head, h("div", { class: "panel" }, list));
+  fill(box, r.work ? head : null, h("div", { class: "panel" }, list));
   await read();
 }
 

@@ -272,7 +272,6 @@ export function fmtTokens(n) {
 
 export function fmtUsd(v) {
   if (v === null || v === undefined) return null;
-  if (v >= 10) return `$${v.toFixed(1)}`;
   if (v >= 0.01) return `$${v.toFixed(2)}`;
   return `$${v.toFixed(4)}`;
 }

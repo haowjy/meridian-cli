@@ -59,16 +59,16 @@ Open a session to decide whether to continue it, hand it off or leave it:
 
 - **Header actions:** **Attach** copies the tmux or herdr attach command (or **Continue** /
   **Fork** when no terminal is recorded). The spend pill (`$0.92 ▾`) opens what the session
-  and every spawn under it cost: input, output and cache tokens, the cache hit rate, and the
-  eight costliest spawns' shares. It counts finished launches only, so a session still on its
+  and every spawn under it cost: input, output and cache tokens, main-session prompt-cache
+  misses across turns (compactions excluded), and the eight costliest spawns' shares. It counts finished launches only, so a session still on its
   first launch shows what its spawns cost so far. **More ▾** holds **Copy message**, continue/fork/start-from commands, **Copy PR trace**
   (when in a work item), and the harness session ID.
-- **Spawns**: what it spawned, one level at a time, above the fold. `+3 nested` loads the next
-  level. Inside a work item the tree shows that item's spawns; **All** shows every spawn of the
+- **Conversation** (opens first): the latest turns upfront (user, assistant, and collapsible tool
+  calls), with **Load earlier** at the top to step back a batch at a time and a **Search conversation**
+  box that searches the full transcript and jumps between matches (`Enter` / `Shift+Enter` or `↑` / `↓`).
+- **Spawns (N)** tab: what the session spawned, one level at a time (`+3 nested` loads the next
+  level). Inside a work item the tree shows that item's spawns; **All** shows every spawn of the
   session. A spawn opens the same view for its own conversation.
-- **Conversation**: the latest turns upfront (user, assistant, and collapsible tool calls),
-  with **Load N earlier** at the top and a **Search conversation** box that searches the full
-  transcript and jumps between matches (`Enter` / `Shift+Enter` or `↑` / `↓`).
 
 These are the same facts `meridian session export` puts at the top of its Markdown, so an
 agent can read them without the page.

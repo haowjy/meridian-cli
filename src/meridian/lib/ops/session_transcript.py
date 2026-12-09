@@ -8,6 +8,7 @@ from typing import Literal, NamedTuple
 from uuid import UUID
 
 from meridian.lib.core.command_strings import format_command_for_display
+from meridian.lib.harness.cost import CacheMissCounter
 from meridian.lib.harness.native_witness import Witness, file_witness
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.harness.transcript import (
@@ -81,6 +82,7 @@ class ParsedSessionTranscript(NamedTuple):
     storage_validation: TranscriptValidation | None = None
     view_basis: Literal["reopen-default"] | None = None
     completeness_reasons: tuple[str, ...] = ()
+    main_cache_misses: int | None = None
 
     @property
     def read_reasons(self) -> tuple[str, ...]:
@@ -439,11 +441,18 @@ def parse_session_target(
     native_read: NativeRead | None = None,
 ) -> ParsedSessionTranscript:
     read = native_read or read_native_source(target.source, budget=budget)
+    counter = CacheMissCounter(target.source.harness)
+
+    def _observed() -> Iterator[dict[str, object]]:
+        for event in read.events:
+            counter.observe(event)
+            yield event
+
     try:
         harness = target.source.harness
         adapter = get_default_harness_registry().find_reader(harness)
         parser = adapter.transcript_parser() if adapter else DefaultTranscriptEventParser()
-        parsed = parse_transcript_events_with_prologues(read.events, parser=parser)
+        parsed = parse_transcript_events_with_prologues(_observed(), parser=parser)
     finally:
         read.events.close()
 
@@ -464,6 +473,7 @@ def parse_session_target(
         storage_validation=read.validation,
         view_basis=read.view_basis,
         completeness_reasons=read.reasons,
+        main_cache_misses=counter.finish(),
     )
 
 

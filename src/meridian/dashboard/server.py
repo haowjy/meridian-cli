@@ -360,14 +360,28 @@ def trace(project: str, work: str) -> JSONResponse:
 
 
 @router.get("/api/session")
-def session(project: str, ref: str, mode: str = "triage") -> JSONResponse:
+def session(
+    project: str,
+    ref: str,
+    mode: str = "triage",
+    before: Annotated[int | None, Query(ge=0)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=50)] = None,
+) -> JSONResponse:
     if not _SPAWN_REF.match(ref):
         raise ValueError(f"{ref!r} is no chat or spawn ID.")
     if mode not in ("triage", "full"):
         raise ValueError("mode is triage or full.")
     folder = project_ref(project).folder
     return _send(
-        session_view_sync(SessionViewInput(ref=ref, full=mode == "full", project_root=folder))
+        session_view_sync(
+            SessionViewInput(
+                ref=ref,
+                full=mode == "full",
+                before=before,
+                limit=limit,
+                project_root=folder,
+            )
+        )
     )
 
 

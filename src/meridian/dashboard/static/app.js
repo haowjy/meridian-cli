@@ -52,7 +52,7 @@ function renderBarNav(r) {
   const parts = [];
   const pushSep = () => parts.push(h("span", { class: "bar-nav-sep", "aria-hidden": "true" }, "/"));
 
-  const rootLabel = r.mode === "graph" && r.win !== "live" ? `Graph · ${r.win}` : "Live";
+  const rootLabel = r.mode === "graph" && r.win !== "live" ? `Graph (${r.win})` : "Live";
   const atRoot = !r.work && !r.ref && !r.loose;
   if (atRoot) {
     parts.push(h("span", { class: "bar-nav-cur" }, rootLabel));

@@ -184,7 +184,7 @@ function groupByWork(entries) {
 function liveSessionRow(project, session, workId) {
   const chat = session.chat_id || session.spawn_id;
   const modelShort = shortModel(session.model);
-  const fullAgentTitle = [session.agent, session.model, session.harness].filter(Boolean).join(" · ");
+  const fullAgentTitle = [session.agent, session.model, session.harness].filter(Boolean).join(" / ");
   return h(
     "a",
     {
@@ -384,7 +384,7 @@ function workStrip(view, r, activeTab) {
 
 function recentSessionRow(session, r) {
   const modelShort = shortModel(session.model);
-  const fullAgentTitle = [session.agent, session.model, session.harness].filter(Boolean).join(" · ");
+  const fullAgentTitle = [session.agent, session.model, session.harness].filter(Boolean).join(" / ");
   return h(
     "a",
     { class: "sess-row", href: href({ p: r.p, ref: session.chat_id, work: r.work, mode: null }) },
@@ -492,7 +492,8 @@ async function filesTab(r, work) {
         { class: "file-head" },
         backBtn,
         h("h2", { class: "file-title" }, file.path),
-        h("span", { class: "file-meta" }, `${size(file.size)} · changed ${ago(file.modified)} ago`),
+        h("span", { class: "file-meta" }, size(file.size)),
+        h("span", { class: "file-meta" }, `changed ${ago(file.modified)} ago`),
         previewLink,
       ),
       h("div", { class: "prose-box" }, file.markdown !== null ? markdown(file.markdown) : h("pre", { class: "plain-text" }, file.text)),

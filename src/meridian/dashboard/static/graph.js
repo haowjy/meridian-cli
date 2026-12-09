@@ -586,11 +586,10 @@ function mountGraphSvg({
       if (am) meta.push(am);
       const parts = [n.state_words || n.state];
       if (n.cost_usd !== null && n.cost_usd !== undefined) parts.push(fmtUsd(n.cost_usd));
-      if (n.cache_hit_pct !== null && n.cache_hit_pct !== undefined) parts.push(`${n.cache_hit_pct}% cache`);
-      meta.push(parts.join(" · "));
+      meta.push(parts.join("  "));
     }
     if (n.kind === "more") meta.push("Click to expand");
-    else if (n.kind !== "spawn") meta.push("Click to preview · double-click to open");
+    else if (n.kind !== "spawn") meta.push("Click to preview, double-click to open");
     const { sx, sy } = toScreen(n.x, n.y);
     showHtmlTip(sx, sy, n.label, meta);
   }
@@ -999,7 +998,6 @@ function mountGraphSvg({
         n.state_words = fresh.state_words;
         n.live = fresh.live;
         n.cost_usd = fresh.cost_usd;
-        n.cache_hit_pct = fresh.cache_hit_pct;
         if (n.kind === "more" && (fresh.label !== n.label || fresh.sublabel !== n.sublabel)) {
           n.label = fresh.label;
           n.sublabel = fresh.sublabel;
