@@ -10,8 +10,9 @@ metadata:
 An agent is one markdown file: YAML frontmatter for routing and policy, then the body,
 which becomes its system prompt. A skill is a folder whose `SKILL.md` holds frontmatter
 and the text that loads. Mars compiles both into `.mars/`, and Meridian launches from
-there. Never edit `.mars/` or the copies sync writes into harness directories
-(`.claude/skills/`, `.pi/skills/`, ...): the next sync overwrites them.
+there. Edit the source, not `.mars/` or the copies sync writes into harness directories
+(`.claude/skills/`, `.pi/skills/`, ...): edited copies miss Mars's rendering fixes and are
+replaced on the next package update (Mars saves your copy under `.mars/conflicts/` first).
 
 ## The Loop
 
