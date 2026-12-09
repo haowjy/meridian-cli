@@ -139,7 +139,7 @@ def session_triage(
         )
         if live:
             facts["message_command"] = command_for_reader(
-                f'meridian message {chat.chat_id} "..."', project=project
+                f'meridian message {chat.chat_id} "..."', project=project, ref=chat.chat_id
             )
         decision = record_reentry(chat, live=live)
         if decision.kind == "blocked":
@@ -156,7 +156,9 @@ def session_triage(
     elif spawn is not None:
         facts["state"] = spawn.status
         if is_active_spawn_status(spawn.status):
-            message = command_for_reader(f'meridian message {spawn.id} "..."', project=project)
+            message = command_for_reader(
+                f'meridian message {spawn.id} "..."', project=project, ref=spawn.id
+            )
             facts["message_command"] = message
             facts["resume_blocked"] = f"running; message it with `{message}`"
         else:

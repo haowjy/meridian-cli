@@ -26,6 +26,20 @@ from meridian.lib.state.spawn_tree import collect_descendants
 _TOOL_RESULT_PREFIX = "[tool_result]"
 _SHORT_TOOL_RESULT_MAX_LINES = 7
 _LONG_TOOL_RESULT_PREVIEW_LINES = 5
+_DEFAULT_TAIL_MESSAGES = 6
+
+
+def _tail_turns(turns: tuple[SessionTurn, ...], count: int) -> tuple[SessionTurn, ...]:
+    """Return the tail of ``turns`` containing the last ``count`` user/assistant messages
+    (plus any tool calls/annotations between and after them)."""
+
+    seen = 0
+    for idx in range(len(turns) - 1, -1, -1):
+        if turns[idx].role in ("user", "assistant"):
+            seen += 1
+            if seen >= count:
+                return turns[idx:]
+    return turns
 
 
 class SessionTurn(BaseModel):
@@ -34,7 +48,7 @@ class SessionTurn(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     role: str
-    """``user``, ``assistant``, ``annotation`` (a compaction boundary) or ``tool``."""
+    """``user``, ``assistant``, ``annotation``, ``carried_context`` or ``tool``."""
     text: MarkdownText | None = None
     command: str | None = None
     """A tool call's one-line preview."""
@@ -105,6 +119,10 @@ def session_turns(
         if not content:
             continue
         flush()
+        if role == "user" and content.lstrip().startswith(
+            ("<prior-run-output", "<CONTEXT_SUMMARY")
+        ):
+            role = "carried_context"
         turns.append(SessionTurn(role=role, text=content))
     flush()
     return tuple(turns)
@@ -238,7 +256,7 @@ def _session_spend(subject: Located | None) -> SessionSpend | None:
 
 
 class SessionView(BaseModel):
-    """The triage block, per-session spend, and with ``full`` every turn."""
+    """The triage block, per-session spend, and recent (or with ``full``, every) turn."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -246,6 +264,7 @@ class SessionView(BaseModel):
     triage: SessionTriage
     spend: SessionSpend | None = None
     turns: tuple[SessionTurn, ...] | None = None
+    total_turns: int = 0
     notes: tuple[str, ...] = ()
     """Why the transcript may be incomplete or read from somewhere unexpected."""
 
@@ -298,11 +317,13 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
         )
     display = transcript.parser.display
     messages = flatten_segments(transcript.segments, transcript.segment_setups)
+    all_turns = session_turns(messages, display)
     return SessionView(
         session_id=transcript.target.source.session_id,
         triage=session_triage(transcript.target.located, messages, display, os.environ),
         spend=None if payload.full else _session_spend(transcript.target.located),
-        turns=session_turns(messages, display) if payload.full else None,
+        turns=all_turns if payload.full else _tail_turns(all_turns, _DEFAULT_TAIL_MESSAGES),
+        total_turns=len(all_turns),
         notes=tuple(
             note for note in (transcript.target.view_label, *transcript.read_reasons) if note
         ),

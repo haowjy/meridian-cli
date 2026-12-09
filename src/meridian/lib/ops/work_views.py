@@ -248,6 +248,21 @@ def _unread(runtime_root: Path, entry: SpawnListEntry) -> int:
 
 
 LiveBucket = Literal["needs_you", "working", "idle"]
+DisplayState = Literal["waiting", "unread", "working", "warm", "cold", "closed", "failed", "done"]
+
+
+def live_display_state(
+    state: PrimaryState, *, unread: int, active_children: int, warm: bool
+) -> DisplayState:
+    """Single source of truth for how List and Graph color and classify a live primary."""
+
+    if state == "waiting":
+        return "waiting"
+    if unread > 0:
+        return "unread"
+    if state == "working" or active_children > 0:
+        return "working"
+    return "warm" if warm else "cold"
 
 
 class LiveSession(BaseModel):
@@ -267,6 +282,8 @@ class LiveSession(BaseModel):
     mux_terminal: MuxTerminal | None
     state: PrimaryState
     warm: bool
+    display_state: DisplayState
+    """Unified semantic state shared by List and Graph."""
     state_words: str
     """What `meridian live` prints in its STATE column for it."""
     unread: int
@@ -292,7 +309,6 @@ def _live_session(
     primary = entry.primary
     assert primary is not None
     term = primary.mux_terminal
-    folder = Path(project.ref.folder)
     status = primary_status(entry, now)
     unread = _unread(project.roots.runtime_root, entry)
     return LiveSession(
@@ -308,13 +324,23 @@ def _live_session(
         mux_terminal=term,
         state=status.state,
         warm=status.warm,
+        display_state=live_display_state(
+            status.state,
+            unread=unread,
+            active_children=primary.active_children,
+            warm=status.warm,
+        ),
         state_words=status.words,
         unread=unread,
         bucket=_live_bucket(status.state, unread=unread, active_children=primary.active_children),
         now_on=now_on,
         attach_command=attach_command(term, os.environ) if term is not None else None,
         message_command=(
-            command_for_reader(f'meridian message {primary.chat_id} "..."', project=folder)
+            command_for_reader(
+                f'meridian message {primary.chat_id} "..."',
+                project=Path(project.ref.folder),
+                ref=primary.chat_id,
+            )
             if primary.chat_id and primary.reachable
             else None
         ),
@@ -527,7 +553,8 @@ def work_overview(project_id: str | None, listing: SpawnListOutput) -> WorkOverv
     loose: list[UnattachedSessions] = []
     read = 0
     for index, (project_id_, _root) in enumerate(dirs):
-        if read >= _OVERVIEW_MAX_PROJECTS or time.monotonic() > deadline:
+        is_live = project_id_ in primaries
+        if not is_live and (read >= _OVERVIEW_MAX_PROJECTS or time.monotonic() > deadline):
             rest = dirs[index:]
             omitted = sum(1 for pid, _ in rest if project_folder(pid) is not None)
             return _overview(items, loose, omitted=omitted)
@@ -843,11 +870,20 @@ class SpawnReport(BaseModel):
     truncated: bool = False
 
 
+class WorkReportGroup(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    primary_chat_id: str | None = None
+    primary_agent: str | None = None
+    primary_model: str | None = None
+    reports: tuple[SpawnReport, ...]
+
+
 class WorkReports(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    reports: tuple[SpawnReport, ...]
-    """Newest first."""
+    groups: tuple[WorkReportGroup, ...]
+    """Grouped by primary session (ordered by each primary's newest spawn), newest report first."""
     omitted: int
     """Older spawns not listed."""
 
@@ -864,6 +900,19 @@ def _work_spawn_ids(runtime_root: Path, work_id: str) -> list[str]:
     return [link.spawn_id for link in links]
 
 
+def _root_primary_id(
+    spawn_id: str, parent_by_id: dict[str, str | None], kind_by_id: dict[str, str]
+) -> str | None:
+    seen: set[str] = set()
+    cur: str | None = spawn_id
+    while cur is not None and cur not in seen:
+        seen.add(cur)
+        if kind_by_id.get(cur) == "primary":
+            return cur
+        cur = parent_by_id.get(cur)
+    return None
+
+
 def _report(runtime_root: Path, row: SpawnRecord) -> tuple[str | None, bool]:
     try:
         with LaunchPaths.for_row(runtime_root, row).report.open("rb") as handle:
@@ -878,34 +927,62 @@ def work_reports(project_id: str, work_id: str) -> WorkReports:
     project = _project(project_id)
     _work_item(project, work_id)
     root = project.roots.runtime_root
-    ids = _work_spawn_ids(root, work_id)
+    idx = HistoryIndex(root)
+    all_links = idx.spawn_links()
+    parent_by_id = {lnk.spawn_id: lnk.parent_id for lnk in all_links}
+    kind_by_id = {lnk.spawn_id: lnk.kind for lnk in all_links}
+    work_links = [lnk for lnk in all_links if recorded_work_id(lnk.kind, lnk.work_id) == work_id]
+    work_links.sort(key=lambda lnk: lnk.started, reverse=True)
+    ids = [lnk.spawn_id for lnk in work_links]
     shown = ids[:_MAX_REPORTS]
-    rows = {
-        row.id: row for row in overlay_derived(root, HistoryIndex(root).spawns(spawn_id=set(shown)))
-    }
-    reports: list[SpawnReport] = []
+    primary_for_spawn = {sid: _root_primary_id(sid, parent_by_id, kind_by_id) for sid in shown}
+    needed_ids = set(shown) | {pid for pid in primary_for_spawn.values() if pid is not None}
+    rows = {row.id: row for row in overlay_derived(root, idx.spawns(spawn_id=needed_ids))}
+
+    grouped: dict[str, tuple[str | None, str | None, str | None, list[SpawnReport]]] = {}
     for spawn_id in shown:
         row = rows.get(spawn_id)
         if row is None:
             continue
+        prim_id = primary_for_spawn.get(spawn_id)
+        prim = rows.get(prim_id) if prim_id else None
+        prim_chat = (prim.continue_chat_id or prim.id) if prim is not None else None
         report, truncated = _report(root, row)
-        reports.append(
-            SpawnReport(
-                spawn_id=row.id,
-                agent=row.agent or None,
-                model=row.model,
-                status=row.status,
-                started_at=row.started_at,
-                duration_secs=row.total_usage.duration_secs,
-                desc=resolve_spawn_display_label(row.goal, row.desc, row.display_label),
-                report=report,
-                truncated=truncated,
-            )
+        item = SpawnReport(
+            spawn_id=row.id,
+            agent=row.agent or None,
+            model=row.model,
+            status=row.status,
+            started_at=row.started_at,
+            duration_secs=row.total_usage.duration_secs,
+            desc=resolve_spawn_display_label(row.goal, row.desc, row.display_label),
+            report=report,
+            truncated=truncated,
         )
-    return WorkReports(reports=tuple(reports), omitted=len(ids) - len(shown))
+        key = prim_chat or ""
+        if key not in grouped:
+            grouped[key] = (
+                prim_chat,
+                (prim.agent or None) if prim is not None else None,
+                prim.model if prim is not None else None,
+                [],
+            )
+        grouped[key][3].append(item)
+
+    groups = tuple(
+        WorkReportGroup(
+            primary_chat_id=prim_chat,
+            primary_agent=prim_agent,
+            primary_model=prim_model,
+            reports=tuple(items),
+        )
+        for prim_chat, prim_agent, prim_model, items in grouped.values()
+    )
+    return WorkReports(groups=groups, omitted=len(ids) - len(shown))
 
 
 __all__ = [
+    "DisplayState",
     "LivePrimaries",
     "LivePrimary",
     "LiveSession",
@@ -920,8 +997,10 @@ __all__ = [
     "WorkHeader",
     "WorkOverview",
     "WorkOverviewItem",
+    "WorkReportGroup",
     "WorkReports",
     "WorkSessionsView",
+    "live_display_state",
     "live_primaries",
     "project_ref",
     "recent_projects",
