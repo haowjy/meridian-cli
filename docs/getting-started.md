@@ -63,7 +63,11 @@ is installed. Link each directory your team uses with `meridian mars link DIR`, 
 `meridian mars link .codex`.
 `meridian init --add PACKAGE --link DIR` does the whole sequence in one command, and
 `meridian bootstrap --add PACKAGE --link DIR` also launches a guided first session.
-`meridian mars sync` re-installs from `mars.toml`. `meridian mars upgrade` is the
+`meridian mars sync` re-installs from `mars.toml`. Files you add to an installed skill in a
+linked directory, such as `.claude/skills/<skill>/notes.md`, stay untouched through syncs,
+updates and `meridian mars unlink`; when a package version changes, or when you run
+`meridian mars sync --force` or `meridian mars repair`, Mars warns and saves any installed
+file you edited under `.mars/conflicts/` before replacing it. `meridian mars upgrade` is the
 only command that moves a package to a newer release.
 
 A local package works the same way, by path. It fails if its `mars.toml` has no

@@ -88,7 +88,8 @@ time, edit its list as below.
 
 ## Change an agent's models
 
-Don't edit `.mars/agents/`: `meridian mars sync` rebuilds it. Write an `[agents.NAME]` table in
+Don't edit `.mars/agents/`: a package update replaces it (saving your copy under
+`.mars/conflicts/`). Write an `[agents.NAME]` table in
 Mars config instead, and it survives package updates. The three files, lowest first:
 `~/.mars/config.toml` (every project you open), `mars.toml` (this project, committed) and
 `mars.local.toml` (this project, your machine only). Each edits the list the one below produced.

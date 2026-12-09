@@ -3,7 +3,7 @@
 - View: where it runs
 
 Mars is the package manager for agent profiles and skills, a separate Rust binary (repository
-`mars-agents`, released 0.42.1). It resolves the packages a project names into one store,
+`mars-agents`, released 0.47.4). It resolves the packages a project names into one store,
 `.mars/`, and copies them into each harness's own directory, so a harness finds them as if
 installed by hand. Packages stay harness-agnostic and work without Meridian. Meridian uses Mars
 at every launch to learn what an agent is and how to route it. The numbered path is a
@@ -95,7 +95,7 @@ One `mars sync` is one durable transaction under `.mars/sync.lock`. It loads the
 lock, resolves and prepares every package, builds the target tree, plans installs, updates and
 conflicts against the lock and the disk, writes the canonical store, copies it to the targets,
 and writes `mars.lock`. Every phase before the apply is read-only. A kill mid-write leaves
-`.mars/pending-canonical.json`, which the next sync checks and finishes.
+`.mars/pending-canonical.json` or `.mars/pending-targets.json`, which the next sync checks and finishes.
 
 - Kind: service
 
@@ -109,7 +109,7 @@ Code (mars-agents): `src/sync/`, `src/resolve/`, `src/lock/`, `src/target/`.
 
 `mars build launch-bundle --json`: for one agent, the routed model and harness, the effort,
 approval, sandbox and network policy, typed tool rules, the loaded and missing skills, and where
-each came from. Meridian requires Mars 0.42.1 and bundle schema 4.
+each came from. Meridian requires at least Mars 0.47.0 and bundle schema 4.
 
 - Kind: service
 - Paths: `src/meridian/lib/launch/bundle_adapter.py`
@@ -136,9 +136,11 @@ Written sorted and atomically, so it reads the same on every machine.
 
 ## targets
 
-Each harness's own directory in the project. Mars owns only the files it installed. A file
-someone changed by hand is a conflict the next sync reports, and the lock records which files are
-Mars's.
+Each harness's own directory in the project. Mars writes and removes only the files a package
+ships, leaving files a user adds inside an installed skill directory alone. An installed file
+someone edited by hand is kept with a `target-divergent` warning until its package changes it
+(or sync runs with `--force` or `mars repair`), when sync warns and saves the edited copy under
+`.mars/conflicts/` before replacing it; the lock records which files are Mars's.
 
 - Kind: files
 
