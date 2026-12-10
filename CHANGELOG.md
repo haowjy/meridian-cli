@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-10
+
+### Upgrade notes
+- Message sockets moved from `/tmp/meridian-<uid>/` to `~/.meridian/s/` (under `MERIDIAN_HOME`). Sessions started before the upgrade stay reachable, and so do sessions started by 0.35 builds; relaunch a session to move it. See [control socket upgrade notes](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#control-sockets-move-under-meridians).
+
+### Changed
+- A session's message socket lives under `<meridian home>/s/` instead of `/tmp`, so `/tmp` cleaners, a stray `rm` of `/tmp/meridian-<uid>/`, and sandboxes with a private `/tmp` no longer cut sessions off. When `MERIDIAN_HOME` is too long for a socket path, sockets stay in `/tmp/meridian-<uid>/`.
+- When `MERIDIAN_HOME` is on a filesystem that refuses Unix sockets, a background spawn fails at launch with the socket path and the remedy (set `MERIDIAN_HOME` to a local disk). An interactive session keeps running without a message route: Pi shows a warning with the remedy, and Claude, Codex and OpenCode log it.
+
+### Removed
+- The 2-second socket self-heal added in 0.35, which is no longer needed now that sockets live in a directory Meridian owns.
+
 ## [0.35.24] - 2026-12-10
 
 ### Fixed
