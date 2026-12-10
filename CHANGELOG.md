@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.23] - 2026-12-10
+
+### Fixed
+- `meridian live` and the work view treat an idle session with no recorded idle stretch as idle instead of working.
+
 ## [0.35.22] - 2026-12-09
 
 ### Changed
