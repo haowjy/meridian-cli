@@ -356,3 +356,62 @@ async def test_send_inside_sandbox_polls_when_socket_dir_visible_and_fails_when_
     assert isinstance(hidden, Failed)
     assert hidden.kind == "sandboxed"
     assert elapsed < 2.0
+
+
+@pytest.mark.asyncio
+async def test_fast_delivery_emits_no_wait_notice(running_session: Path) -> None:
+    async def deliver(_text: str, _sender: object) -> DeliveryKind:
+        return DeliveryKind.POSTED
+
+    notices: list[str] = []
+    server = ControlSocketServer(running_session, MessageRoute(deliver=deliver))
+    await server.start()
+    try:
+        result = await message_cli.send_message("p1", "hello", on_wait=notices.append)
+    finally:
+        await server.stop()
+
+    assert isinstance(result, Delivered)
+    assert notices == []
+
+
+def test_no_route_json_keeps_stdout_clean_while_wait_notice_goes_to_stderr(
+    tmp_path: Path,
+    running_session: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from meridian.cli import invocation as invocation_module
+    from meridian.cli import message as cli_message
+
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "mhome"))
+    for var in ("MERIDIAN_SPAWN_ID", "MERIDIAN_CHAT_ID", "MERIDIAN_PROJECT_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(message_cli, "_ENDPOINT_DISCOVERY_TIMEOUT_SECONDS", 0.25)
+    monkeypatch.setattr(message_cli, "_ENDPOINT_DISCOVERY_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(message_cli, "_DISCOVERY_WAIT_NOTICE_SECONDS", 0.05)
+    monkeypatch.setattr(
+        cli_message,
+        "get_global_options",
+        lambda: invocation_module.GlobalOptions(
+            output=invocation_module.OutputConfig(format="json")
+        ),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        cli_message.run_message("p1", "hello")
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert len(captured.err.splitlines()) == 1
+    assert "Waiting for p1's message socket" in captured.err
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    error = payload["error"]
+    assert error["kind"] == "no_route"
+    saved = Path(error["saved_path"])
+    assert saved.is_file()
+    assert saved.read_text(encoding="utf-8") == "hello"
+    assert error["command"].startswith("meridian message p1 --prompt-file ")
+    assert error["alternative_command"].startswith("meridian spawn --continue p1 --prompt-file ")

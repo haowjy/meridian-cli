@@ -76,7 +76,7 @@ which gets no answer from Pi; a spawned Pi runs over Pi's RPC, which answers. An
 can't take a message mid-turn: Meridian hands it to agy before the next model call and
 sends it again if agy's transcript doesn't show it. A session with no message route (a Claude launched
 with `--bare`, `--safe-mode` or `--print`, or an older Claude) fails after up to 30 seconds
-saying so. Per-harness routes, what interrupts a turn and Claude's approval gate for
+with [`no_route`](#the-session-has-no-message-route). Per-harness routes, what interrupts a turn and Claude's approval gate for
 messages from other sessions are in [Harness notes](harnesses.md).
 
 A route can add a note under the first line (`note` in `--json`). A delivered message to a
@@ -180,6 +180,29 @@ allow only simple Meridian commands.
 `--wake` belongs to session addresses; with an `@` address it is a `usage` error.
 A session that reports no idle state is delivered to as before.
 
+### The session has no message route
+
+If the session is still running but its message socket is missing or refuses connections,
+`meridian message` waits up to 30 seconds. For a session on this machine it prints one wait
+line on stderr after 2 seconds (never on `--json` stdout); a `<machine>/<id>` send waits
+silently. If no socket answers, nothing is sent: Meridian fails with `no_route`, saves the
+unsent text the same way as above, and prints two commands — one to resend once the session
+is reachable, and one to end it and relaunch with `--continue` so it keeps its address
+(`--from` gives it a new ID):
+
+```console
+$ meridian message p20417 "Rebase and re-run the tests."
+Waiting for p20417's message socket (up to 30 s)...
+Error: spawn p20417 is running, but its message socket (/home/you/.meridian/s/...) is missing; nothing was sent. Its socket may have been removed, or the socket directory is blocked. Resend when it's reachable, or end it and relaunch with --continue to keep its address (--from gives it a new ID).
+Use the saved text:
+  meridian message p20417 --prompt-file /home/you/.meridian/projects/example/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+Or:
+  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+```
+
+For a primary session, the relaunch command is `meridian --continue`, or you can paste the
+saved text into its terminal.
+
 ### `--json`
 
 `--json` prints one line for every outcome, and the exit status is 0 exactly when `ok` is
@@ -199,8 +222,8 @@ command runs (an unknown option, a missing address) is kind `usage`.
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
 and `error.command` is the suggested command. A saved `cold` message also
 has `error.wake_command`. When there is another way to use the text, `error.alternative_command`
-holds it: the `spawn --from` command after a `/clear`, and `spawn --continue` for a session
-finished past its cache window. A command that requires retyping has no
+holds it: the `spawn --from` command after a `/clear`, `spawn --continue` for a session
+finished past its cache window, and `--continue` after `no_route`. A command that requires retyping has no
 `error.saved_path`. For a remote address, the saved path is local and the
 command includes `--machine`.
 
@@ -211,7 +234,7 @@ command includes `--machine`.
 | `ambiguous` | The ID names more than one session, or a project has two clones |
 | `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
 | `not_running` | The session or chat has ended or is no longer reachable; use the saved message if one was written |
-| `no_route` | The session is running but its control socket stayed missing or refused connections for 30 seconds (see the harness notes), or no `[message] people` program |
+| `no_route` | The session is running but its control socket stayed missing or refused connections for 30 seconds (saves the unsent text; see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |
 | `sandboxed` | A harness sandbox blocks the call |
 | `refused` | The caller's role or project doesn't allow it |

@@ -125,15 +125,16 @@ the program in `[message] people` of the user's `config.toml`, read from no othe
 file: the command runs outside the sandbox, and a repository file is content a
 sandboxed session can write.
 
-An ended session, a cold refusal, and a session whose socket refuses the
-connection or answers `not_running` save the unsent text, even while its row still
-says running; a missing route (no socket after discovery) is not evidence the session
-ended and saves nothing. A row that still says running is offered `--from`, never
-`--continue`, which refuses a running spawn. The sending side keeps the text
-and renders the command. A remote receiver only describes the retry. The
-session-address handler buffers that JSON answer before printing it; inbox and
-person addresses still use ordinary forwarding. A chat whose owner moved to
-another chat must not be continued by the old owner's spawn ID.
+An ended session, a cold refusal, a session whose socket answers `not_running`, and
+a running session whose socket stays missing or refusing for discovery (`no_route`)
+save the unsent text. For `no_route`, the commands are a resend (`message --prompt-file`)
+and `--continue` (after ending the session so it keeps its address); for a running row
+on `not_running` or `cold`, the alternative is `--from`, never `--continue`, which refuses
+a running spawn. During discovery, after 2 s, the CLI prints one wait line on stderr.
+The sending side keeps the text and renders the commands. A remote receiver only describes
+the retry. The session-address handler buffers that JSON answer before printing it; inbox
+and person addresses still use ordinary forwarding. A chat whose owner moved to another
+chat must not be continued by the old owner's spawn ID.
 
 The frame must remain message text so every harness receives it. Claude's
 peer-message envelope carries `from` and `from-mode`, which Meridian does not

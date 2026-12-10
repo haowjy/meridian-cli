@@ -122,6 +122,17 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     prompt = prompt_file or ["--prompt", "<message>"]
     text = prompt_file or ["<message>"]
     saved = str(path) if path is not None else None
+    if retry.resend is not None:
+        resend = command(["meridian", "message", retry.resend, *text], retry.resend)
+        alternative = None
+        if retry.resume is not None:
+            continue_cmd = (
+                ["meridian", "--continue", retry.resume, *prompt]
+                if retry.primary
+                else ["meridian", "spawn", "--continue", retry.resume, *prompt]
+            )
+            alternative = command(continue_cmd, retry.resume)
+        return Recovery(saved, resend, alternative=alternative)
     route = ["--from", retry.source] if retry.source else []
     if machine is not None:
         route += ["--task-dir", "."]
@@ -162,6 +173,7 @@ def _cache_expired(runtime_root: Path, row: SpawnRecord) -> bool:
 
 def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> Failed:
     cold = failure.kind == "cold"
+    no_route = failure.kind == "no_route"
     # A moved chat must not be resumed by its former run's ID, which now names a
     # different conversation. Start from the requested chat instead.
     source = (
@@ -173,17 +185,26 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
     project = target.project_root
     if remote and (project is None or not project.is_dir()):
         project = resolve_project_authority().project_root
+    primary = no_route and row is not None and row.kind == "primary"
+    resend = (target.chat_id or row.id) if no_route and row is not None else None
     # A row that still says running refuses `--continue` until its runner exits.
-    resume = (
-        row.id
-        if row is not None
+    # For `no_route`, the advice tells the sender to end it first.
+    if no_route and row is not None:
+        resume: str | None = (target.chat_id or row.id) if primary else row.id
+    elif (
+        row is not None
         and not cold
         and not is_active_spawn_status(row.status)
         and _can_continue(target, row)
-        else None
-    )
+    ):
+        resume = row.id
+    else:
+        resume = None
     cache_expired = (
-        resume is not None and row is not None and _cache_expired(target.runtime_root, row)
+        not no_route
+        and resume is not None
+        and row is not None
+        and _cache_expired(target.runtime_root, row)
     )
     if cache_expired:
         failure = replace(
@@ -197,6 +218,7 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
         row.current_chat_id
         if row is not None
         and not cold
+        and not no_route
         and is_active_spawn_status(row.status)
         and not target.is_live(row)
         else None
@@ -211,11 +233,15 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
             else None,
             wake=wake,
             moved_to=moved_to,
+            resend=resend,
+            primary=primary,
             cache_expired=cache_expired,
             claimed=tuple(
-                ref
-                for ref in (resume, wake, moved_to)
-                if ref is not None and claim_root(ref) is not None
+                dict.fromkeys(
+                    ref
+                    for ref in (resume, wake, moved_to, resend)
+                    if ref is not None and claim_root(ref) is not None
+                )
             ),
         ),
     )
