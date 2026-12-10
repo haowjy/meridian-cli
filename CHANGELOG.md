@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.35.24] - 2026-12-10
+
+### Fixed
+- A running session gets its message socket back within about 2 seconds when the socket file, or the whole `/tmp/meridian-<uid>/` directory, is deleted or replaced. Before this, the session stayed unreachable until it was relaunched. Messages already being delivered still get their answer. This covers Claude, Codex, OpenCode and agy sessions, background spawns, and Pi primaries.
+- `meridian message` no longer reports a running session as "not running" when its socket path was replaced, and no longer suggests starting a duplicate session with `--from` in that case. It waits for the socket to come back, as it already did when the file was missing.
+- When a running session has no socket, `meridian message` names the missing socket path and says what to do (relaunch it, or deliver through its terminal), instead of guessing at "an older build". The error kind is still `no_route`.
+- `meridian live` shows what each session is doing even when it can't be messaged: `idle 17h (COLD), no route` instead of only `no route`. The work view and dashboard group such sessions by activity, so a session waiting on you no longer drops into the idle group.
+
 ## [0.35.23] - 2026-12-10
 
 ### Fixed
