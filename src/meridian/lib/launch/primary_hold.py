@@ -13,7 +13,7 @@ import logging
 import time
 import uuid
 from collections.abc import Generator, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -293,7 +293,8 @@ def primary_hold(
         # Removing it before the spawn reads as active sends a sender to the
         # normal poll instead of a refused connection.
         for path in candidate_socket_paths(runtime_root, row.spawn_id):
-            path.unlink(missing_ok=True)
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
         reopened = spawn_service.lifecycle.reopen(
             _reservation(row, chat_id=row.resume_chat_id, work_id=row.work_id),
             launch_lock=continue_hold.slot,
