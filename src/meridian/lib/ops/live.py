@@ -128,7 +128,12 @@ def primary_status(entry: SpawnListEntry, now: datetime) -> PrimaryStatus:
     else:
         # A harness's `waiting` (a question, a permission prompt) is the only activity that
         # needs the person; `spawn_idle` reports no idle stretch for it.
-        state = "waiting" if entry.activity == "waiting" else "working"
+        if entry.activity == "waiting":
+            state = "waiting"
+        elif entry.activity == "idle":
+            state = "idle"
+        else:
+            state = "working"
         words = _ACTIVITY.get(entry.activity or "", entry.activity or "running")
     if primary.is_caller:
         words += " (you)"
