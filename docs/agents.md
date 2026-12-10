@@ -100,8 +100,10 @@ Every file with a `models` line carries the version floor:
 min_mars_version = "0.42.0"
 ```
 
-**Move the default.** `model` replaces the agent's default; the old default is not kept as a
-backup.
+**Move the default.** `model` puts that model first and keeps the previous default as the first
+backup (the same list as `models = ["sonnet", "..."]`, where `"..."` stands for the list below). To
+drop the previous default instead, use `{ model = "old", drop = true }` beside `"..."`, or a
+`models` list without `"..."`.
 
 ```toml
 [agents.explorer]
