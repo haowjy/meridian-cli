@@ -204,17 +204,20 @@ class ControlSocketServer:
             raise
         return server, (bound.st_dev, bound.st_ino)
 
-    def _socket_intact(self) -> bool:
+    def _socket_problem(self) -> str | None:
         if self._bound_identity is None:
-            return False
+            return "unbound"
         try:
             current = os.lstat(self._socket_path)
-        except OSError:
-            return False
-        return (
-            stat.S_ISSOCK(current.st_mode)
-            and (current.st_dev, current.st_ino) == self._bound_identity
-        )
+        except FileNotFoundError:
+            return "missing"
+        except OSError as exc:
+            return f"inaccessible ({exc.strerror or exc})"
+        if not stat.S_ISSOCK(current.st_mode):
+            return "replaced by non-socket"
+        if (current.st_dev, current.st_ino) != self._bound_identity:
+            return "replaced"
+        return None
 
     async def _heal_once(self) -> None:
         prepare_socket_directory(self._socket_path.parent)
@@ -239,7 +242,8 @@ class ControlSocketServer:
             await asyncio.sleep(_HEAL_INTERVAL_SECONDS)
             if self._stopping:
                 return
-            if self._socket_intact():
+            problem = self._socket_problem()
+            if problem is None:
                 last_error = None
                 continue
             try:
@@ -263,7 +267,7 @@ class ControlSocketServer:
                     )
             else:
                 last_error = None
-                logger.info("Restored missing control socket %s", self._socket_path)
+                logger.info("Restored control socket %s (was %s)", self._socket_path, problem)
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter

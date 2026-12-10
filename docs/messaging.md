@@ -126,10 +126,6 @@ Or:
 The window is judged the way a running session is held as [cold](#a-cold-session-is-not-woken),
 counted from when the spawn finished.
 
-A different case: a session that stopped moments ago can still be listed as running while
-it no longer takes messages (`connection refused: spawn p20417 is not running`). Its text
-is saved the same way, and the command uses `--from`, because a spawn listed as running
-can't be continued.
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
 finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command
