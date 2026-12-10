@@ -349,9 +349,11 @@ class ControlSocketServer:
         # Unlink first: a client that keeps its connection open can delay wait_closed.
         if IS_WINDOWS:
             self._port = None
-            self._port_file.unlink(missing_ok=True)
+            with suppress(OSError):
+                self._port_file.unlink(missing_ok=True)
         else:
-            self._socket_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                self._socket_path.unlink(missing_ok=True)
         pending: list[Awaitable[object]] = []
         if server is not None:
             pending.append(server.wait_closed())
