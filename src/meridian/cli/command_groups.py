@@ -141,7 +141,7 @@ _GROUP_HELP: dict[str, GroupHelp] = {
     ),
     "live": GroupHelp(
         summary="Show the live primary sessions on this machine.",
-        long_help="List every running primary session on this machine, in every project: its chat, project, agent, work item, state, running children and the tmux pane or herdr terminal it runs in. It only reads, and prints the table once.\n\nSTATE is `working`, `waiting on you`, `idle <age> (warm)` or `idle <age> (COLD)` (its prompt cache has expired, so a message needs `--wake`), or `no route` when a message could not reach it. `(you)` marks the session that ran the command. `--details` adds each session's spawn, harness, directory and the command that attaches your terminal to it. `--json` prints the same rows as `meridian spawn list --global --primary --json`. To list another machine's sessions, add `--machine NAME`.",
+        long_help="List every running primary session on this machine, in every project: its chat, project, agent, work item, state, running children and the tmux pane or herdr terminal it runs in. It only reads, and prints the table once.\n\nSTATE is `working`, `waiting on you`, `idle <age> (warm)` or `idle <age> (COLD)` (its prompt cache has expired, so a message needs `--wake`), followed by `, no route` when a message could not reach it. `(you)` marks the session that ran the command. `--details` adds each session's spawn, harness, directory and the command that attaches your terminal to it. `--json` prints the same rows as `meridian spawn list --global --primary --json`. To list another machine's sessions, add `--machine NAME`.",
         examples=(
             ("meridian live", "the table"),
             ("meridian live --details", "with attach commands"),
