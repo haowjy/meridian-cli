@@ -125,7 +125,7 @@ async def test_streaming_runner_cancels_with_the_received_signal_status(
         shutdown.set()
         return lambda: None
 
-    monkeypatch.setattr(spawn_manager, "ControlSocketServer", lambda *_: NoopControlServer())
+    monkeypatch.setattr(spawn_manager, "ControlSocketServer", lambda *_, **__: NoopControlServer())
     monkeypatch.setattr(
         "meridian.lib.harness.connections.get_connection_class",
         lambda *_args, **_kwargs: lambda **_options: connection,

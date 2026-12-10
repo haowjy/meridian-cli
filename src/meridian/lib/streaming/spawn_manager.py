@@ -30,7 +30,11 @@ from meridian.lib.state import spawn_store
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.spawn_signals import write_accepted_signals
 from meridian.lib.streaming.completion_contracts import CompletionCleanupRequest
-from meridian.lib.streaming.control_socket import ControlSocketServer, control_socket_path
+from meridian.lib.streaming.control_socket import (
+    ControlSocketServer,
+    control_socket_path,
+    legacy_control_socket_path,
+)
 from meridian.lib.streaming.drain_coordinator import DrainPlan
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.drain_policy import TURN_BOUNDARY_EVENT_TYPE
@@ -71,7 +75,11 @@ def _default_control_server_factory(
         await end_stretch_on_delivery(manager.runtime_root, str(spawn_id), delivery)
         return delivery
 
-    return ControlSocketServer(socket_path, MessageRoute(deliver))
+    return ControlSocketServer(
+        socket_path,
+        MessageRoute(deliver),
+        legacy_socket_path=legacy_control_socket_path(manager.runtime_root, spawn_id),
+    )
 
 
 def _build_spawn_application_service(

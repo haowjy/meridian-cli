@@ -11,10 +11,18 @@ const LAUNCH_PROMPT_ENV = "_MERIDIAN_PI_LAUNCH_PROMPT";
 // Same limit and read timeout as the Python ControlSocketServer.
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const REQUEST_READ_TIMEOUT_MS = 10_000;
-// Well under the sender's 30 s discovery timeout so a send during a gap waits and lands.
-const HEAL_INTERVAL_MS = 2_000;
+const UNSUPPORTED_SOCKET_CODES = new Set(["EOPNOTSUPP", "ENOTSUP", "EPERM"]);
 
-type SocketIdentity = { dev: number; ino: number };
+function formatBindError(socketPath: string, error: Error): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code && UNSUPPORTED_SOCKET_CODES.has(code)) {
+    return (
+      `cannot bind control socket at ${socketPath} (${error.message}); ` +
+      `set MERIDIAN_HOME to a local filesystem that supports Unix domain sockets`
+    );
+  }
+  return error.message;
+}
 
 // Every failure here is a refusal before Pi got the text, so it carries kind "refused" like
 // the Python server's `_refusal`: a failure without a kind reads as maybe delivered.
@@ -65,9 +73,6 @@ function decodeRequest(raw: Buffer): { text: string } | { error: string } {
 
 class MessageListener {
   private server: net.Server | null = null;
-  private boundIdentity: SocketIdentity | null = null;
-  private healTimer: ReturnType<typeof setInterval> | null = null;
-  private healing = false;
   private stopped = false;
   private readonly connections = new Set<net.Socket>();
   private compacting = false;
@@ -95,27 +100,14 @@ class MessageListener {
       reported = true;
       onError(error);
     });
-    server.once("listening", () => {
-      if (this.stopped) {
-        server.close();
-        return;
-      }
-      this.boundIdentity = this.readSocketIdentity();
-      this.startHealTimer();
-    });
     this.server = server;
     server.listen(this.socketPath);
   }
 
   stop(): void {
     this.stopped = true;
-    if (this.healTimer !== null) {
-      clearInterval(this.healTimer);
-      this.healTimer = null;
-    }
     const server = this.server;
     this.server = null;
-    this.boundIdentity = null;
     for (const socket of this.connections) socket.destroy();
     // Closing a unix server unlinks its path.
     server?.close();
@@ -124,81 +116,6 @@ class MessageListener {
     } catch {
       // Best-effort cleanup if stop() raced a failed or pending bind.
     }
-  }
-
-  private readSocketIdentity(): SocketIdentity | null {
-    try {
-      const info = lstatSync(this.socketPath);
-      return info.isSocket() ? { dev: info.dev, ino: info.ino } : null;
-    } catch {
-      return null;
-    }
-  }
-
-  private socketIntact(): boolean {
-    if (this.boundIdentity === null) return false;
-    const current = this.readSocketIdentity();
-    return (
-      current !== null &&
-      current.dev === this.boundIdentity.dev &&
-      current.ino === this.boundIdentity.ino
-    );
-  }
-
-  private startHealTimer(): void {
-    if (this.stopped || this.healTimer !== null) return;
-    const timer = setInterval(() => this.checkAndHeal(), HEAL_INTERVAL_MS);
-    // Never keep Pi alive on its own.
-    timer.unref();
-    this.healTimer = timer;
-  }
-
-  private checkAndHeal(): void {
-    if (this.stopped || this.healing) return;
-    if (this.socketIntact()) return;
-    this.healOnce();
-  }
-
-  private healOnce(): void {
-    try {
-      prepareSocketDirectory(path.dirname(this.socketPath));
-    } catch {
-      return;
-    }
-    const oldServer = this.server;
-    this.server = null;
-    this.boundIdentity = null;
-    // Close the retired listener before binding the new one: libuv's uv__pipe_close
-    // unlinks the path synchronously without checking the inode, so closing after
-    // rebind would delete the new socket. In-flight connections on oldServer stay
-    // open and still get their response; the sender's 30 s wait absorbs the brief gap.
-    oldServer?.close();
-    // The launcher holds this spawn's launch.lock for the endpoint lifetime, so any
-    // foreign entry at this path is stale and safe to replace.
-    try {
-      unlinkIfPresent(this.socketPath);
-    } catch {
-      return;
-    }
-    const server = net.createServer((socket) => this.serve(socket));
-    this.healing = true;
-    this.server = server;
-    server.on("error", () => {
-      this.healing = false;
-      if (this.server === server) {
-        this.server = null;
-        this.boundIdentity = null;
-      }
-    });
-    server.once("listening", () => {
-      this.healing = false;
-      if (this.stopped) {
-        server.close();
-        return;
-      }
-      this.boundIdentity = this.readSocketIdentity();
-    });
-    server.listen(this.socketPath);
   }
 
   private serve(socket: net.Socket): void {
@@ -273,9 +190,9 @@ export default function meridianMessageExtension(pi: ExtensionAPI): void {
     const off = (message: string): void =>
       ctx.ui.notify(`Meridian messaging is off: ${message}`, "warning");
     try {
-      listener.start((error) => off(error.message));
+      listener.start((error) => off(formatBindError(socketPath, error)));
     } catch (error) {
-      off((error as Error).message);
+      off(formatBindError(socketPath, error as Error));
     }
   };
 
