@@ -275,17 +275,7 @@ async def _send_to_session(
         )
 
     discovery_deadline = time.monotonic() + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
-    first_attempt = True
     while True:
-        if not first_attempt:
-            record = read_derived(runtime_root, spawn_id)
-            if record is not None and receiver.chat_id is None:
-                receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-            if (failure := ended(record)) is not None:
-                return failure
-            assert record is not None
-        first_attempt = False
-
         try:
             reader, writer = await asyncio.open_unix_connection(str(socket_path))
             break
@@ -301,10 +291,6 @@ async def _send_to_session(
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         remaining = discovery_deadline - time.monotonic()
         if remaining <= 0:
-            record = read_derived(runtime_root, spawn_id)
-            if (failure := ended(record)) is not None:
-                return failure
-            assert record is not None
             if record.kind == "primary":
                 remedy = (
                     "It may run without a message channel or on an older build whose socket "
@@ -326,6 +312,13 @@ async def _send_to_session(
                 no_route += "."
             return Failed("no_route", no_route, receiver)
         await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
+        # A runner that died releases its launch lock, so the derived row ends the wait.
+        record = read_derived(runtime_root, spawn_id)
+        if record is not None and receiver.chat_id is None:
+            receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
+        if (failure := ended(record)) is not None:
+            return failure
+        assert record is not None
 
     def may_have_arrived(why: str) -> Failed:
         return Failed(

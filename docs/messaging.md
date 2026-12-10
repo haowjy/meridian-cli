@@ -211,7 +211,7 @@ command includes `--machine`.
 | `ambiguous` | The ID names more than one session, or a project has two clones |
 | `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
 | `not_running` | The session or chat has ended or is no longer reachable; use the saved message if one was written |
-| `no_route` | The session is running but its control socket is missing (see the harness notes), or no `[message] people` program |
+| `no_route` | The session is running but its control socket stayed missing or refused connections for 30 seconds (see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |
 | `sandboxed` | A harness sandbox blocks the call |
 | `refused` | The caller's role or project doesn't allow it |
