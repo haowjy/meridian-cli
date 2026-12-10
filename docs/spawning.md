@@ -319,11 +319,12 @@ STATE says what the session is doing:
 | `idle 17m (warm)` | Idle for 17 minutes, its prompt cache still warm: a message is cheap |
 | `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless you add `--wake` |
 | `idle` | Idle, with no turn timed yet |
-| `no route` | Running, but a message could not reach it |
 
-When every row reads `no route`, `meridian live` most likely ran in a sandbox with its own
-`/tmp`, which hides every session's message socket, and the footer says so. Run it through the
-`meridian` MCP tool, or from a terminal, to see the real state.
+A session whose message socket can't be reached keeps its state and adds `, no route` (for
+example, `working, no route` or `idle 47m (COLD), no route`). When every row shows `, no route`,
+`meridian live` most likely ran in a sandbox that blocks access to their message sockets
+(under `~/.meridian/s/`), and the footer says so; run it through the `meridian` MCP tool, or
+from a terminal, to check reachability.
 
 `(you)` marks the session that ran the command. CHILDREN counts the spawns running under the
 session at any depth; `meridian spawn tree <chat>` shows them. TERM is the tmux

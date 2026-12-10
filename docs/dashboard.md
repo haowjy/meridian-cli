@@ -137,8 +137,9 @@ a LAN address or a Tailscale name it answers `400 Invalid host header`.
 request. An old server can misread state the new version writes, so stop it and run
 `meridian dashboard` again.
 
-**A session shows `no route`.** Meridian can't reach its message socket, usually because the
-session runs in a sandbox. Its state comes from what it last recorded.
+**A session shows `, no route`.** Meridian can't reach its message socket, usually because the
+session runs in a sandbox or its socket file was removed. Its state still comes from what it
+last recorded.
 
 **A session says it has no transcript yet.** It has not finished its first turn; open it again
 later. One that says it has no transcript stopped before its first turn finished. Either way the

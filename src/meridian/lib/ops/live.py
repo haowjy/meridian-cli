@@ -39,14 +39,15 @@ class LiveOutput(BaseModel):
         rows = [entry for entry in self.listing.spawns if entry.primary is not None]
         if not rows:
             return f"No live primary sessions on {machine_label()}."
-        reachable = sum(1 for entry in rows if entry.primary and entry.primary.reachable)
+        now = datetime.now(UTC)
+        statuses = [(entry, primary_status(entry, now)) for entry in rows]
+        reachable = sum(1 for _, status in statuses if status.reachable)
         counts = [f"{reachable} reachable"]
         if len(rows) > reachable:
             counts.append(f"{len(rows) - reachable} no route")
         title = f"LIVE PRIMARIES ({machine_label()} · {', '.join(counts)})"
         table = [["CHAT", "PROJECT", "AGENT", "WORK", "STATE", "CHILDREN", "TERM"]]
-        now = datetime.now(UTC)
-        table.extend(_row(entry, now) for entry in rows)
+        table.extend(_row(entry, status) for entry, status in statuses)
         # Narrow terminals lose TERM, CHILDREN, then AGENT; AGENT and WORK clip.
         lines = [title, "", tabular(table, free_text=(2, 3), drop=(6, 5, 2), header=True)]
         if self.details:
@@ -97,7 +98,7 @@ _ACTIVITY = {
 }
 
 
-PrimaryState = Literal["waiting", "working", "idle", "unreachable"]
+PrimaryState = Literal["waiting", "working", "idle"]
 
 
 class PrimaryStatus(BaseModel):
@@ -110,6 +111,8 @@ class PrimaryStatus(BaseModel):
     spawns running under an idle primary leave it ``idle``."""
     warm: bool
     """Idle, and a message still reaches its prompt cache."""
+    reachable: bool
+    """Whether `meridian message` can reach the session's control socket."""
     words: str
 
 
@@ -118,9 +121,7 @@ def primary_status(entry: SpawnListEntry, now: datetime) -> PrimaryStatus:
     assert primary is not None
     state: PrimaryState
     warm = False
-    if not primary.reachable:
-        state, words = "unreachable", "no route"
-    elif entry.idle is not None:
+    if entry.idle is not None:
         state, words = "idle", f"idle {_age(entry.idle.since, now)}"
         if entry.idle.warm_until is not None:
             warm = now < datetime.fromisoformat(entry.idle.warm_until.replace("Z", "+00:00"))
@@ -137,10 +138,12 @@ def primary_status(entry: SpawnListEntry, now: datetime) -> PrimaryStatus:
         words = _ACTIVITY.get(entry.activity or "", entry.activity or "running")
     if primary.is_caller:
         words += " (you)"
-    return PrimaryStatus(state=state, warm=warm, words=words)
+    if not primary.reachable:
+        words += ", no route"
+    return PrimaryStatus(state=state, warm=warm, reachable=primary.reachable, words=words)
 
 
-def _row(entry: SpawnListEntry, now: datetime) -> list[str]:
+def _row(entry: SpawnListEntry, status: PrimaryStatus) -> list[str]:
     primary = entry.primary
     assert primary is not None
     term = primary.mux_terminal
@@ -149,7 +152,7 @@ def _row(entry: SpawnListEntry, now: datetime) -> list[str]:
         entry.located.project_name if entry.located else "-",
         _agent(entry),
         entry.work_id or "-",
-        primary_status(entry, now).words,
+        status.words,
         f"{primary.active_children} active" if primary.active_children else "-",
         (term.label if term is not None else "") or "-",
     ]
