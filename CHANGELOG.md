@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-10
+
+### Changed
+- When `meridian message` finds a session running but unreachable (`no_route`), it now saves your text and prints how to deliver it, as it already does for sessions that have ended or gone cold: resend with `meridian message <id> --prompt-file <path>` once it's reachable, or end it and relaunch with `--continue`, which keeps its address. `--json` carries the same `error.saved_path`, `error.command` and `error.alternative_command` fields as `not_running`.
+- While it waits up to 30 seconds for a session on this machine to accept the message, `meridian message` prints one line on stderr after 2 seconds instead of waiting silently.
+
 ## [0.36.0] - 2026-12-10
 
 ### Upgrade notes
