@@ -11,6 +11,7 @@ import dataclasses
 import errno
 import json
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -81,6 +82,7 @@ from meridian.lib.utils.json_shapes import json_object
 _RESPONSE_TIMEOUT_SECONDS = SEND_TIMEOUT_SECONDS + 2.0
 _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS = 30.0
 _ENDPOINT_DISCOVERY_POLL_SECONDS = 0.1
+_DISCOVERY_WAIT_NOTICE_SECONDS = 2.0
 # Connect failures that mean the socket is not ready yet (starting up or reopening).
 _CONNECT_RETRY_ERRNOS = frozenset(
     {errno.ENOENT, errno.ECONNREFUSED, errno.ENOTSOCK, errno.ENOTDIR, errno.EISDIR}
@@ -195,6 +197,7 @@ async def _send_to_session(
     sender_spawn_id: str | None,
     sender_project_root: Path | None,
     wake: bool,
+    on_wait: Callable[[str], None] | None = None,
 ) -> MessageResult:
     """Deliver through a session's control socket.
 
@@ -284,7 +287,9 @@ async def _send_to_session(
             receiver,
         )
 
-    discovery_deadline = time.monotonic() + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
+    discovery_started = time.monotonic()
+    discovery_deadline = discovery_started + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
+    wait_notified = False
     reader: asyncio.StreamReader | None = None
     writer: asyncio.StreamWriter | None = None
     last_errno: int | None = None
@@ -313,25 +318,32 @@ async def _send_to_session(
         remaining = discovery_deadline - time.monotonic()
         if remaining <= 0:
             if record.kind == "primary":
-                remedy = (
-                    "It may run without a message channel or its socket was removed: "
-                    "relaunch it or deliver through its terminal"
-                )
+                cause = "It may run without a message channel or its socket was removed."
+                terminal = ", or paste it into its terminal"
             else:
-                remedy = (
-                    "Its socket may have been removed, or the socket directory is blocked: "
-                    "relaunch it"
-                )
+                cause = "Its socket may have been removed, or the socket directory is blocked."
+                terminal = ""
             state = "is missing" if last_errno == errno.ENOENT else "is not accepting connections"
             no_route = (
                 f"spawn {spawn_id} is running, but its message socket ({socket_path}) {state}; "
-                f"nothing was sent. {remedy}"
+                f"nothing was sent. {cause} Resend when it's reachable, or end it and relaunch "
+                f"with --continue to keep its address (--from gives it a new ID){terminal}"
             )
             if sandbox is None:
                 no_route += f"; {SANDBOX_BLOCKED_SENTENCE}"
             else:
                 no_route += "."
-            return Failed("no_route", no_route, receiver)
+            return plan_retry(Failed("no_route", no_route, receiver), target, record)
+        if (
+            on_wait is not None
+            and not wait_notified
+            and time.monotonic() - discovery_started >= _DISCOVERY_WAIT_NOTICE_SECONDS
+        ):
+            wait_notified = True
+            on_wait(
+                f"Waiting for {spawn_id}'s message socket "
+                f"(up to {int(_ENDPOINT_DISCOVERY_TIMEOUT_SECONDS)} s)..."
+            )
         await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
         # A runner that died releases its launch lock, so the derived row ends the wait.
         record = read_derived(runtime_root, spawn_id)
@@ -439,7 +451,7 @@ def _delivered_or_failed(
     kind = error_kind(error.get("kind"), unknown="maybe_delivered")
     recovery = None
     retry = None
-    if kind in {"not_running", "cold"}:
+    if kind in {"not_running", "cold", "no_route"}:
         path, command, wake_command, alternative = (
             error.get(k) for k in ("saved_path", "command", "wake_command", "alternative_command")
         )
@@ -459,10 +471,12 @@ def _delivered_or_failed(
                 return None
 
             project = plan.get("project")
-            resume = session_id("resume", chat=False)
+            primary = kind == "no_route" and plan.get("primary") is True
+            resume = session_id("resume", chat=primary)
             wake = session_id("wake") if kind == "cold" else None
             # An older build sends no `moved_to`: its recovery is `--from` alone.
             moved_to = session_id("moved_to") if kind == "not_running" else None
+            resend = session_id("resend") if kind == "no_route" else None
             # An older build sends no list: its IDs keep their -C.
             claimed = plan.get("claimed")
             retry = Retry(
@@ -471,12 +485,18 @@ def _delivered_or_failed(
                 project=caller_path(project) if isinstance(project, str) else None,
                 wake=wake,
                 moved_to=moved_to,
+                resend=resend,
+                primary=primary,
                 # An older build sends none: `--continue` comes first, as it did there.
-                cache_expired=resume is not None and plan.get("cache_expired") is True,
+                cache_expired=(
+                    resend is None and resume is not None and plan.get("cache_expired") is True
+                ),
                 claimed=tuple(
-                    ref
-                    for ref in (resume, wake, moved_to)
-                    if ref is not None and isinstance(claimed, list) and ref in claimed
+                    dict.fromkeys(
+                        ref
+                        for ref in (resume, wake, moved_to, resend)
+                        if ref is not None and isinstance(claimed, list) and ref in claimed
+                    )
                 ),
             )
     return Failed(
@@ -534,6 +554,7 @@ async def send_message(
     filing: FilingOptions | None = None,
     machine: SavedMachine | None = None,
     machine_options: tuple[str, ...] = (),
+    on_wait: Callable[[str], None] | None = None,
 ) -> MessageResult:
     """Send *message* to the receiver *ref* names and return what happened.
 
@@ -610,6 +631,7 @@ async def send_message(
             sender_spawn_id=sender_spawn_id,
             sender_project_root=sender_project_root,
             wake=wake,
+            on_wait=on_wait,
         )
     except (AddressError, MachineError) as exc:
         return Failed(exc.kind, exc.text, receiver)

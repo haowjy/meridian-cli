@@ -75,6 +75,10 @@ def _read_message(message: str, prompt_file: str | None) -> tuple[str, Path | No
     return read_parameter_text(Carried.PROMPT, prompt_file, label="prompt"), Path(prompt_file)
 
 
+def _print_wait(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
 def run_message(
     ref: str,
     message: str,
@@ -107,6 +111,7 @@ def run_message(
                 filing=filing,
                 machine=forwarding.machine if forwarding is not None else None,
                 machine_options=forwarding.options if forwarding is not None else (),
+                on_wait=None if is_machine_call() else _print_wait,
             )
         )
         if isinstance(result, Failed) and not is_machine_call():

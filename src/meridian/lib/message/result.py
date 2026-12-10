@@ -76,7 +76,8 @@ class Recovery:
     wake_command: str | None = None
     alternative: str | None = None
     """The other way to use the text, when the recommended one may not be what the sender
-    wants: ``spawn --from`` after a ``/clear``, ``spawn --continue`` past the cache."""
+    wants: ``spawn --from`` after a ``/clear``, ``spawn --continue`` past the cache, or
+    ``--continue`` after ``no_route``."""
 
 
 @dataclass(frozen=True)
@@ -87,10 +88,14 @@ class Retry:
     wake: str | None = None
     moved_to: str | None = None
     """The chat the running session moved to (``/clear``), which a message reaches."""
+    resend: str | None = None
+    """The running session whose socket stayed unreachable (``no_route``)."""
+    primary: bool = False
+    """Whether ``resume`` continues a primary session (``meridian --continue``)."""
     cache_expired: bool = False
     """``resume``'s prompt cache has cooled since it finished, so ``--from`` comes first."""
-    # Of ``resume``, ``wake`` and ``moved_to``, the machine-wide IDs: they find their
-    # project from anywhere on their machine, so their commands carry no ``-C``. Decided
+    # Of ``resume``, ``wake``, ``moved_to`` and ``resend``, the machine-wide IDs: they find
+    # their project from anywhere on their machine, so their commands carry no ``-C``. Decided
     # where the session lives; the sender's machine has no claims for it.
     claimed: tuple[str, ...] = ()
 
@@ -160,6 +165,8 @@ def result_json(result: MessageResult) -> dict[str, object]:
                 "project": result.retry.project,
                 "wake": result.retry.wake,
                 "moved_to": result.retry.moved_to,
+                "resend": result.retry.resend,
+                "primary": result.retry.primary,
                 "cache_expired": result.retry.cache_expired,
                 "claimed": list(result.retry.claimed),
             }
