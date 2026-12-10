@@ -45,8 +45,8 @@ from meridian.lib.harness.claude_boundary import (
     read_observations,
 )
 from meridian.lib.harness.claude_idle import detect_ttl
-from meridian.lib.harness.claude_inbox import claude_primary_message_route
 from meridian.lib.harness.claude_mcp import CLAUDE_MCP_ARGS, MERIDIAN_MCP_TOOL
+from meridian.lib.harness.claude_peer_socket import claude_primary_message_route
 from meridian.lib.harness.claude_runtime_resolver import resolve_claude_runtime
 from meridian.lib.harness.claude_sessions import (
     candidate_claude_project_dirs,

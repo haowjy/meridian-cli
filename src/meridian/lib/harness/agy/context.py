@@ -30,7 +30,7 @@ _INJECTED = re.compile(
     r"(.*?)\n?^</SYSTEM_MESSAGE>",
     re.DOTALL | re.MULTILINE,
 )
-# What ``InboxEntry.render`` opens a queued message with. Such a message quotes whatever its
+# What ``TurnQueueEntry.render`` opens a queued message with. Such a message quotes whatever its
 # sender wrote, including a block's heading, so it never counts as the block itself.
 _QUEUED = re.compile(r"\[meridian:[^\]\s]+\]")
 

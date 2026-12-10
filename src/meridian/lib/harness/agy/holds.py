@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from meridian.env_registry import session_free_env
 from meridian.lib.core.delivery import DeliveryKind, MessageRoute, MessageSender
-from meridian.lib.harness.agy import inbox
+from meridian.lib.harness.agy import turn_queue
 from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl
 from meridian.lib.harness.agy.state import (
     agy_root,
@@ -515,7 +515,7 @@ async def _serve(
     from meridian.lib.launch.process.primary_control_socket import serving_route
 
     async def deliver(text: str, sender: MessageSender | None) -> DeliveryKind:
-        await asyncio.to_thread(inbox.enqueue, conversation, text, sender)
+        await asyncio.to_thread(turn_queue.enqueue, conversation, text, sender)
         return DeliveryKind.QUEUED
 
     async with serving_route(launch, MessageRoute(deliver)):

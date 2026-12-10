@@ -1,9 +1,7 @@
 # The machine inbox
 
 Messages addressed to no session wait under `~/.meridian/machine/inbox/` until a session
-takes one. Nothing drains it. `store.py` is the only writer of that directory. The harness
-queues also called "inbox" (`harness/claude_inbox.py`, `harness/agy/inbox.py`) are a
-different thing: each belongs to one session and empties itself.
+takes one. Nothing drains it. `store.py` is the only writer of that directory.
 
 ## Layout
 

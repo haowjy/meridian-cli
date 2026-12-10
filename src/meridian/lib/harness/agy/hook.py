@@ -22,7 +22,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from meridian.lib.harness.agy import guidance, inbox
+from meridian.lib.harness.agy import guidance, turn_queue
 from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.commands import HOOK_EVENTS
 from meridian.lib.harness.agy.context import Segment, read_segment, scan_since
@@ -103,7 +103,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         # Under the conversation's lock, so a notice sweep that is settling this
         # conversation finishes first. A held lock means a sweep is mid-notice (seconds):
         # skip this call and register on the next hook instead of making the model wait.
-        with inbox.hold(conversation, wait=inbox.HOOK_LOCK_WAIT_SECONDS) as acquired:
+        with turn_queue.hold(conversation, wait=turn_queue.HOOK_LOCK_WAIT_SECONDS) as acquired:
             if not acquired:
                 return None
             request = _register(proc_dir, conversation, payload, registration)
@@ -121,15 +121,16 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             registration=registration,
         )
     except Exception:
-        # Guidance and the inbox are independent: a failure in either loses only its own.
+        # Guidance and the turn queue are independent: a failure in either loses only its own.
         _log_error("guidance")
         texts = []
     try:
         texts.extend(
-            entry.render() for entry in inbox.claim(conversation, transcript, proc_dir=proc_dir)
+            entry.render()
+            for entry in turn_queue.claim(conversation, transcript, proc_dir=proc_dir)
         )
     except Exception:
-        _log_error("inbox")
+        _log_error("turn_queue")
     if event == "PreInvocation" and child_stamp_path(proc_dir, conversation).exists():
         try:
             from meridian.lib.core.logging import configure_logging
@@ -167,7 +168,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
     transcript = payload.get("transcriptPath")
     transcript = transcript if isinstance(transcript, str) else None
     try:
-        inbox.confirm(conversation, transcript)
+        turn_queue.confirm(conversation, transcript)
     except Exception:
         _log_error("confirm")
     asked = asked_path(proc_dir, conversation)

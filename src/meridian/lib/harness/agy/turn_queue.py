@@ -1,11 +1,11 @@
-"""Per-conversation message inbox for ``agy``, drained by the ``PreInvocation`` hook.
+"""Per-conversation turn queue for ``agy``, drained by the ``PreInvocation`` hook.
 
 ``agy`` has no push channel, so a message waits in ``inbox/<conversation>.jsonl`` until
 the next model call (an idle session's watcher, ``watch.py``, exits to make one). ``claim``
 moves the queue to ``inflight/<conversation>.jsonl``, noting how long the transcript was,
 and the model call shows it. The turn's ``Stop`` hook runs ``confirm``: it looks for each
 entry's marker in what the transcript gained since, and an entry it lacks goes back to the
-inbox, which wakes an idle session. A turn with no ``Stop`` (Esc) leaves its batch in
+queue, which wakes an idle session. A turn with no ``Stop`` (Esc) leaves its batch in
 flight for a later ``Stop``. Delivery is at least once.
 
 Writers take the conversation's lock blocking. The hook never waits long: ``claim`` takes it
@@ -52,7 +52,7 @@ HOOK_LOCK_WAIT_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
-class InboxEntry:
+class TurnQueueEntry:
     id: str
     text: str
     # None when the message had no sender identity: nobody can be told it was not delivered.
@@ -158,8 +158,8 @@ def enqueue(
     *,
     expires_at: int | None = None,
     quiet: tuple[Path, int] | None = None,
-) -> InboxEntry:
-    entry = InboxEntry(
+) -> TurnQueueEntry:
+    entry = TurnQueueEntry(
         id=uuid.uuid4().hex[:12],
         text=text,
         sender=sender,
@@ -185,17 +185,17 @@ def enqueue(
     return entry
 
 
-def _read_entries(path: Path) -> list[InboxEntry]:
+def _read_entries(path: Path) -> list[TurnQueueEntry]:
     try:
         raw = path.read_text()
     except OSError:
         return []
-    entries: list[InboxEntry] = []
+    entries: list[TurnQueueEntry] = []
     for line in raw.splitlines():
         try:
             doc = json.loads(line)
             entries.append(
-                InboxEntry(
+                TurnQueueEntry(
                     id=str(doc["id"]),
                     text=str(doc["text"]),
                     sender=MessageSender(**doc["sender"]) if doc.get("sender") else None,
@@ -211,7 +211,7 @@ def _read_entries(path: Path) -> list[InboxEntry]:
     return entries
 
 
-def _write_entries(path: Path, entries: list[InboxEntry]) -> None:
+def _write_entries(path: Path, entries: list[TurnQueueEntry]) -> None:
     if not entries:
         path.unlink(missing_ok=True)
         return
@@ -224,7 +224,7 @@ def _write_entries(path: Path, entries: list[InboxEntry]) -> None:
     )
 
 
-def _write_inbox(conversation_id: str, entries: list[InboxEntry]) -> None:
+def _write_queue(conversation_id: str, entries: list[TurnQueueEntry]) -> None:
     _write_entries(inbox_path(conversation_id), entries)
     _stamp(conversation_id)
 
@@ -247,12 +247,12 @@ def _stamp(conversation_id: str) -> None:
     atomic_write_text(stamp, "", durable=False)
 
 
-def _merge(*groups: list[InboxEntry]) -> list[InboxEntry]:
+def _merge(*groups: list[TurnQueueEntry]) -> list[TurnQueueEntry]:
     """One entry per id, in first-seen order. A crash between two writes leaves an id in
     both files; the copy with more ``attempts`` wins (the later group's on a tie), so
     ``MAX_ATTEMPTS`` still bounds it and the model is shown it once."""
 
-    merged: dict[str, InboxEntry] = {}
+    merged: dict[str, TurnQueueEntry] = {}
     for entry in (e for group in groups for e in group):
         seen = merged.get(entry.id)
         if seen is None or entry.attempts >= seen.attempts:
@@ -266,7 +266,7 @@ def claim(
     *,
     proc_dir: Path,
     clock: Clock | None = None,
-) -> list[InboxEntry]:
+) -> list[TurnQueueEntry]:
     """Move the queued messages in flight and return them for the hook to inject.
 
     Returns nothing when the queue is empty or another process holds the lock.
@@ -275,8 +275,8 @@ def claim(
     with _locked(conversation_id, wait=0) as acquired:
         if not acquired:
             return []
-        inbox = inbox_path(conversation_id)
-        entries = _read_entries(inbox)
+        queue_file = inbox_path(conversation_id)
+        entries = _read_entries(queue_file)
         process = None
         watching = False
         if any(e.quiet_process == proc_dir.name for e in entries) and is_quiet(
@@ -284,8 +284,8 @@ def claim(
         ):
             process = proc_dir.name
             watching = watcher_running(proc_dir, conversation_id, create=False)
-        queued: list[InboxEntry] = []
-        deferred: list[InboxEntry] = []
+        queued: list[TurnQueueEntry] = []
+        deferred: list[TurnQueueEntry] = []
         now_ms = (time.time() if clock is None else clock.time()) * 1000
         for entry in entries:
             if entry.quiet_process is not None:
@@ -300,7 +300,7 @@ def claim(
                 queued.append(entry)
         if not queued:
             if len(deferred) != len(entries) or not deferred:
-                _write_inbox(conversation_id, deferred)
+                _write_queue(conversation_id, deferred)
             return []
         offset = _transcript_size(transcript_path)
         batch = [replace(e, attempts=e.attempts + 1, offset=offset) for e in queued]
@@ -309,7 +309,7 @@ def claim(
             inflight_path(conversation_id),
             _merge(_read_entries(inflight_path(conversation_id)), batch),
         )
-        _write_inbox(conversation_id, deferred)
+        _write_queue(conversation_id, deferred)
         return batch
 
 
@@ -351,8 +351,8 @@ def confirm(
         missing = [e for e in missing if e.quiet_process is None and not e.expired(now_ms)]
         retry = [e for e in missing if e.attempts < MAX_ATTEMPTS]
         if retry:
-            # Inbox first: a crash between the two writes repeats entries, never loses them.
-            _write_inbox(conversation_id, _merge(retry, _read_entries(inbox_path(conversation_id))))
+            # Queue first: a crash between the two writes repeats entries, never loses them.
+            _write_queue(conversation_id, _merge(retry, _read_entries(inbox_path(conversation_id))))
         _write_entries(
             flight,
             [
@@ -365,7 +365,7 @@ def confirm(
 def settle_undelivered(
     conversation_id: str,
     transcript_path: str | None,
-    settle: Callable[[InboxEntry], None],
+    settle: Callable[[TurnQueueEntry], None],
     is_open: Callable[[], bool],
 ) -> None:
     """Call ``settle`` for each message the session never showed the model, then forget it.
@@ -394,11 +394,11 @@ def settle_undelivered(
             if f"meridian:{e.id}]".encode() not in transcript
         ]
         # One file from here on: a crash between these two steps repeats entries, never loses.
-        _write_inbox(conversation_id, owed)
+        _write_queue(conversation_id, owed)
         inflight_path(conversation_id).unlink(missing_ok=True)
         for position, entry in enumerate(owed, start=1):
             settle(entry)
-            _write_inbox(conversation_id, owed[position:])
+            _write_queue(conversation_id, owed[position:])
 
 
 def _transcript_size(transcript_path: str | None) -> int | None:
@@ -426,7 +426,7 @@ def _read_transcript(transcript_path: str | None, start: int) -> bytes:
 __all__ = [
     "HOOK_LOCK_WAIT_SECONDS",
     "MAX_ATTEMPTS",
-    "InboxEntry",
+    "TurnQueueEntry",
     "claim",
     "confirm",
     "enqueue",

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from meridian.lib.harness.agy import inbox, watch
+from meridian.lib.harness.agy import turn_queue, watch
 from meridian.lib.harness.agy.state import (
     busy_path,
     child_stamp_path,
@@ -76,7 +76,7 @@ async def test_idle_session_wakes_for_a_message_that_arrives_after_the_watcher_s
 ) -> None:
     async with _watcher(proc_dir) as watcher:
         await _ready(watcher)
-        inbox.enqueue(CONVERSATION, "hello", None)
+        turn_queue.enqueue(CONVERSATION, "hello", None)
         await _exit_line(watcher, b"message arrived")
 
 
@@ -84,7 +84,7 @@ async def test_idle_session_wakes_for_a_message_that_arrives_after_the_watcher_s
 async def test_busy_session_is_never_woken_and_a_stuck_old_entry_is_not_a_reason(
     proc_dir: Path,
 ) -> None:
-    inbox.enqueue(CONVERSATION, "stuck before the watcher started", None)
+    turn_queue.enqueue(CONVERSATION, "stuck before the watcher started", None)
     busy = busy_path(proc_dir, CONVERSATION)
     busy.parent.mkdir(parents=True)
     busy.touch()
@@ -96,7 +96,7 @@ async def test_busy_session_is_never_woken_and_a_stuck_old_entry_is_not_a_reason
         await _read_until(watcher, lambda line: line == "idle poll")
 
         busy.touch()
-        inbox.enqueue(CONVERSATION, "arrives mid-turn", None)
+        turn_queue.enqueue(CONVERSATION, "arrives mid-turn", None)
         inode = stamp.stat().st_ino
         await _read_until(watcher, lambda line: line.startswith(f"busy {inode}:"))
         await _read_until(watcher, lambda line: line.startswith(f"busy {inode}:"))
@@ -112,7 +112,7 @@ async def test_second_watcher_says_one_runs_and_exits(proc_dir: Path) -> None:
         async with _watcher(proc_dir) as second:
             await _exit_line(second, b"already runs")
         assert watch.watcher_running(proc_dir, CONVERSATION)
-        inbox.enqueue(CONVERSATION, "ends the first watcher with the test", None)
+        turn_queue.enqueue(CONVERSATION, "ends the first watcher with the test", None)
         await _exit_line(first, b"message arrived")
 
 

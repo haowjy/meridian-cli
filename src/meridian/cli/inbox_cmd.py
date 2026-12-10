@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from typing import Annotated, Final, Never
 
@@ -73,6 +74,14 @@ def _print(payload: Mapping[str, object], text: str) -> None:
         print(text)
 
 
+def _close_stdout() -> None:
+    with suppress(OSError, ValueError):
+        sys.stdout.flush()
+    if sys.stdout is sys.__stdout__:
+        with suppress(OSError, ValueError):
+            sys.stdout.close()
+
+
 @contextmanager
 def _inbox_command() -> Generator[InboxCaller]:
     """Resolve the caller, print a refusal as ``meridian message`` prints its own, and
@@ -99,6 +108,7 @@ def _inbox_command() -> Generator[InboxCaller]:
             text += _held_by(exc.claim)
         raise SystemExit(print_result(Failed(exc.kind, text), json_mode=_json_mode())) from None
     finally:
+        _close_stdout()
         prune_if_due(datetime.now(UTC))
 
 
