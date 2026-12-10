@@ -54,7 +54,10 @@ socket path's `(st_dev, st_ino)` every few seconds (well under the sender's 30 s
 wait). If the file or directory is missing or replaced, it recreates the directory, binds
 a new listener on the same path, then closes the old one so in-flight requests on the old
 listener still complete. On Python 3.13+, `cleanup_socket=False` keeps closing a retired
-listener from unlinking a rebound file; `stop()` cancels the task before unlinking.
+listener from unlinking a rebound file; `stop()` cancels the task before unlinking. Pi's
+primary extension (`pi_runtime/extensions/meridian-message/src/index.ts`) runs the same
+self-heal on an unref'd timer, closing the retired listener before rebinding because libuv
+unlinks the path unconditionally on `close()`.
 
 The socket accepts one newline-delimited JSON `user_message` request per connection. A
 successful response distinguishes `posted` (written, no receipt) from `acknowledged`
