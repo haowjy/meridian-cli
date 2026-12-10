@@ -248,15 +248,25 @@ async def _send_to_session(
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         remaining = discovery_deadline - time.monotonic()
         if remaining <= 0:
-            older = (
-                "; a primary may have been started by an older build (relaunch it)"
-                " or run without a message channel"
-                if record.kind == "primary"
-                else ""
+            if record.kind == "primary":
+                remedy = (
+                    "A current runner restores a removed socket within seconds (retry); "
+                    "if this primary runs without a message channel or on an older build, "
+                    "relaunch it or deliver through its terminal"
+                )
+            else:
+                remedy = (
+                    "A current runner restores a removed socket within seconds (retry); "
+                    "otherwise relaunch it or deliver through its terminal"
+                )
+            no_route = (
+                f"spawn {spawn_id} is running, but its message socket ({socket_path}) is missing; "
+                f"nothing was sent. {remedy}"
             )
-            no_route = f"spawn {spawn_id} has no message route{older}"
             if sandbox is None:
                 no_route += f"; {SANDBOX_BLOCKED_SENTENCE}"
+            else:
+                no_route += "."
             return Failed("no_route", no_route, receiver)
         await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
 

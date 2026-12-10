@@ -4,11 +4,14 @@ import asyncio
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import socket
 import stat
+import sys
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal, cast
@@ -17,6 +20,8 @@ from meridian.lib.core.delivery import DeliveryRefused, MessageRoute, MessageSen
 from meridian.lib.core.types import SpawnId
 from meridian.lib.platform import IS_WINDOWS
 from meridian.lib.platform.atomic import atomic_replace
+
+logger = logging.getLogger(__name__)
 
 # Fixed, not TMPDIR: runner and client may have different TMPDIRs, and macOS's is long
 # enough to push a socket past sun_path's 104 bytes.
@@ -27,6 +32,8 @@ MAX_REQUEST_BYTES = 16 * 1024 * 1024
 # A client that connects and stays silent must not pin a handler, or hang stop().
 _REQUEST_READ_TIMEOUT_SECONDS = 10.0
 _STOP_WAIT_SECONDS = 5.0
+# Well under the sender's 30 s discovery timeout so a send during a gap waits and lands.
+_HEAL_INTERVAL_SECONDS = 2.0
 # bind() creates the file before the kernel publishes the bound socket.
 _STALE_SOCKET_AGE_SECONDS = 120
 
@@ -94,6 +101,29 @@ def _sweep_stale_sockets(own_path: Path) -> None:
                     os.unlink(entry.path)
 
 
+async def _start_unix_server(
+    client_connected_cb: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]],
+    path: Path,
+    *,
+    limit: int,
+) -> asyncio.AbstractServer:
+    # Python >=3.13 unlinks the socket path on close() when the inode still matches.
+    # Disable that so closing a retired listener after a heal can never unlink a rebound
+    # file (even on inode reuse); ControlSocketServer.stop() owns unlinking.
+    if sys.version_info >= (3, 13):
+        return await asyncio.start_unix_server(
+            client_connected_cb,
+            path=str(path),
+            limit=limit,
+            cleanup_socket=False,
+        )
+    return await asyncio.start_unix_server(
+        client_connected_cb,
+        path=str(path),
+        limit=limit,
+    )
+
+
 class ControlSocketServer:
     """Serve one control socket endpoint: each request is one message for the route."""
 
@@ -103,6 +133,10 @@ class ControlSocketServer:
         self._route = route
         self._server: asyncio.AbstractServer | None = None
         self._port: int | None = None
+        self._bound_identity: tuple[int, int] | None = None
+        self._heal_task: asyncio.Task[None] | None = None
+        self._retiring: set[asyncio.Task[None]] = set()
+        self._stopping = False
 
     @property
     def endpoint(self) -> str:
@@ -146,11 +180,90 @@ class ControlSocketServer:
 
         prepare_socket_directory(self._socket_path.parent)
         _sweep_stale_sockets(self._socket_path)
-        # The runner holds this spawn's launch.lock for the endpoint lifetime.
-        self._socket_path.unlink(missing_ok=True)
-        self._server = await asyncio.start_unix_server(
-            self._handle_client, path=str(self._socket_path), limit=MAX_REQUEST_BYTES
+        self._stopping = False
+        self._server, self._bound_identity = await self._bind_unix()
+        self._heal_task = asyncio.create_task(
+            self._heal_loop(),
+            name=f"meridian-control-socket-heal-{self._socket_path.name}",
         )
+
+    async def _bind_unix(self) -> tuple[asyncio.AbstractServer, tuple[int, int]]:
+        # The runner holds this spawn's launch.lock for the endpoint lifetime, so no other
+        # live runner binds this path; any file already here is stale or foreign and safe
+        # to replace.
+        self._socket_path.unlink(missing_ok=True)
+        server = await _start_unix_server(
+            self._handle_client,
+            self._socket_path,
+            limit=MAX_REQUEST_BYTES,
+        )
+        try:
+            bound = os.lstat(self._socket_path)
+        except BaseException:
+            server.close()
+            raise
+        return server, (bound.st_dev, bound.st_ino)
+
+    def _socket_intact(self) -> bool:
+        if self._bound_identity is None:
+            return False
+        try:
+            current = os.lstat(self._socket_path)
+        except OSError:
+            return False
+        return (
+            stat.S_ISSOCK(current.st_mode)
+            and (current.st_dev, current.st_ino) == self._bound_identity
+        )
+
+    async def _heal_once(self) -> None:
+        prepare_socket_directory(self._socket_path.parent)
+        new_server, new_identity = await self._bind_unix()
+        if self._stopping:
+            new_server.close()
+            return
+        old_server = self._server
+        self._server = new_server
+        self._bound_identity = new_identity
+        if old_server is not None:
+            # Close the old listener after the new one is bound so senders see no extra gap.
+            # In-flight connections on old_server finish before wait_closed() completes.
+            old_server.close()
+            task = asyncio.create_task(old_server.wait_closed())
+            self._retiring.add(task)
+            task.add_done_callback(self._retiring.discard)
+
+    async def _heal_loop(self) -> None:
+        last_error: str | None = None
+        while not self._stopping:
+            await asyncio.sleep(_HEAL_INTERVAL_SECONDS)
+            if self._stopping:
+                return
+            if self._socket_intact():
+                last_error = None
+                continue
+            try:
+                await self._heal_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                err = str(exc)
+                if err != last_error:
+                    logger.warning(
+                        "Failed to restore control socket %s: %s (will retry)",
+                        self._socket_path,
+                        exc,
+                    )
+                    last_error = err
+                else:
+                    logger.debug(
+                        "Still unable to restore control socket %s: %s",
+                        self._socket_path,
+                        exc,
+                    )
+            else:
+                last_error = None
+                logger.info("Restored missing control socket %s", self._socket_path)
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -222,7 +335,15 @@ class ControlSocketServer:
 
     async def stop(self) -> None:
 
+        self._stopping = True
+        heal_task, self._heal_task = self._heal_task, None
+        if heal_task is not None:
+            heal_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heal_task
+
         server, self._server = self._server, None
+        self._bound_identity = None
         if server is not None:
             server.close()
         # Unlink first: a client that keeps its connection open can delay wait_closed.
@@ -231,9 +352,21 @@ class ControlSocketServer:
             self._port_file.unlink(missing_ok=True)
         else:
             self._socket_path.unlink(missing_ok=True)
+        pending: list[Awaitable[object]] = []
         if server is not None:
+            pending.append(server.wait_closed())
+        retiring = tuple(self._retiring)
+        self._retiring.clear()
+        pending.extend(retiring)
+        if pending:
             with suppress(TimeoutError):
-                await asyncio.wait_for(server.wait_closed(), _STOP_WAIT_SECONDS)
+                await asyncio.wait_for(
+                    asyncio.gather(*pending, return_exceptions=True),
+                    _STOP_WAIT_SECONDS,
+                )
+            for task in retiring:
+                if not task.done():
+                    task.cancel()
 
 
 def _refusal(error: str) -> dict[str, object]:

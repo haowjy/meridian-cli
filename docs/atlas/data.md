@@ -178,7 +178,8 @@ root and never writes them.
 
 `/tmp/meridian-<uid>/control-<hash>.sock`, mode 0700, always under `/tmp` whatever `TMPDIR`
 says, so a sender in any environment computes the same name. The hash is SHA-256 of the
-runtime root and spawn ID. A socket exists only while its spawn runs, and stale ones are swept.
+runtime root and spawn ID. A socket exists only while its spawn runs, stale ones are swept,
+and a running server recreates its directory and rebinds if the file is removed.
 
 - Kind: files
 - Paths: `src/meridian/lib/streaming/control_socket.py`
