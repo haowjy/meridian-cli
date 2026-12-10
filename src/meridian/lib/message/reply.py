@@ -22,10 +22,7 @@ from meridian.lib.state.saved_machines import (
     read_saved_machines,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
-from meridian.lib.streaming.control_socket import (
-    control_socket_path,
-    legacy_control_socket_path,
-)
+from meridian.lib.streaming.control_socket import candidate_socket_paths
 
 if TYPE_CHECKING:
     from meridian.lib.machines.caller import MachineCaller
@@ -137,11 +134,7 @@ def can_receive_reply(sender: SpawnRecord, sender_root: Path) -> bool:
 
     if not is_active_spawn_status(sender.status):
         return False
-    socket_path = control_socket_path(sender_root, sender.id)
-    if socket_path.exists():
-        return True
-    legacy_path = legacy_control_socket_path(sender_root, sender.id)
-    return legacy_path != socket_path and legacy_path.exists()
+    return any(path.exists() for path in candidate_socket_paths(sender_root, sender.id))
 
 
 __all__ = [

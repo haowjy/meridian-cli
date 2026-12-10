@@ -92,6 +92,24 @@ def control_socket_path(runtime_root: Path, spawn_id: SpawnId | str) -> Path:
     return legacy_socket_directory() / f"control-{digest}.sock"
 
 
+def _is_trusted_legacy_directory(directory: Path) -> bool:
+    try:
+        directory_stat = directory.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(directory_stat.st_mode) and directory_stat.st_uid == os.getuid()
+
+
+def candidate_socket_paths(runtime_root: Path, spawn_id: SpawnId | str) -> tuple[Path, ...]:
+    """Control socket paths to try: new first, then legacy if its directory is ours."""
+
+    socket_path = control_socket_path(runtime_root, spawn_id)
+    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
+    if legacy_path == socket_path or not _is_trusted_legacy_directory(legacy_path.parent):
+        return (socket_path,)
+    return (socket_path, legacy_path)
+
+
 def prepare_socket_directory(path: Path) -> None:
 
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -102,10 +120,14 @@ def prepare_socket_directory(path: Path) -> None:
     path.chmod(0o700)
 
 
-def create_legacy_socket_link(socket_path: Path, legacy_path: Path | None) -> None:
-    """Point *legacy_path* at *socket_path* for one-minor 0.35 compatibility (best-effort)."""
+def create_legacy_socket_link(runtime_root: Path, spawn_id: SpawnId | str) -> None:
+    """Point the legacy /tmp path at the new socket for one-minor 0.35 compatibility."""
 
-    if IS_WINDOWS or legacy_path is None or legacy_path == socket_path:
+    if IS_WINDOWS:
+        return
+    socket_path = control_socket_path(runtime_root, spawn_id)
+    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
+    if legacy_path == socket_path:
         return
     try:
         prepare_socket_directory(legacy_path.parent)
@@ -120,26 +142,29 @@ def create_legacy_socket_link(socket_path: Path, legacy_path: Path | None) -> No
         )
 
 
-def remove_legacy_socket_link(socket_path: Path, legacy_path: Path | None) -> None:
-    """Remove *legacy_path* when it is a distinct compatibility symlink (best-effort)."""
+def remove_legacy_socket_link(runtime_root: Path, spawn_id: SpawnId | str) -> None:
+    """Remove the legacy /tmp compatibility symlink if present (best-effort)."""
 
-    if IS_WINDOWS or legacy_path is None or legacy_path == socket_path:
+    if IS_WINDOWS:
+        return
+    socket_path = control_socket_path(runtime_root, spawn_id)
+    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
+    if legacy_path == socket_path:
         return
     with suppress(OSError):
-        legacy_path.unlink(missing_ok=True)
+        if legacy_path.is_symlink():
+            legacy_path.unlink(missing_ok=True)
 
 
 @contextmanager
 def legacy_socket_link(runtime_root: Path, spawn_id: SpawnId | str) -> Generator[None]:
-    """Maintain the legacy /tmp symlink while an external binder (Pi) owns the socket."""
+    """Maintain the legacy /tmp symlink while a runner owns the spawn's control socket."""
 
-    socket_path = control_socket_path(runtime_root, spawn_id)
-    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
-    create_legacy_socket_link(socket_path, legacy_path)
+    create_legacy_socket_link(runtime_root, spawn_id)
     try:
         yield
     finally:
-        remove_legacy_socket_link(socket_path, legacy_path)
+        remove_legacy_socket_link(runtime_root, spawn_id)
 
 
 def _sweep_directory(directory: Path, *, skip_name: str | None, cutoff: float, uid: int) -> None:
@@ -188,15 +213,8 @@ def _sweep_stale_sockets(own_path: Path) -> None:
 class ControlSocketServer:
     """Serve one control socket endpoint: each request is one message for the route."""
 
-    def __init__(
-        self,
-        socket_path: Path,
-        route: MessageRoute,
-        *,
-        legacy_socket_path: Path | None = None,
-    ):
+    def __init__(self, socket_path: Path, route: MessageRoute):
         self._socket_path = socket_path
-        self._legacy_socket_path = legacy_socket_path
         self._port_file = socket_path.with_suffix(".port")
         self._route = route
         self._server: asyncio.AbstractServer | None = None
@@ -261,7 +279,6 @@ class ControlSocketServer:
                 )
                 raise OSError(exc.errno, msg) from exc
             raise
-        create_legacy_socket_link(self._socket_path, self._legacy_socket_path)
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -344,7 +361,6 @@ class ControlSocketServer:
         else:
             with suppress(OSError):
                 self._socket_path.unlink(missing_ok=True)
-            remove_legacy_socket_link(self._socket_path, self._legacy_socket_path)
         if server is not None:
             with suppress(TimeoutError):
                 await asyncio.wait_for(server.wait_closed(), _STOP_WAIT_SECONDS)
@@ -378,6 +394,7 @@ def _parse_sender(value: object) -> MessageSender | None | Literal[False]:
 
 __all__ = [
     "ControlSocketServer",
+    "candidate_socket_paths",
     "control_socket_path",
     "create_legacy_socket_link",
     "legacy_control_socket_path",

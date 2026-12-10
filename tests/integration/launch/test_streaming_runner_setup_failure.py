@@ -27,14 +27,8 @@ pytestmark = pytest.mark.usefixtures("pi_extension_projection")
 
 
 class _ControlSocketStartFails:
-    def __init__(
-        self,
-        socket_path: Path,
-        route: object,
-        *,
-        legacy_socket_path: Path | None = None,
-    ) -> None:
-        _ = socket_path, route, legacy_socket_path
+    def __init__(self, socket_path: Path, route: object) -> None:
+        _ = socket_path, route
 
     async def start(self) -> None:
         raise RuntimeError("Injected control socket setup failure")

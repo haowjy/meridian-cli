@@ -72,8 +72,8 @@ from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import read_derived
 from meridian.lib.streaming.control_socket import (
     MAX_REQUEST_BYTES,
+    candidate_socket_paths,
     control_socket_path,
-    legacy_control_socket_path,
 )
 from meridian.lib.utils.json_shapes import json_object
 
@@ -166,6 +166,13 @@ def _local_sender(
     )
 
 
+def _socket_dir_visible(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 async def _send_and_receive(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
@@ -228,8 +235,6 @@ async def _send_to_session(
 
     sandbox = inside_launcher_sandbox()
     socket_path = control_socket_path(runtime_root, spawn_id)
-    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
-    candidate_paths = (socket_path,) if legacy_path == socket_path else (socket_path, legacy_path)
     record = read_derived(runtime_root, spawn_id)
     if record is not None and receiver.chat_id is None:
         receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
@@ -284,23 +289,26 @@ async def _send_to_session(
     writer: asyncio.StreamWriter | None = None
     last_errno: int | None = None
     while True:
-        for candidate in candidate_paths:
+        new_denied = False
+        for candidate in candidate_socket_paths(runtime_root, spawn_id):
             try:
                 reader, writer = await asyncio.open_unix_connection(str(candidate))
                 break
             except PermissionError:
-                return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
+                if candidate == socket_path:
+                    new_denied = True
             except OSError as exc:
                 if exc.errno not in _CONNECT_RETRY_ERRNOS:
                     raise
-                if candidate == socket_path or last_errno == errno.ENOENT:
+                if candidate == socket_path or last_errno in (None, errno.ENOENT):
                     last_errno = exc.errno
         if reader is not None and writer is not None:
             break
 
-        if sandbox is True:
-            # A sandbox that blocks Meridian's socket directory hides the socket file;
-            # waiting would end in no_route.
+        if new_denied:
+            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
+        if sandbox is True and not _socket_dir_visible(socket_path.parent):
+            # The sandbox hides the socket directory itself; waiting would end in no_route.
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         remaining = discovery_deadline - time.monotonic()
         if remaining <= 0:

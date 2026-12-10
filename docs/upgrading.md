@@ -15,8 +15,9 @@ started on 0.35 remain reachable from 0.36.
   running sessions. When `MERIDIAN_HOME` is long enough that the socket path would exceed 96
   bytes, both runners and senders fall back to `/tmp/meridian-<uid>/control-<32 hex>.sock`.
 - **Filesystems without Unix sockets.** If `MERIDIAN_HOME` sits on a FUSE or network filesystem
-  that refuses Unix domain sockets, starting a session fails with the socket path and the
-  remedy: set `MERIDIAN_HOME` to a local filesystem.
+  that refuses Unix domain sockets, background spawns fail at launch with the socket path and the
+  remedy: set `MERIDIAN_HOME` to a local filesystem. Interactive primaries keep running without a
+  message route (Pi shows a warning with the remedy; Claude, Codex and OpenCode log it).
 - **One-minor compatibility.** During 0.36.x, new runners maintain a best-effort symlink at the
   legacy `/tmp/meridian-<uid>/control-<32 hex>.sock` path for 0.35 senders, and 0.36 senders
   check the legacy path for 0.35 runners. Relaunching a session moves it to the new path; the

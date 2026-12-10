@@ -45,7 +45,7 @@ from meridian.lib.state.native_identity import NativeIdentityError
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.session_store import update_session_spawn_id
 from meridian.lib.state.spawn.model import FOREGROUND_LAUNCH_MODE, SpawnRecord
-from meridian.lib.streaming.control_socket import control_socket_path, legacy_control_socket_path
+from meridian.lib.streaming.control_socket import candidate_socket_paths, legacy_socket_link
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -292,11 +292,8 @@ def primary_hold(
         # The hold is the launch lock: any control socket here is a dead launcher's.
         # Removing it before the spawn reads as active sends a sender to the
         # normal poll instead of a refused connection.
-        socket_path = control_socket_path(runtime_root, row.spawn_id)
-        socket_path.unlink(missing_ok=True)
-        legacy_path = legacy_control_socket_path(runtime_root, row.spawn_id)
-        if legacy_path != socket_path:
-            legacy_path.unlink(missing_ok=True)
+        for path in candidate_socket_paths(runtime_root, row.spawn_id):
+            path.unlink(missing_ok=True)
         reopened = spawn_service.lifecycle.reopen(
             _reservation(row, chat_id=row.resume_chat_id, work_id=row.work_id),
             launch_lock=continue_hold.slot,
@@ -336,6 +333,7 @@ def primary_hold(
                     )
                 )
             raise
+        stack.enter_context(legacy_socket_link(runtime_root, row.spawn_id))
         yield PrimaryHold(
             row, spawn_service=spawn_service, slot=slot, attempt=attempt, reopened=reopened
         )

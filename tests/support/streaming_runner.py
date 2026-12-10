@@ -39,14 +39,8 @@ streaming_runner_module = importlib.import_module("meridian.lib.launch.streaming
 
 
 class FakeControlSocketServer:
-    def __init__(
-        self,
-        socket_path: Path,
-        route: object,
-        *,
-        legacy_socket_path: Path | None = None,
-    ) -> None:
-        _ = route, legacy_socket_path
+    def __init__(self, socket_path: Path, route: object) -> None:
+        _ = route
         self.socket_path = socket_path
 
     async def start(self) -> None:

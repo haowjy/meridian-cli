@@ -2,11 +2,15 @@
 
 - **v0.37.0: remove v0.36.0 control-socket compatibility code.** Once v0.35 builds are past the
   one-minor compatibility window, delete:
-  - `legacy_control_socket_path`, `create_legacy_socket_link`, `remove_legacy_socket_link`, and
-    `legacy_socket_link` in `control_socket.py` (keep `legacy_socket_directory` /
-    `_POSIX_SOCKET_ROOT` for the >96-byte `MERIDIAN_HOME` length fallback);
-  - `legacy_socket_path` on `ControlSocketServer` and its callers (`spawn_manager.py`,
-    `launch/process/primary_control_socket.py`);
-  - the `legacy_socket_link` wrapper for Pi primaries in `launch/process/runner.py`;
-  - dual-path fallback in `message/send.py`, `message/reply.py`, and `launch/primary_hold.py`;
-  - dual-directory scanning in `_sweep_stale_sockets` (keep sweeping `own_path.parent`).
+  - `legacy_control_socket_path`, `candidate_socket_paths`, `_is_trusted_legacy_directory`,
+    `create_legacy_socket_link`, `remove_legacy_socket_link`, and `legacy_socket_link` in
+    `control_socket.py` (keep `legacy_socket_directory` / `_POSIX_SOCKET_ROOT` for the >96-byte
+    `MERIDIAN_HOME` length fallback);
+  - `legacy_socket_link` in `launch/primary_hold.py` and `create_legacy_socket_link` /
+    `remove_legacy_socket_link` in `streaming/spawn_manager.py`;
+  - `legacy_socket_directory()` in `launch/context.py`'s `socket_roots`;
+  - dual-path fallback in `message/send.py`, `message/reply.py`, and `launch/primary_hold.py`
+    (replace `candidate_socket_paths` with `control_socket_path`);
+  - dual-directory scanning in `_sweep_stale_sockets` (keep sweeping `own_path.parent`), and add a
+    one-time/startup sweep of leftover `control-*.sock` symlinks in `legacy_socket_directory()` left
+    behind by crashed v0.36 runners.

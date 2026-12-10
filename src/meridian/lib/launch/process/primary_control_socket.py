@@ -13,7 +13,6 @@ from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
-    legacy_control_socket_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,7 +34,6 @@ async def serving_route(launch: LaunchPaths, route: MessageRoute) -> AsyncGenera
             ),
             route.note,
         ),
-        legacy_socket_path=legacy_control_socket_path(launch.runtime_root, launch.spawn_id),
     )
     await server.start()
     try:

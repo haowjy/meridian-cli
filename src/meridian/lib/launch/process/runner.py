@@ -7,7 +7,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -69,7 +69,6 @@ from meridian.lib.state.session_store import (
     update_session_claude_config_dir,
 )
 from meridian.lib.state.spawn.model import FOREGROUND_LAUNCH_MODE
-from meridian.lib.streaming.control_socket import legacy_socket_link
 
 from ..context import (
     LaunchContext,
@@ -468,16 +467,9 @@ def _execute_primary_process(
     if harness_contract.primary_stderr_log:
         blackbox_env[PRIMARY_STDERR_LOG_PATH_ENV] = str(launch.stderr_log)
 
-    with ExitStack() as control_stack:
-        serve_control_socket = control_stack.enter_context(
-            primary_control_socket(
-                launch, get_process_ports(harness_id).primary_message_route, route_payload
-            )
-        )
-        # Pi's TypeScript extension binds the new socket directly; maintain the legacy /tmp
-        # symlink here for one-minor 0.35 compatibility without TypeScript compat code.
-        if blackbox_env.get("_MERIDIAN_PI_CONTROL_SOCKET"):
-            control_stack.enter_context(legacy_socket_link(launch.runtime_root, launch.spawn_id))
+    with primary_control_socket(
+        launch, get_process_ports(harness_id).primary_message_route, route_payload
+    ) as serve_control_socket:
 
         def record_blackbox_started(identity: ProcessIdentity) -> None:
             captured = output_log_path is not None

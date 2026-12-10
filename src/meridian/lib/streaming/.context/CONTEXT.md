@@ -48,8 +48,9 @@ sessions from `/tmp` cleaners and private-`/tmp` sandboxes. When the home path w
 socket past 96 UTF-8 bytes (safely under `sockaddr_un`'s 104-byte limit on macOS and 108 on
 Linux), `socket_directory()` and `control_socket_path()` both fall back to
 `/tmp/meridian-<uid>/control-<32 hex>.sock` so sandbox projection and senders agree. Fallback is
-length-only: a filesystem that refuses Unix sockets fails loudly at bind with the `MERIDIAN_HOME`
-remedy.
+length-only: a filesystem that refuses Unix sockets fails bind with the `MERIDIAN_HOME` remedy
+(background spawns fail at launch; interactive primaries continue without a message route and log
+or display the warning).
 
 Because the socket lives under `get_user_home()`, a runner and sender sharing a runtime root via
 `_MERIDIAN_RUNTIME_DIR` must also share `MERIDIAN_HOME` to compute the same socket path.
@@ -60,10 +61,12 @@ files belonging to other users are left alone. The spawn's [launch lock](../../s
 prevents another runner of that spawn from binding the same endpoint while the owner is live.
 
 During the v0.36.0 compatibility window, runners also create a best-effort symlink at the legacy
-`/tmp/meridian-<uid>/control-<32 hex>.sock` path (managed by `ControlSocketServer` for Python
-binders and by `launch/process/runner.py` for Pi's extension), senders and `can_receive_reply`
-check both paths, `primary_hold.py` unlinks both on `--continue`, and the stale sweep scans both
-directories. See `TODO` here for v0.37.0 removal.
+`/tmp/meridian-<uid>/control-<32 hex>.sock` path (managed by `launch/primary_hold.py` for all
+primaries and by `SpawnManager` for background spawns), `candidate_socket_paths` serves senders,
+`can_receive_reply` and `primary_hold.py` (skipping the legacy dir unless `lstat` shows a real
+directory owned by our uid), `launch/context.py` projects `legacy_socket_directory()` alongside
+`socket_directory()`, and the stale sweep scans both directories. See `TODO` here for v0.37.0
+removal.
 
 The socket accepts one newline-delimited JSON `user_message` request per connection. A
 successful response distinguishes `posted` (written, no receipt) from `acknowledged`

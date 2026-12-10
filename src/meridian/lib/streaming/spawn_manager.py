@@ -33,7 +33,8 @@ from meridian.lib.streaming.completion_contracts import CompletionCleanupRequest
 from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
-    legacy_control_socket_path,
+    create_legacy_socket_link,
+    remove_legacy_socket_link,
 )
 from meridian.lib.streaming.drain_coordinator import DrainPlan
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
@@ -75,11 +76,7 @@ def _default_control_server_factory(
         await end_stretch_on_delivery(manager.runtime_root, str(spawn_id), delivery)
         return delivery
 
-    return ControlSocketServer(
-        socket_path,
-        MessageRoute(deliver),
-        legacy_socket_path=legacy_control_socket_path(manager.runtime_root, spawn_id),
-    )
+    return ControlSocketServer(socket_path, MessageRoute(deliver))
 
 
 def _build_spawn_application_service(
@@ -168,7 +165,7 @@ class SpawnManager:
                     await drain_task
             if control_server is not None:
                 with suppress(BaseException):
-                    await control_server.stop()
+                    await self._stop_control_server(spawn_id, control_server)
             if connection is not None:
                 with suppress(BaseException):
                     await connection.stop()
@@ -183,6 +180,7 @@ class SpawnManager:
             )
 
             await control_server.start()
+            create_legacy_socket_link(self._runtime_root, spawn_id)
 
             drain_plan = self._select_drain_plan(
                 launch=launch,
@@ -462,7 +460,7 @@ class SpawnManager:
         self._event_hooks.pop(spawn_id, None)
 
         with suppress(Exception):
-            await session.control_server.stop()
+            await self._stop_control_server(spawn_id, session.control_server)
 
         self._fan_out_event(spawn_id, None)
         self._sessions.pop(spawn_id, None)
@@ -738,10 +736,18 @@ class SpawnManager:
                     session.teardown.stop_connection(session.connection, outcome), left
                 )
         with suppress(Exception):
-            await session.control_server.stop()
+            await self._stop_control_server(spawn_id, session.control_server)
         self._event_hooks.pop(spawn_id, None)
         if self._sessions.get(spawn_id) is session:
             self._sessions.pop(spawn_id, None)
+
+    async def _stop_control_server(
+        self, spawn_id: SpawnId, control_server: ControlSocketServer
+    ) -> None:
+        try:
+            await control_server.stop()
+        finally:
+            remove_legacy_socket_link(self._runtime_root, spawn_id)
 
     def _resolve_completion_future(
         self,
