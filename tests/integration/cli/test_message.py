@@ -31,8 +31,8 @@ from meridian.lib.state.machine_ids import allocate, claim_root
 from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
+    legacy_socket_directory,
     prepare_socket_directory,
-    socket_directory,
 )
 from tests.support.launch_paths import launch_paths
 from tests.support.process_observation import HANG_GUARD
@@ -57,7 +57,7 @@ async def test_claude_primary_message_reaches_published_inbox(
         worker_pid=os.getpid(),
     )
     # Claude binds its inbox under a short directory; pytest's macOS tmp_path is too long.
-    inbox = socket_directory().parent / "claude-inbox.sock"
+    inbox = legacy_socket_directory().parent / "claude-inbox.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(inbox))
     server.listen()

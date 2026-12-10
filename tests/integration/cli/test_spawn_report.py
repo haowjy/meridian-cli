@@ -13,7 +13,7 @@ import pytest
 
 from meridian.lib.state import spawn_store
 from meridian.lib.state.launch_lock import lock_path, shared_try
-from meridian.lib.streaming.control_socket import socket_directory
+from meridian.lib.streaming.control_socket import legacy_socket_directory
 from tests.conftest import posix_only
 from tests.support.machine_ids import plant_id_claims
 from tests.support.process_observation import HANG_GUARD, named_pipe, read_ready, until
@@ -73,7 +73,7 @@ def _run_fake_claude_spawn(
         "USER": os.environ.get("USER", "test"),
         "MERIDIAN_HOME": str(tmp_path / "meridian-home"),
         "_MERIDIAN_RUNTIME_DIR": str(runtime_root),
-        "FAKE_SOCKET_ROOT": str(socket_directory().parent),
+        "FAKE_SOCKET_ROOT": str(legacy_socket_directory().parent),
     }
 
     def run(*args: str) -> dict[str, object]:

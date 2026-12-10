@@ -119,9 +119,10 @@ code in a detached worker.
 - Opens: [A spawn, start to end](spawn.md)
 - Machines: [a spawn's status](../../src/meridian/lib/state/spawn/.context/state-machines.md), [an idle stretch](../../src/meridian/lib/idle/.context/state-machines.md)
 
-The control socket is `/tmp/meridian-<uid>/control-<sha256 of runtime root and spawn ID>.sock`.
-A sender computes the name and never looks it up. That is why a reference has to resolve to a
-runtime root before a message can be sent.
+The control socket is `~/.meridian/s/<first 16 hex of sha256 of runtime root and spawn ID>.sock`
+(falling back to `/tmp/meridian-<uid>/control-<32 hex>.sock` only when the home path would
+exceed 96 bytes). A sender computes the name and never looks it up. That is why a reference has
+to resolve to a runtime root before a message can be sent.
 
 ## harness
 

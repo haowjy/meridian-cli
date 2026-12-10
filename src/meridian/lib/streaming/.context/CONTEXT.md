@@ -41,23 +41,29 @@ use the plan's step observer when an assertion needs to follow the drain's decis
 
 ## Control socket
 
-Control sockets live in `/tmp/meridian-<uid>/` under a hashed name, so the path stays
-far below `sockaddr_un`'s limit (104 bytes on macOS, 108 on Linux) however long the
-runtime root or `TMPDIR` is. A stale-socket sweep
-uses a datagram probe and checks file identity before unlinking: a stream probe can refuse
-a live listener with a full backlog. Uncertain errors and files belonging to other users
-are left alone. The spawn's [launch lock](../../state/launch_lock.py) prevents another
-runner of that spawn from binding the same endpoint while the owner is live.
+Control sockets live in `<meridian home>/s/<16 hex>.sock` (mode 0700), where `<meridian home>` is
+`os.path.abspath(get_user_home())` and the hex is the first 16 digits of SHA-256 of
+`runtime_root.resolve() + NUL + spawn_id`. Keeping sockets under Meridian's home insulates live
+sessions from `/tmp` cleaners and private-`/tmp` sandboxes. When the home path would push the
+socket past 96 UTF-8 bytes (safely under `sockaddr_un`'s 104-byte limit on macOS and 108 on
+Linux), `socket_directory()` and `control_socket_path()` both fall back to
+`/tmp/meridian-<uid>/control-<32 hex>.sock` so sandbox projection and senders agree. Fallback is
+length-only: a filesystem that refuses Unix sockets fails loudly at bind with the `MERIDIAN_HOME`
+remedy.
 
-On POSIX, `ControlSocketServer` runs a background task for its lifetime that checks the
-socket path's `(st_dev, st_ino)` every few seconds (well under the sender's 30 s discovery
-wait). If the file or directory is missing or replaced, it recreates the directory, binds
-a new listener on the same path, then closes the old one so in-flight requests on the old
-listener still complete. On Python 3.13+, `cleanup_socket=False` keeps closing a retired
-listener from unlinking a rebound file; `stop()` cancels the task before unlinking. Pi's
-primary extension (`pi_runtime/extensions/meridian-message/src/index.ts`) runs the same
-self-heal on an unref'd timer, closing the retired listener before rebinding because libuv
-unlinks the path unconditionally on `close()`.
+Because the socket lives under `get_user_home()`, a runner and sender sharing a runtime root via
+`_MERIDIAN_RUNTIME_DIR` must also share `MERIDIAN_HOME` to compute the same socket path.
+
+A stale-socket sweep runs on startup using a datagram probe and checks file identity before
+unlinking: a stream probe can refuse a live listener with a full backlog. Uncertain errors and
+files belonging to other users are left alone. The spawn's [launch lock](../../state/launch_lock.py)
+prevents another runner of that spawn from binding the same endpoint while the owner is live.
+
+During the v0.36.0 compatibility window, runners also create a best-effort symlink at the legacy
+`/tmp/meridian-<uid>/control-<32 hex>.sock` path (managed by `ControlSocketServer` for Python
+binders and by `launch/process/runner.py` for Pi's extension), senders and `can_receive_reply`
+check both paths, `primary_hold.py` unlinks both on `--continue`, and the stale sweep scans both
+directories. See `TODO` here for v0.37.0 removal.
 
 The socket accepts one newline-delimited JSON `user_message` request per connection. A
 successful response distinguishes `posted` (written, no receipt) from `acknowledged`

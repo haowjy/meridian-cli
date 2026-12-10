@@ -70,15 +70,18 @@ from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import read_derived
-from meridian.lib.streaming.control_socket import MAX_REQUEST_BYTES, control_socket_path
+from meridian.lib.streaming.control_socket import (
+    MAX_REQUEST_BYTES,
+    control_socket_path,
+    legacy_control_socket_path,
+)
 from meridian.lib.utils.json_shapes import json_object
 
 # Above the server's send bound, so its failure text reaches the sender.
 _RESPONSE_TIMEOUT_SECONDS = SEND_TIMEOUT_SECONDS + 2.0
 _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS = 30.0
 _ENDPOINT_DISCOVERY_POLL_SECONDS = 0.1
-# Connect failures that mean the socket is not ready or was removed/replaced while the
-# runner is still live (self-heal restores it within seconds).
+# Connect failures that mean the socket is not ready yet (starting up or reopening).
 _CONNECT_RETRY_ERRNOS = frozenset(
     {errno.ENOENT, errno.ECONNREFUSED, errno.ENOTSOCK, errno.ENOTDIR, errno.EISDIR}
 )
@@ -225,6 +228,8 @@ async def _send_to_session(
 
     sandbox = inside_launcher_sandbox()
     socket_path = control_socket_path(runtime_root, spawn_id)
+    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
+    candidate_paths = (socket_path,) if legacy_path == socket_path else (socket_path, legacy_path)
     record = read_derived(runtime_root, spawn_id)
     if record is not None and receiver.chat_id is None:
         receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
@@ -275,31 +280,39 @@ async def _send_to_session(
         )
 
     discovery_deadline = time.monotonic() + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
+    reader: asyncio.StreamReader | None = None
+    writer: asyncio.StreamWriter | None = None
+    last_errno: int | None = None
     while True:
-        try:
-            reader, writer = await asyncio.open_unix_connection(str(socket_path))
+        for candidate in candidate_paths:
+            try:
+                reader, writer = await asyncio.open_unix_connection(str(candidate))
+                break
+            except PermissionError:
+                return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
+            except OSError as exc:
+                if exc.errno not in _CONNECT_RETRY_ERRNOS:
+                    raise
+                if candidate == socket_path or last_errno == errno.ENOENT:
+                    last_errno = exc.errno
+        if reader is not None and writer is not None:
             break
-        except PermissionError:
-            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
-        except OSError as exc:
-            if exc.errno not in _CONNECT_RETRY_ERRNOS:
-                raise
-            last_errno = exc.errno
 
         if sandbox is True:
-            # A sandbox with a private /tmp hides the socket file; waiting would end in no_route.
+            # A sandbox that blocks Meridian's socket directory hides the socket file;
+            # waiting would end in no_route.
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         remaining = discovery_deadline - time.monotonic()
         if remaining <= 0:
             if record.kind == "primary":
                 remedy = (
-                    "It may run without a message channel or on an older build whose socket "
-                    "was removed: relaunch it or deliver through its terminal"
+                    "It may run without a message channel or its socket was removed: "
+                    "relaunch it or deliver through its terminal"
                 )
             else:
                 remedy = (
-                    "It may be an older build whose socket was removed, or the socket "
-                    "directory is blocked: relaunch it"
+                    "Its socket may have been removed, or the socket directory is blocked: "
+                    "relaunch it"
                 )
             state = "is missing" if last_errno == errno.ENOENT else "is not accepting connections"
             no_route = (

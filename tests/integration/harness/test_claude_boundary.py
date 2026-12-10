@@ -18,7 +18,7 @@ from meridian.lib.harness.claude_boundary import (
 )
 from meridian.lib.harness.claude_peer_socket import claude_primary_message_route
 from meridian.lib.harness.claude_runtime_resolver import resolve_claude_runtime
-from meridian.lib.streaming.control_socket import socket_directory
+from meridian.lib.streaming.control_socket import legacy_socket_directory
 from tests.support.launch_paths import launch_paths
 
 
@@ -250,7 +250,7 @@ def _publish_peer_socket(runtime_root: Path, socket_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_route_reports_gone_socket_as_transport_dead(tmp_path: Path) -> None:
     # pytest's macOS tmp_path is too long for a socket address; Claude's peer socket never is.
-    _publish_peer_socket(tmp_path, socket_directory().parent / "missing.sock")
+    _publish_peer_socket(tmp_path, legacy_socket_directory().parent / "missing.sock")
     route = claude_primary_message_route(
         PrimaryRouteContext(launch_paths(tmp_path, "p1"), os.getpid())
     )

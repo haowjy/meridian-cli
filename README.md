@@ -193,7 +193,8 @@ everywhere below. Steps 1 to 7 need the `meridian` command, so do them before st
      sessions are in Pi's store and stay.
    - session archives in another folder, if history.archive.destination in a Meridian
      config points there.
-   Then delete /tmp/meridian-<my uid>/, which holds Meridian's control sockets.
+   Control sockets live inside ~/.meridian/s/ and go with it; also delete /tmp/meridian-<my uid>/
+   if it exists (from older builds, compatibility links, or a long MERIDIAN_HOME).
 
 10. Settings I may have added myself while following Meridian's docs. Search
     ~/.claude/settings.json (beyond step 5's entries), ~/.gemini/antigravity-cli/settings.json,

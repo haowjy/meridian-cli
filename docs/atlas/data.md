@@ -3,7 +3,8 @@
 - View: data
 
 What Meridian records, and where. Everything is a file under `~/.meridian/` (`$MERIDIAN_HOME`),
-except the control sockets under `/tmp` and what the harnesses keep in their own stores. Files
+except what the harnesses keep in their own stores (and control sockets only when a long
+`MERIDIAN_HOME` forces them under `/tmp`). Files
 are the authority. A SQLite index is a projection that can always be rebuilt. Every write is
 atomic, and every reader survives a half-written file. An arrow says which record points at, or
 is rebuilt from, which.
@@ -17,6 +18,7 @@ flowchart LR
     inbox["machine/inbox/<br/><small>messages, claims, offers</small>"]:::store
     userconfig["config.toml<br/><small>user config, hooks, [message] people</small>"]:::files
     idle["idle/<br/><small>one file per harness session</small>"]:::files
+    sockets["s/<br/><small>control sockets, one per running spawn</small>"]:::files
   end
   subgraph root["projects/PROJECT/ (one runtime root per project)"]
     spawns["spawns/ID/<br/><small>state.json and one directory per launch</small>"]:::store
@@ -26,7 +28,6 @@ flowchart LR
     roots["roots/ and origin.json<br/><small>the folders this machine holds it in</small>"]:::files
   end
   context["context/PROJECT/<br/><small>local contexts and standing/</small>"]:::files
-  sockets["/tmp/meridian-UID/<br/><small>control sockets, one per running spawn</small>"]:::files
   native["harness stores<br/><small>the transcripts</small>"]:::store
   claims -->|"a spawn ID's link points at"| spawns
   claims -->|"a chat ID's link points at"| journal
@@ -176,10 +177,13 @@ root and never writes them.
 
 ## sockets
 
-`/tmp/meridian-<uid>/control-<hash>.sock`, mode 0700, always under `/tmp` whatever `TMPDIR`
-says, so a sender in any environment computes the same name. The hash is SHA-256 of the
-runtime root and spawn ID. A socket exists only while its spawn runs, stale ones are swept,
-and a running server recreates its directory and rebinds if the file is removed.
+`~/.meridian/s/<16 hex>.sock`, mode 0700, under Meridian's own home so `/tmp` cleaners and
+private-`/tmp` sandboxes do not break running sessions. When the home path would push the
+socket past 96 bytes, both runners and senders fall back to
+`/tmp/meridian-<uid>/control-<32 hex>.sock`. The hash is SHA-256 of the runtime root and
+spawn ID. A socket exists only while its spawn runs, and stale sockets from crashed runners
+are swept on startup. During the v0.36.0 compatibility window, runners also keep a symlink at
+the legacy `/tmp` path for v0.35 senders.
 
 - Kind: files
 - Paths: `src/meridian/lib/streaming/control_socket.py`
