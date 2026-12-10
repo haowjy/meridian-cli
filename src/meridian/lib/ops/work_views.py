@@ -337,7 +337,7 @@ def _live_session(
         harness=primary.harness,
         work_id=entry.work_id,
         idle=entry.idle,
-        reachable=primary.reachable,
+        reachable=status.reachable,
         active_children=primary.active_children,
         mux_terminal=term,
         state=status.state,
@@ -359,14 +359,14 @@ def _live_session(
                 project=Path(project.ref.folder),
                 ref=primary.chat_id,
             )
-            if primary.chat_id and primary.reachable
+            if primary.chat_id and status.reachable
             else None
         ),
     )
 
 
 _BUCKET_ORDER: dict[LiveBucket, int] = {"needs_you": 0, "working": 1, "idle": 2}
-_STATE_ORDER: dict[PrimaryState, int] = {"waiting": 0, "working": 1, "idle": 2, "unreachable": 3}
+_STATE_ORDER: dict[PrimaryState, int] = {"waiting": 0, "working": 1, "idle": 2}
 
 
 def _by_attention[T](rows: Iterable[T], session: Callable[[T], LiveSession]) -> tuple[T, ...]:
@@ -533,7 +533,7 @@ def _overview_of(
                 attention=_attention(live),
                 waiting=states.count("waiting"),
                 working=states.count("working"),
-                idle=states.count("idle") + states.count("unreachable"),
+                idle=states.count("idle"),
                 unread=sum(session.unread for session in live),
                 last_active=last_spawn.get(item.name) or item.created_at or None,
             )
@@ -739,7 +739,7 @@ def work_sessions_view(
             else None
         ),
         working=tuple(s for s in ordered if s.state in ("waiting", "working")),
-        idle=tuple(s for s in ordered if s.state in ("idle", "unreachable")),
+        idle=tuple(s for s in ordered if s.state == "idle"),
         recent=_recent(index, chats, live_chats),
         file_count=len(_list_files(work_dir)[0]) if work_dir is not None else 0,
         report_count=len(_work_spawn_ids(root, item.name)) if item else 0,
