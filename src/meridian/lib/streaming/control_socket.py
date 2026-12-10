@@ -9,10 +9,9 @@ import os
 import re
 import socket
 import stat
-import sys
 import time
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal, cast
 
@@ -20,27 +19,65 @@ from meridian.lib.core.delivery import DeliveryRefused, MessageRoute, MessageSen
 from meridian.lib.core.types import SpawnId
 from meridian.lib.platform import IS_WINDOWS
 from meridian.lib.platform.atomic import atomic_replace
+from meridian.lib.state.user_paths import get_user_home
 
 logger = logging.getLogger(__name__)
 
-# Fixed, not TMPDIR: runner and client may have different TMPDIRs, and macOS's is long
-# enough to push a socket past sun_path's 104 bytes.
+# Legacy root and length-fallback root. Fixed, not TMPDIR: runner and client may have
+# different TMPDIRs, and macOS's is long enough to push a socket past sun_path's 104 bytes.
 _POSIX_SOCKET_ROOT = Path("/tmp")
+# Safely under sun_path (104 bytes on macOS, 108 on Linux) so any runner and sender agree
+# on whether <meridian home>/s/<16 hex>.sock fits without probing the filesystem.
+_MAX_SOCKET_PATH_BYTES = 96
+# Matches both v0.36+ (<16 hex>.sock) and legacy (control-<32 hex>.sock) names during the
+# one-minor compatibility window.
+_SOCKET_NAME_RE = re.compile(r"(?:[0-9a-f]{16}|control-[0-9a-f]{32})\.sock")
+_UNSUPPORTED_SOCKET_ERRNOS = frozenset({errno.EOPNOTSUPP, errno.ENOTSUP, errno.EPERM})
 # One request is one line; asyncio's 64 KiB default would cap messages far below what
 # the harnesses accept.
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
 # A client that connects and stays silent must not pin a handler, or hang stop().
 _REQUEST_READ_TIMEOUT_SECONDS = 10.0
 _STOP_WAIT_SECONDS = 5.0
-# Well under the sender's 30 s discovery timeout so a send during a gap waits and lands.
-_HEAL_INTERVAL_SECONDS = 2.0
 # bind() creates the file before the kernel publishes the bound socket.
 _STALE_SOCKET_AGE_SECONDS = 120
 
 
-def socket_directory() -> Path:
+def legacy_socket_directory() -> Path:
 
     return _POSIX_SOCKET_ROOT / f"meridian-{os.getuid()}"
+
+
+def _home_socket_directory() -> Path:
+    # abspath normalizes relative MERIDIAN_HOME overrides without resolving symlinks
+    # (which would inflate macOS /var -> /private/var).
+    return Path(os.path.abspath(get_user_home())) / "s"
+
+
+def _fits_home_socket_directory(home_dir: Path) -> bool:
+
+    return len(os.fsencode(home_dir / ("0" * 16 + ".sock"))) <= _MAX_SOCKET_PATH_BYTES
+
+
+def socket_directory() -> Path:
+
+    home_dir = _home_socket_directory()
+    if _fits_home_socket_directory(home_dir):
+        return home_dir
+    return legacy_socket_directory()
+
+
+def _socket_digest(runtime_root: Path, spawn_id: SpawnId | str) -> str:
+
+    identity = os.fsencode(runtime_root.resolve()) + b"\0" + str(spawn_id).encode("utf-8")
+    return hashlib.sha256(identity).hexdigest()[:32]
+
+
+def legacy_control_socket_path(runtime_root: Path, spawn_id: SpawnId | str) -> Path:
+
+    if IS_WINDOWS:
+        return runtime_root / "spawns" / str(spawn_id) / "control.sock"
+    return legacy_socket_directory() / f"control-{_socket_digest(runtime_root, spawn_id)}.sock"
 
 
 def control_socket_path(runtime_root: Path, spawn_id: SpawnId | str) -> Path:
@@ -48,9 +85,29 @@ def control_socket_path(runtime_root: Path, spawn_id: SpawnId | str) -> Path:
     if IS_WINDOWS:
         return runtime_root / "spawns" / str(spawn_id) / "control.sock"
 
-    identity = os.fsencode(runtime_root.resolve()) + b"\0" + str(spawn_id).encode("utf-8")
-    digest = hashlib.sha256(identity).hexdigest()[:32]
-    return socket_directory() / f"control-{digest}.sock"
+    digest = _socket_digest(runtime_root, spawn_id)
+    home_dir = _home_socket_directory()
+    if _fits_home_socket_directory(home_dir):
+        return home_dir / f"{digest[:16]}.sock"
+    return legacy_socket_directory() / f"control-{digest}.sock"
+
+
+def _is_trusted_legacy_directory(directory: Path) -> bool:
+    try:
+        directory_stat = directory.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(directory_stat.st_mode) and directory_stat.st_uid == os.getuid()
+
+
+def candidate_socket_paths(runtime_root: Path, spawn_id: SpawnId | str) -> tuple[Path, ...]:
+    """Control socket paths to try: new first, then legacy if its directory is ours."""
+
+    socket_path = control_socket_path(runtime_root, spawn_id)
+    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
+    if legacy_path == socket_path or not _is_trusted_legacy_directory(legacy_path.parent):
+        return (socket_path,)
+    return (socket_path, legacy_path)
 
 
 def prepare_socket_directory(path: Path) -> None:
@@ -63,16 +120,57 @@ def prepare_socket_directory(path: Path) -> None:
     path.chmod(0o700)
 
 
-def _sweep_stale_sockets(own_path: Path) -> None:
-    """Recover abandoned endpoints without connecting to a live stream server."""
+def create_legacy_socket_link(runtime_root: Path, spawn_id: SpawnId | str) -> None:
+    """Point the legacy /tmp path at the new socket for one-minor 0.35 compatibility."""
 
-    cutoff = time.time() - _STALE_SOCKET_AGE_SECONDS
-    uid = os.getuid()
-    with os.scandir(own_path.parent) as entries:
+    if IS_WINDOWS:
+        return
+    socket_path = control_socket_path(runtime_root, spawn_id)
+    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
+    if legacy_path == socket_path:
+        return
+    try:
+        prepare_socket_directory(legacy_path.parent)
+        legacy_path.unlink(missing_ok=True)
+        legacy_path.symlink_to(socket_path)
+    except OSError as exc:
+        logger.debug(
+            "Skipping legacy control socket link %s -> %s: %s",
+            legacy_path,
+            socket_path,
+            exc,
+        )
+
+
+def remove_legacy_socket_link(runtime_root: Path, spawn_id: SpawnId | str) -> None:
+    """Remove the legacy /tmp compatibility symlink if present (best-effort)."""
+
+    if IS_WINDOWS:
+        return
+    socket_path = control_socket_path(runtime_root, spawn_id)
+    legacy_path = legacy_control_socket_path(runtime_root, spawn_id)
+    if legacy_path == socket_path:
+        return
+    with suppress(OSError):
+        if legacy_path.is_symlink():
+            legacy_path.unlink(missing_ok=True)
+
+
+@contextmanager
+def legacy_socket_link(runtime_root: Path, spawn_id: SpawnId | str) -> Generator[None]:
+    """Maintain the legacy /tmp symlink while a runner owns the spawn's control socket."""
+
+    create_legacy_socket_link(runtime_root, spawn_id)
+    try:
+        yield
+    finally:
+        remove_legacy_socket_link(runtime_root, spawn_id)
+
+
+def _sweep_directory(directory: Path, *, skip_name: str | None, cutoff: float, uid: int) -> None:
+    with suppress(OSError), os.scandir(directory) as entries:
         for entry in entries:
-            if entry.name == own_path.name or not re.fullmatch(
-                r"control-[0-9a-f]{32}\.sock", entry.name
-            ):
+            if entry.name == skip_name or not _SOCKET_NAME_RE.fullmatch(entry.name):
                 continue
             # Other runners may remove entries while we scan; inaccessible entries
             # are not evidence of an abandoned endpoint either.
@@ -101,27 +199,15 @@ def _sweep_stale_sockets(own_path: Path) -> None:
                     os.unlink(entry.path)
 
 
-async def _start_unix_server(
-    client_connected_cb: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]],
-    path: Path,
-    *,
-    limit: int,
-) -> asyncio.AbstractServer:
-    # Python >=3.13 unlinks the socket path on close() when the inode still matches.
-    # Disable that so closing a retired listener after a heal can never unlink a rebound
-    # file (even on inode reuse); ControlSocketServer.stop() owns unlinking.
-    if sys.version_info >= (3, 13):
-        return await asyncio.start_unix_server(
-            client_connected_cb,
-            path=str(path),
-            limit=limit,
-            cleanup_socket=False,
-        )
-    return await asyncio.start_unix_server(
-        client_connected_cb,
-        path=str(path),
-        limit=limit,
-    )
+def _sweep_stale_sockets(own_path: Path) -> None:
+    """Recover abandoned endpoints without connecting to a live stream server."""
+
+    cutoff = time.time() - _STALE_SOCKET_AGE_SECONDS
+    uid = os.getuid()
+    _sweep_directory(own_path.parent, skip_name=own_path.name, cutoff=cutoff, uid=uid)
+    legacy_dir = legacy_socket_directory()
+    if legacy_dir != own_path.parent:
+        _sweep_directory(legacy_dir, skip_name=None, cutoff=cutoff, uid=uid)
 
 
 class ControlSocketServer:
@@ -133,10 +219,6 @@ class ControlSocketServer:
         self._route = route
         self._server: asyncio.AbstractServer | None = None
         self._port: int | None = None
-        self._bound_identity: tuple[int, int] | None = None
-        self._heal_task: asyncio.Task[None] | None = None
-        self._retiring: set[asyncio.Task[None]] = set()
-        self._stopping = False
 
     @property
     def endpoint(self) -> str:
@@ -180,94 +262,23 @@ class ControlSocketServer:
 
         prepare_socket_directory(self._socket_path.parent)
         _sweep_stale_sockets(self._socket_path)
-        self._stopping = False
-        self._server, self._bound_identity = await self._bind_unix()
-        self._heal_task = asyncio.create_task(
-            self._heal_loop(),
-            name=f"meridian-control-socket-heal-{self._socket_path.name}",
-        )
-
-    async def _bind_unix(self) -> tuple[asyncio.AbstractServer, tuple[int, int]]:
         # The runner holds this spawn's launch.lock for the endpoint lifetime, so no other
-        # live runner binds this path; any file already here is stale or foreign and safe
-        # to replace.
+        # live runner binds this path; any file already here is stale and safe to replace.
         self._socket_path.unlink(missing_ok=True)
-        server = await _start_unix_server(
-            self._handle_client,
-            self._socket_path,
-            limit=MAX_REQUEST_BYTES,
-        )
         try:
-            bound = os.lstat(self._socket_path)
-        except BaseException:
-            server.close()
-            raise
-        return server, (bound.st_dev, bound.st_ino)
-
-    def _socket_problem(self) -> str | None:
-        if self._bound_identity is None:
-            return "unbound"
-        try:
-            current = os.lstat(self._socket_path)
-        except FileNotFoundError:
-            return "missing"
+            self._server = await asyncio.start_unix_server(
+                self._handle_client,
+                path=str(self._socket_path),
+                limit=MAX_REQUEST_BYTES,
+            )
         except OSError as exc:
-            return f"inaccessible ({exc.strerror or exc})"
-        if not stat.S_ISSOCK(current.st_mode):
-            return "replaced by non-socket"
-        if (current.st_dev, current.st_ino) != self._bound_identity:
-            return "replaced"
-        return None
-
-    async def _heal_once(self) -> None:
-        prepare_socket_directory(self._socket_path.parent)
-        new_server, new_identity = await self._bind_unix()
-        if self._stopping:
-            new_server.close()
-            return
-        old_server = self._server
-        self._server = new_server
-        self._bound_identity = new_identity
-        if old_server is not None:
-            # Close the old listener after the new one is bound so senders see no extra gap.
-            # In-flight connections on old_server finish before wait_closed() completes.
-            old_server.close()
-            task = asyncio.create_task(old_server.wait_closed())
-            self._retiring.add(task)
-            task.add_done_callback(self._retiring.discard)
-
-    async def _heal_loop(self) -> None:
-        last_error: str | None = None
-        while not self._stopping:
-            await asyncio.sleep(_HEAL_INTERVAL_SECONDS)
-            if self._stopping:
-                return
-            problem = self._socket_problem()
-            if problem is None:
-                last_error = None
-                continue
-            try:
-                await self._heal_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                err = str(exc)
-                if err != last_error:
-                    logger.warning(
-                        "Failed to restore control socket %s: %s (will retry)",
-                        self._socket_path,
-                        exc,
-                    )
-                    last_error = err
-                else:
-                    logger.debug(
-                        "Still unable to restore control socket %s: %s",
-                        self._socket_path,
-                        exc,
-                    )
-            else:
-                last_error = None
-                logger.info("Restored control socket %s (was %s)", self._socket_path, problem)
+            if exc.errno in _UNSUPPORTED_SOCKET_ERRNOS:
+                msg = (
+                    f"cannot bind control socket at {self._socket_path} ({exc.strerror or exc}); "
+                    "set MERIDIAN_HOME to a local filesystem that supports Unix domain sockets"
+                )
+                raise OSError(exc.errno, msg) from exc
+            raise
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -339,15 +350,7 @@ class ControlSocketServer:
 
     async def stop(self) -> None:
 
-        self._stopping = True
-        heal_task, self._heal_task = self._heal_task, None
-        if heal_task is not None:
-            heal_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await heal_task
-
         server, self._server = self._server, None
-        self._bound_identity = None
         if server is not None:
             server.close()
         # Unlink first: a client that keeps its connection open can delay wait_closed.
@@ -358,21 +361,9 @@ class ControlSocketServer:
         else:
             with suppress(OSError):
                 self._socket_path.unlink(missing_ok=True)
-        pending: list[Awaitable[object]] = []
         if server is not None:
-            pending.append(server.wait_closed())
-        retiring = tuple(self._retiring)
-        self._retiring.clear()
-        pending.extend(retiring)
-        if pending:
             with suppress(TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.gather(*pending, return_exceptions=True),
-                    _STOP_WAIT_SECONDS,
-                )
-            for task in retiring:
-                if not task.done():
-                    task.cancel()
+                await asyncio.wait_for(server.wait_closed(), _STOP_WAIT_SECONDS)
 
 
 def _refusal(error: str) -> dict[str, object]:
@@ -403,7 +394,13 @@ def _parse_sender(value: object) -> MessageSender | None | Literal[False]:
 
 __all__ = [
     "ControlSocketServer",
+    "candidate_socket_paths",
     "control_socket_path",
+    "create_legacy_socket_link",
+    "legacy_control_socket_path",
+    "legacy_socket_directory",
+    "legacy_socket_link",
     "prepare_socket_directory",
+    "remove_legacy_socket_link",
     "socket_directory",
 ]

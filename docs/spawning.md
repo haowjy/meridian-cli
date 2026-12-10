@@ -322,9 +322,9 @@ STATE says what the session is doing:
 
 A session whose message socket can't be reached keeps its state and adds `, no route` (for
 example, `working, no route` or `idle 47m (COLD), no route`). When every row shows `, no route`,
-`meridian live` most likely ran in a sandbox with its own `/tmp`, which hides every session's
-message socket, and the footer says so; run it through the `meridian` MCP tool, or from a
-terminal, to check reachability.
+`meridian live` most likely ran in a sandbox that blocks access to their message sockets
+(under `~/.meridian/s/`), and the footer says so; run it through the `meridian` MCP tool, or
+from a terminal, to check reachability.
 
 `(you)` marks the session that ran the command. CHILDREN counts the spawns running under the
 session at any depth; `meridian spawn tree <chat>` shows them. TERM is the tmux

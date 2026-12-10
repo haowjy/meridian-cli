@@ -61,12 +61,12 @@ class LiveOutput(BaseModel):
         if not self.details:
             lines.append("More: --details (spawn, agent, harness, cwd, attach)")
         if reachable == 0:
-            # A sandbox with a private /tmp hides every control socket, and a sandbox Meridian
-            # did not record (or one recorded as unconstrained) can't be detected.
+            # A sandbox that blocks the control socket directory hides every socket, and a
+            # sandbox Meridian did not record (or one recorded as unconstrained) can't be detected.
             lines.append(
-                "No route to any of them: most likely this runs in a sandbox whose own /tmp "
-                "hides their message sockets. Run `meridian live` through the `meridian` MCP "
-                "tool, or from a terminal."
+                "No route to any of them: most likely this runs in a sandbox that blocks "
+                "access to their message sockets. Run `meridian live` through the `meridian` "
+                "MCP tool, or from a terminal."
             )
         return "\n".join(lines)
 

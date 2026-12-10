@@ -22,7 +22,7 @@ from meridian.lib.state.saved_machines import (
     read_saved_machines,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
-from meridian.lib.streaming.control_socket import control_socket_path
+from meridian.lib.streaming.control_socket import candidate_socket_paths
 
 if TYPE_CHECKING:
     from meridian.lib.machines.caller import MachineCaller
@@ -132,10 +132,9 @@ def can_receive_reply(sender: SpawnRecord, sender_root: Path) -> bool:
     still passes. *sender_root* is the runtime root the sender's record came from.
     """
 
-    return (
-        is_active_spawn_status(sender.status)
-        and control_socket_path(sender_root, sender.id).exists()
-    )
+    if not is_active_spawn_status(sender.status):
+        return False
+    return any(path.exists() for path in candidate_socket_paths(sender_root, sender.id))
 
 
 __all__ = [

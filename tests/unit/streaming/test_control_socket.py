@@ -1,47 +1,24 @@
 from __future__ import annotations
 
-import asyncio
-import json
 import os
-import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
-import pytest
-
-from meridian.lib.core.delivery import DeliveryKind, MessageRoute
 from meridian.lib.streaming import control_socket as control_socket_module
-from meridian.lib.streaming.control_socket import ControlSocketServer, control_socket_path
+from meridian.lib.streaming.control_socket import (
+    candidate_socket_paths,
+    control_socket_path,
+    create_legacy_socket_link,
+    legacy_control_socket_path,
+    legacy_socket_directory,
+    remove_legacy_socket_link,
+    socket_directory,
+)
 from tests.conftest import posix_only
 
-
-async def _send_raw(socket_path: Path, text: str) -> dict[str, object]:
-    reader, writer = await asyncio.open_unix_connection(str(socket_path))
-    try:
-        payload = json.dumps({"type": "user_message", "text": text}).encode("utf-8") + b"\n"
-        writer.write(payload)
-        await writer.drain()
-        line = await asyncio.wait_for(reader.readline(), timeout=5.0)
-        return json.loads(line.decode("utf-8"))
-    finally:
-        writer.close()
-        await writer.wait_closed()
-
-
-async def _wait_for_socket(
-    socket_path: Path, *, different_from: tuple[int, int] | None = None
-) -> tuple[int, int]:
-    deadline = asyncio.get_running_loop().time() + 5.0
-    while asyncio.get_running_loop().time() < deadline:
-        try:
-            st = os.lstat(socket_path)
-        except FileNotFoundError:
-            pass
-        else:
-            identity = (st.st_dev, st.st_ino)
-            if different_from is None or identity != different_from:
-                return identity
-        await asyncio.sleep(0.02)
-    raise AssertionError(f"socket {socket_path} did not heal in time")
+if TYPE_CHECKING:
+    import pytest
 
 
 @posix_only
@@ -51,95 +28,89 @@ def test_socket_paths_are_short_and_deterministic_for_long_runtime_root(
 ) -> None:
     runtime_root = Path.cwd() / ("pathologically-long-runtime-root-" * 10)
     monkeypatch.setattr(control_socket_module, "_POSIX_SOCKET_ROOT", _isolate_control_sockets)
+    monkeypatch.setenv("MERIDIAN_HOME", "/tmp/m-home")
     first = control_socket_path(runtime_root, "spawn-one")
     repeated = control_socket_path(runtime_root, "spawn-one")
     second = control_socket_path(runtime_root, "spawn-two")
 
-    assert first.parent == Path("/tmp") / f"meridian-{os.getuid()}"
+    assert first.parent == Path("/tmp/m-home/s")
+    assert socket_directory() == Path("/tmp/m-home/s")
     # Under macOS's 104-byte sun_path whatever the runtime root's length.
-    assert len(os.fsencode(first)) < 100
+    assert len(os.fsencode(first)) <= 96
     assert first != second
     assert first == repeated
 
-
-@posix_only
-@pytest.mark.asyncio
-async def test_control_socket_heals_after_dir_removal_and_stop_leaves_no_file(
-    monkeypatch: pytest.MonkeyPatch,
-    _isolate_control_sockets: Path,
-) -> None:
-    monkeypatch.setattr(control_socket_module, "_HEAL_INTERVAL_SECONDS", 0.05)
-    socket_path = _isolate_control_sockets / "heal-test" / "control.sock"
-    inflight_started = asyncio.Event()
-    release_inflight = asyncio.Event()
-    received: list[str] = []
-
-    async def deliver(text: str, _sender: object) -> DeliveryKind:
-        received.append(text)
-        if text == "inflight":
-            inflight_started.set()
-            await release_inflight.wait()
-        return DeliveryKind.ACKNOWLEDGED
-
-    server = ControlSocketServer(socket_path, MessageRoute(deliver=deliver))
-    await server.start()
-    try:
-        initial_stat = os.lstat(socket_path)
-        initial_identity = (initial_stat.st_dev, initial_stat.st_ino)
-
-        inflight_task = asyncio.create_task(_send_raw(socket_path, "inflight"))
-        await asyncio.wait_for(inflight_started.wait(), timeout=5.0)
-
-        # Delete the entire socket directory while the first request is in flight.
-        shutil.rmtree(socket_path.parent)
-        assert not socket_path.exists()
-
-        healed_identity = await _wait_for_socket(socket_path, different_from=initial_identity)
-        assert healed_identity != initial_identity
-
-        # A new request lands on the healed listener.
-        after_heal = await _send_raw(socket_path, "after-heal")
-        assert after_heal == {"ok": True, "delivery": "acknowledged"}
-
-        # The in-flight request on the retired listener still finishes cleanly.
-        release_inflight.set()
-        inflight_response = await asyncio.wait_for(inflight_task, timeout=5.0)
-        assert inflight_response == {"ok": True, "delivery": "acknowledged"}
-        assert received == ["inflight", "after-heal"]
-    finally:
-        await server.stop()
-
-    # Wait past a heal tick to prove stop() cancelled the watchdog and left no file.
-    await asyncio.sleep(0.12)
-    assert not socket_path.exists()
+    # A MERIDIAN_HOME that would push the socket past 96 bytes falls back to /tmp.
+    long_home = "/tmp/" + ("long-home-" * 9)
+    monkeypatch.setenv("MERIDIAN_HOME", long_home)
+    fallback = control_socket_path(runtime_root, "spawn-one")
+    assert fallback == legacy_control_socket_path(runtime_root, "spawn-one")
+    assert fallback.parent == Path("/tmp") / f"meridian-{os.getuid()}"
+    assert socket_directory() == fallback.parent
+    assert len(os.fsencode(fallback)) < 100
 
 
 @posix_only
-@pytest.mark.asyncio
-async def test_control_socket_heal_retries_after_transient_error(
+def test_candidate_socket_paths_requires_owned_real_legacy_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    # Own short roots: the session-wide socket root's legacy dir may already exist.
+    roots = TemporaryDirectory(prefix="mcsp-", dir="/tmp")
+    request.addfinalizer(roots.cleanup)
+    root = Path(roots.name)
+    monkeypatch.setattr(control_socket_module, "_POSIX_SOCKET_ROOT", root / "legacy")
+    (root / "legacy").mkdir()
+    monkeypatch.setenv("MERIDIAN_HOME", str(root / "m"))
+    runtime_root = tmp_path / "rt"
+    runtime_root.mkdir()
+    new_path = control_socket_path(runtime_root, "p1")
+    legacy_dir = legacy_socket_directory()
+    legacy_path = legacy_control_socket_path(runtime_root, "p1")
+    assert legacy_path != new_path
+
+    # Missing legacy dir -> only the new path.
+    assert candidate_socket_paths(runtime_root, "p1") == (new_path,)
+
+    # Symlink at legacy dir -> skipped, never trusted.
+    real_target = tmp_path / "elsewhere"
+    real_target.mkdir()
+    legacy_dir.symlink_to(real_target)
+    try:
+        assert candidate_socket_paths(runtime_root, "p1") == (new_path,)
+    finally:
+        legacy_dir.unlink()
+
+    # Real directory owned by us -> included.
+    legacy_dir.mkdir(mode=0o700)
+    assert candidate_socket_paths(runtime_root, "p1") == (new_path, legacy_path)
+
+    # Owned by another uid -> skipped.
+    other_uid = os.getuid() + 1
+    monkeypatch.setattr(os, "getuid", lambda: other_uid)
+    legacy_socket_directory().mkdir(mode=0o700)
+    assert candidate_socket_paths(runtime_root, "p1") == (new_path,)
+
+
+@posix_only
+def test_remove_legacy_socket_link_only_unlinks_symlinks(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     _isolate_control_sockets: Path,
 ) -> None:
-    monkeypatch.setattr(control_socket_module, "_HEAL_INTERVAL_SECONDS", 0.05)
-    socket_path = _isolate_control_sockets / "retry-test" / "control.sock"
+    monkeypatch.setenv("MERIDIAN_HOME", str(_isolate_control_sockets / "m"))
+    runtime_root = tmp_path / "rt"
+    runtime_root.mkdir()
+    legacy_path = legacy_control_socket_path(runtime_root, "p1")
 
-    async def deliver(_text: str, _sender: object) -> DeliveryKind:
-        return DeliveryKind.ACKNOWLEDGED
+    create_legacy_socket_link(runtime_root, "p1")
+    assert legacy_path.is_symlink()
+    remove_legacy_socket_link(runtime_root, "p1")
+    assert not legacy_path.exists() and not legacy_path.is_symlink()
 
-    server = ControlSocketServer(socket_path, MessageRoute(deliver=deliver))
-    await server.start()
-    try:
-        socket_path.unlink()
-        # Obstruct the socket path with a directory so unlink() raises during heal.
-        socket_path.mkdir()
-        await asyncio.sleep(0.15)
-        assert server._heal_task is not None and not server._heal_task.done()
-
-        socket_path.rmdir()
-        await _wait_for_socket(socket_path)
-        response = await _send_raw(socket_path, "recovered")
-        assert response == {"ok": True, "delivery": "acknowledged"}
-    finally:
-        await server.stop()
-
-    assert not socket_path.exists()
+    # A real file/socket at the legacy path must never be removed by remove_legacy_socket_link.
+    legacy_path.parent.mkdir(mode=0o700, exist_ok=True)
+    legacy_path.write_text("not-a-symlink", encoding="utf-8")
+    remove_legacy_socket_link(runtime_root, "p1")
+    assert legacy_path.exists()

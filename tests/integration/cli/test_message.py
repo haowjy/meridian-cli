@@ -31,9 +31,11 @@ from meridian.lib.state.machine_ids import allocate, claim_root
 from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
+    legacy_control_socket_path,
+    legacy_socket_directory,
     prepare_socket_directory,
-    socket_directory,
 )
+from tests.conftest import posix_only
 from tests.support.launch_paths import launch_paths
 from tests.support.process_observation import HANG_GUARD
 
@@ -57,7 +59,7 @@ async def test_claude_primary_message_reaches_published_inbox(
         worker_pid=os.getpid(),
     )
     # Claude binds its inbox under a short directory; pytest's macOS tmp_path is too long.
-    inbox = socket_directory().parent / "claude-inbox.sock"
+    inbox = legacy_socket_directory().parent / "claude-inbox.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(inbox))
     server.listen()
@@ -245,3 +247,112 @@ def test_reply_address_names_dash_c_after_the_address_for_a_legacy_sender_only(
 
     assert f'`meridian message {claimed} "..."`' in reply(claimed)
     assert '`meridian message c5 -C /work/repo "..."`' in reply("c5")
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_send_polls_new_socket_when_legacy_dir_is_unreadable(
+    running_session: Path,
+) -> None:
+    legacy_dir = legacy_socket_directory()
+    legacy_dir.mkdir(mode=0o700, exist_ok=True)
+    legacy_dir.chmod(0o000)
+
+    async def deliver(_text: str, _sender: object) -> DeliveryKind:
+        return DeliveryKind.POSTED
+
+    server = ControlSocketServer(running_session, MessageRoute(deliver=deliver))
+
+    async def start_later() -> None:
+        await asyncio.sleep(0.2)
+        await server.start()
+
+    starter = asyncio.create_task(start_later())
+    try:
+        result = await message_cli.send_message("p1", "hello")
+        await starter
+    finally:
+        legacy_dir.chmod(0o700)
+        await server.stop()
+
+    assert isinstance(result, Delivered)
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_send_falls_back_to_legacy_socket_when_new_dir_is_unreadable(
+    tmp_path: Path,
+    running_session: Path,
+) -> None:
+    legacy_path = legacy_control_socket_path(tmp_path, "p1")
+    assert legacy_path != running_session
+
+    async def deliver(_text: str, _sender: object) -> DeliveryKind:
+        return DeliveryKind.POSTED
+
+    server = ControlSocketServer(legacy_path, MessageRoute(deliver=deliver))
+    await server.start()
+    running_session.parent.chmod(0o000)
+    try:
+        result = await message_cli.send_message("p1", "hello")
+    finally:
+        running_session.parent.chmod(0o700)
+        await server.stop()
+
+    assert isinstance(result, Delivered)
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_send_returns_sandboxed_immediately_when_new_dir_denied_and_no_legacy(
+    running_session: Path,
+) -> None:
+    running_session.parent.chmod(0o000)
+    try:
+        started = time.monotonic()
+        result = await message_cli.send_message("p1", "hello")
+        elapsed = time.monotonic() - started
+    finally:
+        running_session.parent.chmod(0o700)
+
+    assert isinstance(result, Failed)
+    assert result.kind == "sandboxed"
+    assert elapsed < 2.0
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_send_inside_sandbox_polls_when_socket_dir_visible_and_fails_when_hidden(
+    running_session: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(message_cli, "inside_launcher_sandbox", lambda: True)
+
+    async def deliver(_text: str, _sender: object) -> DeliveryKind:
+        return DeliveryKind.POSTED
+
+    # Socket dir exists and is visible -> ENOENT means "not bound yet", so polling succeeds.
+    server = ControlSocketServer(running_session, MessageRoute(deliver=deliver))
+
+    async def start_later() -> None:
+        await asyncio.sleep(0.2)
+        await server.start()
+
+    starter = asyncio.create_task(start_later())
+    try:
+        result = await message_cli.send_message("p1", "hello")
+        await starter
+    finally:
+        await server.stop()
+
+    assert isinstance(result, Delivered)
+
+    # Socket dir itself is hidden -> immediate sandboxed failure.
+    running_session.parent.rmdir()
+    started = time.monotonic()
+    hidden = await message_cli.send_message("p1", "hello")
+    elapsed = time.monotonic() - started
+
+    assert isinstance(hidden, Failed)
+    assert hidden.kind == "sandboxed"
+    assert elapsed < 2.0

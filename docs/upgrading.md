@@ -2,6 +2,31 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.36.0
+
+### Control sockets move under `~/.meridian/s/`
+
+No action is needed. Running sessions keep their message route across the upgrade, and sessions
+started on 0.35 remain reachable from 0.36.
+
+- **Socket location.** POSIX control sockets move from
+  `/tmp/meridian-<uid>/control-<32 hex>.sock` to `~/.meridian/s/<16 hex>.sock` (under
+  `$MERIDIAN_HOME`, mode `0700`), so `/tmp` cleaners and private-`/tmp` sandboxes do not break
+  running sessions. When `MERIDIAN_HOME` is long enough that the socket path would exceed 96
+  bytes, both runners and senders fall back to `/tmp/meridian-<uid>/control-<32 hex>.sock`.
+- **Filesystems without Unix sockets.** If `MERIDIAN_HOME` sits on a FUSE or network filesystem
+  that refuses Unix domain sockets, background spawns fail at launch with the socket path and the
+  remedy: set `MERIDIAN_HOME` to a local filesystem. Interactive primaries keep running without a
+  message route (Pi shows a warning with the remedy; Claude, Codex and OpenCode log it).
+- **One-minor compatibility.** During 0.36.x, new runners maintain a best-effort symlink at the
+  legacy `/tmp/meridian-<uid>/control-<32 hex>.sock` path for 0.35 senders, and 0.36 senders
+  check the legacy path for 0.35 runners. Relaunching a session moves it to the new path; the
+  legacy symlink and fallback lookup will be removed in 0.37.0.
+
+Rollback to 0.35 works while the compatibility window lasts: sessions started by 0.36 remain
+reachable from 0.35 (`meridian live` and `meridian message`) through the legacy symlink, and no
+stored session files changed format. See [Messaging](messaging.md).
+
 ## 0.35.1
 
 ### Sessions record the tmux pane or herdr terminal they ran in
