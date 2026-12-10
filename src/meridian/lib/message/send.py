@@ -250,14 +250,13 @@ async def _send_to_session(
         if remaining <= 0:
             if record.kind == "primary":
                 remedy = (
-                    "A current runner restores a removed socket within seconds (retry); "
-                    "if this primary runs without a message channel or on an older build, "
-                    "relaunch it or deliver through its terminal"
+                    "It may run without a message channel or on an older build whose socket "
+                    "was removed: relaunch it or deliver through its terminal"
                 )
             else:
                 remedy = (
-                    "A current runner restores a removed socket within seconds (retry); "
-                    "otherwise relaunch it or deliver through its terminal"
+                    "It may be an older build whose socket was removed, or the socket "
+                    "directory is blocked: relaunch it"
                 )
             no_route = (
                 f"spawn {spawn_id} is running, but its message socket ({socket_path}) is missing; "
