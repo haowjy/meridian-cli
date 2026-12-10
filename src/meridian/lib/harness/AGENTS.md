@@ -240,7 +240,7 @@ same transcript reader as interactive sessions.
   content-hashed `watch/watcher-<hash>.pl`, per process
   `watch/<pid>-<birth>/<conversation>.lock` (created by `watcher_running` outside the sandbox)
   and `busy/<conversation>` (`guard.sh`), and per conversation `watch/stamps/<conversation>`,
-  an empty file `inbox.py` keeps in step with the inbox (present while it holds entries,
+  an empty file `turn_queue.py` keeps in step with the turn queue (present while it holds entries,
   replaced on every change). Never message text, a sender, a request or a secret.
   The watcher waits on stamps, never on the inbox or spawn rows. Child-result stamps are
   empty files in the process's `children/` directory; never put child IDs or reports there.
@@ -298,7 +298,7 @@ same transcript reader as interactive sessions.
   process (a failed hold retried by the poll) is not a reopen and does not close the stretch.
   The sensor is also the sidecar's `PromptSink`: when `fire warn` acts, the sidecar calls
   `AgyIdleSensor.send("reminder" | "ping", stop_offered=..., expires_at=...)`, which queues
-  `prompt_text(...)` through `inbox.enqueue` with no sender (so no notice is owed if it is never
+  `prompt_text(...)` through `turn_queue.enqueue` with no sender (so no notice is owed if it is never
   shown) and an `expires_at` (the cache-cold time: `claim` and `confirm` drop an expired entry
   instead of injecting or re-queueing it, and its render has no peer-message framing), but only
   when a wake is possible (`_can_wake`: the watcher runs, no `busy` mark exists, and no turn end
@@ -335,9 +335,9 @@ same transcript reader as interactive sessions.
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving
   failure completes the row as failed.
-- `inbox.py`, `notices.py`: a queued message (`DeliveryKind.QUEUED`) is injected at the next
-  `PreInvocation` (`inbox.claim` moves it to in-flight and notes the transcript's size) and
-  confirmed at the turn's `Stop` (`inbox.confirm` looks for its `[meridian:<id>]` marker in the
+- `turn_queue.py`, `notices.py`: a queued message (`DeliveryKind.QUEUED`) is injected at the next
+  `PreInvocation` (`turn_queue.claim` moves it to in-flight and notes the transcript's size) and
+  confirmed at the turn's `Stop` (`turn_queue.confirm` looks for its `[meridian:<id>]` marker in the
   transcript past the earliest noted size, which `agy` writes when it injects, before the model
   call, so an Esc'd turn's marker is there too). An entry without its marker goes back to the
   inbox, which wakes an idle session; a turn with no `Stop` leaves its batch in flight for the

@@ -17,7 +17,7 @@ from contextlib import suppress
 
 from meridian.env_registry import session_free_env
 from meridian.lib.core.delivery import MessageSender
-from meridian.lib.harness.agy import inbox
+from meridian.lib.harness.agy import turn_queue
 from meridian.lib.harness.agy.state import (
     open_conversations,
     process_dirs,
@@ -32,7 +32,7 @@ from meridian.lib.platform.python_module import module_argv
 _SEND_TIMEOUT_SECONDS = 40.0
 
 
-def _notice_text(entry: inbox.InboxEntry, session: str) -> str:
+def _notice_text(entry: turn_queue.TurnQueueEntry, session: str) -> str:
     return (
         f"Meridian delivery notice: your message to {session} was not delivered: "
         "it never reached the model (the Antigravity session ended first, or its transcript "
@@ -99,11 +99,11 @@ def send_owed_notices() -> None:
             transcript = request.get("transcript_path")
             session = str(row.get("spawn_id") or "an Antigravity session")
 
-            def settle(entry: inbox.InboxEntry, session: str = session) -> None:
+            def settle(entry: turn_queue.TurnQueueEntry, session: str = session) -> None:
                 if entry.sender is not None:
                     _send(entry.sender, _notice_text(entry, session))
 
-            inbox.settle_undelivered(
+            turn_queue.settle_undelivered(
                 conversation,
                 transcript if isinstance(transcript, str) else None,
                 settle,

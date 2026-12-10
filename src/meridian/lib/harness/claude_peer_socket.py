@@ -1,4 +1,4 @@
-"""Post messages to the inbox socket a live Claude primary publishes."""
+"""Post messages to the peer socket a live Claude primary publishes."""
 
 from __future__ import annotations
 
@@ -30,11 +30,11 @@ _ROUTE_NOTE = (
 )
 
 
-def _post(inbox: Path, text: str) -> None:
+def _post(socket_path: Path, text: str) -> None:
     # Claude bound this path itself. One the platform can't address fails connect() below
     # with a message naming it, so it gets no length check here.
-    if not inbox.is_absolute():
-        raise DeliveryRefused(f"Claude published a relative inbox path, {inbox}")
+    if not socket_path.is_absolute():
+        raise DeliveryRefused(f"Claude published a relative peer socket path, {socket_path}")
     wire_message = (
         json.dumps(
             {"type": "user", "message": {"role": "user", "content": text}},
@@ -45,14 +45,14 @@ def _post(inbox: Path, text: str) -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(_SOCKET_TIMEOUT_SECONDS)
         try:
-            client.connect(str(inbox))
+            client.connect(str(socket_path))
         except TimeoutError as exc:
-            raise DeliveryRefused("Claude's inbox timed out accepting a connection") from exc
+            raise DeliveryRefused("Claude's peer socket timed out accepting a connection") from exc
         except OSError as exc:
             if exc.errno in {errno.ENOENT, errno.ECONNREFUSED}:
-                raise TransportDead("Claude's inbox is gone") from exc
+                raise TransportDead("Claude's peer socket is gone") from exc
             raise DeliveryRefused(
-                f"Could not reach Claude's inbox at {inbox}: {exc.strerror or exc}"
+                f"Could not reach Claude's peer socket at {socket_path}: {exc.strerror or exc}"
             ) from exc
         client.sendall(wire_message)
 
@@ -65,9 +65,10 @@ def _post(inbox: Path, text: str) -> None:
 
 
 def claude_primary_message_route(context: PrimaryRouteContext) -> MessageRoute | None:
-    """The route to Claude process ``context.pid``, or ``None`` until it has published an inbox.
+    """The route to Claude process ``context.pid``, or ``None`` until it has published a
+    peer socket.
 
-    Each send looks the inbox up again: the journal is the authority for which socket
+    Each send looks the peer socket up again: the journal is the authority for which socket
     is current.
     """
 
@@ -77,10 +78,10 @@ def claude_primary_message_route(context: PrimaryRouteContext) -> MessageRoute |
         return None
 
     async def deliver(text: str, _: MessageSender | None) -> DeliveryKind:
-        inbox = latest_messaging_socket(journal, pid=pid)
-        if inbox is None:
-            raise TransportDead("Claude's inbox is gone")
-        await asyncio.to_thread(_post, inbox, text)
+        socket_path = latest_messaging_socket(journal, pid=pid)
+        if socket_path is None:
+            raise TransportDead("Claude's peer socket is gone")
+        await asyncio.to_thread(_post, socket_path, text)
         return DeliveryKind.POSTED
 
     return MessageRoute(deliver, _ROUTE_NOTE)

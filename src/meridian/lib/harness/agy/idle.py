@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from meridian.lib.core.clock import Clock, RealClock
-from meridian.lib.harness.agy import inbox
+from meridian.lib.harness.agy import turn_queue
 from meridian.lib.harness.agy.context import is_typed_step, typed_since
 from meridian.lib.harness.agy.state import (
     busy_since,
@@ -459,7 +459,7 @@ class AgyIdleSensor:
     def _queue(self, text: str, expires_at: int, compact_offered: bool) -> None:
         # Enqueue wakes the watcher. Don't consume its turn before recording the prompt ID.
         with self._observe_lock:
-            entry = inbox.enqueue(self._conversation, text, None, expires_at=expires_at)
+            entry = turn_queue.enqueue(self._conversation, text, None, expires_at=expires_at)
             self._prompts[entry.id] = compact_offered
 
     async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
@@ -649,7 +649,7 @@ class AgyIdleSensor:
         ):
             return
         restart = start_instructions(self._proc_dir.name, self._conversation)
-        inbox.enqueue(
+        turn_queue.enqueue(
             self._conversation,
             f"[Meridian] {reason} Meridian is no longer keeping the prompt cache warm. "
             "The watcher has stopped: messages from other sessions and finished spawn results "

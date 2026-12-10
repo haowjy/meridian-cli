@@ -20,7 +20,7 @@ from meridian.lib.core.delivery import (
     TransportDead,
 )
 from meridian.lib.harness.claude_boundary import claude_boundary_journal_path
-from meridian.lib.harness.claude_inbox import claude_primary_message_route
+from meridian.lib.harness.claude_peer_socket import claude_primary_message_route
 from meridian.lib.launch.process.primary_control_socket import primary_control_socket
 from meridian.lib.message import send as message_cli
 from meridian.lib.message.reply import local_sender

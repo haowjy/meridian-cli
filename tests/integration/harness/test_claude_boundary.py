@@ -1,4 +1,4 @@
-"""Claude journal and inbox ownership and transport."""
+"""Claude journal and peer socket ownership and transport."""
 
 import io
 import json
@@ -16,7 +16,7 @@ from meridian.lib.harness.claude_boundary import (
     latest_messaging_socket,
     read_observations,
 )
-from meridian.lib.harness.claude_inbox import claude_primary_message_route
+from meridian.lib.harness.claude_peer_socket import claude_primary_message_route
 from meridian.lib.harness.claude_runtime_resolver import resolve_claude_runtime
 from meridian.lib.streaming.control_socket import socket_directory
 from tests.support.launch_paths import launch_paths
@@ -226,7 +226,7 @@ def test_hook_does_not_recreate_deleted_spawn_parent(tmp_path, monkeypatch):
     assert not path.parent.exists()
 
 
-def _publish_inbox(runtime_root: Path, inbox: Path) -> None:
+def _publish_peer_socket(runtime_root: Path, socket_path: Path) -> None:
     journal = claude_boundary_journal_path(launch_paths(runtime_root, "p1"))
     journal.parent.mkdir(parents=True, exist_ok=True)
     journal.write_text(
@@ -239,7 +239,7 @@ def _publish_inbox(runtime_root: Path, inbox: Path) -> None:
                 "source": "startup",
                 "session_id": "session",
                 "transcript_path": str(runtime_root / "session.jsonl"),
-                "messaging_socket": str(inbox),
+                "messaging_socket": str(socket_path),
             }
         )
         + "\n",
@@ -249,26 +249,26 @@ def _publish_inbox(runtime_root: Path, inbox: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_route_reports_gone_socket_as_transport_dead(tmp_path: Path) -> None:
-    # pytest's macOS tmp_path is too long for a socket address; Claude's inbox never is.
-    _publish_inbox(tmp_path, socket_directory().parent / "missing.sock")
+    # pytest's macOS tmp_path is too long for a socket address; Claude's peer socket never is.
+    _publish_peer_socket(tmp_path, socket_directory().parent / "missing.sock")
     route = claude_primary_message_route(
         PrimaryRouteContext(launch_paths(tmp_path, "p1"), os.getpid())
     )
     assert route is not None
 
-    with pytest.raises(TransportDead, match="inbox is gone"):
+    with pytest.raises(TransportDead, match="peer socket is gone"):
         await route.deliver("unreachable", None)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("inbox", "error"),
+    ("socket_path", "error"),
     [(Path("/tmp") / ("x" * 200) / "claude.sock", "too long"), (Path("claude.sock"), "relative")],
 )
-async def test_route_names_an_inbox_path_it_cannot_use(
-    tmp_path: Path, inbox: Path, error: str
+async def test_route_names_a_peer_socket_path_it_cannot_use(
+    tmp_path: Path, socket_path: Path, error: str
 ) -> None:
-    _publish_inbox(tmp_path, inbox)
+    _publish_peer_socket(tmp_path, socket_path)
     route = claude_primary_message_route(
         PrimaryRouteContext(launch_paths(tmp_path, "p1"), os.getpid())
     )

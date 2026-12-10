@@ -130,7 +130,7 @@ async def test_the_reply_to_a_prompt_meridian_sent_is_reported_with_the_turn_end
 ) -> None:
     import os
 
-    from meridian.lib.harness.agy import inbox
+    from meridian.lib.harness.agy import turn_queue
     from meridian.lib.harness.agy.state import watch_lock_path
     from meridian.lib.platform import fcntl
 
@@ -145,7 +145,7 @@ async def test_the_reply_to_a_prompt_meridian_sent_is_reported_with_the_turn_end
         )
     finally:
         os.close(fd)
-    (entry,) = inbox.claim(CONVERSATION, None, proc_dir=session.proc)
+    (entry,) = turn_queue.claim(CONVERSATION, None, proc_dir=session.proc)
 
     async def end_turn(first: str, reply: str) -> tuple[str, ...]:
         session.mark.touch()
