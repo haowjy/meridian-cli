@@ -29,6 +29,8 @@ Each is judged not worth a change yet. Revisit when the condition in it shows up
   the text; `--json` is the exact form.
 - **An unreadable claim in `list --taken`** lists the message with no "taken" part
   (`"taken": null`), though `take` reports it taken. Only a hand-edited file reaches it.
+- **Prune runs in the foreground** of the day's first `meridian inbox` command, after its
+  output; a caller that reads to end of file waits for that pass.
 - **The notice names this machine by its own name.** An offer to a session on another
   machine prints `meridian inbox read|take m412 --machine <this machine's name>`. A machine
   that saved this one under another name, or not at all, can't run it as printed; the
