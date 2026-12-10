@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from meridian.lib.streaming import control_socket as control_socket_module
@@ -53,9 +54,15 @@ def test_socket_paths_are_short_and_deterministic_for_long_runtime_root(
 def test_candidate_socket_paths_requires_owned_real_legacy_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_control_sockets: Path,
+    request: pytest.FixtureRequest,
 ) -> None:
-    monkeypatch.setenv("MERIDIAN_HOME", str(_isolate_control_sockets / "m"))
+    # Own short roots: the session-wide socket root's legacy dir may already exist.
+    roots = TemporaryDirectory(prefix="mcsp-", dir="/tmp")
+    request.addfinalizer(roots.cleanup)
+    root = Path(roots.name)
+    monkeypatch.setattr(control_socket_module, "_POSIX_SOCKET_ROOT", root / "legacy")
+    (root / "legacy").mkdir()
+    monkeypatch.setenv("MERIDIAN_HOME", str(root / "m"))
     runtime_root = tmp_path / "rt"
     runtime_root.mkdir()
     new_path = control_socket_path(runtime_root, "p1")
