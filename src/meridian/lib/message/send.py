@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import errno
 import json
-import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -77,6 +77,11 @@ from meridian.lib.utils.json_shapes import json_object
 _RESPONSE_TIMEOUT_SECONDS = SEND_TIMEOUT_SECONDS + 2.0
 _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS = 30.0
 _ENDPOINT_DISCOVERY_POLL_SECONDS = 0.1
+# Connect failures that mean the socket is not ready or was removed/replaced while the
+# runner is still live (self-heal restores it within seconds).
+_CONNECT_RETRY_ERRNOS = frozenset(
+    {errno.ENOENT, errno.ECONNREFUSED, errno.ENOTSOCK, errno.ENOTDIR, errno.EISDIR}
+)
 
 
 def _held_if_cold(runtime_root: Path, record: SpawnRecord, receiver: Receiver) -> Failed | None:
@@ -220,45 +225,14 @@ async def _send_to_session(
 
     sandbox = inside_launcher_sandbox()
     socket_path = control_socket_path(runtime_root, spawn_id)
-    discovery_deadline = time.monotonic() + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
-    check_cold = not wake
-    while True:
-        record = read_derived(runtime_root, spawn_id)
-        if record is not None and receiver.chat_id is None:
-            receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-        if (failure := ended(record)) is not None:
-            return failure
-        assert record is not None
-        if check_cold:
-            check_cold = False
-            if (cold := _held_if_cold(runtime_root, record, receiver)) is not None:
-                return plan_retry(cold, target, record)
-        # ``Path.exists()`` reads any OSError as "absent" from Python 3.14 on, which would hide
-        # a sandbox's denial; tell the two apart here.
-        try:
-            os.stat(socket_path)
-        except FileNotFoundError:
-            pass
-        except PermissionError:
-            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
-        else:
-            break
-        if sandbox is True:
-            # A sandbox with a private /tmp hides the socket file; waiting would end in no_route.
-            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
-        remaining = discovery_deadline - time.monotonic()
-        if remaining <= 0:
-            older = (
-                "; a primary may have been started by an older build (relaunch it)"
-                " or run without a message channel"
-                if record.kind == "primary"
-                else ""
-            )
-            no_route = f"spawn {spawn_id} has no message route{older}"
-            if sandbox is None:
-                no_route += f"; {SANDBOX_BLOCKED_SENTENCE}"
-            return Failed("no_route", no_route, receiver)
-        await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
+    record = read_derived(runtime_root, spawn_id)
+    if record is not None and receiver.chat_id is None:
+        receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
+    if (failure := ended(record)) is not None:
+        return failure
+    assert record is not None
+    if not wake and (cold := _held_if_cold(runtime_root, record, receiver)) is not None:
+        return plan_retry(cold, target, record)
 
     remote = machine_call_caller()
     if remote is not None:
@@ -300,25 +274,51 @@ async def _send_to_session(
             receiver,
         )
 
-    try:
-        reader, writer = await asyncio.open_unix_connection(str(socket_path))
-    except PermissionError:
-        return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
-    except (ConnectionRefusedError, FileNotFoundError) as exc:
+    discovery_deadline = time.monotonic() + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
+    while True:
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(socket_path))
+            break
+        except PermissionError:
+            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
+        except OSError as exc:
+            if exc.errno not in _CONNECT_RETRY_ERRNOS:
+                raise
+            last_errno = exc.errno
+
+        if sandbox is True:
+            # A sandbox with a private /tmp hides the socket file; waiting would end in no_route.
+            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
+        remaining = discovery_deadline - time.monotonic()
+        if remaining <= 0:
+            if record.kind == "primary":
+                remedy = (
+                    "It may run without a message channel or on an older build whose socket "
+                    "was removed: relaunch it or deliver through its terminal"
+                )
+            else:
+                remedy = (
+                    "It may be an older build whose socket was removed, or the socket "
+                    "directory is blocked: relaunch it"
+                )
+            state = "is missing" if last_errno == errno.ENOENT else "is not accepting connections"
+            no_route = (
+                f"spawn {spawn_id} is running, but its message socket ({socket_path}) {state}; "
+                f"nothing was sent. {remedy}"
+            )
+            if sandbox is None:
+                no_route += f"; {SANDBOX_BLOCKED_SENTENCE}"
+            else:
+                no_route += "."
+            return Failed("no_route", no_route, receiver)
+        await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
+        # A runner that died releases its launch lock, so the derived row ends the wait.
         record = read_derived(runtime_root, spawn_id)
+        if record is not None and receiver.chat_id is None:
+            receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
         if (failure := ended(record)) is not None:
             return failure
-        if sandbox is True:
-            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
-        text_ = (
-            f"connection refused: spawn {spawn_id} is not running"
-            if isinstance(exc, ConnectionRefusedError)
-            else f"spawn not running: {spawn_id} control socket disappeared"
-        )
-        if sandbox is None:
-            text_ += f"; {SANDBOX_BLOCKED_SENTENCE}"
-        # Its row still says running, but nothing was sent: keep the text all the same.
-        return plan_retry(Failed("not_running", text_, receiver), target, record)
+        assert record is not None
 
     def may_have_arrived(why: str) -> Failed:
         return Failed(

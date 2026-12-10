@@ -126,10 +126,6 @@ Or:
 The window is judged the way a running session is held as [cold](#a-cold-session-is-not-woken),
 counted from when the spawn finished.
 
-A different case: a session that stopped moments ago can still be listed as running while
-it no longer takes messages (`connection refused: spawn p20417 is not running`). Its text
-is saved the same way, and the command uses `--from`, because a spawn listed as running
-can't be continued.
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
 finds its project on its own, and with `--machine` and `-C` for an older ID. A `--from` command
@@ -215,7 +211,7 @@ command includes `--machine`.
 | `ambiguous` | The ID names more than one session, or a project has two clones |
 | `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
 | `not_running` | The session or chat has ended or is no longer reachable; use the saved message if one was written |
-| `no_route` | No control socket (see the harness notes), or no `[message] people` program |
+| `no_route` | The session is running but its control socket stayed missing or refused connections for 30 seconds (see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |
 | `sandboxed` | A harness sandbox blocks the call |
 | `refused` | The caller's role or project doesn't allow it |

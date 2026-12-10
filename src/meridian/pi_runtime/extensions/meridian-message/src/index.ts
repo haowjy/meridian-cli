@@ -11,6 +11,10 @@ const LAUNCH_PROMPT_ENV = "_MERIDIAN_PI_LAUNCH_PROMPT";
 // Same limit and read timeout as the Python ControlSocketServer.
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const REQUEST_READ_TIMEOUT_MS = 10_000;
+// Well under the sender's 30 s discovery timeout so a send during a gap waits and lands.
+const HEAL_INTERVAL_MS = 2_000;
+
+type SocketIdentity = { dev: number; ino: number };
 
 // Every failure here is a refusal before Pi got the text, so it carries kind "refused" like
 // the Python server's `_refusal`: a failure without a kind reads as maybe delivered.
@@ -61,6 +65,10 @@ function decodeRequest(raw: Buffer): { text: string } | { error: string } {
 
 class MessageListener {
   private server: net.Server | null = null;
+  private boundIdentity: SocketIdentity | null = null;
+  private healTimer: ReturnType<typeof setInterval> | null = null;
+  private healing = false;
+  private stopped = false;
   private readonly connections = new Set<net.Socket>();
   private compacting = false;
 
@@ -76,25 +84,121 @@ class MessageListener {
   // A listener is single-use: Pi builds a new extension instance for every runtime.
   // onError runs once if the server fails to listen or accept.
   start(onError: (error: Error) => void): void {
+    this.stopped = false;
     prepareSocketDirectory(path.dirname(this.socketPath));
     // A crash exit skips session_shutdown and leaves the file behind.
     unlinkIfPresent(this.socketPath);
     const server = net.createServer((socket) => this.serve(socket));
     let reported = false;
     server.on("error", (error) => {
-      if (reported) return;
+      if (reported || this.stopped || this.server !== server) return;
       reported = true;
       onError(error);
     });
-    server.listen(this.socketPath);
+    server.once("listening", () => {
+      if (this.stopped) {
+        server.close();
+        return;
+      }
+      this.boundIdentity = this.readSocketIdentity();
+      this.startHealTimer();
+    });
     this.server = server;
+    server.listen(this.socketPath);
   }
 
   stop(): void {
+    this.stopped = true;
+    if (this.healTimer !== null) {
+      clearInterval(this.healTimer);
+      this.healTimer = null;
+    }
     const server = this.server;
+    this.server = null;
+    this.boundIdentity = null;
     for (const socket of this.connections) socket.destroy();
     // Closing a unix server unlinks its path.
     server?.close();
+    try {
+      unlinkIfPresent(this.socketPath);
+    } catch {
+      // Best-effort cleanup if stop() raced a failed or pending bind.
+    }
+  }
+
+  private readSocketIdentity(): SocketIdentity | null {
+    try {
+      const info = lstatSync(this.socketPath);
+      return info.isSocket() ? { dev: info.dev, ino: info.ino } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private socketIntact(): boolean {
+    if (this.boundIdentity === null) return false;
+    const current = this.readSocketIdentity();
+    return (
+      current !== null &&
+      current.dev === this.boundIdentity.dev &&
+      current.ino === this.boundIdentity.ino
+    );
+  }
+
+  private startHealTimer(): void {
+    if (this.stopped || this.healTimer !== null) return;
+    const timer = setInterval(() => this.checkAndHeal(), HEAL_INTERVAL_MS);
+    // Never keep Pi alive on its own.
+    timer.unref();
+    this.healTimer = timer;
+  }
+
+  private checkAndHeal(): void {
+    if (this.stopped || this.healing) return;
+    if (this.socketIntact()) return;
+    this.healOnce();
+  }
+
+  private healOnce(): void {
+    try {
+      prepareSocketDirectory(path.dirname(this.socketPath));
+    } catch {
+      return;
+    }
+    const oldServer = this.server;
+    this.server = null;
+    this.boundIdentity = null;
+    // Close the retired listener before binding the new one: libuv's uv__pipe_close
+    // unlinks the path synchronously without checking the inode, so closing after
+    // rebind would delete the new socket. In-flight connections on oldServer stay
+    // open and still get their response; the sender's 30 s wait absorbs the brief gap.
+    oldServer?.close();
+    // The launcher holds this spawn's launch.lock for the endpoint lifetime, so any
+    // foreign entry at this path is stale and safe to replace.
+    try {
+      unlinkIfPresent(this.socketPath);
+    } catch {
+      return;
+    }
+    const server = net.createServer((socket) => this.serve(socket));
+    this.healing = true;
+    this.server = server;
+    server.on("error", () => {
+      this.healing = false;
+      if (this.server === server) {
+        this.server = null;
+        this.boundIdentity = null;
+      }
+    });
+    server.once("listening", () => {
+      this.healing = false;
+      if (this.stopped) {
+        server.close();
+        return;
+      }
+      this.boundIdentity = this.readSocketIdentity();
+    });
+    server.listen(this.socketPath);
   }
 
   private serve(socket: net.Socket): void {

@@ -169,16 +169,17 @@ async def test_immediate_background_inject_waits_for_real_control_endpoint(
     )
 
     endpoint = control_socket_path(control_root, spawn_id)
+    real_open_unix_connection = asyncio.open_unix_connection
 
-    def stat(path: Path):
+    async def open_unix_connection(path: str, *args: object, **kwargs: object):
         try:
-            return os.stat(path)
+            return await real_open_unix_connection(path, *args, **kwargs)
         except FileNotFoundError:
-            if path == endpoint:
+            if Path(path) == endpoint:
                 client_waiting.set()
             raise
 
-    monkeypatch.setattr(message_module, "os", SimpleNamespace(stat=stat))
+    monkeypatch.setattr(asyncio, "open_unix_connection", open_unix_connection)
     try:
         sent = await asyncio.wait_for(
             message_module.send_message(str(spawn_id), "SECOND"),
