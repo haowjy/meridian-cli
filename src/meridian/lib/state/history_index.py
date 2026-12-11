@@ -1488,14 +1488,24 @@ class HistoryIndex:
         if not self.path.is_file():
             raise HistoryIndexIncomplete("No session projection")
         with (
-            lock_file(self.database_lock, mode="shared", timeout=0),
+            lock_file(self.database_lock, mode="shared", timeout=0, read_only_existing=True),
             _connect(self.path, timeout=0, readonly=True) as db,
             path.open("rb") as handle,
         ):
             # The result and its cursor must come from the same SQLite snapshot.
             db.exec_driver_sql("BEGIN")
             cursor = (
-                db.execute(select(CURSORS).where(CURSORS.c.source == "sessions")).mappings().first()
+                db.execute(
+                    select(CURSORS).where(
+                        CURSORS.c.source == "sessions",
+                        exists().where(
+                            META.c.version == SCHEMA_VERSION,
+                            META.c.generation == self.changes.read_generation(),
+                        ),
+                    )
+                )
+                .mappings()
+                .first()
             )
             stat = os.fstat(handle.fileno())
             if (
