@@ -291,6 +291,7 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
     import threading
 
     from meridian.lib.harness.plugin_hosted import send_owed_notices
+    from meridian.lib.ops.session_archive import archive_automatically
 
     # These imports run on the calling thread. Modules the repair thread imports first
     # itself can race other threads' imports through package-init cycles
@@ -307,6 +308,11 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
                 recover_crashed_launches(project_root, runtime_root)
                 send_owed_notices()
             gc_obsolete_history_indexes(runtime_root)
+
+        try:
+            archive_automatically(project_root, runtime_root)
+        except Exception:
+            logger.warning("automatic_archive_failed", exc_info=True)
 
     threading.Thread(
         target=_run_repairs,

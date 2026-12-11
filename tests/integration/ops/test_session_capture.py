@@ -1,4 +1,4 @@
-"""Post-stop native capture is bound to the completed aggregate, not latest chat."""
+"""On-demand native capture is bound to the completed aggregate, not latest chat."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from meridian.lib.ops.session_archive import (
     NativeCaptureDeferred,
     archive_history,
     materialize_native_history,
-    session_stop_maintenance,
 )
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.native_snapshot import TranscriptValidation, read_snapshot
@@ -60,7 +59,7 @@ def _start_session_then_abandon(root: Path, native_root: Path, run_id: str) -> N
     os._exit(0)
 
 
-def test_stop_maintenance_captures_completed_spawn_with_another_chat(
+def test_native_capture_selects_completed_spawn_with_another_chat(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path / "home"))
@@ -108,17 +107,18 @@ def test_stop_maintenance_captures_completed_spawn_with_another_chat(
         )
     latest = session_store.chat_record(root, "c2")
     assert latest is not None and latest.spawn_id == keys[1]
-    assert session_stop_maintenance(project, keys[0]) is None
+    materialize_native_history(project, root, keys[0])
     captured = _snapshot_path(root, keys[0])
     _assert_sealed_snapshot(captured, contains="old-native", excludes="new-native")
     _assert_not_captured(root, keys[1])
     before = captured.read_bytes()
-    assert session_stop_maintenance(project, keys[0]) is None
+    materialize_native_history(project, root, keys[0])
     assert captured.read_bytes() == before
     (native_root / "timestamp_old-native.jsonl").unlink()
-    assert session_stop_maintenance(project, keys[0]) is None
+    materialize_native_history(project, root, keys[0])
     assert captured.read_bytes() == before
-    assert session_stop_maintenance(project, "p999999") is not None
+    with pytest.raises(ValueError):
+        materialize_native_history(project, root, "p999999")
     assert captured.read_bytes() == before
     _assert_not_captured(root, keys[1])
 

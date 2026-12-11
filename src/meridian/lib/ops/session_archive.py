@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import suppress
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from graphlib import TopologicalSorter
 from pathlib import Path
@@ -87,12 +86,6 @@ class NativeCaptureDeferred(RuntimeError):
     def __init__(self, owner: str) -> None:
         self.owner = owner
         super().__init__(f"Native capture deferred; active owner: {owner}")
-
-
-@dataclass(frozen=True)
-class _NativeSessionOwners:
-    live_owner: str | None
-    terminal_records: tuple[str, ...]
 
 
 class RestoredHistory(BaseModel):
@@ -657,10 +650,7 @@ def _capture_ready(root: Path, candidate: SpawnRecord, session: object) -> bool:
     return False
 
 
-def _native_session_owners(
-    root: Path, harness: str | None, session_id: str
-) -> _NativeSessionOwners:
-    """Find live and terminal records bound to one native session."""
+def _require_inactive_native_session(root: Path, harness: str | None, session_id: str) -> None:
 
     def spawn_owner(spawn_id: str) -> str:
         return f"spawn {spawn_id}"
@@ -674,17 +664,12 @@ def _native_session_owners(
     chats = set(session_store.native_chats(root, session_id))
     # A spawn/primary sidecar can name S before its chat binds S. Its exact
     # generation may still hold a live lease; native chat claims alone miss it.
-    # Ownership is a liveness question, but the returned capture candidates must
-    # already have a persisted outcome.
-    stored_status = {row.id: row.status for row in scan.records}
     rows = overlay_derived(root, scan.records)
     candidates = {row.id: native_identity_candidates(root, row, None) for row in rows}
     linked = session_records_for_spawns(
         root,
         (row for row in rows if row.chat_id in chats or session_id in candidates[row.id][1]),
     )
-    live_owner: str | None = None
-    terminal_records: list[str] = []
     for row in rows:
         if row.record_mode == "historical":
             continue
@@ -699,10 +684,7 @@ def _native_session_owners(
             continue
         scopes = read_scope_projection(LaunchPaths.for_row(root, row))
         if row.status not in TERMINAL_SPAWN_STATUSES:
-            live_owner = live_owner or spawn_owner(row.id)
-            continue
-        if stored_status[row.id] in TERMINAL_SPAWN_STATUSES:
-            terminal_records.append(row.id)
+            raise NativeCaptureDeferred(spawn_owner(row.id))
         if (
             session is not None
             and session_store.is_session_lease_owner_alive(
@@ -713,7 +695,7 @@ def _native_session_owners(
             for scope in scopes.scopes
             if scope.release_id not in scopes.released_ids
         ):
-            live_owner = live_owner or spawn_owner(row.id)
+            raise NativeCaptureDeferred(spawn_owner(row.id))
     for session in session_store.get_session_records(root, chats):
         if (
             session.record_mode == "historical"
@@ -725,28 +707,17 @@ def _native_session_owners(
             root, session.chat_id, session_instance_id=session.session_instance_id
         ):
             generation = session.session_instance_id or "legacy"
-            live_owner = live_owner or (f"chat {session.chat_id}, generation {generation}")
-            continue
+            raise NativeCaptureDeferred(f"chat {session.chat_id}, generation {generation}")
         observer = live_observer_for_chat(root, session.chat_id, records=rows)
         if observer is not None:
-            live_owner = live_owner or spawn_owner(observer)
-    return _NativeSessionOwners(
-        live_owner=live_owner,
-        terminal_records=tuple(terminal_records),
-    )
-
-
-def _require_inactive_native_session(root: Path, harness: str | None, session_id: str) -> None:
-    owners = _native_session_owners(root, harness, session_id)
-    if owners.live_owner is not None:
-        raise NativeCaptureDeferred(owners.live_owner)
+            raise NativeCaptureDeferred(spawn_owner(observer))
 
 
 def materialize_native_history(
     project_root: Path,
     root: Path,
     spawn_id: str,
-) -> tuple[str, str]:
+) -> None:
     from meridian.lib.harness.transcript_capture import native_capture
     from meridian.lib.ops.session_target import resolve_capture_source
     from meridian.lib.platform.atomic import atomic_replace, iter_atomic_temp_paths
@@ -763,7 +734,7 @@ def materialize_native_history(
         published_artifact_lock,
     )
 
-    def capture() -> tuple[str, str]:
+    def capture() -> None:
         state = read_state(root / "spawns", spawn_id, include_prompt=False)
         if state is None or state.history_id is None or state.status not in TERMINAL_SPAWN_STATUSES:
             raise ValueError("Native transcript capture requires an identified terminal record")
@@ -772,7 +743,7 @@ def materialize_native_history(
             validation = complete_published_snapshot(snapshot, history_id=state.history_id)
             if validation.state != "complete" or validation.header is None:
                 raise ValueError("Published native snapshot is corrupt")
-            return validation.header.harness, validation.header.native_session_id
+            return
         # Remove stale staging temps left by a previous interrupted capture.
         for stale in iter_atomic_temp_paths(snapshot.parent, snapshot.name):
             stale.unlink(missing_ok=True)
@@ -807,70 +778,43 @@ def materialize_native_history(
                 return observation.finish()
 
             write_snapshot(handle, header, observation.records(), finish)
-        return observation.harness, observation.session_id
 
     try:
         with published_artifact_lock(root, SpawnId(spawn_id)):
-            return capture()
+            capture()
     except PublishedArtifactUnavailable:
         raise ValueError(f"Native capture target is missing or historical: {spawn_id}") from None
 
 
-def session_stop_maintenance(project_root: Path, primary_spawn_id: str) -> str | None:
-    """Maintain the completed aggregate; latest chat may already name another run."""
+def archive_automatically(project_root: Path, runtime_root: Path) -> None:
     import time
 
     from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
     from meridian.lib.platform.locking import try_lock_file
 
-    roots = resolve_roots_for_read(str(project_root))
-    if roots is None:
-        return None
-    try:
-        try:
-            native_key = materialize_native_history(
-                project_root, roots.runtime_root, primary_spawn_id
-            )
-        except NativeCaptureDeferred:
-            native_key = None
-        if native_key is not None:
-            owners = _native_session_owners(roots.runtime_root, *native_key)
-            if owners.live_owner is None:
-                for related_spawn_id in owners.terminal_records:
-                    if related_spawn_id == primary_spawn_id:
-                        continue
-                    try:
-                        materialize_native_history(
-                            project_root, roots.runtime_root, related_spawn_id
-                        )
-                    except NativeCaptureDeferred:
-                        continue
-        config = load_config(project_root).history.archive
-        if not config.automatic:
-            return None
-        if not config.destination:
-            raise ValueError("Automatic history archiving requires history.archive.destination")
-        directory = roots.runtime_root / "history-archives"
-        with try_lock_file(directory / "automatic.lock") as handle:
-            if handle is None:
-                return None
-            marker = directory / "last-automatic"
-            if (
-                marker.exists()
-                and time.time() - float(marker.read_text()) < config.interval_hours * 3600
-            ):
-                return None
-            result = archive_history(
-                roots.runtime_root,
-                destination=Path(config.destination),
-                eligible=True,
-                apply=True,
-                policy=config,
-                project_root=roots.project_root,
-            )
-            if result.errors:
-                return "History maintenance: " + "; ".join(result.errors)
-            atomic_write_text(marker, str(time.time()), permissions=PRIVATE_FILE_MODE)
-    except (ValueError, OSError, RuntimeError) as exc:
-        return f"History maintenance: {exc}"
-    return None
+    config = load_config(project_root).history.archive
+    if not config.automatic:
+        return
+    if not config.destination:
+        raise ValueError("Automatic history archiving requires history.archive.destination")
+    directory = runtime_root / "history-archives"
+    with try_lock_file(directory / "automatic.lock") as handle:
+        if handle is None:
+            return
+        marker = directory / "last-automatic"
+        if (
+            marker.exists()
+            and time.time() - float(marker.read_text()) < config.interval_hours * 3600
+        ):
+            return
+        result = archive_history(
+            runtime_root,
+            destination=Path(config.destination),
+            eligible=True,
+            apply=True,
+            policy=config,
+            project_root=project_root,
+        )
+        if result.errors:
+            raise ValueError("; ".join(result.errors))
+        atomic_write_text(marker, str(time.time()), permissions=PRIVATE_FILE_MODE)

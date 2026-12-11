@@ -265,13 +265,15 @@ and its recorded diff valid, or the launch stops. The restore target is `/`, whi
 ### History ZIP retention
 
 `[history.archive]` controls optional ZIP retention, not the UI archive or stale-state pruning.
-Automatic retention is **off**. The archive command's `--destination` and `--after-days` override
+Automatic retention is **off**. To run a retention pass in the background when a primary
+session starts, set `history.archive.automatic = true` and configure a destination. Session
+exit does not capture native transcripts; an archive pass captures eligible records on demand. The archive command's `--destination` and `--after-days` override
 these keys; `config set/get/reset` take the canonical names. Commands and behavior:
 [Command reference](commands.md#history-retention-and-archive).
 
 | Key | Default | Meaning | Variable |
 | --- | --- | --- | --- |
-| `history.archive.automatic` | `false` | Run finite retention passes after primary sessions stop | `MERIDIAN_HISTORY_ARCHIVE_AUTOMATIC` |
+| `history.archive.automatic` | `false` | Run finite retention passes in the background at primary startup | `MERIDIAN_HISTORY_ARCHIVE_AUTOMATIC` |
 | `history.archive.after_days` | 30 | Days since last activity, not creation | `MERIDIAN_HISTORY_ARCHIVE_AFTER_DAYS` |
 | `history.archive.destination` | unset | Writable local or mounted ZIP directory; required for archiving | `MERIDIAN_HISTORY_ARCHIVE_DESTINATION` |
 | `history.archive.interval_hours` | 24 | Minimum gap between automatic passes | |
