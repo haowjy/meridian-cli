@@ -17,8 +17,7 @@ from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.session_store import (
     ConversationModelSelection,
     SessionModelSelectionEvent,
-    get_initial_model_selection,
-    get_model_selection,
+    resolve_continue_model_selection,
 )
 
 MODEL_OVERRIDE_WARNING = (
@@ -320,23 +319,15 @@ def _resolve_continue_conversation_intent(
     runtime_root: Path | None,
     snapshot_model: str | None,
 ) -> tuple[ConversationModelSelection, SessionModelSelectionEvent | None]:
-    recorded = (
-        get_model_selection(runtime_root, replay_harness, source.harness_session_id)
-        if runtime_root is not None and source.harness_session_id is not None and not fork
-        else None
-    )
-    seed_event = (
-        get_initial_model_selection(
+    recorded, seed_event = (
+        resolve_continue_model_selection(
             runtime_root,
             replay_harness,
             source.harness_session_id,
             source_chat_id=source.source_chat_id,
         )
-        if recorded is None
-        and runtime_root is not None
-        and source.harness_session_id is not None
-        and not fork
-        else None
+        if runtime_root is not None and source.harness_session_id is not None and not fork
+        else (None, None)
     )
     if requested_model_override is not None:
         return (

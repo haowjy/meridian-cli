@@ -102,30 +102,67 @@ _ESCAPED_NATIVE_ID_KEY_LETTER = re.compile(rb"\\u00(?:5[fF]|6[14589eEfF]|7[23])"
 _CHAT_LOCK_WAIT_SECONDS = 2.0
 
 
-def _row_may_select_chat(raw: bytes, chat_ids: Collection[str]) -> bool:
-    """Byte prefilter for selected replay. It may only nominate, never decide.
+def _safe_ascii_needle(value: str) -> bytes | None:
+    """Raw bytes for ``value`` when only ``\\u00XX`` can JSON-escape any of its characters."""
+    if not value:
+        return None
+    for ch in value:
+        code = ord(ch)
+        if code <= 0x20 or code >= 0x7F or ch in {'"', "\\", "/"}:
+            return None
+    return value.encode("ascii")
+
+
+def _field_prefilter(
+    key_bytes: bytes,
+    field_re: re.Pattern[bytes],
+    escaped_key_re: re.Pattern[bytes],
+    values: Collection[str],
+) -> Callable[[bytes], bool]:
+    """Byte prefilter for selected JSONL replay. It may only nominate, never decide.
 
     A false positive costs one ``json.loads``; a false negative silently drops
-    history, so this must return True for every row the decoded check in
-    ``read_session_events`` would select. It applies the same predicate
-    (decoded value, ``strip()``, membership) to every ``chat_id`` string token
-    in the row, which covers a ``historical_import`` row's nested ``record``,
+    history, so this must return True for every row the decoded check would
+    select. It covers a ``historical_import`` row's nested ``record``,
     whitespace padding, escaped or raw non-ASCII values, key spacing, and
-    duplicate keys (the decoder keeps the last). Rows the regex cannot see
-    into are nominated unread: a NUL byte means ``json.loads`` may detect
-    UTF-16/32, and an escaped key letter could spell ``chat_id``.
+    duplicate keys (the decoder keeps the last). Rows with NUL bytes (UTF-16/32)
+    or ``\\u00``-escaped key letters are nominated unread. Otherwise, when every
+    target value is safe non-escape ASCII and the row contains no ``\\u00``, no
+    decoded token can match unless one of those literal byte needles and the
+    literal key appear in the raw row.
     """
-    if b"\x00" in raw or _ESCAPED_CHAT_ID_KEY_LETTER.search(raw) is not None:
-        return True
-    for match in _SESSION_CHAT_ID_FIELD.finditer(raw):
-        token = match.group(1)
-        try:
-            value: str = json.loads(b'"' + token + b'"') if b"\\" in token else token.decode()
-        except ValueError:  # Includes UnicodeDecodeError; let the decoder judge it.
+    targets = frozenset(values)
+    if not targets:
+        return lambda _raw: False
+    single_needle = _safe_ascii_needle(next(iter(targets))) if len(targets) == 1 else None
+
+    def matches(raw: bytes) -> bool:
+        if b"\x00" in raw:
             return True
-        if value.strip() in chat_ids:
-            return True
-    return False
+        if b"\\u00" in raw:
+            if escaped_key_re.search(raw) is not None:
+                return True
+        elif single_needle is not None and single_needle not in raw:
+            return False
+        if key_bytes not in raw:
+            return False
+        for match in field_re.finditer(raw):
+            token = match.group(1)
+            try:
+                value: str = json.loads(b'"' + token + b'"') if b"\\" in token else token.decode()
+            except ValueError:  # Includes UnicodeDecodeError; let the decoder judge it.
+                return True
+            if value.strip() in targets:
+                return True
+        return False
+
+    return matches
+
+
+def _chat_row_filter(chat_ids: Collection[str]) -> Callable[[bytes], bool]:
+    return _field_prefilter(
+        b'"chat_id"', _SESSION_CHAT_ID_FIELD, _ESCAPED_CHAT_ID_KEY_LETTER, chat_ids
+    )
 
 
 def _row_record(row: Mapping[str, object]) -> Mapping[str, object]:
@@ -141,23 +178,13 @@ def native_ids(row: Mapping[str, object]) -> frozenset[str]:
     return frozenset(value.strip() for value in values if isinstance(value, str) and value.strip())
 
 
-def _row_may_name_native(raw: bytes, native_id: str) -> bool:
-    """Byte prefilter for native-ID scans. It may only nominate, never decide.
-
-    Avoids ``b"\\\\" in raw`` because embedded markdown strings (e.g. ``\\n``)
-    would otherwise nominate every policy-snapshot row for ``json.loads``.
-    """
-    if b"\x00" in raw or _ESCAPED_NATIVE_ID_KEY_LETTER.search(raw) is not None:
-        return True
-    for match in _SESSION_NATIVE_ID_FIELD.finditer(raw):
-        token = match.group(1)
-        try:
-            value: str = json.loads(b'"' + token + b'"') if b"\\" in token else token.decode()
-        except ValueError:  # Includes UnicodeDecodeError; let the decoder judge it.
-            return True
-        if value.strip() == native_id:
-            return True
-    return False
+def _native_row_filter(native_id: str) -> Callable[[bytes], bool]:
+    return _field_prefilter(
+        b'"harness_session_id"',
+        _SESSION_NATIVE_ID_FIELD,
+        _ESCAPED_NATIVE_ID_KEY_LETTER,
+        (native_id,),
+    )
 
 
 class ChatRows(dict[str, list[SessionEvent]]):
@@ -232,7 +259,7 @@ def native_chats(
                 read_events(
                     path,
                     select,
-                    raw_filter=lambda raw: _row_may_name_native(raw, native_id),
+                    raw_filter=_native_row_filter(native_id),
                 )
             ),
             key=_session_sort_key,
@@ -264,7 +291,7 @@ def native_observations(
     observations = read_events(
         path,
         select,
-        raw_filter=lambda raw: _row_may_name_native(raw, native_id),
+        raw_filter=_native_row_filter(native_id),
     )
     if require_supported:
         unsupported.require_supported(path)
@@ -461,7 +488,7 @@ def read_session_events(
     unsupported = UnsupportedSessionRecords()
 
     def selected_event(payload: Mapping[str, object]) -> SessionEvent | None:
-        # This check decides selection; _row_may_select_chat must nominate
+        # This check decides selection; _chat_row_filter must nominate
         # every row it accepts, so change both together.
         if chat_ids is not None:
             raw_id = _row_record(payload).get("chat_id")
@@ -472,7 +499,7 @@ def read_session_events(
     events = read_events(
         paths.sessions_jsonl,
         selected_event,
-        raw_filter=None if chat_ids is None else lambda raw: _row_may_select_chat(raw, chat_ids),
+        raw_filter=None if chat_ids is None else _chat_row_filter(chat_ids),
     )
     if require_supported:
         unsupported.require_supported(paths.sessions_jsonl)
@@ -600,7 +627,8 @@ def start_session(
     session_instance_id = uuid.uuid4().hex
     try:
         started_at = utc_now_iso()
-        if not resolved_chat_id:
+        fresh_chat_id = not resolved_chat_id
+        if fresh_chat_id:
             resolved_chat_id = reserve_chat_id(runtime_root)
         handle = _acquire_chat_lock(paths, resolved_chat_id)
         event = SessionStartEvent(
@@ -632,7 +660,14 @@ def start_session(
             model_selection_protocol=model_selection_protocol,
         )
         with session_writes(runtime_root):
-            existing = chat_record(runtime_root, resolved_chat_id, require_supported=True)
+            if fresh_chat_id:
+                if chat_rows(runtime_root, resolved_chat_id, require_supported=True):
+                    raise ValueError(
+                        f"Allocated chat ID '{resolved_chat_id}' already has rows in sessions.jsonl"
+                    )
+                existing = None
+            else:
+                existing = chat_record(runtime_root, resolved_chat_id, require_supported=True)
             if existing is not None:
                 from meridian.lib.state.session_identity import live_observer_for_chat
 
@@ -904,15 +939,14 @@ def _bound_model_selections(
     return bound
 
 
-def get_initial_model_selection(
+def _initial_model_selection_from_events(
     runtime_root: Path,
+    events: list[SessionEvent],
     harness: str,
     harness_session_id: str,
     *,
     source_chat_id: str | None = None,
 ) -> SessionModelSelectionEvent | None:
-    """Read a legacy conversation's original value without seeding or replaying attempts."""
-    events = _native_scope(runtime_root, harness_session_id, source_chat_id=source_chat_id)
     updates: dict[tuple[str, str], list[SessionUpdateEvent]] = {}
     for event in events:
         if isinstance(event, SessionUpdateEvent):
@@ -989,19 +1023,15 @@ def get_initial_model_selection(
     )
 
 
-def get_model_selection(
-    runtime_root: Path,
+def _model_selection_from_events(
+    events: list[SessionEvent],
     harness: str,
     harness_session_id: str,
 ) -> ConversationModelSelection | None:
-    """Read latest committed intent without changing historical session records."""
-
     current: ConversationModelSelection | None = None
     seed: ConversationModelSelection | None = None
     seen_invocations: set[str] = set()
-    for event, native_id in _bound_model_selections(
-        _native_scope(runtime_root, harness_session_id)
-    ):
+    for event, native_id in _bound_model_selections(events):
         if event.harness != harness or native_id != harness_session_id:
             continue
         if event.kind == "initial_seed":
@@ -1011,6 +1041,30 @@ def get_model_selection(
             seen_invocations.add(event.spawn_id)
             current = event.selection
     return current if current is not None else seed
+
+
+def resolve_continue_model_selection(
+    runtime_root: Path,
+    harness: str,
+    harness_session_id: str,
+    *,
+    source_chat_id: str | None = None,
+) -> tuple[ConversationModelSelection | None, SessionModelSelectionEvent | None]:
+    """Resolve committed model intent and legacy seed in one native-scope replay."""
+    events = _native_scope(runtime_root, harness_session_id, source_chat_id=source_chat_id)
+    recorded = _model_selection_from_events(events, harness, harness_session_id)
+    if recorded is not None:
+        return recorded, None
+    return (
+        None,
+        _initial_model_selection_from_events(
+            runtime_root,
+            events,
+            harness,
+            harness_session_id,
+            source_chat_id=source_chat_id,
+        ),
+    )
 
 
 def record_model_selection(runtime_root: Path, event: SessionModelSelectionEvent) -> bool:
@@ -1452,6 +1506,8 @@ def _get_or_create_observed_chat_locked(
         ) == (harness, native_store, session_id):
             return record.chat_id
     chat_id = reserve_chat_id(runtime_root)
+    if chat_rows(runtime_root, chat_id, require_supported=True):
+        raise ValueError(f"Allocated chat ID '{chat_id}' already has rows in sessions.jsonl")
     generation = uuid.uuid4().hex
     now = utc_now_iso()
     settings = source.model_dump(include=set(SessionSettings.model_fields))

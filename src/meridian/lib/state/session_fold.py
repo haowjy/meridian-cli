@@ -670,8 +670,18 @@ def project_session_generation(
                 event.started_at,
             )
         )
-    rows = generations.setdefault((chat_id, generation), {})
-    if project_session_event(rows, event):
+    key = (chat_id, generation)
+    rows = generations.get(key)
+    if rows is None:
+        candidate: dict[str, SessionRecord] = {}
+        if not project_session_event(candidate, event):
+            return tuple(changed)
+        generations[key] = candidate
+        rows = candidate
+        projected = True
+    else:
+        projected = project_session_event(rows, event)
+    if projected:
         if isinstance(event, SessionStartEvent):
             rows[chat_id] = rows[chat_id].model_copy(
                 update={field: getattr(records[chat_id], field) for field in _CHAT_OWNED_FIELDS}

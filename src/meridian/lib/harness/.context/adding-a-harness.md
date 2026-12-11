@@ -53,8 +53,7 @@ session role and drain coordinator or OpenCode's version env, are behaviour only
 harness has. Everything else outside `lib/harness/` imports only the contract in
 `adapter.py` and asks the registry, or `command_ports.py` for what short-lived commands
 need; `meridian.dev.lints` rejects importing a
-harness's own module, `adapter_base` or `legacy_native_stores` from there. `legacy_native_stores.SUPPORTED` is a closed list of the harnesses
-older builds wrote chats for; a new harness never joins it. Do not add another harness-name list or
+harness's own module, `adapter_base` or `legacy_native_stores` from there. Do not add another harness-name list or
 `== "claude"` branch outside `lib/harness/`; give the adapter a capability instead.
 
 A harness may use different ownership for interactive and headless sessions. agy

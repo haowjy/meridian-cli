@@ -25,7 +25,7 @@ from meridian.lib.config.loader import (
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.config.project_paths import ProjectConfigPaths
 from meridian.lib.config.workspace import get_projectable_roots
-from meridian.lib.context.resolved import ResolvedContext
+from meridian.lib.context.resolved import IndexedContextBackend, ResolvedContext
 from meridian.lib.context.resolver import ResolvedContextPaths, resolve_context_paths
 from meridian.lib.core.caller_boundary import (
     CALLER_BOUNDARY_ENV,
@@ -188,6 +188,7 @@ class ChildEnvContext:
             explicit_work_id=normalized_explicit_work_id,
             explicit_project_root=resolved_project_root,
             explicit_runtime_root=resolved_runtime_root,
+            backend=IndexedContextBackend(),
             context_config=context_config,
         )
         return cls(resolved=resolved)

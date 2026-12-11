@@ -24,84 +24,36 @@ from meridian.lib.state.native_identity import (
     NativeSessionUnavailable,
 )
 from meridian.lib.state.session_store import SessionRecord
-from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.user_paths import get_user_home
 
-# The harnesses older builds wrote chat rows without a native store for. A fact about
-# history, not a capability: a harness added later never joins it.
-SUPPORTED = frozenset({"claude", "codex", "opencode", "pi"})
 
-
-class LegacyNativeStores:
-    """Bounded legacy native store candidate resolution for older records."""
-
-    def candidates(
-        self,
-        chat: SessionRecord,
-        spawns: list[SpawnRecord],
-        recorded_cwds: set[Path],
-        *,
-        runtime_root: Path | None = None,
-    ) -> set[Path]:
-        if chat.native_store:
-            return {Path(chat.native_store)}
-        from meridian.lib.state import spawn_store
-
-        adapter = get_default_harness_registry().get(HarnessId(chat.harness))
-        facts = [chat, *spawns]
-        cwds = {
-            Path(value)
-            for fact in facts
-            for value in (fact.execution_cwd, fact.task_cwd, fact.control_root)
-            if value
-        }
-        cwds.update(recorded_cwds)
-        # Snapshots contain explicitly recorded env, not today's shell configuration.
-        envs: list[dict[str, str]] = []
-        for spawn in spawns:
-            snapshot = (
-                spawn_store.get_spawn_launch_policy_snapshot(runtime_root, spawn)
-                if runtime_root is not None
-                else spawn.launch_policy_snapshot
+def claude_legacy_native_stores(
+    chat: SessionRecord,
+    recorded_cwds: set[Path],
+) -> set[Path]:
+    """Candidate Claude native store paths for a legacy chat without ``native_store``."""
+    if chat.native_store:
+        return {Path(chat.native_store)}
+    adapter = get_default_harness_registry().get(HarnessId("claude"))
+    cwds = {
+        Path(value) for value in (chat.execution_cwd, chat.task_cwd, chat.control_root) if value
+    }
+    cwds.update(recorded_cwds)
+    env = {"HOME": str(get_home_path())}
+    if chat.claude_config_dir:
+        env["CLAUDE_CONFIG_DIR"] = chat.claude_config_dir
+    return {
+        Path(
+            adapter.native_store_for_launch(
+                child_env=env,
+                child_cwd=cwd,
+                spawn_id=SpawnId("legacy"),
+                operation="resume",
+                interactive=True,
             )
-            if snapshot and snapshot.env:
-                envs.append(snapshot.env)
-        if chat.harness == "claude":
-            env = {"HOME": str(get_home_path())}
-            if chat.claude_config_dir:
-                env["CLAUDE_CONFIG_DIR"] = chat.claude_config_dir
-            return {
-                Path(
-                    adapter.native_store_for_launch(
-                        child_env=env,
-                        child_cwd=cwd,
-                        spawn_id=SpawnId("legacy"),
-                        operation="resume",
-                        interactive=True,
-                    )
-                )
-                for cwd in cwds
-            }
-        if chat.harness == "pi":
-            roots = pi_legacy_session_roots()
-            return {*roots, *pi_legacy_spawn_dirs(spawn.id for spawn in spawns)}
-        stores: set[Path] = set()
-        for env in envs or [{}]:
-            recorded_env = {"HOME": str(get_home_path()), **env}
-            # Relative recorded config is relative to a recorded launch cwd only.
-            for cwd in cwds or {get_home_path()}:
-                stores.add(
-                    Path(
-                        adapter.native_store_for_launch(
-                            child_env=recorded_env.copy(),
-                            child_cwd=cwd,
-                            spawn_id=SpawnId("legacy"),
-                            operation="resume",
-                            interactive=True,
-                        )
-                    )
-                )
-        return stores
+        )
+        for cwd in cwds
+    }
 
 
 #

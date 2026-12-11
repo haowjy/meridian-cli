@@ -16,7 +16,7 @@ from typing import TypeVar
 
 from meridian.lib.ops.relocate_gate import adapter_for, moved_root
 from meridian.lib.ops.session_relocate import SessionRelocateInput, session_relocate_sync
-from meridian.lib.state import session_store
+from meridian.lib.state.history_index import indexed_chat_generations
 from meridian.lib.state.paths import resolve_project_runtime_root
 
 _T = TypeVar("_T")
@@ -63,7 +63,7 @@ def _offer(stop: RelocateStop, *, relocated: bool) -> bool:
     there is nothing to offer, and exits when the user declines. ``relocated`` says relocate
     already ran for this launch."""
     runtime_root = resolve_project_runtime_root(stop.project_root)
-    generations = session_store.chat_generations(runtime_root, stop.chat_id)
+    generations = indexed_chat_generations(runtime_root, stop.chat_id)
     adapter = adapter_for(generations[-1].harness) if generations else None
     if adapter is None:
         raise stop.error

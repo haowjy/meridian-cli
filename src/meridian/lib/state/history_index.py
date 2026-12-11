@@ -66,6 +66,9 @@ from meridian.lib.state.session_fold import (
     supported_session_event_version,
 )
 from meridian.lib.state.session_store import (
+    chat_generations as _authoritative_chat_generations,
+)
+from meridian.lib.state.session_store import (
     get_last_executed_model as _authoritative_last_executed_model,
 )
 from meridian.lib.state.session_store import (
@@ -485,9 +488,9 @@ class HistoryIndex:
         return [(source_id, name, kind, history_id) for name, kind in names]
 
     @staticmethod
-    def _state_file_stamp(spawns_dir: Path, key: str) -> str:
+    def _state_file_stamp(spawns_dir: str, key: str) -> str:
         try:
-            st = os.stat(spawns_dir / key / "state.json")
+            st = os.stat(f"{spawns_dir}/{key}/state.json")
         except OSError:
             return ""
         return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
@@ -529,7 +532,7 @@ class HistoryIndex:
         old = db.exec_driver_sql(
             "SELECT history_id, record_json, state_stamp FROM records WHERE local_id = ?", (key,)
         ).first()
-        stamp = self._state_file_stamp(spawns_dir, key)
+        stamp = self._state_file_stamp(os.fspath(spawns_dir), key)
         try:
             record = read_state(spawns_dir, key, include_prompt=False)
         except (SpawnStateNewer, SpawnStateObsolete, SpawnStateHistorical) as exc:
@@ -685,7 +688,7 @@ class HistoryIndex:
                             started_generation = latest_blank[chat]
                         started_key = (chat, started_generation)
                         if started_key in changed:
-                            ordinals[started_key] = offset
+                            ordinals.setdefault(started_key, offset)
                 offset = end
             for chat, generation in dirty:
                 record = generations[(chat, generation)][chat]
@@ -837,7 +840,7 @@ class HistoryIndex:
     ) -> tuple[list[str], list[str]]:
         # Older runners can still write or reopen terminal rows without marking this schema's queue.
         marked = {marker.source.name for marker in target}
-        spawns_dir = self.root / "spawns"
+        spawns_dir_str = os.fspath(self.root / "spawns")
         active_sources: list[HistorySource] = []
         stale_terminal_sources: list[HistorySource] = []
         for local_id, is_active, stored_stamp in db.execute(
@@ -852,7 +855,9 @@ class HistoryIndex:
                 continue
             if is_active:
                 active_sources.append(source)
-            elif not stored_stamp or self._state_file_stamp(spawns_dir, local_id) != stored_stamp:
+            elif (
+                not stored_stamp or self._state_file_stamp(spawns_dir_str, local_id) != stored_stamp
+            ):
                 stale_terminal_sources.append(source)
         active: list[str] = self._discover_new_spawns(db, marked)
         pending: list[str] = []
@@ -1352,20 +1357,26 @@ class HistoryIndex:
             f"({formatted}). Retry the command."
         )
 
-    @contextmanager
-    def query(self, *, deadline: float | None = None) -> Generator[Connection]:
+    def _catch_up_for_query(self, deadline: float | None) -> float:
         self._ensure_baseline()
-        deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
+        resolved_deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
         with self._translate_busy():
-            coverage = self._current_catch_up(deadline)
+            coverage = self._current_catch_up(resolved_deadline)
             if not coverage.complete:
                 raise self._deadline_error(coverage.pending)
+        return resolved_deadline
+
+    @contextmanager
+    def query(self, *, deadline: float | None = None) -> Generator[Connection]:
+        resolved_deadline = self._catch_up_for_query(deadline)
         with ExitStack() as stack:
             with self._translate_busy():
                 stack.enter_context(
-                    lock_file(self.database_lock, mode="shared", timeout=_remaining(deadline))
+                    lock_file(
+                        self.database_lock, mode="shared", timeout=_remaining(resolved_deadline)
+                    )
                 )
-                db = stack.enter_context(_connect(self.path, timeout=_remaining(deadline)))
+                db = stack.enter_context(_connect(self.path, timeout=_remaining(resolved_deadline)))
             yield db
 
     @contextmanager
@@ -1418,6 +1429,14 @@ class HistoryIndex:
                 raise HistoryIndexIncomplete("Session projection does not cover the journal")
             yield db
 
+    @contextmanager
+    def snapshot(self, *, deadline: float | None = None) -> Generator[HistorySnapshot]:
+        """Catch up once and hold one read-only SQLite transaction across multiple queries."""
+        resolved_deadline = self._catch_up_for_query(deadline)
+        with self._snapshot(resolved_deadline) as db:
+            db.exec_driver_sql("BEGIN")
+            yield HistorySnapshot(db)
+
     def spawns(
         self,
         *,
@@ -1425,31 +1444,8 @@ class HistoryIndex:
         deadline: float | None = None,
         **filters: str | set[str] | None,
     ) -> tuple[SpawnRecord, ...]:
-        columns = {
-            "owner_chat_id": RECORDS.c.owner,
-            "parent_id": RECORDS.c.parent,
-            "work_id": RECORDS.c.work,
-            "status": RECORDS.c.status,
-            "spawn_id": RECORDS.c.local_id,
-            "kind": RECORDS.c.kind,
-        }
-        conditions: list[ColumnElement[bool]] = []
-        for key, value in filters.items():
-            if key not in columns:
-                raise ValueError(f"Unknown history filter: {key}")
-            column = columns[key]
-            if isinstance(value, set):
-                conditions.append(column.in_(sorted(value)))
-            elif value is not None:
-                conditions.append(column == value)
-        stmt = select(RECORDS.c.record_json).where(*conditions)
-        stmt = (
-            stmt.order_by(RECORDS.c.activity, RECORDS.c.history_id)
-            if oldest_first
-            else stmt.order_by(RECORDS.c.started.desc(), RECORDS.c.local_id.desc())
-        )
         with self.query(deadline=deadline) as db:
-            return tuple(SpawnRecord.model_validate_json(row[0]) for row in db.execute(stmt))
+            return _spawns_on(db, oldest_first=oldest_first, **filters)
 
     def spawn_links(self, *, deadline: float | None = None) -> tuple[SpawnLink, ...]:
         """Every spawn's link. A whole project's tree costs a fraction of
@@ -1634,6 +1630,7 @@ class HistoryIndex:
             or_(RECORDS.c.chat.is_(None), RECORDS.c.chat.not_in(selected)),
         )
         spawns_dir = self.root / "spawns"
+        spawns_dir_str = os.fspath(spawns_dir)
         with self.query(deadline=deadline) as db:
             with os.scandir(spawns_dir) as entries:
                 loose = {entry.name for entry in entries if entry.is_dir()}
@@ -1642,7 +1639,7 @@ class HistoryIndex:
                     local_id
                     and local_id in loose
                     and stored_stamp
-                    and self._state_file_stamp(spawns_dir, local_id) == stored_stamp
+                    and self._state_file_stamp(spawns_dir_str, local_id) == stored_stamp
                 ):
                     loose.discard(local_id)
             return loose
@@ -1675,16 +1672,23 @@ class HistoryIndex:
     ) -> list[SessionRecord]:
         if chat_ids is not None and not chat_ids:
             return []
-        stmt = select(SESSION_CHATS.c.record_json)
-        if chat_ids is not None:
-            stmt = stmt.where(SESSION_CHATS.c.chat.in_(sorted(chat_ids)))
-        stmt = stmt.order_by(SESSION_CHATS.c.ordinal.desc())
-        if limit is not None:
-            if limit <= 0:
-                raise ValueError("Session limit must be positive")
-            stmt = stmt.limit(limit)
+        if limit is not None and limit <= 0:
+            raise ValueError("Session limit must be positive")
         with self.query(deadline=deadline) if catch_up else self._current_session_snapshot() as db:
-            return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
+            return _sessions_on(db, limit=limit, chat_ids=chat_ids)
+
+    def chat_generations(
+        self,
+        chat_id: str,
+        *,
+        deadline: float | None = None,
+        catch_up: bool = True,
+    ) -> tuple[SessionRecord, ...]:
+        normalized = chat_id.strip()
+        if not normalized:
+            return ()
+        with self.query(deadline=deadline) if catch_up else self._current_session_snapshot() as db:
+            return _chat_generations_on(db, normalized)
 
     def native_bindings(
         self, *, deadline: float | None = None, catch_up: bool = True
@@ -1718,6 +1722,114 @@ class HistoryIndex:
                             started_ns[key] = 0
                     chats.setdefault(key, []).append(chat)
         return NativeBindings({key: tuple(aliases) for key, aliases in chats.items()}, started_ns)
+
+
+def _spawns_on(
+    db: Connection,
+    *,
+    oldest_first: bool = False,
+    **filters: str | set[str] | None,
+) -> tuple[SpawnRecord, ...]:
+    columns = {
+        "owner_chat_id": RECORDS.c.owner,
+        "parent_id": RECORDS.c.parent,
+        "work_id": RECORDS.c.work,
+        "status": RECORDS.c.status,
+        "spawn_id": RECORDS.c.local_id,
+        "kind": RECORDS.c.kind,
+    }
+    conditions: list[ColumnElement[bool]] = []
+    for key, value in filters.items():
+        if key not in columns:
+            raise ValueError(f"Unknown history filter: {key}")
+        column = columns[key]
+        if isinstance(value, set):
+            conditions.append(column.in_(sorted(value)))
+        elif value is not None:
+            conditions.append(column == value)
+    stmt = select(RECORDS.c.record_json).where(*conditions)
+    stmt = (
+        stmt.order_by(RECORDS.c.activity, RECORDS.c.history_id)
+        if oldest_first
+        else stmt.order_by(RECORDS.c.started.desc(), RECORDS.c.local_id.desc())
+    )
+    return tuple(SpawnRecord.model_validate_json(row[0]) for row in db.execute(stmt))
+
+
+def _sessions_on(
+    db: Connection,
+    *,
+    limit: int | None = None,
+    chat_ids: set[str] | None = None,
+) -> list[SessionRecord]:
+    if chat_ids is not None and not chat_ids:
+        return []
+    stmt = select(SESSION_CHATS.c.record_json)
+    if chat_ids is not None:
+        stmt = stmt.where(SESSION_CHATS.c.chat.in_(sorted(chat_ids)))
+    stmt = stmt.order_by(SESSION_CHATS.c.ordinal.desc())
+    if limit is not None:
+        if limit <= 0:
+            raise ValueError("Session limit must be positive")
+        stmt = stmt.limit(limit)
+    return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
+
+
+def _chat_generations_on(db: Connection, chat_id: str) -> tuple[SessionRecord, ...]:
+    stmt = (
+        select(SESSIONS.c.record_json)
+        .where(SESSIONS.c.chat == chat_id)
+        .order_by(SESSIONS.c.ordinal)
+    )
+    return tuple(SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt))
+
+
+@dataclass(frozen=True)
+class HistorySnapshot:
+    """One caught-up read-only SQLite snapshot transaction shared across multiple queries."""
+
+    db: Connection
+
+    def spawns(
+        self,
+        *,
+        oldest_first: bool = False,
+        **filters: str | set[str] | None,
+    ) -> tuple[SpawnRecord, ...]:
+        return _spawns_on(self.db, oldest_first=oldest_first, **filters)
+
+    def sessions(
+        self,
+        *,
+        limit: int | None = None,
+        chat_ids: set[str] | None = None,
+    ) -> list[SessionRecord]:
+        return _sessions_on(self.db, limit=limit, chat_ids=chat_ids)
+
+
+def indexed_chat_generations(
+    runtime_root: Path,
+    chat_id: str | None,
+    *,
+    deadline: float | None = None,
+    catch_up: bool = True,
+) -> tuple[SessionRecord, ...]:
+    """Read-only generation list for one chat through the index, falling back to ``sessions.jsonl``.
+
+    Indexed records omit inline ``launch_policy_snapshot`` (keeping ``launch_policy_hash``).
+    Never call while holding ``session_writes`` or ``mutation_lock``.
+    """
+    if chat_id is None or not chat_id.strip():
+        return ()
+    normalized = chat_id.strip()
+    try:
+        if not (runtime_root / "sessions.jsonl").exists():
+            return ()
+        return HistoryIndex(runtime_root).chat_generations(
+            normalized, deadline=deadline, catch_up=catch_up
+        )
+    except (*INDEX_READ_ERRORS, ValueError):
+        return _authoritative_chat_generations(runtime_root, normalized)
 
 
 def indexed_spawn_scan(
@@ -1778,6 +1890,7 @@ def indexed_chat_record(
 ) -> SessionRecord | None:
     """Read-only single-chat lookup through the history index, falling back to ``sessions.jsonl``.
 
+    Indexed records omit inline ``launch_policy_snapshot`` (keeping ``launch_policy_hash``).
     Never call while holding ``session_writes`` or ``mutation_lock``.
     """
     if chat_id is None:

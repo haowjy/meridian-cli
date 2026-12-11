@@ -3,7 +3,7 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.lib.context.resolved import ResolvedContext
+from meridian.lib.context.resolved import IndexedContextBackend, ResolvedContext
 from meridian.lib.core.depth import is_nested_meridian_depth
 from meridian.lib.core.types import SpawnId
 from meridian.lib.state.caller import CallerIdentity
@@ -42,9 +42,9 @@ class RuntimeContext(BaseModel):
         project_root: Path | None = None,
         runtime_root: Path | None = None,
     ) -> Self:
-        resolved = ResolvedContext.from_environment(
-            explicit_project_root=project_root,
-            explicit_runtime_root=runtime_root,
+        resolved = resolve_runtime_context(
+            project_root=project_root,
+            runtime_root=runtime_root,
         )
 
         return cls(
@@ -58,9 +58,12 @@ class RuntimeContext(BaseModel):
         )
 
 
-def resolve_runtime_context(*, project_root: Path, runtime_root: Path | None) -> ResolvedContext:
+def resolve_runtime_context(
+    *, project_root: Path | None, runtime_root: Path | None
+) -> ResolvedContext:
 
     return ResolvedContext.from_environment(
         explicit_project_root=project_root,
         explicit_runtime_root=runtime_root,
+        backend=IndexedContextBackend(),
     )

@@ -173,8 +173,6 @@ def _file_contains_needle(path: Path, needle: bytes) -> bool:
 class PolicyCompactionStats:
     session_rows: int = 0
     spawn_files: int = 0
-    deferred_spawns: int = 0
-    deferred_session_rows: int = 0
     conflicting_spawns: int = 0
     conflicting_session_rows: int = 0
 
@@ -199,18 +197,14 @@ def compact_inline_policies(runtime_root: Path) -> PolicyCompactionStats:
       copied verbatim.
     - Staged ``sessions.jsonl`` rewrites are created mode ``0600`` before writing byte 1.
     """
-    spawn_files, deferred_spawns, conflicting_spawns, protected_chats = _compact_spawn_states(
-        runtime_root
-    )
-    session_rows, deferred_session_rows, conflicting_session_rows = _compact_sessions_journal(
+    spawn_files, conflicting_spawns, protected_chats = _compact_spawn_states(runtime_root)
+    session_rows, conflicting_session_rows = _compact_sessions_journal(
         runtime_root,
         protected_chats=protected_chats,
     )
     return PolicyCompactionStats(
         session_rows=session_rows,
         spawn_files=spawn_files,
-        deferred_spawns=deferred_spawns,
-        deferred_session_rows=deferred_session_rows,
         conflicting_spawns=conflicting_spawns,
         conflicting_session_rows=conflicting_session_rows,
     )
@@ -276,14 +270,14 @@ def _compact_sessions_journal(
     runtime_root: Path,
     *,
     protected_chats: frozenset[str] = frozenset(),
-) -> tuple[int, int, int]:
+) -> tuple[int, int]:
     from meridian.lib.state.session_store import session_writes
 
     sessions_path = RuntimePaths.from_root_dir(runtime_root).sessions_jsonl
     if not sessions_path.is_file() or not _file_contains_needle(
         sessions_path, _INLINE_SNAPSHOT_NEEDLE
     ):
-        return 0, 0, 0
+        return 0, 0
 
     # Check active/busy spawn ownership outside ``session_writes()`` to keep lock order
     # (launch.lock -> mutation_lock -> sessions_flock).
@@ -296,10 +290,9 @@ def _compact_sessions_journal(
         if not sessions_path.is_file() or not _file_contains_needle(
             sessions_path, _INLINE_SNAPSHOT_NEEDLE
         ):
-            return 0, 0, 0
+            return 0, 0
         protected = spawn_protected | _open_session_chats(runtime_root)
         compacted = 0
-        deferred = 0
         conflicting = 0
         try:
             with atomic_replace(
@@ -336,45 +329,36 @@ def _compact_sessions_journal(
                         chat_id = parsed.get("chat_id")
                         if isinstance(chat_id, str) and chat_id in protected:
                             dst.write(raw_line)
-                            deferred += 1
                             continue
                         snap = parsed["launch_policy_snapshot"]
-                        if snap is None:
-                            updated = dict(parsed)
-                            updated.pop("launch_policy_snapshot", None)
-                            dst.write(
-                                (
-                                    json.dumps(updated, separators=(",", ":"), sort_keys=True)
-                                    + "\n"
-                                ).encode("utf-8")
-                            )
-                            compacted += 1
-                            continue
-                        snap_obj = json_object(snap)
-                        if snap_obj is None:
-                            dst.write(raw_line)
-                            continue
-                        try:
-                            validated = LaunchPolicySnapshot.model_validate(snap_obj)
-                        except ValidationError:
-                            dst.write(raw_line)
-                            continue
-                        if _has_unknown_keys(snap_obj, validated.model_dump(mode="json")):
-                            dst.write(raw_line)
-                            continue
-                        inline_digest = policy_digest(validated)
-                        existing_hash = parsed.get("launch_policy_hash")
-                        if existing_hash is not None and existing_hash != inline_digest:
-                            dst.write(raw_line)
-                            conflicting += 1
-                            continue
-                        digest = write_policy(runtime_root, validated)
-                        if read_policy(runtime_root, digest) is None:
-                            dst.write(raw_line)
-                            continue
+                        digest: str | None = None
+                        if snap is not None:
+                            snap_obj = json_object(snap)
+                            if snap_obj is None:
+                                dst.write(raw_line)
+                                continue
+                            try:
+                                validated = LaunchPolicySnapshot.model_validate(snap_obj)
+                            except ValidationError:
+                                dst.write(raw_line)
+                                continue
+                            if _has_unknown_keys(snap_obj, validated.model_dump(mode="json")):
+                                dst.write(raw_line)
+                                continue
+                            inline_digest = policy_digest(validated)
+                            existing_hash = parsed.get("launch_policy_hash")
+                            if existing_hash is not None and existing_hash != inline_digest:
+                                dst.write(raw_line)
+                                conflicting += 1
+                                continue
+                            digest = write_policy(runtime_root, validated)
+                            if read_policy(runtime_root, digest) is None:
+                                dst.write(raw_line)
+                                continue
                         updated = dict(parsed)
                         updated.pop("launch_policy_snapshot", None)
-                        updated["launch_policy_hash"] = digest
+                        if digest is not None:
+                            updated["launch_policy_hash"] = digest
                         dst.write(
                             (
                                 json.dumps(updated, separators=(",", ":"), sort_keys=True) + "\n"
@@ -385,8 +369,8 @@ def _compact_sessions_journal(
                     raise _NoCompactionNeeded()
                 HistoryChanges(runtime_root).mark(HistorySource(kind="sessions"))
         except _NoCompactionNeeded:
-            return 0, deferred, conflicting
-        return compacted, deferred, conflicting
+            return 0, conflicting
+        return compacted, conflicting
 
 
 def _spawn_inline_policy_is_lossless(state_path: Path) -> bool:
@@ -409,7 +393,7 @@ def _spawn_inline_policy_is_lossless(state_path: Path) -> bool:
     return not _has_unknown_keys(snap_obj, validated.model_dump(mode="json"))
 
 
-def _compact_spawn_states(runtime_root: Path) -> tuple[int, int, int, frozenset[str]]:
+def _compact_spawn_states(runtime_root: Path) -> tuple[int, int, frozenset[str]]:
     from meridian.lib.state.launch_lock import try_exclusive
     from meridian.lib.state.spawn.model import SpawnRecord
     from meridian.lib.state.spawn.repository import (
@@ -423,9 +407,8 @@ def _compact_spawn_states(runtime_root: Path) -> tuple[int, int, int, frozenset[
 
     spawns_dir = RuntimePaths.from_root_dir(runtime_root).spawns_dir
     if not spawns_dir.is_dir():
-        return 0, 0, 0, frozenset()
+        return 0, 0, frozenset()
     compacted = 0
-    deferred = 0
     conflicting = 0
     protected_chats: set[str] = set()
     for spawn_id in scan_spawn_ids(spawns_dir):
@@ -434,7 +417,6 @@ def _compact_spawn_states(runtime_root: Path) -> tuple[int, int, int, frozenset[
             continue
         with try_exclusive(runtime_root, spawn_id) as locked:
             if locked is False:
-                deferred += 1
                 protected_chats.update(_lenient_spawn_chats(state_path))
                 continue
             if not _spawn_inline_policy_is_lossless(state_path):
@@ -476,7 +458,6 @@ def _compact_spawn_states(runtime_root: Path) -> tuple[int, int, int, frozenset[
                 compacted += 1
             elif isinstance(outcome, Declined):
                 if outcome.reason == "active_spawn":
-                    deferred += 1
                     for chat in (
                         outcome.snapshot.chat_id,
                         outcome.snapshot.current_chat_id,
@@ -486,4 +467,4 @@ def _compact_spawn_states(runtime_root: Path) -> tuple[int, int, int, frozenset[
                             protected_chats.add(chat)
                 elif outcome.reason == "conflicting_policy_reference":
                     conflicting += 1
-    return compacted, deferred, conflicting, frozenset(protected_chats)
+    return compacted, conflicting, frozenset(protected_chats)
