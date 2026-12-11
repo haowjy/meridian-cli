@@ -19,6 +19,7 @@ from meridian.lib.platform.mux import current_mux_terminal, with_name
 from meridian.lib.spawn.cleanup import reclaim_session_owned_scopes_for_chat
 from meridian.lib.state import spawn_store
 from meridian.lib.state.event_store import utc_now_iso
+from meridian.lib.state.history_index import indexed_chat_record
 from meridian.lib.state.launch_lock import LaunchHandle, LaunchSlot
 from meridian.lib.state.native_binding import BindOutcome, Conflict
 from meridian.lib.state.native_identity import BindSource, NativeKeyFields
@@ -27,7 +28,6 @@ from meridian.lib.state.session_store import (
     SessionModelSelectionEvent,
     SessionRecord,
     StartedSession,
-    chat_record,
     record_model_selection,
     start_session,
     stop_session,
@@ -266,7 +266,7 @@ def session_scope(
             # native history. Runs after reclamation and never waits on a lock: a missed
             # observation is fine, delayed shutdown is not.
             with suppress(Exception):
-                record = chat_record(runtime_root, resolved_chat_id)
+                record = indexed_chat_record(runtime_root, resolved_chat_id)
                 key = record.native_key() if record is not None else None
                 if record is not None and key is not None:
                     observe_session_model(

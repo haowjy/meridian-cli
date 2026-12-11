@@ -69,6 +69,9 @@ from meridian.lib.state.session_fold import (
     supported_session_event_version,
 )
 from meridian.lib.state.session_store import (
+    get_last_executed_model as _authoritative_last_executed_model,
+)
+from meridian.lib.state.session_store import (
     get_session_records as _authoritative_session_records,
 )
 from meridian.lib.state.session_store import parse_model_observation
@@ -1753,10 +1756,15 @@ class HistoryIndex:
                     archived_sessions[chat] = SessionRecord.model_validate_json(session_json)
             return BrowsePage(records, total, archived_sessions)
 
-    def last_executed_models(self, identities: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    def last_executed_models(
+        self,
+        identities: set[tuple[str, str]],
+        *,
+        deadline: float | None = None,
+    ) -> dict[tuple[str, str], str]:
         if not identities:
             return {}
-        with self.query() as db:
+        with self.query(deadline=deadline) as db:
             return {
                 (row[0], row[1]): row[2]
                 for row in db.execute(
@@ -1767,6 +1775,23 @@ class HistoryIndex:
                     )
                 )
             }
+
+    def spawn_ids_for_chats(
+        self,
+        chat_ids: Collection[str],
+        *,
+        deadline: float | None = None,
+    ) -> set[str]:
+        selected = sorted({chat_id.strip() for chat_id in chat_ids if chat_id.strip()})
+        if not selected:
+            return set()
+        stmt = select(RECORDS.c.local_id).where(
+            RECORDS.c.archive_id.is_(None),
+            RECORDS.c.local_id.is_not(None),
+            RECORDS.c.chat.in_(selected),
+        )
+        with self.query(deadline=deadline) as db:
+            return {row for row in db.scalars(stmt) if row}
 
     def lineage_edges(self, chat_id: str) -> list[tuple[str, str, str]]:
         # Traverse both directions in SQLite, including multiple context parents.
@@ -1906,3 +1931,49 @@ def indexed_chat_record(
         return None
     records = indexed_session_records(runtime_root, (chat_id,), deadline=deadline)
     return records[0] if records else None
+
+
+def indexed_spawn_ids_for_chats(
+    runtime_root: Path,
+    chat_ids: Collection[str],
+    *,
+    deadline: float | None = None,
+) -> set[str] | None:
+    """Return candidate loose spawn IDs for ``chat_ids`` from the index, or ``None`` on error.
+
+    Callers that act on the returned spawns must verify each candidate authoritatively on disk
+    and fall back to scanning ``spawns/`` when this returns ``None``. Never call while holding
+    ``session_writes`` or ``mutation_lock``.
+    """
+    selected = {chat_id.strip() for chat_id in chat_ids if chat_id.strip()}
+    if not selected:
+        return set()
+    try:
+        if not (runtime_root / "spawns").is_dir():
+            return set()
+        return HistoryIndex(runtime_root).spawn_ids_for_chats(selected, deadline=deadline)
+    except (*INDEX_READ_ERRORS, ValueError):
+        return None
+
+
+def indexed_last_executed_model(
+    runtime_root: Path,
+    harness: str,
+    harness_session_id: str,
+    *,
+    deadline: float | None = None,
+) -> str | None:
+    """Read the latest model observation through the index, falling back to ``sessions.jsonl``.
+
+    Never call while holding ``session_writes`` or ``mutation_lock``.
+    """
+    try:
+        if not (runtime_root / "sessions.jsonl").exists():
+            return None
+        found = HistoryIndex(runtime_root).last_executed_models(
+            {(harness, harness_session_id)},
+            deadline=deadline,
+        )
+        return found.get((harness, harness_session_id))
+    except (*INDEX_READ_ERRORS, ValueError):
+        return _authoritative_last_executed_model(runtime_root, harness, harness_session_id)

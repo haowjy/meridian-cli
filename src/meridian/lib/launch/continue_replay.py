@@ -12,12 +12,12 @@ from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.harness.model_observation import observe_session_model
 from meridian.lib.launch.policy_snapshot import managed_model_override_from_persisted_model
 from meridian.lib.launch.request import SessionRequest
+from meridian.lib.state.history_index import indexed_last_executed_model
 from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.session_store import (
     ConversationModelSelection,
     SessionModelSelectionEvent,
     get_initial_model_selection,
-    get_last_executed_model,
     get_model_selection,
 )
 
@@ -305,7 +305,7 @@ def _observed_last_executed_model(
                 project_root=source.source_control_root,
             )
     if token is None:
-        token = get_last_executed_model(runtime_root, replay_harness, harness_session_id)
+        token = indexed_last_executed_model(runtime_root, replay_harness, harness_session_id)
     if token is None:
         return None
     return _observed_launch_model(token, replay_harness, source.source_control_root)

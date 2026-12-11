@@ -100,6 +100,9 @@ from meridian.lib.utils.json_shapes import (
 _SESSION_CHAT_ID_FIELD = re.compile(rb'"chat_id"\s*:\s*"((?:[^"\\]|\\.)*)"')
 # Only ``\u00XX`` escapes can spell a letter of ``chat_id`` (c h a t _ i d).
 _ESCAPED_CHAT_ID_KEY_LETTER = re.compile(rb"\\u00(?:6[13489]|74|5[fF])")
+_SESSION_NATIVE_ID_FIELD = re.compile(rb'"harness_session_id"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# Only ``\u00XX`` escapes can spell a letter of ``harness_session_id`` (h a r n e s _ i o d).
+_ESCAPED_NATIVE_ID_KEY_LETTER = re.compile(rb"\\u00(?:5[fF]|6[14589eEfF]|7[23])")
 _CHAT_LOCK_WAIT_SECONDS = 2.0
 
 
@@ -143,9 +146,22 @@ def native_ids(row: Mapping[str, object]) -> frozenset[str]:
 
 
 def _row_may_name_native(raw: bytes, native_id: str) -> bool:
-    # Escapes and non-UTF8 JSON may spell a key/value differently. Nominate them;
-    # only native_ids on the decoded object decides membership.
-    return b"\\" in raw or b"\x00" in raw or native_id.encode() in raw
+    """Byte prefilter for native-ID scans. It may only nominate, never decide.
+
+    Avoids ``b"\\\\" in raw`` because embedded markdown strings (e.g. ``\\n``)
+    would otherwise nominate every policy-snapshot row for ``json.loads``.
+    """
+    if b"\x00" in raw or _ESCAPED_NATIVE_ID_KEY_LETTER.search(raw) is not None:
+        return True
+    for match in _SESSION_NATIVE_ID_FIELD.finditer(raw):
+        token = match.group(1)
+        try:
+            value: str = json.loads(b'"' + token + b'"') if b"\\" in token else token.decode()
+        except ValueError:  # Includes UnicodeDecodeError; let the decoder judge it.
+            return True
+        if value.strip() == native_id:
+            return True
+    return False
 
 
 class ChatRows(dict[str, list[SessionEvent]]):
@@ -596,7 +612,8 @@ def start_session(
     session_instance_id = uuid.uuid4().hex
     try:
         started_at = utc_now_iso()
-        if not resolved_chat_id:
+        fresh_chat = not resolved_chat_id
+        if fresh_chat:
             resolved_chat_id = reserve_chat_id(runtime_root)
         handle = _acquire_chat_lock(paths, resolved_chat_id)
         event = SessionStartEvent(
@@ -628,7 +645,12 @@ def start_session(
             model_selection_protocol=model_selection_protocol,
         )
         with session_writes(runtime_root):
-            existing = chat_record(runtime_root, resolved_chat_id, require_supported=True)
+            # A freshly reserved machine-wide chat ID has never appeared in sessions.jsonl.
+            existing = (
+                None
+                if fresh_chat
+                else chat_record(runtime_root, resolved_chat_id, require_supported=True)
+            )
             if existing is not None:
                 from meridian.lib.state.session_identity import live_observer_for_chat
 

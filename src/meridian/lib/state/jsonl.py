@@ -66,17 +66,18 @@ def iter_jsonl_file(
 ) -> Generator[tuple[T | None, int], None, None]:
 
     handle.seek(offset)
-    while extent is None or handle.tell() < extent:
-        remaining = -1 if extent is None else extent - handle.tell()
+    pos = offset
+    while extent is None or pos < extent:
+        remaining = -1 if extent is None else extent - pos
         raw_line = handle.readline(remaining)
         if not raw_line or not raw_line.endswith(b"\n"):
             break
-        end_offset = handle.tell()
-        if not raw_line.strip():
-            yield None, end_offset
-            continue
+        pos += len(raw_line)
         if raw_filter is not None and not raw_filter(raw_line):
-            yield None, end_offset
+            yield None, pos
+            continue
+        if raw_line.isspace():
+            yield None, pos
             continue
         try:
             decoded: object = json.loads(raw_line)
@@ -87,15 +88,15 @@ def iter_jsonl_file(
         except (UnicodeDecodeError, ValueError) as error:
             if on_malformed == "raise":
                 raise JsonlDecodeError(
-                    f"Malformed JSONL row at byte {end_offset - len(raw_line)}: {path}"
+                    f"Malformed JSONL row at byte {pos - len(raw_line)}: {path}"
                 ) from error
             logger.debug(
                 "Skipping malformed JSONL row at byte %d: %s",
-                end_offset - len(raw_line),
+                pos - len(raw_line),
                 path,
             )
             value = None
-        yield value, end_offset
+        yield value, pos
 
 
 def _jsonl_tail_needs_repair(path: Path) -> bool:

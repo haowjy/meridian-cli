@@ -133,6 +133,17 @@ def observe_session_model(
         ),
     )
     if token is not None:
+        from meridian.lib.state.history_index import INDEX_READ_ERRORS, HistoryIndex
+
+        try:
+            if (runtime_root / "sessions.jsonl").exists():
+                indexed = HistoryIndex(runtime_root).last_executed_models(
+                    {(key.harness, key.session_id)}
+                )
+                if indexed.get((key.harness, key.session_id)) == token:
+                    return token
+        except (*INDEX_READ_ERRORS, ValueError):
+            pass
         record_model_observation(
             runtime_root,
             SessionModelObservationEvent(
