@@ -241,8 +241,9 @@ impl Run {
                                         identity.sweep()
                                     })));
                             } else {
-                                // A missing identity rules out signalling, not a surviving group.
-                                self.end_lost(thread, false)?;
+                                // The holder lets the harness exec only after logging its
+                                // identity; a gated child exits on the gate's EOF.
+                                self.end_lost(thread, true)?;
                             }
                         }
                         return Ok(());
