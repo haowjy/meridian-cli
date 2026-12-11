@@ -266,7 +266,7 @@ def session_scope(
             # native history. Runs after reclamation and never waits on a lock: a missed
             # observation is fine, delayed shutdown is not.
             with suppress(Exception):
-                record = indexed_chat_record(runtime_root, resolved_chat_id)
+                record = indexed_chat_record(runtime_root, resolved_chat_id, catch_up=False)
                 key = record.native_key() if record is not None else None
                 if record is not None and key is not None:
                     observe_session_model(

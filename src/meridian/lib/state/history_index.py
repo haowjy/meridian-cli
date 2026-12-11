@@ -1481,6 +1481,33 @@ class HistoryIndex:
                 )
             yield db
 
+    @contextmanager
+    def _current_session_snapshot(self) -> Generator[Connection]:
+        """Use the cached fold only if it covers the current journal, without waiting."""
+        path = self.root / "sessions.jsonl"
+        if not self.path.is_file():
+            raise HistoryIndexIncomplete("No session projection")
+        with (
+            lock_file(self.database_lock, mode="shared", timeout=0),
+            _connect(self.path, timeout=0, readonly=True) as db,
+            path.open("rb") as handle,
+        ):
+            # The result and its cursor must come from the same SQLite snapshot.
+            db.exec_driver_sql("BEGIN")
+            cursor = (
+                db.execute(select(CURSORS).where(CURSORS.c.source == "sessions")).mappings().first()
+            )
+            stat = os.fstat(handle.fileno())
+            if (
+                cursor is None
+                or cursor["unsupported"]
+                or cursor["inode"] != f"{stat.st_dev}:{stat.st_ino}"
+                or cursor["extent"] != stat.st_size
+                or cursor["tail"] != _tail(handle, stat.st_size)
+            ):
+                raise HistoryIndexIncomplete("Session projection does not cover the journal")
+            yield db
+
     def snapshots(self, *, destination: Path | None = None) -> tuple[HistorySnapshot, ...]:
         from meridian.lib.state.retention_archive import ArchiveReceipt, archive_display_path
 
@@ -1761,10 +1788,11 @@ class HistoryIndex:
         identities: set[tuple[str, str]],
         *,
         deadline: float | None = None,
+        catch_up: bool = True,
     ) -> dict[tuple[str, str], str]:
         if not identities:
             return {}
-        with self.query(deadline=deadline) as db:
+        with self.query(deadline=deadline) if catch_up else self._current_session_snapshot() as db:
             return {
                 (row[0], row[1]): row[2]
                 for row in db.execute(
@@ -1823,6 +1851,7 @@ class HistoryIndex:
         limit: int | None = None,
         chat_ids: set[str] | None = None,
         deadline: float | None = None,
+        catch_up: bool = True,
     ) -> list[SessionRecord]:
         if chat_ids is not None and not chat_ids:
             return []
@@ -1834,7 +1863,7 @@ class HistoryIndex:
             if limit <= 0:
                 raise ValueError("Session limit must be positive")
             stmt = stmt.limit(limit)
-        with self.query(deadline=deadline) as db:
+        with self.query(deadline=deadline) if catch_up else self._current_session_snapshot() as db:
             return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
 
     def native_bindings(
@@ -1904,6 +1933,7 @@ def indexed_session_records(
     chat_ids: Collection[str],
     *,
     deadline: float | None = None,
+    catch_up: bool = True,
 ) -> list[SessionRecord]:
     """Read-only session lookup through the history index, falling back to ``sessions.jsonl``.
 
@@ -1916,7 +1946,9 @@ def indexed_session_records(
     try:
         if not (runtime_root / "sessions.jsonl").exists():
             return []
-        return HistoryIndex(runtime_root).sessions(chat_ids=selected, deadline=deadline)
+        return HistoryIndex(runtime_root).sessions(
+            chat_ids=selected, deadline=deadline, catch_up=catch_up
+        )
     except (*INDEX_READ_ERRORS, ValueError):
         # Catch-up folds the whole project; a malformed unrelated record must not
         # block a keyed read. The authority still reports failures in the selected chats.
@@ -1928,6 +1960,7 @@ def indexed_chat_record(
     chat_id: str | None,
     *,
     deadline: float | None = None,
+    catch_up: bool = True,
 ) -> SessionRecord | None:
     """Read-only single-chat lookup through the history index, falling back to ``sessions.jsonl``.
 
@@ -1935,7 +1968,9 @@ def indexed_chat_record(
     """
     if chat_id is None:
         return None
-    records = indexed_session_records(runtime_root, (chat_id,), deadline=deadline)
+    records = indexed_session_records(
+        runtime_root, (chat_id,), deadline=deadline, catch_up=catch_up
+    )
     return records[0] if records else None
 
 

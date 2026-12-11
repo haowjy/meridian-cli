@@ -138,7 +138,7 @@ def observe_session_model(
         try:
             if (runtime_root / "sessions.jsonl").exists():
                 indexed = HistoryIndex(runtime_root).last_executed_models(
-                    {(key.harness, key.session_id)}
+                    {(key.harness, key.session_id)}, catch_up=False
                 )
                 if indexed.get((key.harness, key.session_id)) == token:
                     return token
