@@ -627,7 +627,8 @@ def start_session(
     session_instance_id = uuid.uuid4().hex
     try:
         started_at = utc_now_iso()
-        if not resolved_chat_id:
+        fresh_chat_id = not resolved_chat_id
+        if fresh_chat_id:
             resolved_chat_id = reserve_chat_id(runtime_root)
         handle = _acquire_chat_lock(paths, resolved_chat_id)
         event = SessionStartEvent(
@@ -659,7 +660,14 @@ def start_session(
             model_selection_protocol=model_selection_protocol,
         )
         with session_writes(runtime_root):
-            existing = chat_record(runtime_root, resolved_chat_id, require_supported=True)
+            if fresh_chat_id:
+                if chat_rows(runtime_root, resolved_chat_id, require_supported=True):
+                    raise ValueError(
+                        f"Allocated chat ID '{resolved_chat_id}' already has rows in sessions.jsonl"
+                    )
+                existing = None
+            else:
+                existing = chat_record(runtime_root, resolved_chat_id, require_supported=True)
             if existing is not None:
                 from meridian.lib.state.session_identity import live_observer_for_chat
 
@@ -1498,6 +1506,8 @@ def _get_or_create_observed_chat_locked(
         ) == (harness, native_store, session_id):
             return record.chat_id
     chat_id = reserve_chat_id(runtime_root)
+    if chat_rows(runtime_root, chat_id, require_supported=True):
+        raise ValueError(f"Allocated chat ID '{chat_id}' already has rows in sessions.jsonl")
     generation = uuid.uuid4().hex
     now = utc_now_iso()
     settings = source.model_dump(include=set(SessionSettings.model_fields))
