@@ -7,7 +7,6 @@ use std::os::{
     fd::AsRawFd,
     unix::net::{UnixListener, UnixStream},
 };
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -139,8 +138,7 @@ fn accept(
 }
 
 pub fn run(
-    mut listener: UnixListener,
-    path: &Path,
+    socket: &mut platform::Socket,
     child: Harness,
     facts: &str,
     log: &mut Log,
@@ -184,13 +182,11 @@ pub fn run(
             kill_at = None;
         }
         if Instant::now() >= check_path {
-            if !path.try_exists()? {
-                listener = platform::bind(path)?
-            }
+            socket.refresh()?;
             check_path = Instant::now() + Duration::from_secs(1);
         }
         let mut fds = [
-            PollFd::read(listener.as_raw_fd()),
+            PollFd::read(socket.listener.as_raw_fd()),
             PollFd::read(if out.eof { -1 } else { stdout.as_raw_fd() }),
             PollFd::read(if err.eof { -1 } else { stderr.as_raw_fd() }),
             PollFd::read(writer.as_ref().map_or(-1, |w| w.sock.as_raw_fd())),
@@ -198,7 +194,7 @@ pub fn run(
         ];
         platform::wait(&mut fds)?;
         if fds[0].ready() {
-            match accept(&listener, writer.is_some(), facts, log) {
+            match accept(&socket.listener, writer.is_some(), facts, log) {
                 Ok(Some(w)) => writer = Some(w),
                 Err(e)
                     if !matches!(

@@ -2,8 +2,12 @@ use crate::{log::Log, serve};
 use std::ffi::{CString, OsString, c_char, c_int, c_void};
 use std::fs::{self, File};
 use std::io::{self, PipeReader, PipeWriter, Write, pipe};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::{ffi::OsStrExt, net::UnixListener};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::{
+    ffi::OsStrExt,
+    fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+    net::UnixListener,
+};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -279,17 +283,129 @@ fn fork_held(args: Vec<OsString>, log_fd: RawFd) -> io::Result<(Harness, PipeWri
     ))
 }
 
-struct SocketPath(PathBuf);
-impl Drop for SocketPath {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+pub struct Socket {
+    pub listener: UnixListener,
+    path: PathBuf,
+    inode: (u64, u64),
+}
+
+fn inode(meta: &fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn socket_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn check_socket_dir(dir: &Path) -> io::Result<()> {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || meta.uid() != unsafe { geteuid() } || meta.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::other(format!(
+            "unsafe socket directory: {}",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+impl Socket {
+    fn bind(path: PathBuf) -> io::Result<Self> {
+        let dir = socket_dir(&path);
+        match fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        check_socket_dir(dir)?;
+        let listener = UnixListener::bind(&path)
+            .map_err(|e| io::Error::new(e.kind(), format!("bind {}: {e}", path.display())))?;
+        let socket = Self {
+            listener,
+            inode: inode(&fs::symlink_metadata(&path)?),
+            path,
+        };
+        socket.listener.set_nonblocking(true)?;
+        Ok(socket)
+    }
+
+    pub fn refresh(&mut self) -> io::Result<()> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) if inode(&meta) == self.inode => return Ok(()),
+            Ok(meta) => {
+                check_socket_dir(socket_dir(&self.path))?;
+                // A cleaner can replace the name while the
+                // original listener is still open. Never unlink a listener or a non-socket.
+                if !meta.file_type().is_socket() || !refused(&self.path)? {
+                    return Err(io::Error::other(format!(
+                        "socket path was replaced: {}",
+                        self.path.display()
+                    )));
+                }
+                fs::remove_file(&self.path)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        *self = Self::bind(self.path.clone())?;
+        Ok(())
     }
 }
-pub fn bind(path: &Path) -> io::Result<UnixListener> {
-    let sock = UnixListener::bind(path)
-        .map_err(|e| io::Error::new(e.kind(), format!("bind {}: {e}", path.display())))?;
-    sock.set_nonblocking(true)?;
-    Ok(sock)
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        if check_socket_dir(socket_dir(&self.path)).is_ok()
+            && fs::symlink_metadata(&self.path).is_ok_and(|meta| inode(&meta) == self.inode)
+        {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn refused(path: &Path) -> io::Result<bool> {
+    unsafe extern "C" {
+        fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+        fn connect(fd: c_int, address: *const c_void, len: u32) -> c_int;
+    }
+    #[repr(C)]
+    struct Address {
+        #[cfg(target_os = "linux")]
+        family: u16,
+        #[cfg(target_os = "macos")]
+        len: u8,
+        #[cfg(target_os = "macos")]
+        family: u8,
+        #[cfg(target_os = "linux")]
+        path: [u8; 108],
+        #[cfg(target_os = "macos")]
+        path: [u8; 104],
+    }
+    let bytes = path.as_os_str().as_bytes();
+    let len = 2 + bytes.len() + 1;
+    let mut addr: Address = unsafe { std::mem::zeroed() };
+    if bytes.len() >= addr.path.len() || bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid socket path",
+        ));
+    }
+    addr.family = 1; // AF_UNIX
+    #[cfg(target_os = "macos")]
+    {
+        addr.len = len as u8;
+    }
+    addr.path[..bytes.len()].copy_from_slice(bytes);
+    // A blocking connect can hang on a live listener with a full backlog.
+    let fd = unsafe { OwnedFd::from_raw_fd(checked(socket(1, 1, 0))?) };
+    nonblocking(fd.as_raw_fd())?;
+    Ok(
+        checked(unsafe { connect(fd.as_raw_fd(), (&raw const addr).cast(), len as u32) })
+            .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused),
+    )
 }
 pub fn run() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
@@ -328,8 +444,7 @@ pub fn run() -> io::Result<()> {
         signal(sigchld, 0);
     }
     let file = unsafe { File::from_raw_fd(fd) };
-    let listener = bind(&path)?;
-    let path = SocketPath(path);
+    let mut socket = Socket::bind(path)?;
     let (child, mut release) = fork_held(cmd, fd)?;
     let mut log = Log::new(file)?;
     let pid = std::process::id() as i32;
@@ -343,10 +458,10 @@ pub fn run() -> io::Result<()> {
     log.event("start", facts.as_bytes())?;
     release.write_all(&[1])?;
     drop(release);
-    serve::run(listener, &path.0, child, &facts, &mut log)?;
+    serve::run(&mut socket, child, &facts, &mut log)?;
     log.sync()?;
     drop(log);
-    drop(path);
+    drop(socket);
     Ok(())
 }
 

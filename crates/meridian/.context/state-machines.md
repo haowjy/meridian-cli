@@ -5,9 +5,9 @@
 ```mermaid
 stateDiagram-v2
     [*] --> replayJournals
-    replayJournals --> serving: set aside unreadable journals
+    replayJournals --> serving: reconcile cancels and register open runs
     serving --> draining: executable identity changed
-    draining --> [*]: daemon-owned writes settled
+    draining --> [*]: writes settled or three-second deadline
 ```
 
 ```mermaid
@@ -31,6 +31,13 @@ stateDiagram-v2
     faulted --> faulted: re-follow on restart / admit only to stop
     faulted --> sweeping: lock free / replay exit or verify cleanup
 ```
+
+The client start lock serializes successors; the old daemon releases its own
+lock only on exit. Unfinished writes take the crash recovery path. While
+serving, a run awaiting admission and replay is independently recovering.
+Requests presenting its token or observing its unsettled state retry, including
+wait and repeated create. Unrelated creates proceed. Faults are visible even
+while cleanup is pending.
 
 Cancel is a durable requested outcome even in `held`. The daemon does not
 advance to dormant because it sent a control frame; loss of the writer alone

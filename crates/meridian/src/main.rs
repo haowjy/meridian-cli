@@ -85,7 +85,6 @@ fn main() {
         .map_err(anyhow::Error::from)
         .and_then(|runtime| {
             let result = runtime.block_on(client::main(cli.command));
-            // Shutdown has already drained owned writes, not blocking read-side jobs.
             runtime.shutdown_background();
             result
         })

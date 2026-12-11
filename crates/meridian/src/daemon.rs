@@ -83,13 +83,25 @@ struct Daemon {
 
 pub async fn serve(home: PathBuf, image: PathBuf) -> Result<()> {
     let run_dir = home.join("run");
-    fs::create_dir_all(&run_dir)?;
     let lock = state::lock_file(&run_dir.join("daemon.lock"))?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
         Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
     }
+    // A timed-out blocking worker can still write. Release the daemon lock at
+    // process exit, not while unwinding the runtime on the way there.
+    match serve_locked(home, image).await {
+        Ok(()) => std::process::exit(0),
+        Err(err) => {
+            eprintln!("{err:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn serve_locked(home: PathBuf, image: PathBuf) -> Result<()> {
+    let run_dir = home.join("run");
     let version = home.join("state-version");
     match fs::read(&version) {
         Ok(bytes) => ensure!(bytes == b"1\n", "unsupported Meridian state version"),
@@ -184,10 +196,11 @@ pub async fn serve(home: PathBuf, image: PathBuf) -> Result<()> {
                         acceptor.abort();
                         let _ = acceptor.await;
                         platform::remove_socket(&socket)?;
-                        daemon.preparing.abort_all();
-                        daemon.drain().await?;
+                        daemon.preparing.shutdown().await;
+                        daemon.drain().await;
                         break;
                     } else if !socket.try_exists()? {
+                        platform::prepare_socket_dir(&socket)?;
                         let listener = UnixListener::bind(&socket)?;
                         acceptor.abort();
                         acceptor = tokio::spawn(connections(listener, tx.clone()));
@@ -305,21 +318,13 @@ impl Daemon {
         thread.append(Entry::Fault { reason })
     }
 
-    async fn drain(&mut self) -> Result<()> {
-        // Socket writes already handed to a worker are finished or closed; a vendor
-        // acknowledgement is not our write. The successor follows the input log.
-        while self.live.values().any(Run::has_writes) {
-            for (handle, run) in &mut self.live {
-                if run.has_writes() {
-                    let thread = self.threads.get_mut(handle).unwrap();
-                    if let Err(err) = run.finish_io(thread).await {
-                        Self::fault(thread, err)?;
-                    }
-                }
-            }
+    async fn drain(&self) {
+        // Poll workers only: a synchronous journal write could defeat the deadline.
+        // The successor reconciles any uncommitted results from the run log.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && self.live.values().any(Run::writes_pending) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        Ok(())
     }
 
     fn ancestor_cancelled(&self, handle: &str) -> bool {
@@ -390,11 +395,18 @@ impl Daemon {
         )
     }
 
-    fn authenticate(&self, token: Option<&str>) -> Result<Option<String>> {
+    fn recovering(&self, handle: &str) -> bool {
+        self.live.get(handle).is_some_and(Run::recovering) && self.threads[handle].fault.is_none()
+    }
+
+    fn authenticate(&self, token: Option<&str>) -> std::result::Result<Option<String>, Error> {
         let Some(token) = token else {
             return Ok(None);
         };
-        let invalid = || anyhow::anyhow!("invalid or ended thread token");
+        let invalid = || Error {
+            code: "invalid_token".into(),
+            message: "invalid or ended thread token".into(),
+        };
         let mut fields = token.split('.');
         let handle = fields.next().ok_or_else(invalid)?;
         let number: u64 = fields
@@ -405,20 +417,22 @@ impl Daemon {
             .next()
             .and_then(|tag| hex::decode(tag).ok())
             .ok_or_else(invalid)?;
-        ensure!(
-            fields.next().is_none() && self.mac(handle, number).verify_slice(&tag).is_ok(),
-            "invalid or ended thread token"
-        );
+        if fields.next().is_some() || self.mac(handle, number).verify_slice(&tag).is_err() {
+            return Err(invalid());
+        }
         let thread = self.threads.get(handle).ok_or_else(invalid)?;
         let process = thread.process.as_ref().ok_or_else(invalid)?;
-        ensure!(
-            process.number == number
-                && process.end.is_none()
-                && thread.fault.is_none()
-                && self.live.get(handle).is_some_and(|r| !r.recovering())
-                && matches!(holder::lock_status(&thread.log())?, Lock::Held),
-            "invalid or ended thread token"
-        );
+        if process.number != number || process.end.is_some() || thread.fault.is_some() {
+            return Err(invalid());
+        }
+        if self.recovering(handle) {
+            return Err(recovery_error());
+        }
+        if !self.live.contains_key(handle)
+            || !matches!(holder::lock_status(&thread.log()), Ok(Lock::Held))
+        {
+            return Err(invalid());
+        }
         Ok(Some(handle.into()))
     }
 
@@ -460,7 +474,7 @@ impl Daemon {
             (token, None) => match self.authenticate(token) {
                 Ok(caller) => caller,
                 Err(err) => {
-                    send_error(reply, id, "invalid_token", err.to_string());
+                    send_reply(reply, Reply::Error { id, error: err });
                     return Ok(());
                 }
             },
@@ -488,14 +502,11 @@ impl Daemon {
                     return Ok(());
                 };
                 if self.accessible(caller.as_deref(), &target.handle) {
-                    let thread = &self.threads[&target.handle];
-                    let mut value = show(thread);
-                    let recovering = thread.fault.is_none()
-                        && self.live.get(&target.handle).is_some_and(Run::recovering);
-                    if recovering {
-                        send_error(reply, id, "recovering", "thread is recovering");
+                    if self.recovering(&target.handle) {
+                        send_reply(reply, recovering(id));
                         return Ok(());
                     }
+                    let mut value = show(&self.threads[&target.handle]);
                     value["open_asks"] = json!(
                         self.live
                             .get(&target.handle)
@@ -613,9 +624,13 @@ impl Daemon {
                     "key already used with different input",
                 ));
             }
-            return Some(Reply::Ok {
-                id,
-                ok: show(thread),
+            return Some(if self.recovering(handle) {
+                recovering(id)
+            } else {
+                Reply::Ok {
+                    id,
+                    ok: show(thread),
+                }
             });
         }
         None
@@ -629,6 +644,16 @@ impl Daemon {
         if creating.reply.is_closed() {
             return Ok(());
         }
+        if let Err(error) = self.authenticate(creating.token.as_deref()) {
+            send_reply(
+                creating.reply,
+                Reply::Error {
+                    id: creating.id,
+                    error,
+                },
+            );
+            return Ok(());
+        }
         if let Some(prior) = self.check_create_key(&creating) {
             send_reply(creating.reply, prior);
             return Ok(());
@@ -636,26 +661,17 @@ impl Daemon {
         let Creating {
             request,
             caller,
-            token,
             native,
             request_hash,
             id,
             reply,
+            ..
         } = creating;
-        if let Some(token) = token.as_deref() {
-            if self.authenticate(Some(token)).is_err() {
-                send_error(
-                    reply,
-                    id,
-                    "invalid_token",
-                    "thread ended during launch resolution",
-                );
-                return Ok(());
-            }
-            if self.ancestor_cancelled(caller.as_deref().unwrap()) {
-                send_error(reply, id, "launch_refused", "caller has been cancelled");
-                return Ok(());
-            }
+        if let Some(parent) = caller.as_deref()
+            && self.ancestor_cancelled(parent)
+        {
+            send_error(reply, id, "launch_refused", "caller has been cancelled");
+            return Ok(());
         }
         let launch::Prepared {
             project_id,
@@ -814,6 +830,8 @@ impl Daemon {
         } = request;
         if !self.accessible(caller.as_deref(), &handle) {
             send_error(reply, id, "not_found", "no accessible thread");
+        } else if self.recovering(&handle) {
+            send_reply(reply, recovering(id));
         } else if self.key_elsewhere(&caller, key, "answer") {
             send_error(
                 reply,
@@ -939,6 +957,10 @@ impl Daemon {
             send_error(reply, id, "not_found", "no accessible child thread");
             return;
         }
+        if handles.iter().any(|h| self.recovering(h)) {
+            send_reply(reply, recovering(id));
+            return;
+        }
         let until =
             Instant::now() + Duration::from_millis(request.timeout_ms.min(24 * 60 * 60 * 1000));
         self.waits.push(PendingWait {
@@ -956,6 +978,12 @@ impl Daemon {
         let mut open = Vec::new();
         for mut wait in std::mem::take(&mut self.waits) {
             if wait.reply.is_closed() {
+                continue;
+            }
+            if wait.caller.as_deref().is_some_and(|h| self.recovering(h))
+                || wait.handles.iter().any(|h| self.recovering(h))
+            {
+                send_reply(wait.reply, recovering(wait.id));
                 continue;
             }
             if let Some(job) = wait.delivery.take() {
@@ -1086,6 +1114,20 @@ fn show(t: &Thread) -> Value {
         "reason": t.fault.as_ref().or_else(|| t.outcome.as_ref().and_then(|o| o.reason.as_ref())),
         "report_path": (t.status == Status::Ok).then(|| t.report()),
     })
+}
+
+fn recovery_error() -> Error {
+    Error {
+        code: "recovering".into(),
+        message: "thread is recovering".into(),
+    }
+}
+
+fn recovering(id: u64) -> Reply {
+    Reply::Error {
+        id,
+        error: recovery_error(),
+    }
 }
 
 fn error(id: u64, code: &str, message: impl Into<String>) -> Reply {

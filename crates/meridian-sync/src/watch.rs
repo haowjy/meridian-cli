@@ -231,11 +231,14 @@ fn root_ignores(clone: &Path) -> Gitignore {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::sync::Mutex;
+    #[cfg(target_os = "linux")]
     use std::time::{Duration, Instant};
 
     use super::*;
 
+    #[cfg(target_os = "linux")]
     fn collect(clone: &Path) -> (Watch, Arc<Mutex<Vec<Hint>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink_seen = Arc::clone(&seen);
@@ -243,6 +246,7 @@ mod tests {
         (start(clone, sink).expect("watchable"), seen)
     }
 
+    #[cfg(target_os = "linux")]
     fn wait_for(seen: &Mutex<Vec<Hint>>, want: impl Fn(&Hint) -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {

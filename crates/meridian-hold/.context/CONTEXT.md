@@ -1,8 +1,8 @@
 # Run log and local writer, version 1
 
 Launch `meridian-hold LOG_FD SOCKET -- PROGRAM [ARG...]`. The launcher supplies
-the working directory, environment, normal stdio descriptors and a private
-socket directory. It chooses one new log and socket per harness process; never
+the working directory, environment, normal stdio descriptors and the path
+in an owner-checked 0700 socket directory. It chooses one new log and socket per harness process; never
 relaunch against a completed run. Do not unlink an existing socket to claim it.
 
 **Ownership.** Only the daemon holding the daemon lock creates run logs. It uses
@@ -20,8 +20,10 @@ then release one byte down a pipe. Direct fork keeps the process single-threaded
 and avoids Command::spawn's exec handshake. The child closes both the log and
 its copy of the release writer *before* reading the gate: a dead parent yields
 EOF, never permission to exec. All harness stdio is piped. Exec failure is
-exit 127. No socket admission occurs before release. A missing socket path is
-rebound without losing the current writer.
+exit 127. No socket admission occurs before release. If the socket path is
+removed, the holder recreates and verifies the directory and rebinds without
+losing the current writer. A replaced socket inode is removed only if a
+nonblocking connection probe is refused.
 
 ## Reading from a byte offset
 
@@ -85,7 +87,9 @@ Keep parsing after a refused frame of known length. All replies are
 nonblocking: if the entire short reply cannot be sent, disconnect. Add new
 opcodes/kinds, never reinterpret an existing one; an incompatible exchange
 requires a new protocol version. A daemon must handle the advertised version,
-not infer it from its own build.
+not infer it from its own build. It must keep speaking v1 for as long as a
+v1 holder can be alive, and must not sweep a live holder whose greeting it
+does not parse.
 
 **Handoff fence.** Receive one frame at a time; log it before reading another.
 On EOF only the partial frame is discarded. No worker can append an old

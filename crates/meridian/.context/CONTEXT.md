@@ -6,8 +6,9 @@ its copy on admission or child exit; the holder owns every subsequent log write.
 Claude owns the native transcript and can resume it without either executable.
 
 The daemon uses its own home (`MERIDIAN_NEXT_HOME`, default `~/.meridian-next`)
-and the owner-checked 0700 socket directory `/tmp/meridian-next-<uid>`. No
-discovery depends on Python state. Project identity uses the committed
+and the owner-checked 0700 socket directory `/tmp/meridian-next-<uid>`. A
+running daemon recreates and checks the directory before rebinding a lost
+socket. No discovery depends on Python state. Project identity uses the committed
 `[project].id` in the nearest project marker when available; otherwise it
 uses the canonical path and Python's ad-hoc slug/hash form. No IDs are claimed
 in Python's store. Restrict the workspace by real path before choosing that root.
@@ -24,14 +25,14 @@ in Python's store. Restrict the workspace by real path before choosing that root
 | The native session is Claude's: launch with a preassigned native UUID without disabling session persistence. | [adapter launch tests](../../meridian-harness/tests/claude/launch.rs); matrix: `test_live_queued`, `test_live_mid_turn` require a result bound to the reserved ID. Bare-Claude resume is a separate acceptance check. |
 
 Pass 1 folds the journals into memory. Its append-sized replay callback carries
-the journal byte offset for a future index transaction. Pass 2 admits a new log
-writer or proves the log lock is free. A journal that cannot be replayed is
-preserved in place and excluded from service; `spawn show` reports the reason
-to the owner without reusing its handle. Recovery runs independently for each
-open run. A lost writer or admission timeout keeps the run recovering; admission
-retries with capped backoff. Show refuses that run while the writer and log are
-being recovered (the CLI retries); callers can operate on unrelated runs. A defect
-such as an invalid log is recorded as `thread.faulted` in its own journal. Faulted
+the journal byte offset for a future index transaction. Before listening, the daemon reconciles durable cancellations and registers
+every open run for recovery. A journal that cannot be replayed is preserved
+in place and excluded from service; `spawn show` reports the reason to the
+owner without reusing its handle. Admission and fenced replay, or proof that
+the log lock is free, then proceed independently for each open run. A lost
+writer or admission timeout keeps its run recovering with capped backoff.
+A defect such as an invalid log is recorded as `thread.faulted` in its own
+journal. Faulted
 runs with open processes still recover for cleanup, including on restart: stop
 through the lock and peer-verified holder socket, then record the exit or sweep
 behind the free lock without treating damaged records as proof of exit.
@@ -41,10 +42,42 @@ through the recorded cursor. Never classify a missing input before handoff.
 Publish the final result file before journaling its successful outcome, so replay
 can safely republish the same content after any interrupted write. The actor owns
 journal commits; launch resolution, holder admission, bounded log reads, report
-publication, frame writes and holder-loss cleanup run as separate jobs. An
-upgrade stops accepting and drains daemon-owned launch, report and frame writes,
-not acknowledgements from Claude. The successor follows a logged input without
-resending it.
+publication, frame writes and holder-loss cleanup run as separate jobs.
+
+### Requests during recovery
+
+A stalled holder must not block the whole daemon. A valid Rust token for a
+recovering caller gets the retryable `recovering` error until its own run is
+admitted. Show, wait, answers and create retries that would expose a recovering
+run's state also return that error; wait checks all selected runs, including
+before delivery. New creates from an admitted or external caller can proceed
+without waiting on unrelated runs; the initial create reply is the receipt
+for the journaled launch, not proof of admission. Cancellation by an
+authorized caller can target a recovering run because it records desired state, not a claim that
+the process stopped. A fault stays visible through show and wait even while
+its cleanup is pending.
+
+### Upgrade handoff
+
+An image change closes the listener and stops new launch preparation. The daemon
+gives existing launch, report and frame writes up to three seconds to settle,
+not acknowledgements from Claude. The drain waits on workers without making
+new journal writes. The daemon holds `daemon.lock` until process exit so
+unfinished workers cannot outlive their ownership. A client that cannot connect
+takes `start.lock`, retries the connection, waits for `daemon.lock` to be free,
+then starts the new image. It holds `start.lock` through startup to avoid
+duplicate launches. An overlapping protocol works across builds; the CLI warns
+once per invocation if their build strings differ.
+
+The deadline is safe at the same boundaries as a crash:
+
+- Launch: the recipe is journaled before work starts. With no holder or committed
+  identity, recovery fails the unsent prompt; a holder that inherited the log
+  lock is admitted instead. Recovery never spawns another holder from the recipe.
+- Frame: admission fences complete inputs in the log and discards partial frames
+  at EOF. Recovery follows logged input and never resends the in-flight intent.
+- Report: the file is published atomically before the journal cursor advances.
+  Replay publishes it again from the result log if the cursor did not advance.
 
 ## Limits of the proof
 

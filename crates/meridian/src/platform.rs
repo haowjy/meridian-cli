@@ -31,16 +31,22 @@ pub fn check_owned_path(path: &Path, mode: u32, directory: bool) -> Result<()> {
 pub fn socket_path(path: &Path) -> Result<PathBuf> {
     let uid = unsafe { libc::geteuid() };
     let root = PathBuf::from(format!("/tmp/meridian-next-{uid}"));
-    match fs::DirBuilder::new().mode(0o700).create(&root) {
+    let socket = root.join(format!(
+        "{}.sock",
+        &hash(path.as_os_str().as_encoded_bytes())[..32]
+    ));
+    prepare_socket_dir(&socket)?;
+    Ok(socket)
+}
+
+pub fn prepare_socket_dir(socket: &Path) -> Result<()> {
+    let root = socket.parent().context("missing socket directory")?;
+    match fs::DirBuilder::new().mode(0o700).create(root) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e.into()),
     }
-    check_owned_path(&root, 0o700, true)?;
-    Ok(root.join(format!(
-        "{}.sock",
-        &hash(path.as_os_str().as_encoded_bytes())[..32]
-    )))
+    check_owned_path(root, 0o700, true)
 }
 
 pub fn remove_socket(path: &Path) -> io::Result<()> {

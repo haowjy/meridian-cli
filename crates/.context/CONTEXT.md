@@ -16,7 +16,7 @@ package's `pyproject.toml`. Two products live here:
 
 | Process | Owns | Never |
 |---|---|---|
-| `meridian-next` (CLI) | nothing: one request to the daemon, then rendering | writes state |
+| `meridian-next` (CLI) | client-side startup coordination via `start.lock`, request retries and rendering | writes thread state |
 | `meridian-next daemon` | every journal, report and input file; the per-user `daemon.lock`; recovery at start | holds a harness's pipes; launches with its own environment |
 | `meridian-hold` | one harness process: its stdin and stdout, its group, its exit, and the run log, which is also its lock | parses what the harness says; signals a process it did not create |
 | the harness | the conversation, in its own store, resumable without Meridian | |

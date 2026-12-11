@@ -11,7 +11,7 @@ use tokio::{io::BufReader, net::UnixStream};
 use uuid::Uuid;
 
 use crate::{
-    Command, SpawnOp, daemon, launch, platform,
+    Command, SpawnOp, daemon, launch, platform, state,
     wire::{self, Create, Hello, PythonCaller, Reply, Request, Target, Wait},
 };
 
@@ -186,10 +186,10 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
         .transpose()?;
     let hello = Hello::new(token, python_caller()?);
     let mut start = Instant::now();
-    let mut last_launch = None;
+    let mut warned = false;
     loop {
-        match UnixStream::connect(&path).await {
-            Ok(mut stream) => {
+        match connect(home, image, &path, start + STARTUP_LIMIT).await? {
+            Some(mut stream) => {
                 let (read, mut write) = stream.split();
                 let mut read = BufReader::new(read);
                 let mut handshook = false;
@@ -207,10 +207,17 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
                         return Ok(None);
                     };
                     ensure!(
-                        peer.versions.contains(&1),
+                        peer.versions.iter().any(|version| hello.versions.contains(version)),
                         "daemon build {} does not speak protocol v1",
                         peer.build
                     );
+                    if !warned && peer.build != hello.build {
+                        eprintln!(
+                            "warning: daemon build {} differs from client {}; using the shared protocol",
+                            peer.build, hello.build
+                        );
+                        warned = true;
+                    }
                     handshook = true;
                     wire::write(&mut write, &request).await?;
                     wire::read::<Reply>(&mut read).await
@@ -235,32 +242,82 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
                     Err(e) => return Err(e),
                 }
                 // A long wait can lose its connection after the startup deadline.
-                if handshook && start.elapsed() >= Duration::from_secs(20) {
+                if handshook && start.elapsed() >= STARTUP_LIMIT {
                     start = Instant::now();
-                    last_launch = None;
                 }
+                tokio::time::sleep(RETRY).await;
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                if last_launch.is_none_or(|time: Instant| time.elapsed() >= Duration::from_secs(5))
-                {
+            None => bail!(
+                "daemon unavailable; see {}",
+                home.join("run/daemon.stderr").display()
+            ),
+        }
+    }
+}
+
+const STARTUP_LIMIT: Duration = Duration::from_secs(20);
+const RETRY: Duration = Duration::from_millis(100);
+
+async fn try_connect(path: &Path) -> Result<Option<UnixStream>> {
+    match UnixStream::connect(path).await {
+        Ok(stream) => Ok(Some(stream)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn connect(
+    home: &Path,
+    image: &Path,
+    path: &Path,
+    deadline: Instant,
+) -> Result<Option<UnixStream>> {
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    if let Some(stream) = try_connect(path).await? {
+        return Ok(Some(stream));
+    }
+    let run = home.join("run");
+    let start = state::lock_file(&run.join("start.lock"))?;
+    let daemon = state::lock_file(&run.join("daemon.lock"))?;
+    let mut starting = false;
+    let mut last_launch = None;
+    while Instant::now() < deadline {
+        if !starting {
+            match start.try_lock() {
+                Ok(()) => starting = true,
+                Err(std::fs::TryLockError::WouldBlock) => (),
+                Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+            }
+        }
+        // Another client may have started a daemon before we took start.lock.
+        if let Some(stream) = try_connect(path).await? {
+            return Ok(Some(stream));
+        }
+        if starting
+            && last_launch.is_none_or(|time: Instant| time.elapsed() >= Duration::from_secs(5))
+        {
+            match daemon.try_lock() {
+                Ok(()) => {
+                    daemon.unlock()?;
                     platform::detach(image, home)?;
                     last_launch = Some(Instant::now());
                 }
+                Err(std::fs::TryLockError::WouldBlock) => (),
+                Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
             }
-            Err(e) => return Err(e.into()),
         }
-        ensure!(
-            start.elapsed() < Duration::from_secs(20),
-            "daemon unavailable; see {}",
-            home.join("run/daemon.stderr").display()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(RETRY).await;
     }
+    Ok(None)
 }
 
 fn python_caller() -> Result<Option<PythonCaller>> {

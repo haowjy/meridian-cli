@@ -3,7 +3,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::{
     fd::{AsRawFd, OwnedFd},
-    unix::{fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
+    unix::{
+        fs::{DirBuilderExt, OpenOptionsExt},
+        net::UnixStream,
+        process::CommandExt,
+    },
 };
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -48,7 +52,7 @@ impl Run {
             std::process::id(),
             NUMBER.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&dir).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let file = OpenOptions::new()
             .create_new(true)
             .read(true)

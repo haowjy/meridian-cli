@@ -108,15 +108,17 @@ impl Run {
         !self.admitted
     }
 
-    pub fn has_writes(&self) -> bool {
-        matches!(
-            self.work,
-            Some(Work::Launch(_) | Work::Frame(..) | Work::Report(..))
-        )
+    pub fn writes_pending(&self) -> bool {
+        match &self.work {
+            Some(Work::Launch(job)) => !job.is_finished(),
+            Some(Work::Frame(job, _)) => !job.is_finished(),
+            Some(Work::Report(job, _)) => !job.is_finished(),
+            _ => false,
+        }
     }
 
     // Work that affects another owner never waits inside the daemon's state writer.
-    pub async fn finish_io(&mut self, thread: &mut Thread) -> Result<bool> {
+    async fn finish_io(&mut self, thread: &mut Thread) -> Result<bool> {
         let Some(work) = &self.work else {
             return Ok(true);
         };
@@ -241,6 +243,9 @@ impl Run {
                             } else {
                                 // The holder lets the harness exec only after logging its
                                 // identity; a gated child exits on the gate's EOF.
+                                self.start_failure.get_or_insert_with(|| {
+                                    "holder stopped before starting the harness".into()
+                                });
                                 self.end_lost(thread, true)?;
                             }
                         }
