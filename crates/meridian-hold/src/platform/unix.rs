@@ -1,0 +1,312 @@
+use crate::{log::Log, serve};
+use std::ffi::{CString, OsString, c_char, c_int, c_void};
+use std::fs::{self, File};
+use std::io::{self, PipeReader, PipeWriter, Write, pipe};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::{ffi::OsStrExt, net::UnixListener};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+unsafe extern "C" {
+    fn setsid() -> c_int;
+    fn fork() -> c_int;
+    fn setpgid(pid: c_int, pgid: c_int) -> c_int;
+    fn close(fd: c_int) -> c_int;
+    fn dup2(from: c_int, to: c_int) -> c_int;
+    fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
+    fn read(fd: c_int, data: *mut c_void, len: usize) -> isize;
+    fn _exit(status: c_int) -> !;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    fn signal(sig: c_int, handler: usize) -> usize;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn waitid(kind: c_int, id: u32, info: *mut c_void, options: c_int) -> c_int;
+    fn poll(fds: *mut PollFd, n: PollCount, timeout: c_int) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn prctl(option: c_int, ...) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, out: *mut c_void, size: c_int) -> c_int;
+}
+#[cfg(target_os = "macos")]
+type PollCount = u32;
+#[cfg(target_os = "linux")]
+type PollCount = usize;
+
+fn checked(rc: i32) -> io::Result<i32> {
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(rc)
+    }
+}
+
+pub fn nonblocking(fd: RawFd) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let flag = 4;
+    #[cfg(target_os = "linux")]
+    let flag = 0o4000;
+    unsafe {
+        checked(fcntl(fd, 4, checked(fcntl(fd, 3))? | flag))?;
+    }
+    Ok(())
+}
+#[repr(C)]
+pub struct PollFd {
+    fd: RawFd,
+    events: i16,
+    revents: i16,
+}
+impl PollFd {
+    pub fn read(fd: RawFd) -> Self {
+        Self {
+            fd,
+            events: 1,
+            revents: 0,
+        }
+    }
+    pub fn write(fd: RawFd) -> Self {
+        Self {
+            fd,
+            events: 4,
+            revents: 0,
+        }
+    }
+    pub fn ready(&self) -> bool {
+        self.revents != 0
+    }
+}
+pub fn wait(fds: &mut [PollFd]) -> io::Result<()> {
+    match checked(unsafe { poll(fds.as_mut_ptr(), fds.len() as PollCount, 100) }) {
+        Err(e) if e.kind() != io::ErrorKind::Interrupted => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn birth(pid: i32) -> io::Result<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let ticks = stat
+        .rsplit_once(')')
+        .and_then(|(_, s)| s.split_whitespace().nth(19))
+        .ok_or_else(|| io::Error::other("missing proc starttime"))?;
+    Ok(format!(
+        "{}:{ticks}",
+        fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim()
+    ))
+}
+#[cfg(target_os = "macos")]
+fn birth(pid: i32) -> io::Result<String> {
+    #[repr(C)]
+    struct BsdInfo {
+        fields: [u32; 12],
+        names: [u8; 48],
+        group: [u32; 6],
+        sec: u64,
+        usec: u64,
+    }
+    let mut info = std::mem::MaybeUninit::<BsdInfo>::uninit();
+    let size = size_of::<BsdInfo>() as i32;
+    if unsafe { proc_pidinfo(pid, 3, 0, info.as_mut_ptr().cast(), size) } != size {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    Ok(format!("{}:{:06}", info.sec, info.usec))
+}
+
+pub struct Harness {
+    pub pid: i32,
+    pub input: Option<PipeWriter>,
+    pub out: PipeReader,
+    pub err: PipeReader,
+}
+// waitid(WNOWAIT) keeps the group leader's PID reserved until the last group signal.
+impl Harness {
+    pub fn exited(&self) -> io::Result<Option<String>> {
+        #[cfg(target_os = "linux")]
+        let (nowait, code, status) = (0x1000000, 2, if size_of::<usize>() == 8 { 6 } else { 5 });
+        #[cfg(target_os = "macos")]
+        let (nowait, code, status) = (0x20, 2, 5);
+        #[repr(C, align(16))]
+        struct Info([i32; 32]);
+        let mut info = Info([0; 32]);
+        checked(unsafe {
+            waitid(
+                1,
+                self.pid as u32,
+                info.0.as_mut_ptr().cast(),
+                nowait | 4 | 1,
+            )
+        })?;
+        Ok((info.0[0] != 0).then(|| {
+            format!(
+                "{} {}",
+                if info.0[code] == 1 { "code" } else { "signal" },
+                info.0[status]
+            )
+        }))
+    }
+    pub fn signal(&self, sig: u8) -> io::Result<()> {
+        checked(unsafe { kill(-self.pid, i32::from(sig)) }).map(|_| ())
+    }
+    pub fn finish(self) -> io::Result<()> {
+        self.signal(15)?;
+        std::thread::sleep(Duration::from_millis(200));
+        self.signal(9)?;
+        reap(self.pid)?;
+        #[cfg(target_os = "linux")]
+        loop {
+            // Only this thread reaps. Each direct child stays ours until waitpid;
+            // killing one can reparent another generation to the subreaper.
+            let children = fs::read_to_string("/proc/thread-self/children")?;
+            if children.trim().is_empty() {
+                break;
+            }
+            for pid in children.split_whitespace() {
+                let pid = pid.parse::<i32>().map_err(io::Error::other)?;
+                checked(unsafe { kill(pid, 9) })?;
+                reap(pid)?;
+            }
+        }
+        Ok(())
+    }
+}
+fn reap(pid: i32) -> io::Result<()> {
+    loop {
+        match checked(unsafe { waitpid(pid, std::ptr::null_mut(), 0) }) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result.map(|_| ()),
+        }
+    }
+}
+fn fork_held(args: Vec<OsString>, log_fd: RawFd) -> io::Result<(Harness, PipeWriter)> {
+    let args = args
+        .iter()
+        .map(|s| CString::new(s.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let argv: Vec<_> = args
+        .iter()
+        .map(|s| s.as_ptr())
+        .chain(std::iter::once(std::ptr::null()))
+        .collect();
+    let (gate, release) = pipe()?;
+    let (stdin, input) = pipe()?;
+    let (out, stdout) = pipe()?;
+    let (err, stderr) = pipe()?;
+    for fd in [input.as_raw_fd(), out.as_raw_fd(), err.as_raw_fd()] {
+        nonblocking(fd)?;
+    }
+    let pid = checked(unsafe { fork() })?;
+    if pid == 0 {
+        unsafe {
+            close(release.as_raw_fd());
+            close(log_fd);
+            let mut go = 0u8;
+            if read(gate.as_raw_fd(), (&raw mut go).cast(), 1) != 1 || go != 1 {
+                _exit(125)
+            }
+            if dup2(stdin.as_raw_fd(), 0) < 0
+                || dup2(stdout.as_raw_fd(), 1) < 0
+                || dup2(stderr.as_raw_fd(), 2) < 0
+            {
+                _exit(126)
+            }
+            signal(13, 0);
+            execvp(argv[0], argv.as_ptr());
+            _exit(127);
+        }
+    }
+    checked(unsafe { setpgid(pid, pid) })?;
+    Ok((
+        Harness {
+            pid,
+            input: Some(input),
+            out,
+            err,
+        },
+        release,
+    ))
+}
+
+struct SocketPath(PathBuf);
+impl Drop for SocketPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    let sock = UnixListener::bind(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("bind {}: {e}", path.display())))?;
+    sock.set_nonblocking(true)?;
+    Ok(sock)
+}
+pub fn run() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let usage = || io::Error::other("usage: meridian-hold LOG_FD SOCKET -- COMMAND [ARG...]");
+    let fd = args
+        .next()
+        .and_then(|s| s.to_str()?.parse::<i32>().ok())
+        .filter(|&fd| fd >= 3)
+        .ok_or_else(usage)?;
+    let path = PathBuf::from(args.next().ok_or_else(usage)?);
+    if args.next().as_deref() != Some("--".as_ref()) {
+        return Err(usage());
+    }
+    let cmd: Vec<_> = args.collect();
+    if cmd.is_empty() {
+        return Err(usage());
+    }
+    checked(unsafe { setsid() })?;
+    #[cfg(target_os = "linux")]
+    checked(unsafe { prctl(36, 1usize, 0usize, 0usize, 0usize) })?;
+    checked(unsafe { fcntl(fd, 2, 1) })?;
+    let flags = checked(unsafe { fcntl(fd, 3) })?;
+    if flags & 3 != 2 {
+        return Err(io::Error::other("log fd must be read/write"));
+    }
+    #[cfg(target_os = "macos")]
+    let append = 8;
+    #[cfg(target_os = "linux")]
+    let append = 0o2000;
+    checked(unsafe { fcntl(fd, 4, flags | append) })?;
+    #[cfg(target_os = "linux")]
+    let sigchld = 17;
+    #[cfg(target_os = "macos")]
+    let sigchld = 20;
+    unsafe {
+        signal(sigchld, 0);
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let listener = bind(&path)?;
+    let path = SocketPath(path);
+    let (child, mut release) = fork_held(cmd, fd)?;
+    let mut log = Log::new(file)?;
+    let pid = std::process::id() as i32;
+    let facts = format!(
+        "{pid} {} {} {} {}",
+        birth(pid)?,
+        child.pid,
+        birth(child.pid)?,
+        child.pid
+    );
+    log.event("start", facts.as_bytes());
+    release.write_all(&[1])?;
+    drop(release);
+    serve::run(listener, &path.0, child, &facts, &mut log)?;
+    log.sync();
+    drop(log);
+    drop(path);
+    Ok(())
+}
+
+pub fn queued(fd: RawFd) -> io::Result<usize> {
+    unsafe extern "C" {
+        fn ioctl(fd: c_int, request: std::ffi::c_ulong, ...) -> c_int;
+    }
+    #[cfg(target_os = "linux")]
+    let request = 0x541b;
+    #[cfg(target_os = "macos")]
+    let request = 0x4004667f;
+    let mut bytes = 0i32;
+    checked(unsafe { ioctl(fd, request, &mut bytes) })?;
+    Ok(bytes as usize)
+}
