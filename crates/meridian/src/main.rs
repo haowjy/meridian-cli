@@ -83,7 +83,12 @@ fn main() {
         .enable_all()
         .build()
         .map_err(anyhow::Error::from)
-        .and_then(|runtime| runtime.block_on(client::main(cli.command)))
+        .and_then(|runtime| {
+            let result = runtime.block_on(client::main(cli.command));
+            // Shutdown has already drained owned writes, not blocking read-side jobs.
+            runtime.shutdown_background();
+            result
+        })
     {
         eprintln!("{err:#}");
         std::process::exit(1);
