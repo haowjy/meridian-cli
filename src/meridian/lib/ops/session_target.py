@@ -1,9 +1,9 @@
 """Session-log target resolution helpers.
 
 This module resolves user refs (chat, spawn, harness session id, or explicit file)
-into one exact native transcript. The metadata index only supplies reclaimed
-spawn records and aliases; session bindings remain file-authoritative. Resolution
-does not repair or mutate authoritative state.
+into one exact native transcript. Read-only lookups use the history index (falling
+back to ``sessions.jsonl`` on index errors); capture preparation remains direct and
+file-authoritative. Resolution does not repair or mutate authoritative state.
 
 A sealed retained snapshot (``kind="snapshot"``) is selected only for a restored
 historical record or an explicit archive/import ref with no local binding. A live
@@ -39,7 +39,7 @@ from meridian.lib.ops.run_boundary import spawn_view_label
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.query import read_stored_spawn_row
 from meridian.lib.state import session_identity, session_store, spawn_store
-from meridian.lib.state.history_index import ALIASES, RECORDS, HistoryIndex
+from meridian.lib.state.history_index import ALIASES, RECORDS, HistoryIndex, indexed_chat_record
 from meridian.lib.state.native_identity import (
     NativeIdentityError,
     NativeKey,
@@ -287,7 +287,7 @@ def _spawn_target(
 
 
 def _stored_record(runtime_root: Path) -> Callable[[str], session_store.SessionRecord | None]:
-    return lambda chat_id: session_store.chat_record(runtime_root, chat_id)
+    return lambda chat_id: indexed_chat_record(runtime_root, chat_id)
 
 
 def resolve_run_sources(

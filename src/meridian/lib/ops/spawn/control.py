@@ -32,7 +32,7 @@ from meridian.lib.ops.runtime import (
 from meridian.lib.ops.work_membership import active_session_work_ids, spawn_work_id
 from meridian.lib.spawn.lifecycle import SpawnLifecycleService
 from meridian.lib.spawn.service import CancelOutcome
-from meridian.lib.state import spawn_store
+from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.history_index import indexed_spawn_scan
 from meridian.lib.state.machine_ids import claim_root
@@ -486,7 +486,11 @@ def spawn_cancel_all_sync(
         )
 
     stored_rows = indexed_spawn_scan(runtime_root).records
-    active_work_ids = active_session_work_ids(runtime_root) if work_id is not None else {}
+    active_work_ids = (
+        active_session_work_ids(runtime_root, session_store.get_session_records)
+        if work_id is not None and payload.include_primaries
+        else {}
+    )
 
     descendant_ids = (
         descendant_id_set(caller_spawn_id, stored_rows) if caller_spawn_id is not None else None

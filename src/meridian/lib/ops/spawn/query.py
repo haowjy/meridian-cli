@@ -6,7 +6,8 @@ from typing import NamedTuple, cast
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.ops.run_boundary import run_boundary_summary
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
-from meridian.lib.state import pi_lifecycle, session_store, spawn_store
+from meridian.lib.state import pi_lifecycle, spawn_store
+from meridian.lib.state.history_index import indexed_chat_record
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.permission_journal import PermissionJournal
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -213,7 +214,7 @@ def spawn_session_log_available(
     row = spawn_store.get_spawn(runtime_root, spawn_id)
     if row is None or row.continue_chat_id is None:
         return False
-    record = session_store.chat_record(runtime_root, row.continue_chat_id)
+    record = indexed_chat_record(runtime_root, row.continue_chat_id)
     return record is not None and record.native_key() is not None
 
 

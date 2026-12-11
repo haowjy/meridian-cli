@@ -58,6 +58,20 @@ class LocalFilesystemBackend:
         return ((row.continue_chat_id or "") if row is not None else "").strip() or None
 
 
+class IndexedContextBackend(LocalFilesystemBackend):
+    """Read-only context backend that looks up active work via ``HistoryIndex``.
+
+    Falls back to ``session_store`` on index read errors; never use from write paths
+    that hold ``session_writes`` or ``mutation_lock``.
+    """
+
+    def get_session_active_work_id(self, runtime_root: Path, chat_id: str) -> str | None:
+        from meridian.lib.state.history_index import indexed_chat_record
+
+        record = indexed_chat_record(runtime_root, chat_id)
+        return record.active_work_id if record else None
+
+
 def _execution_chat(
     env: Mapping[str, str],
     runtime_root: Path,

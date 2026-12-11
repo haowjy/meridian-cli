@@ -151,15 +151,17 @@ def _run_in_named_project(
     and a write would make a project of it.
     """
 
-    from meridian.cli.project_reentry import continue_ref, reenter_owner_project
-    from meridian.cli.utils import resolve_cli_project_root
     from meridian.lib.machines.caller import machine_call_caller
 
     caller = machine_call_caller()
     descriptor = parsed.descriptor
     command_path = descriptor.command_path if descriptor is not None else None
     # An exact continue uses the receiver's recorded task directory, never the caller's.
-    continuation = continue_ref(args) if command_path in {(), ("spawn",)} else None
+    continuation: str | None = None
+    if command_path in {(), ("spawn",)}:
+        from meridian.cli.project_reentry import continue_ref
+
+        continuation = continue_ref(args)
     if (
         caller is not None
         and caller.task_outside_main
@@ -186,6 +188,9 @@ def _run_in_named_project(
         refs = (continuation,)
     else:
         return
+    from meridian.cli.project_reentry import reenter_owner_project
+    from meridian.cli.utils import resolve_cli_project_root
+
     try:
         reenter_owner_project(
             args,

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import structlog
 
-from meridian.lib.context.resolved import ResolvedContext
+from meridian.lib.context.resolved import ContextBackend, ResolvedContext
 from meridian.lib.hooks.dispatch import get_hook_dispatcher
 from meridian.lib.launch.session_links import Execution, execution_of, publish_chat_links
 from meridian.lib.state import session_store, work_repository, work_store
@@ -173,6 +173,7 @@ def resolve_active_work_id(
     *,
     chat_id: str | None = None,
     environ: Mapping[str, str] | None = None,
+    backend: ContextBackend | None = None,
 ) -> str | None:
     """Return the work item this session acts on, if any.
 
@@ -187,6 +188,7 @@ def resolve_active_work_id(
         explicit_chat_id=chat_id,
         explicit_project_root=project_root,
         explicit_runtime_root=runtime_root,
+        backend=backend,
         environ=environ,
     )
     return (resolved.work_id or "").strip() or None
@@ -198,6 +200,7 @@ def resolve_work_id_argument(
     usage: str,
     project_root: Path | None = None,
     runtime_root: Path | None = None,
+    backend: ContextBackend | None = None,
 ) -> str:
     """Resolve an argument that names a work item: a literal ID, `current`, or none.
 
@@ -210,6 +213,7 @@ def resolve_work_id_argument(
         work_id,
         project_root=project_root,
         runtime_root=runtime_root,
+        backend=backend,
     )
     if resolved is None:
         raise ValueError(
@@ -225,6 +229,7 @@ def resolve_current_work_alias(
     usage: str,
     project_root: Path | None = None,
     runtime_root: Path | None = None,
+    backend: ContextBackend | None = None,
 ) -> str | None:
     """Resolve the `current` alias in an optional argument; an empty one stays empty.
 
@@ -240,6 +245,7 @@ def resolve_current_work_alias(
         usage=usage,
         project_root=project_root,
         runtime_root=runtime_root,
+        backend=backend,
     )
 
 
@@ -258,11 +264,12 @@ def resolve_work_reference(
     *,
     project_root: Path | None,
     runtime_root: Path | None,
+    backend: ContextBackend | None = None,
 ) -> str | None:
     normalized = (work_id or "").strip()
     if normalized and normalized != CURRENT_WORK_ID:
         return normalized
-    return resolve_active_work_id(project_root, runtime_root)
+    return resolve_active_work_id(project_root, runtime_root, backend=backend)
 
 
 def materialize_launch_work_id(
