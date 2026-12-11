@@ -402,8 +402,11 @@ impl Daemon {
         self.live.get(handle).is_some_and(Run::recovering) && self.threads[handle].fault.is_none()
     }
 
+    // A Python caller is named `python:<hash>` and has no thread.
     fn unsettled(&self, handle: &str) -> bool {
-        let thread = &self.threads[handle];
+        let Some(thread) = self.threads.get(handle) else {
+            return false;
+        };
         thread.fault.is_none()
             && thread.process.as_ref().is_some_and(|p| p.end.is_none())
             && self
