@@ -15,17 +15,11 @@ from meridian.lib.harness.opencode_transcript import (
     interpret_opencode_v2_record,
 )
 from meridian.lib.harness.pi_journal import is_pi_journal_entry_type, pi_context_edit_annotation
-from meridian.lib.state.native_snapshot import (
-    HEADER_LIMIT,
-    SnapshotHeader,
-    SnapshotStream,
+from meridian.lib.harness.transcript_frame import (
+    FrameStream,
     TranscriptReadPaused,
     TranscriptValidation,
-    is_snapshot_prefix,
     read_jsonl_frame,
-    read_snapshot,
-    reject_unframed_storage_frame,
-    reject_unframed_storage_record,
 )
 from meridian.lib.state.paths import LAUNCH_FILE_NAMES
 from meridian.lib.utils.json_shapes import json_object
@@ -623,7 +617,7 @@ class JsonlTranscriptProvider(TranscriptProvider):
 class _CountedStream:
     """Charge raw source bytes, including snapshot envelopes, without re-encoding events."""
 
-    def __init__(self, stream: SnapshotStream, consume: Callable[[int], None]) -> None:
+    def __init__(self, stream: FrameStream, consume: Callable[[int], None]) -> None:
         self.stream = stream
         self.consume = consume
 
@@ -650,8 +644,6 @@ def _iter_json_events(
             if not raw:
                 return
             stripped = raw.strip()
-            if stripped:
-                reject_unframed_storage_frame(stripped, validation)
             if not raw.endswith(b"\n"):
                 return
             if not stripped:
@@ -974,7 +966,7 @@ def reject_runner_history(path: Path) -> None:
     """Explicit file reads must not reinterpret retired runner event streams."""
     _provider_for_path(path)
     with path.open("rb") as handle:
-        first = handle.readline(HEADER_LIMIT + 1)
+        first = handle.readline(64 * 1024 + 1)
     try:
         header = json.loads(first)
     except ValueError:
@@ -984,41 +976,13 @@ def reject_runner_history(path: Path) -> None:
         raise ValueError("not a native transcript")
 
 
-def is_native_snapshot(path: Path) -> bool:
-    """Bounded storage selection only; a true result is not a validated capture."""
-    if path.name == LAUNCH_FILE_NAMES.native_snapshot:
-        return True
-    with path.open("rb") as handle:
-        return is_snapshot_prefix(handle.readline(HEADER_LIMIT + 1))
-
-
 def iter_transcript_events(
     path: Path,
     *,
     validation: TranscriptValidation | None = None,
     current: Callable[[], bool] | None = None,
-    check_header: Callable[[SnapshotHeader], None] | None = None,
     consume: Callable[[int], None] | None = None,
 ) -> Generator[dict[str, object]]:
-    # A copied/renamed snapshot keeps its storage identity. Sniff only a bounded
-    # header; body validation remains incremental and subject to the caller budget.
-    if path.is_file():
-        with path.open("rb") as handle:
-            if current is not None and not current():
-                if validation is not None:
-                    validation.state = "partial"
-                    validation.reason = "Transcript read paused before header selection"
-                return
-            first = handle.readline(HEADER_LIMIT + 1)
-            if path.name == LAUNCH_FILE_NAMES.native_snapshot or is_snapshot_prefix(first):
-                handle.seek(0)
-                yield from read_snapshot(
-                    _CountedStream(handle, consume) if consume else handle,
-                    validation=validation or TranscriptValidation(),
-                    current=current,
-                    check_header=check_header,
-                )
-                return
     try:
         provider = _provider_for_path(path)
         events = (
@@ -1026,9 +990,7 @@ def iter_transcript_events(
             if isinstance(provider, JsonlTranscriptProvider)
             else provider.iter_events(path, current=current, validation=validation)
         )
-        for event in events:
-            reject_unframed_storage_record(event, validation)
-            yield event
+        yield from events
         if validation is not None:
             validation.state = "complete"
             validation.reason = None

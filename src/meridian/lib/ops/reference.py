@@ -146,8 +146,6 @@ def _resolve_spawn_reference(
     runtime_root: Path, row: SpawnRecord, project_root: Path
 ) -> ResolvedSessionReference:
     ref = row.id
-    if row.record_mode == "historical":
-        raise ValueError("Historical sessions are inert; read or export the transcript instead.")
 
     # One selection, one resolution path: the continue target's session record
     # owns settings/work whether a hook, a verified exit or the entry chose it.
@@ -208,8 +206,6 @@ def _reference_from_session(
     *,
     spawn_id: str | None,
 ) -> ResolvedSessionReference:
-    if session.record_mode == "historical":
-        raise ValueError("Historical sessions are inert; read or export the transcript instead.")
     linked = spawn_store.get_spawn(runtime_root, spawn_id) if spawn_id is not None else None
     source_history_id = session.history_id
     if (

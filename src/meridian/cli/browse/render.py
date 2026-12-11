@@ -10,7 +10,6 @@ from prompt_toolkit.utils import get_cwidth
 
 from meridian.cli.browse.model import (
     SORTS,
-    STATUSES,
     DetailState,
     LineageNode,
     LineageState,
@@ -142,10 +141,8 @@ def _cell_headers(layout: _Layout) -> str:
 
 def list_header(state: ListState, width: int) -> StyleAndTextTuples:
     count = "" if state.pending else f"{len(state.visible_rows)} of {state.listing.total_count}"
-    narrow = width < 56  # drop padding so both controls still fit at 50 columns
-    left: StyleAndTextTuples = [("", "Status: " if narrow else " Status: ")]
-    left += _choice(STATUSES, state.status, state.focus == "status")
-    left += [("", "Sort: " if narrow else " Sort: ")]
+    narrow = width < 56
+    left: StyleAndTextTuples = [("", "Sort: " if narrow else " Sort: ")]
     left += _choice(SORTS, state.sort, state.focus == "sort")
     used = sum(len(fragment[1]) for fragment in left)
     status_line: StyleAndTextTuples = list(left)
@@ -178,8 +175,7 @@ def list_body(state: ListState, width: int) -> StyleAndTextTuples:
         return [("class:hint", "  loading…")]
     if not rows:
         filtered = state.filter_text or state.search_mode == "results"
-        empty = "no archived sessions" if state.status == "archived" else "no primary sessions"
-        return [("class:hint", "  no matches" if filtered else f"  {empty}")]
+        return [("class:hint", "  no matches" if filtered else "  no primary sessions")]
     layout = _fit(rows, width - 4)
     out: StyleAndTextTuples = []
     for index, row in enumerate(rows):

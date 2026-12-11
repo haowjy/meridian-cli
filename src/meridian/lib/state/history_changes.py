@@ -29,7 +29,7 @@ from meridian.lib.state.session_fold import SUPPORTED_SESSION_EVENT_VERSIONS
 
 # A schema bump creates a separate index and marker namespace, so older builds
 # never validate rows they cannot read.
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # (index schema, session event format): orders namespaces from older to newer builds.
 # Session format 0 is the 0.10.x namespace, whose names carried only the schema.
@@ -49,7 +49,7 @@ class HistoryCoordinationError(ValueError):
 class HistorySource(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: Literal["spawn", "sessions", "catalog"]
+    kind: Literal["spawn", "sessions"]
     key: str = ""
 
     @property
@@ -63,10 +63,7 @@ class HistorySource(BaseModel):
             return root / "locks" / "spawns" / f"{self.key}.lock"
         if self.key:
             raise HistoryCoordinationError("Unexpected log source key")
-        name = (
-            "sessions.jsonl.flock" if self.kind == "sessions" else "history-archives/catalog.lock"
-        )
-        return root / name
+        return root / "sessions.jsonl.flock"
 
 
 class DirtySource(BaseModel):

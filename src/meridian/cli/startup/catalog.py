@@ -587,12 +587,6 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         ("session", "relocate"),
         "Point a moved chat's recorded paths at its new directory.",
     ),
-    _write_runtime(
-        ("session", "archive"),
-        "Archive retained history.",
-    ),
-    _write_runtime(("session", "import"), "Import history ZIP."),
-    _write_runtime(("session", "restore"), "Restore inert history."),
     _read_runtime(
         ("session", "index"), "Show history index and native-search coverage.", effect="none"
     ),

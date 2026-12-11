@@ -144,11 +144,7 @@ def record_scope(
             raise ValueError(
                 f"Refusing process-scope registration: spawn does not exist: {spawn_id}"
             )
-        if (
-            current.record_mode == "historical"
-            or is_terminal_spawn_status(current.status)
-            or claim_path.exists()
-        ):
+        if is_terminal_spawn_status(current.status) or claim_path.exists():
             raise ValueError(f"Refusing process-scope registration after cleanup began: {spawn_id}")
 
         def upsert(payload: ScopeProjection) -> ScopeProjection:
@@ -189,7 +185,7 @@ def mark_scope_released(
         lock_file(spawn_lock_path(spawns_dir, str(spawn_id)), reentrant=False),
     ):
         current = read_state(spawns_dir, str(spawn_id), include_prompt=False)
-        if current is None or current.record_mode == "historical":
+        if current is None:
             return
         _mutate_scope_projection(launch, mark_released)
 

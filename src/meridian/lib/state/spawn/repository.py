@@ -366,8 +366,6 @@ def write_state_locked(
         current = read_state(spawns_dir, spawn_id)
         if current is None:
             return Missing()
-        if current.record_mode == "historical":
-            raise ValueError("Historical records are inert and cannot be mutated")
         updated = mutator(current)
         if isinstance(updated, Decline):
             return Declined(snapshot=current, reason=updated.reason)

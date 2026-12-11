@@ -20,7 +20,6 @@ from meridian.lib.state.native_binding import Conflict, bind, relocate_key
 from meridian.lib.state.native_identity import BindSource, NativeKey, NativeKeyFields
 from meridian.lib.state.paths import rebase_path
 
-HISTORICAL_GENERATION_PREFIX = "historical-"
 SUPPORTED_SESSION_EVENT_VERSIONS = frozenset({1})
 # Lineage belongs to the chat, not a generation: the first start event that sets a pair
 # keeps it across continuations. Each pair moves together.
@@ -89,14 +88,6 @@ def normalized_generation(generation: str) -> str:
     return generation.strip()
 
 
-def new_historical_generation() -> str:
-    return f"{HISTORICAL_GENERATION_PREFIX}{uuid.uuid4().hex}"
-
-
-def is_historical_generation(generation: str) -> bool:
-    return normalized_generation(generation).startswith(HISTORICAL_GENERATION_PREFIX)
-
-
 class SessionSettings(BaseModel):
     """Context inherited by a new conversation, never identity, lineage or a lease."""
 
@@ -149,7 +140,6 @@ class SessionRecord(SessionSettings, MuxTerminalFields):
 
     chat_id: PersistedChatId
     history_id: uuid.UUID | None = None
-    record_mode: Literal["live", "historical"] = "live"
     kind: Literal["primary", "spawn"]
     harness: str
     harness_session_id: OptionalPersistedHarnessSessionId
@@ -276,20 +266,6 @@ class SessionRelocateEvent(BaseModel):
     native_store: Replacement | None = None
 
 
-class SessionHistoricalEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    event: Literal["historical_import"] = "historical_import"
-    record: SessionRecord
-
-    @property
-    def chat_id(self) -> str:
-        return self.record.chat_id
-
-    @property
-    def session_instance_id(self) -> str:
-        return self.record.session_instance_id
-
-
 class ConversationModelSelection(BaseModel):
     """Meridian-selected intent, not an observation of an executed model."""
 
@@ -401,7 +377,6 @@ type SessionEvent = (
     SessionStartEvent
     | SessionStopEvent
     | SessionUpdateEvent
-    | SessionHistoricalEvent
     | SessionModelSelectionEvent
     | SessionRelocateEvent
 )
@@ -415,8 +390,6 @@ def parse_event(
         return None
     event_type = payload.get("event")
     try:
-        if event_type == "historical_import":
-            return SessionHistoricalEvent.model_validate(payload)
         if event_type == "start":
             return SessionStartEvent.model_validate(payload)
         if event_type == "stop":
@@ -468,11 +441,6 @@ def generation_matches(expected: str, actual: str) -> bool:
     return normalized_expected == normalized_actual
 
 
-def validate_historical_import(event: SessionHistoricalEvent) -> None:
-    if event.record.record_mode != "historical" or event.record.stopped_at is None:
-        raise ValueError("Historical imports must be inactive")
-
-
 def _relocated(record: SessionRecord, event: SessionRelocateEvent) -> SessionRecord:
     updates: dict[str, str | None] = {}
     if event.paths is not None:
@@ -498,16 +466,12 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
     """Apply one authoritative event; shared by replay and incremental discovery."""
     if isinstance(event, SessionRelocateEvent):
         existing = records.get(event.chat_id)
-        if existing is None or existing.record_mode == "historical":
+        if existing is None:
             return False
         relocated = _relocated(existing, event)
         if relocated == existing:
             return False
         records[event.chat_id] = relocated
-        return True
-    if isinstance(event, SessionHistoricalEvent):
-        validate_historical_import(event)
-        records[event.chat_id] = event.record
         return True
     if isinstance(event, SessionModelSelectionEvent):
         return False
@@ -529,13 +493,6 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
                     )
         records[record.chat_id] = record
         return True
-    existing = records.get(event.chat_id)
-    if (
-        existing is not None
-        and existing.record_mode == "historical"
-        and generation_matches(existing.session_instance_id, event.session_instance_id)
-    ):
-        raise ValueError("Historical session authority contains a mutation")
     if isinstance(event, SessionStopEvent):
         existing = records.get(event.chat_id)
         if existing is None:
@@ -647,7 +604,7 @@ def _close_abandoned_generations(
         if prior_rows is None:
             continue
         prior = prior_rows.get(chat_id)
-        if prior is None or prior.record_mode == "historical" or prior.stopped_at is not None:
+        if prior is None or prior.stopped_at is not None:
             continue
         prior_rows[chat_id] = prior.model_copy(update={"stopped_at": stopped_at})
         changed.append(key)
@@ -713,7 +670,7 @@ def project_session_generation(
             )
         changed.append((chat_id, generation))
         current = rows[chat_id]
-        if current.record_mode == "live" and current.stopped_at is None:
+        if current.stopped_at is None:
             open_generations.setdefault(chat_id, set()).add(generation)
         else:
             remaining = open_generations.get(chat_id)

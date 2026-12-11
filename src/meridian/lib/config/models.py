@@ -14,7 +14,6 @@ from meridian.lib.config.harness_models import (
     HarnessConfig,
     HarnessProfileConfig,
 )
-from meridian.lib.config.history_models import HistoryConfig
 from meridian.lib.config.model_base import (
     ConfigModel,
     normalize_required_string,
@@ -654,7 +653,6 @@ class MeridianConfig(ConfigModel):
     idle: IdleConfig = Field(default_factory=IdleConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     primary: PrimaryConfig = Field(default_factory=PrimaryConfig)
-    history: HistoryConfig = Field(default_factory=HistoryConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     state: StateConfig = Field(default_factory=StateConfig)
     work: WorkConfig = Field(default_factory=WorkConfig)

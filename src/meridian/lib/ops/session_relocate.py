@@ -170,7 +170,7 @@ class _Plan:
 
 
 def _live(generations: Iterable[SessionRecord]) -> list[SessionRecord]:
-    return [generation for generation in generations if generation.record_mode == "live"]
+    return list(generations)
 
 
 def _chat_paths(generations: Iterable[SessionRecord]) -> tuple[str, ...]:
@@ -300,9 +300,7 @@ def _build_plan(
     terminal = tuple(
         row
         for row in scan.records
-        if row.status in TERMINAL_SPAWN_STATUSES
-        and row.record_mode == "live"
-        and row.entry_chat_id in by_chat
+        if row.status in TERMINAL_SPAWN_STATUSES and row.entry_chat_id in by_chat
     )
 
     # Pins and task links name a path too: a crash after the spawn rows leaves them as

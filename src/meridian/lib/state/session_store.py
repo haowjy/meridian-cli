@@ -48,9 +48,6 @@ from meridian.lib.state.session_fold import (
     SessionEvent as SessionEvent,
 )
 from meridian.lib.state.session_fold import (
-    SessionHistoricalEvent as SessionHistoricalEvent,
-)
-from meridian.lib.state.session_fold import (
     SessionModelObservationEvent as SessionModelObservationEvent,
 )
 from meridian.lib.state.session_fold import (
@@ -67,11 +64,9 @@ from meridian.lib.state.session_fold import (
     UnsupportedSessionRecords,
     fold_session_generations,
     generation_matches,
-    is_historical_generation,
     parse_event,
     session_instance_for_event,
     supported_session_event_version,
-    validate_historical_import,
     validate_startup_identity,
     with_key,
 )
@@ -341,18 +336,6 @@ class StartedSession(NamedTuple):
 def _append_session_rows(data_path: Path, rows: Iterable[BaseModel]) -> None:
     lines: list[str] = []
     for event in rows:
-        if isinstance(event, SessionHistoricalEvent):
-            validate_historical_import(event)
-            if not is_historical_generation(event.session_instance_id):
-                raise ValueError("Historical imports must use the reserved generation prefix")
-        if isinstance(event, SessionStartEvent) and is_historical_generation(
-            event.session_instance_id
-        ):
-            raise ValueError("Live sessions cannot use the reserved historical generation prefix")
-        if isinstance(
-            event, (SessionUpdateEvent, SessionStopEvent, SessionModelSelectionEvent)
-        ) and is_historical_generation(event.session_instance_id):
-            raise ValueError("Historical sessions are inert and cannot be mutated")
         payload = event.model_dump(
             mode="json",
             exclude_none=isinstance(
@@ -758,7 +741,7 @@ def set_work_attachments(runtime_root: Path, changes: Mapping[str, str | None]) 
         batch: dict[str, list[SessionEvent]] = {}
         for chat_id, work_id in changes.items():
             record = records.get(chat_id)
-            if record is None or record.record_mode != "live":
+            if record is None:
                 continue
             attached.add(chat_id)
             wanted = (work_id or "").strip()
@@ -1349,16 +1332,6 @@ def cleanup_stale_sessions(runtime_root: Path) -> StaleSessionCleanup:
     )
 
 
-def append_historical_session(runtime_root: Path, record: SessionRecord) -> None:
-    with session_writes(runtime_root):
-        existing = chat_record(runtime_root, record.chat_id, require_supported=True)
-        if existing is not None:
-            if existing == record:
-                return
-            raise ValueError("Historical session alias conflict")
-        append_chat_rows(runtime_root, {record.chat_id: [SessionHistoricalEvent(record=record)]})
-
-
 def get_session_launch_policy_snapshot(
     runtime_root: Path,
     record: SessionRecord,
@@ -1437,14 +1410,14 @@ def _get_or_create_observed_chat_locked(
     spawn_id: str | None = None,
 ) -> str:
     source = chat_record(runtime_root, source_chat_id, require_supported=True)
-    if source is None or source.record_mode != "live":
-        raise ValueError(f"Source chat is missing or historical: {source_chat_id}")
+    if source is None:
+        raise ValueError(f"Source chat is missing: {source_chat_id}")
     records: dict[str, SessionRecord] = {}
     for event in _native_scope(runtime_root, session_id, require_supported=True):
         project_session_event(records, event)
     # Dict insertion follows the first accepted row, even with tied/backwards clocks.
     for record in (source, *records.values()):
-        if record.record_mode == "live" and (
+        if (
             record.harness,
             record.native_store,
             record.harness_session_id,

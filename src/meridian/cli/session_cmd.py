@@ -133,10 +133,6 @@ def _session_browse(
         bool,
         Parameter(name="--plain", help="Print a table instead of opening the picker."),
     ] = False,
-    status: Annotated[
-        Literal["active", "archived"],
-        Parameter(name="--status", help="Session scope."),
-    ] = "active",
     sort: Annotated[
         Literal["updated", "created"],
         Parameter(name="--sort", help="Session ordering."),
@@ -156,9 +152,7 @@ def _session_browse(
     if isinstance(presentation, Refused):
         print(f"error: {presentation.reason}", file=sys.stderr)
         raise SystemExit(2)
-    listing = session_list_sync(
-        SessionListInput(project_root=project_root, limit=limit, status=status, sort=sort)
-    )
+    listing = session_list_sync(SessionListInput(project_root=project_root, limit=limit, sort=sort))
     if isinstance(presentation, Plain):
         emit(listing)
         return
@@ -171,7 +165,6 @@ def _session_browse(
         project_root,
         partial(resolve_session_reentry, project_root),
         limit=limit,
-        status=status,
         sort=sort,
     )
     if decision is not None:
@@ -536,73 +529,6 @@ def _session_relocate(
     )
 
 
-def _session_archive(
-    emit: Emitter,
-    refs: Annotated[
-        tuple[str, ...], Target, Parameter(help="History IDs, spawn IDs, or chat IDs.")
-    ] = (),
-    destination: Annotated[str | None, Parameter(name="--destination")] = None,
-    eligible: Annotated[bool, Parameter(name="--eligible")] = False,
-    list_archives: Annotated[bool, Parameter(name="--list")] = False,
-    apply: Annotated[bool, Parameter(name="--apply")] = False,
-    after_days: Annotated[int | None, Parameter(name="--after-days")] = None,
-    prune_runner_history: Annotated[
-        bool,
-        Parameter(
-            name="--prune-runner-history",
-            help=(
-                "List (or with --apply, delete) runner history.jsonl of terminal spawns "
-                "older than --after-days (default 14) whose exact native transcript resolves."
-            ),
-        ),
-    ] = False,
-) -> None:
-    from meridian.lib.ops.session_archive import SessionArchiveInput, session_archive_sync
-
-    emit(
-        session_archive_sync(
-            SessionArchiveInput(
-                project_root=cli_project_root_posix(),
-                refs=refs,
-                destination=destination,
-                eligible=eligible,
-                list_archives=list_archives,
-                apply=apply,
-                after_days=after_days,
-                prune_runner_history=prune_runner_history,
-            )
-        )
-    )
-
-
-def _session_import(emit: Emitter, archive: str) -> None:
-    from meridian.lib.ops.session_archive import SessionImportInput, session_import_sync
-
-    emit(
-        session_import_sync(
-            SessionImportInput(project_root=cli_project_root_posix(), archive=archive)
-        )
-    )
-
-
-def _session_restore(
-    emit: Emitter,
-    refs: Annotated[tuple[str, ...], Parameter(help="History IDs or origin aliases.")],
-    archive: Annotated[str, Parameter(name="--archive")],
-) -> None:
-    from meridian.lib.ops.session_archive import SessionRestoreInput, session_restore_sync
-
-    emit(
-        session_restore_sync(
-            SessionRestoreInput(
-                project_root=cli_project_root_posix(),
-                refs=refs,
-                archive=archive,
-            )
-        )
-    )
-
-
 def _session_index_status(
     emit: Emitter,
     *,
@@ -665,9 +591,6 @@ def register_session_commands(app: App) -> None:
     """Register session CLI commands using registry metadata as source of truth."""
 
     handlers: dict[str, Callable[[], Callable[..., None]]] = {
-        "meridian.session.archive": lambda: partial(_session_archive, emit),
-        "meridian.session.import": lambda: partial(_session_import, emit),
-        "meridian.session.restore": lambda: partial(_session_restore, emit),
         "meridian.session.browse": lambda: partial(_session_browse, emit),
         "meridian.session.log": lambda: partial(_session_log, emit),
         "meridian.session.export": lambda: partial(_session_export, emit),

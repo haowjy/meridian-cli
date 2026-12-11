@@ -7,14 +7,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
-from uuid import UUID
 
 from meridian.lib.state.event_store import read_events
 from meridian.lib.state.native_identity import (
     NativeSessionEvidence,
 )
-from meridian.lib.state.paths import LAUNCH_FILE_NAMES, LaunchPaths
-from meridian.lib.state.retention_archive import read_archived_member, read_receipts
+from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.session_store import (
     SessionRecord,
 )
@@ -89,17 +87,6 @@ class RetainedChatFacts:
         )
 
 
-def configured_archive_destination(project_root: Path) -> Path | None:
-    """The configured archive remount, so reclaimed spawns' retained files stay readable."""
-    try:
-        from meridian.lib.config.loader import load_config
-
-        configured = load_config(project_root).history.archive.destination
-    except Exception:
-        return None
-    return Path(configured).expanduser() if configured else None
-
-
 def _read_text(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8", errors="replace")
@@ -110,15 +97,8 @@ def _read_text(path: Path) -> str | None:
 def retained_chat_facts(
     runtime_root: Path,
     chats: dict[str, SessionRecord],
-    *,
-    archive_destination: Path | None = None,
 ) -> dict[str, RetainedChatFacts]:
-    """Map chats to spawns through session records, spawn dirs and the archive catalog.
-
-    Spawn dirs reclaimed by retention still map through ``sessions.jsonl``
-    ``spawn_id`` and archive receipts; their prompt, report and Pi runtime
-    metadata are read from the archived record when its ZIP is reachable.
-    """
+    """Map chats to spawns through session records and local spawn directories."""
     facts = {chat_id: RetainedChatFacts() for chat_id in chats}
     if not facts:
         return facts
@@ -147,7 +127,6 @@ def retained_chat_facts(
         if isinstance(spawn_id := row.get("spawn_id"), str) and spawn_id:
             fact.spawn_ids.add(spawn_id)
     spawns_dir = runtime_root / "spawns"
-    local: set[str] = set()
     for spawn_id in scan_spawn_ids(spawns_dir):
         try:
             spawn = read_state(spawns_dir, spawn_id, include_prompt=False)
@@ -156,32 +135,10 @@ def retained_chat_facts(
         fact = facts.get(str(spawn.chat_id)) if spawn is not None and spawn.chat_id else None
         if spawn is None or fact is None:
             continue
-        local.add(spawn_id)
         fact.add_spawn(spawn)
         launch = LaunchPaths.for_row(runtime_root, spawn)
         fact.add_texts(
             read_prompt(launch),
             _read_text(launch.pi_runtime_meta),
         )
-    try:
-        receipts = read_receipts(runtime_root)
-    except (OSError, ValueError):
-        receipts = ()
-    archived: dict[UUID, SpawnRecord] = {}
-    for receipt in receipts:
-        for archived_record in receipt.records:
-            state = archived_record.state
-            if state.chat_id and str(state.chat_id) in facts and state.id not in local:
-                archived.setdefault(archived_record.history_id, state)
-    for history_id, state in archived.items():
-        fact = facts[str(state.chat_id)]
-        fact.add_spawn(state)
-        texts = [
-            read_archived_member(receipts, history_id, name, destination=archive_destination)
-            for name in (
-                LAUNCH_FILE_NAMES.starting_prompt,
-                LAUNCH_FILE_NAMES.pi_runtime_meta,
-            )
-        ]
-        fact.add_texts(*(text.decode("utf-8", "replace") if text else None for text in texts))
     return facts

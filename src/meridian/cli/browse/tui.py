@@ -25,7 +25,6 @@ from meridian.cli.browse.model import (
     LineageState,
     ListState,
     Sort,
-    Status,
     build_lineage_nodes,
     lineage_chat_ids,
 )
@@ -114,11 +113,10 @@ class _Browser:
         listing: SessionListOutput,
         project_root: str,
         limit: int,
-        status: Status,
         sort: Sort,
         resolve_reentry: Callable[[str], SessionReentryDecision],
     ) -> None:
-        self.list = ListState(listing, status, sort)
+        self.list = ListState(listing, sort)
         self.stack: list[DetailState | LineageState] = []
         self.interrupted = False
         self.prompt: StartPrompt | None = None
@@ -177,7 +175,6 @@ class _Browser:
         payload = SessionListInput(
             project_root=self._project_root,
             limit=self._limit,
-            status=state.status,
             sort=state.sort,
             query=state.filter_text.strip(),
         )
@@ -577,7 +574,6 @@ def run_browse_picker(
     resolve_reentry: Callable[[str], SessionReentryDecision],
     *,
     limit: int = 50,
-    status: Status = "active",
     sort: Sort = "updated",
 ) -> Launch | None:
     """Run the full-screen picker and return only safe re-entry decisions."""
@@ -586,7 +582,6 @@ def run_browse_picker(
         listing=listing,
         project_root=project_root,
         limit=limit,
-        status=status,
         sort=sort,
         resolve_reentry=resolve_reentry,
     )

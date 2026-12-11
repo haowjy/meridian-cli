@@ -1,36 +1,19 @@
-"""Stored status protects archive selection while launch locks protect liveness."""
+"""Stored status protects doctor pruning while launch locks protect liveness."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
 
 import pytest
 
 from meridian.lib.ops import diag
 from meridian.lib.ops import mars as mars_ops
 from meridian.lib.ops.diag import DoctorInput, DoctorOutput, doctor_sync
-from meridian.lib.ops.session_archive import (
-    SessionArchiveInput,
-    SessionArchiveOutput,
-    materialize_native_history,
-    session_archive_sync,
-)
 from meridian.lib.state import session_store, spawn_store
-from meridian.lib.state.history_codec import transcript_header
 from meridian.lib.state.launch_lock import LaunchSlot
-from meridian.lib.state.native_snapshot import (
-    SnapshotHeader,
-    SnapshotObservation,
-    SnapshotRecord,
-    SourceRevision,
-    write_snapshot,
-)
-from meridian.lib.state.paths import LAUNCH_FILE_NAMES
 from meridian.lib.utils.json_shapes import loads_json_object
 from tests.support import legacy_rows
 from tests.support.fakes import FakeClock
@@ -43,7 +26,6 @@ from tests.support.runtime_corpus import (
 
 OLD = "2000-01-01T00:00:00+00:00"
 OLD_MTIME = 946_684_800.0
-EntryPoint = Literal["doctor", "runner-history", "history-archive"]
 
 
 @contextmanager
@@ -114,35 +96,6 @@ def _old_active_spawn(
         spawn_dir = root / "spawns" / spawn_id
         (spawn_dir / "history.jsonl").write_text('{"event":"legacy"}\n')
         (spawn_dir / "report.md").write_text("possibly useful\n")
-        state = spawn_store.get_spawn(root, spawn_id)
-        assert state is not None
-        raw_record = json.dumps({"type": "assistant", "message": {"content": "done"}})
-        snapshot_header = SnapshotHeader(
-            transcript=transcript_header(state, root.name),
-            session_instance_id=state.session_instance_id,
-            harness="claude",
-            native_session_id=native_id,
-            dialect="claude.fixture.v1",
-            scope="fixture",
-            observed_from=OLD,
-        )
-        snapshot_observation = SnapshotObservation(
-            observed_until=OLD,
-            sources=(
-                SourceRevision(
-                    source="claude",
-                    sha256=hashlib.sha256(raw_record.encode()).hexdigest(),
-                    records=1,
-                ),
-            ),
-        )
-        with (spawn_dir / LAUNCH_FILE_NAMES.native_snapshot).open("wb") as snapshot:
-            write_snapshot(
-                snapshot,
-                snapshot_header,
-                (SnapshotRecord(source="claude", ordinal=0, raw=raw_record),),
-                lambda: snapshot_observation,
-            )
         set_tree_mtime(spawn_dir, OLD_MTIME)
         if not held:
             launch.close()
@@ -158,71 +111,19 @@ def _spawn_bytes(root: Path, spawn_id: str) -> dict[str, bytes]:
     }
 
 
-def _run_entry_point(
-    entry_point: EntryPoint,
-    project: Path,
-    tmp_path: Path,
-) -> DoctorOutput | SessionArchiveOutput:
-    clock = FakeClock(2_000_000_000)
-    if entry_point == "doctor":
-        return doctor_sync(DoctorInput(project_root=str(project), prune=True), clock=clock)
-    if entry_point == "runner-history":
-        return session_archive_sync(
-            SessionArchiveInput(
-                project_root=str(project),
-                prune_runner_history=True,
-                apply=True,
-                after_days=0,
-            ),
-            clock=clock,
-        )
-    return session_archive_sync(
-        SessionArchiveInput(
-            project_root=str(project),
-            destination=str(tmp_path / "archives"),
-            eligible=True,
-            apply=True,
-            after_days=0,
-        ),
-        clock=clock,
-    )
-
-
-@pytest.mark.parametrize("entry_point", ["doctor", "runner-history", "history-archive"])
 @pytest.mark.parametrize("held", [True, False], ids=["held-lock", "free-lock"])
-def test_destructive_policy_preserves_stored_active_state(
+def test_doctor_prune_preserves_stored_active_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    entry_point: EntryPoint,
     held: bool,
 ) -> None:
     with _old_active_spawn(tmp_path, monkeypatch, held=held) as (project, root, spawn_id):
         before = _spawn_bytes(root, spawn_id)
-        result = _run_entry_point(entry_point, project, tmp_path)
+        result = doctor_sync(
+            DoctorInput(project_root=str(project), prune=True), clock=FakeClock(2_000_000_000)
+        )
         after = _spawn_bytes(root, spawn_id)
 
-        if entry_point == "doctor":
-            assert isinstance(result, DoctorOutput)
-            assert result.pruned_spawn_artifacts == 0
-            assert after == before
-        elif entry_point == "runner-history":
-            assert isinstance(result, SessionArchiveOutput)
-            assert result.runner_history is not None
-            if held:
-                assert result.runner_history.skipped == {"running": (spawn_id,)}
-                assert after == before
-            else:
-                assert [row.spawn_id for row in result.runner_history.pruned] == [spawn_id]
-                assert after == {
-                    name: data for name, data in before.items() if name != "history.jsonl"
-                }
-        else:
-            assert isinstance(result, SessionArchiveOutput)
-            assert result.selected == ()
-            assert result.reclaimed == ()
-            assert spawn_id in result.protected
-            assert after == before
-            if not held:
-                with pytest.raises(ValueError, match="terminal record"):
-                    materialize_native_history(project, root, spawn_id)
-                assert not list((tmp_path / "archives").glob("*.zip"))
+        assert isinstance(result, DoctorOutput)
+        assert result.pruned_spawn_artifacts == 0
+        assert after == before

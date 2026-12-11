@@ -195,8 +195,6 @@ def _resolve_signal_spawn(
     record = spawn_store.get_spawn(target.runtime_root, target.spawn_id)
     if record is None:
         raise RefNotFound(target.spawn_id, "spawn")
-    if record.record_mode == "historical":
-        raise ValueError("Historical records have no live process ownership")
     if not has_session:
         return record, target
     caller_spawn_id, caller_chat_id = _caller_anchors(
@@ -507,7 +505,6 @@ def spawn_cancel_all_sync(
         row = read_state(runtime_root / "spawns", candidate.id, include_prompt=False)
         if (
             row is None
-            or row.record_mode == "historical"
             or row.status not in ACTIVE_SPAWN_STATUSES
             or (row.kind == "primary" and not payload.include_primaries)
             or not (
