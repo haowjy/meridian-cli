@@ -441,11 +441,10 @@ def work_dashboard_sync(
         active_spawns,
         spawn_work_id,
     )
-    from meridian.lib.state.history_index import indexed_session_records
 
     work_items, work_warnings = work_store.list_work_items(project_state_dir)
     items_by_name = {item.name: item for item in work_items}
-    active_work_ids = active_session_work_ids(runtime_state_root, indexed_session_records)
+    active_work_ids = active_session_work_ids(runtime_state_root)
     grouped: dict[str, list[WorkDashboardSpawn]] = {}
     ungrouped: list[WorkDashboardSpawn] = []
 

@@ -23,6 +23,7 @@ flowchart LR
   subgraph root["projects/PROJECT/ (one runtime root per project)"]
     spawns["spawns/ID/<br/><small>state.json and one directory per launch</small>"]:::store
     journal["sessions.jsonl<br/><small>every chat's events</small>"]:::store
+    policies["policies/<br/><small>deduplicated launch policy snapshots</small>"]:::store
     work["work/ and archive/work/<br/><small>work items</small>"]:::store
     index["history index<br/><small>SQLite, rebuilt from the rows</small>"]:::store
     roots["roots/ and origin.json<br/><small>the folders this machine holds it in</small>"]:::files
@@ -32,6 +33,8 @@ flowchart LR
   claims -->|"a spawn ID's link points at"| spawns
   claims -->|"a chat ID's link points at"| journal
   spawns -->|"names its chat in"| journal
+  spawns -->|"references launch policy hash in"| policies
+  journal -->|"references launch policy hash in"| policies
   journal -->|"binds each chat to a session in"| native
   index -->|"rebuilt from"| spawns
   index -->|"rebuilt from"| journal
@@ -126,6 +129,16 @@ found from outside its project.
 - Paths: `src/meridian/lib/state/session_store.py`, `src/meridian/lib/state/session_fold.py`
 - Machines: [a chat's generation](../../src/meridian/lib/state/.context/state-machines.md)
 
+## policies
+
+`policies/<sha256>.json`: immutable content-addressed `LaunchPolicySnapshot` files shared by
+`spawns/<id>/state.json` and `sessions.jsonl` through `launch_policy_hash`. Written atomically
+before any row references the digest. `meridian doctor` extracts legacy inline snapshots into this
+directory and rewrites `sessions.jsonl` and `spawns/*/state.json` to reference them by hash.
+
+- Kind: store
+- Paths: `src/meridian/lib/state/policy_store.py`
+
 ## work
 
 Work items: a directory per item with its `__status.json` and its files. By default the
@@ -182,8 +195,7 @@ private-`/tmp` sandboxes do not break running sessions. When the home path would
 socket past 96 bytes, both runners and senders fall back to
 `/tmp/meridian-<uid>/control-<32 hex>.sock`. The hash is SHA-256 of the runtime root and
 spawn ID. A socket exists only while its spawn runs, and stale sockets from crashed runners
-are swept on startup. During the v0.36.0 compatibility window, runners also keep a symlink at
-the legacy `/tmp` path for v0.35 senders.
+are swept on startup.
 
 - Kind: files
 - Paths: `src/meridian/lib/streaming/control_socket.py`

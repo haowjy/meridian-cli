@@ -169,10 +169,6 @@ class _Plan:
     worktrees: bool  # some item's worktree path moves, which git's own metadata still holds
 
 
-def _live(generations: Iterable[SessionRecord]) -> list[SessionRecord]:
-    return [generation for generation in generations if generation.record_mode == "live"]
-
-
 def _chat_paths(generations: Iterable[SessionRecord]) -> tuple[str, ...]:
     return tuple(
         path
@@ -214,20 +210,18 @@ def _load_chats(
     session."""
     if chat is None:
         by_chat: dict[str, list[SessionRecord]] = defaultdict(list)
-        for generation in _live(
-            session_store.fold_session_generations(
-                session_store.chats_rows(runtime_root, None).ordered
-            )
+        for generation in session_store.fold_session_generations(
+            session_store.chats_rows(runtime_root, None).ordered
         ):
             by_chat[generation.chat_id].append(generation)
         return by_chat
-    by_chat = {chat: _live(named)}
+    by_chat = {chat: list(named)}
     if not by_chat[chat]:
         raise ValueError(f"Chat {chat} not found.")
     key = chat_key(by_chat[chat]).complete()
     for other in session_store.native_chats(runtime_root, key.session_id) if key else ():
         if other not in by_chat and (
-            rows := _live(session_store.chat_generations(runtime_root, other))
+            rows := list(session_store.chat_generations(runtime_root, other))
         ):
             by_chat[other] = rows
     return by_chat
@@ -300,9 +294,7 @@ def _build_plan(
     terminal = tuple(
         row
         for row in scan.records
-        if row.status in TERMINAL_SPAWN_STATUSES
-        and row.record_mode == "live"
-        and row.entry_chat_id in by_chat
+        if row.status in TERMINAL_SPAWN_STATUSES and row.entry_chat_id in by_chat
     )
 
     # Pins and task links name a path too: a crash after the spawn rows leaves them as

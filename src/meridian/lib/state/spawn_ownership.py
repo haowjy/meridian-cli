@@ -16,12 +16,7 @@ def is_owed_child(row: SpawnRecord) -> bool:
 
 def is_live_chat_primary(row: SpawnRecord | None, *, chat_id: str) -> bool:
 
-    return (
-        row is not None
-        and row.record_mode == "live"
-        and row.kind == "primary"
-        and spawn_owner_chat_id(row) == chat_id
-    )
+    return row is not None and row.kind == "primary" and spawn_owner_chat_id(row) == chat_id
 
 
 def owned_parent_ids(
@@ -33,7 +28,7 @@ def owned_parent_ids(
     deadline: float | None = None,
 ) -> tuple[str, ...]:
     # A resumed primary must deliver background results owed by earlier generations.
-    if current is not None and current.record_mode == "live" and current.kind != "primary":
+    if current is not None and current.kind != "primary":
         return (caller_spawn_id,)
     if not is_live_chat_primary(current, chat_id=chat_id):
         return ()

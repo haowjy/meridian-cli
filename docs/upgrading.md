@@ -2,6 +2,77 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.37.0
+
+### Legacy `/tmp` control-socket compatibility removed
+
+No action is needed when upgrading from 0.36.x: 0.36 and 0.37 both use `~/.meridian/s/` and
+message each other in both directions. If you still have running sessions started by 0.35 or
+older, relaunch them after upgrading.
+
+- **What changed.** The one-minor compatibility layer added in 0.36.0 is gone: runners no longer
+  create a symlink at `/tmp/meridian-<uid>/control-<32 hex>.sock`, senders no longer check that
+  path, and sandboxes no longer project `/tmp/meridian-<uid>/` unless `MERIDIAN_HOME` is long
+  enough to trigger the 96-byte path-length fallback.
+- **Sessions from 0.35 or older.** `meridian message` from 0.37 cannot reach a session started by
+  0.35 or older (it fails with `no_route` because no socket exists under `~/.meridian/s/`, and
+  `meridian live` shows it with `, no route`), and a 0.35 build cannot message a session started
+  by 0.37. Exit any interactive 0.35 harness or cancel a 0.35 spawn (`meridian spawn cancel <id>`),
+  then relaunch it with `--continue`, which keeps its ID and binds under `~/.meridian/s/`.
+
+Rollback to 0.36 works for live messaging when no v5 spawn state exists; see the state changes
+below before rolling back. Rollback to 0.35 does not preserve live messaging for sessions started
+on 0.37. See [Messaging](messaging.md).
+
+### Built-in session archiving and native transcript snapshots removed
+
+No action is needed unless your configuration enables `[history.archive]` or your workflows invoke
+`meridian session archive`, `session import`, or `session restore`.
+
+- **What changed.** Meridian no longer captures `native-transcript.jsonl` snapshots on primary
+  exit or during `meridian doctor`, and removes the built-in ZIP retention commands
+  (`meridian session archive`, `session import`, `session restore`), `session browse --status
+  archived`, and the `[history.archive]` config keys (`MERIDIAN_HISTORY_ARCHIVE_*`).
+  `meridian session export` is unchanged and continues to export live native transcripts to
+  markdown or JSON.
+- **Existing config and files.** Unknown `[history.archive]` sections in `meridian.toml` or
+  `~/.meridian/config.toml` are ignored with a warning; remove them when convenient. Existing
+  `native-transcript.jsonl` files, archive ZIPs, and `history-archives/` directories are left on
+  disk and can be deleted once you no longer need them. Restored historical spawn rows
+  (`record_mode = "historical"`) are no longer supported: they stay on disk, are skipped by
+  normal spawn listings and history indexing, are reported as quarantined by `meridian doctor`,
+  and are refused by continue/inspect commands. Delete those spawn directories once you no longer
+  need them.
+- **History index.** Removing archive tables and adding `state_stamp` tracking moves the SQLite
+  history index to schema v18 (`history-v18-sessions-v1.sqlite3`). The first indexed command
+  (such as `meridian spawn list` or `meridian session browse`) rebuilds it automatically (about
+  6 seconds on a 2,500-spawn project); the old v16 file stays for older builds and is cleaned up
+  by `meridian doctor` once no build has used that namespace for a week.
+
+### Launch policy snapshots move to `policies/<sha256>.json` (state v5)
+
+Run `meridian doctor` in each active project after upgrading if you want to shrink existing
+`sessions.jsonl` and `spawns/*/state.json` files. New launches use the new layout automatically.
+
+- **What changed.** Resolved `LaunchPolicySnapshot` payloads (agent profile, inline skills,
+  execution policy) are now stored once by SHA-256 under `<runtime_root>/policies/<sha256>.json`.
+  New spawn rows (`spawns/<id>/state.json`, bumped to state `v5`) and session events
+  (`sessions.jsonl`) record only the 64-character `launch_policy_hash` instead of repeating ~22 KB
+  of policy JSON on every turn.
+- **One-time compaction.** `meridian doctor` extracts legacy inline `launch_policy_snapshot` blobs
+  from stopped `sessions.jsonl` rows and terminal, uncontended `spawns/*/state.json` files into
+  `policies/<sha256>.json` and rewrites those files to reference them by hash (reported as
+  `inline_policy_snapshots` under `repaired`). Running spawns and open sessions are deferred until
+  they finish so an older runner is never upgraded underneath itself. On a 2,500-spawn project
+  (`137.5 MB` `sessions.jsonl`, `70.2 MB` `state.json`), compaction takes about 70 seconds once
+  and shrinks `sessions.jsonl` to `27.6 MB`, `state.json` to `8.1 MB`, and the SQLite index from
+  `353.8 MB` to `63.3 MB` (`20.1 MB` in `policies/`); subsequent `doctor` runs skip
+  already-compacted files in under 100 ms.
+- **Rollback.** Rollback to 0.36.x is **not** supported once 0.37.0 writes a spawn or `meridian
+  doctor` compacts a project: 0.36.x refuses `state v5` rows with `SpawnStateNewer` (`written by a
+  newer Meridian (state v5)`), and ignores `launch_policy_hash` in compacted `sessions.jsonl`
+  rows. Native harness transcripts and spawn reports remain readable directly on disk.
+
 ## 0.36.0
 
 ### Control sockets move under `~/.meridian/s/`
@@ -3762,7 +3833,7 @@ Only if you ran a 0.7 pre-release build: it may have migrated
 0.6.7. With old processes stopped, delete `history-index/history.sqlite3*`.
 That fixes only the index; it does not make 0.6.7 understand rows 0.7 wrote.
 
-See also [History storage](reference/commands.md#history-retention-and-archive), [Commands](reference/commands.md), and
+See also [Commands](reference/commands.md), and
 [Troubleshooting](troubleshooting.md).
 
 ### Old Pi chats show "unbound" after upgrade

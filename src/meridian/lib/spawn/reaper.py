@@ -141,7 +141,7 @@ def iter_repair_candidates(runtime_root: Path) -> Iterator[SpawnRecord]:
             record = read_state(spawns_dir, spawn_id, include_prompt=False)
         except SpawnStateQuarantined:
             continue
-        if record is None or record.record_mode == "historical":
+        if record is None:
             continue
         if (
             is_active_spawn_status(record.status)
@@ -185,10 +185,7 @@ def recover_crashed_launches(project_root: Path, runtime_root: Path) -> tuple[Sp
         except HistoryIndexIncomplete:
             logger.debug("repair_pass_skipped", reason="history_index_unavailable")
             return ()
-        candidates = sorted(
-            (row for row in rows if row.record_mode != "historical"),
-            key=lambda row: _spawn_number(row.id),
-        )
+        candidates = sorted(rows, key=lambda row: _spawn_number(row.id))
         cursor_path = runtime_root / "repair-cursor"
         cursor = _read_cursor(cursor_path)
         ordered = [row for row in candidates if _spawn_number(row.id) > cursor] + [
@@ -239,7 +236,7 @@ def reconcile_active_spawn(
     record: SpawnRecord,
 ) -> SpawnRecord:
     """Finalize an abandoned active row only while owning its launch lock."""
-    if record.record_mode == "historical" or not is_root_side_effect_process():
+    if not is_root_side_effect_process():
         return record
     if is_terminal_spawn_status(record.status):
         claim = claim_dead_launch(runtime_root, record.id)
@@ -249,8 +246,6 @@ def reconcile_active_spawn(
         if isinstance(claim, Live):
             return record
         with claim.handle:
-            if claim.stored.record_mode == "historical":
-                return record
             return _cleanup_after_finalize(runtime_root, claim.stored)
     if not is_active_spawn_status(record.status):
         return record

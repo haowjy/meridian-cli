@@ -39,6 +39,7 @@ from meridian.lib.state.paths import (
     normalize_path_for_write,
     staged_starting_prompt,
 )
+from meridian.lib.state.policy_store import resolve_policy, write_policy
 from meridian.lib.state.spawn.model import (
     BACKGROUND_LAUNCH_MODE,
     LaunchRef,
@@ -378,6 +379,11 @@ def start_spawn(
     resolved_launch_policy_snapshot = (
         launch_policy_snapshot or start_metadata.launch_policy_snapshot
     )
+    resolved_launch_policy_hash = (
+        write_policy(runtime_root, resolved_launch_policy_snapshot)
+        if resolved_launch_policy_snapshot is not None
+        else None
+    )
 
     changes = HistoryChanges(runtime_root)
     with lock_file(changes.mutation_lock, mode="shared"), lock_file(paths.spawns_flock):
@@ -406,7 +412,7 @@ def start_spawn(
             ),
             goal=launch.goal,
             claude_config_dir=claude_config_dir,
-            launch_policy_snapshot=resolved_launch_policy_snapshot,
+            launch_policy_hash=resolved_launch_policy_hash,
             prior_usage=PriorUsage(harness_cumulative=start_metadata.usage_seed),
             **_launch_fields(
                 runtime_root,
@@ -564,6 +570,12 @@ def update_spawn(
     if runner_pid is not None and resolved_runner_created_at_epoch is None:
         resolved_runner_created_at_epoch = _runner_created_at_epoch_for_pid(runner_pid)
 
+    resolved_policy_hash = (
+        write_policy(runtime_root, launch_policy_snapshot)
+        if launch_policy_snapshot is not None
+        else None
+    )
+
     def merge(current: SpawnRecord) -> SpawnRecord:
         updates: dict[str, object] = {}
         if run_boundary is not None:
@@ -602,8 +614,9 @@ def update_spawn(
             updates["desc"] = desc
         if work_id is not None:
             updates["work_id"] = work_id.strip() or None
-        if launch_policy_snapshot is not None:
-            updates["launch_policy_snapshot"] = launch_policy_snapshot
+        if resolved_policy_hash is not None:
+            updates["launch_policy_hash"] = resolved_policy_hash
+            updates["launch_policy_snapshot"] = None
         return current.model_copy(update=updates)
 
     outcome = _write_state_locked(
@@ -816,3 +829,18 @@ def get_spawn(
 
     paths = RuntimePaths.from_root_dir(runtime_root)
     return _read_state(paths.spawns_dir, str(spawn_id))
+
+
+def get_spawn_launch_policy_snapshot(
+    runtime_root: Path,
+    row: SpawnRecord,
+    *,
+    strict: bool = False,
+) -> LaunchPolicySnapshot | None:
+    """Resolve a spawn's launch policy from ``policies/<sha256>.json`` or legacy inline state."""
+    return resolve_policy(
+        runtime_root,
+        policy_hash=row.launch_policy_hash,
+        inline=row.launch_policy_snapshot,
+        strict=strict,
+    )

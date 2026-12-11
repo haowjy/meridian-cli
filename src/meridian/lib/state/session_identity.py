@@ -68,7 +68,9 @@ def chat_owner_spawn(
         and spawn_store.get_spawn(runtime_root, newest.spawn_id)
     ):
         return SpawnId(newest.spawn_id)
-    for generation in reversed(session_store.chat_generations(runtime_root, chat_id)):
+    from meridian.lib.state.history_index import indexed_chat_generations
+
+    for generation in reversed(indexed_chat_generations(runtime_root, chat_id)):
         if generation.spawn_id and spawn_store.get_spawn(runtime_root, generation.spawn_id):
             return SpawnId(generation.spawn_id)
     return None
@@ -169,11 +171,7 @@ def live_observer_for_chat(
             raise ValueError(f"Cannot establish current-chat ownership; run `{doctor}`")
         records = scan.records
     for row in records:
-        if (
-            row.record_mode != "live"
-            or row.current_chat_id != chat_id
-            or row.id == excluding_spawn_id
-        ):
+        if row.current_chat_id != chat_id or row.id == excluding_spawn_id:
             continue
         if row.chat_id and session_store.is_session_lease_owner_alive(
             runtime_root,

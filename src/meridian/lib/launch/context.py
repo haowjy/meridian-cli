@@ -25,7 +25,7 @@ from meridian.lib.config.loader import (
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.config.project_paths import ProjectConfigPaths
 from meridian.lib.config.workspace import get_projectable_roots
-from meridian.lib.context.resolved import ResolvedContext
+from meridian.lib.context.resolved import IndexedContextBackend, ResolvedContext
 from meridian.lib.context.resolver import ResolvedContextPaths, resolve_context_paths
 from meridian.lib.core.caller_boundary import (
     CALLER_BOUNDARY_ENV,
@@ -93,7 +93,7 @@ from meridian.lib.state.paths import (
 from meridian.lib.state.runtime_root import derive_runtime_root_from_project
 from meridian.lib.state.spawn_scope import write_spawn_scope_task_dir
 from meridian.lib.state.user_paths import ensure_project_lifetime_lock
-from meridian.lib.streaming.control_socket import legacy_socket_directory, socket_directory
+from meridian.lib.streaming.control_socket import socket_directory
 from meridian.lib.telemetry import emit_telemetry
 from meridian.plugin_api.git import resolve_clone_path
 from meridian.plugin_api.types import SpawnKind
@@ -188,6 +188,7 @@ class ChildEnvContext:
             explicit_work_id=normalized_explicit_work_id,
             explicit_project_root=resolved_project_root,
             explicit_runtime_root=resolved_runtime_root,
+            backend=IndexedContextBackend(),
             context_config=context_config,
         )
         return cls(resolved=resolved)
@@ -1514,9 +1515,7 @@ def bind_launch_context(
     context_projection_roots = _collect_context_projection_roots(resolved_contexts)
     runtime_root = Path(runtime.runtime_root).expanduser().resolve()
     system_temp_root = Path(tempfile.gettempdir()).resolve()
-    socket_roots = (
-        _dedupe_roots_in_order((socket_directory(), legacy_socket_directory())) if IS_POSIX else ()
-    )
+    socket_roots = (socket_directory(),) if IS_POSIX else ()
     resolved_request = prepared.request
     ignore_direnv = resolved_request.ignore_direnv
     if ignore_direnv is None:

@@ -202,7 +202,7 @@ are persistence leaves: cross-leaf operations belong in `spawn_aggregate.py`.
 See [state rules](../AGENTS.md) for runner-lifetime lock ownership. Explicit
 continue reuses the spawn and its lock. A free launch lock derives terminal; missing
 locks leave rows readable with their stored status. No PID-only compatibility path remains.
-Cancel/archive/destruction selection uses stored status until dead-launch finalization
+Cancel and destruction selection use stored status until dead-launch finalization
 persists an outcome.
 
 ### History discovery and retention
@@ -220,14 +220,13 @@ rechecks eligibility under the exclusive project-lifetime gate and removes
 `state.adhoc_retention_days` is user-config/environment-only; cwd project config
 must never control a machine-wide scan.
 
-See [history.md](history.md) for discovery, projection and restore contracts.
+See [history.md](history.md) for discovery and projection contracts.
 
 ### Reconciliation: repair and cleanup
 
 
 [State rules](../AGENTS.md) distinguish projected status from authority to
-finalize or signal. Doctor captures orphan primaries only after its full walk and
-defers while another row bound to the native session is active. Scope termination
+finalize or signal. Scope termination
 requires positive runner-death evidence; unknown identity or access errors do not
 authorize signals, even when replaying a cleanup claim.
 

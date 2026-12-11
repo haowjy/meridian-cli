@@ -20,7 +20,6 @@ from meridian.lib.state.native_binding import Conflict, bind, relocate_key
 from meridian.lib.state.native_identity import BindSource, NativeKey, NativeKeyFields
 from meridian.lib.state.paths import rebase_path
 
-HISTORICAL_GENERATION_PREFIX = "historical-"
 SUPPORTED_SESSION_EVENT_VERSIONS = frozenset({1})
 # Lineage belongs to the chat, not a generation: the first start event that sets a pair
 # keeps it across continuations. Each pair moves together.
@@ -89,14 +88,6 @@ def normalized_generation(generation: str) -> str:
     return generation.strip()
 
 
-def new_historical_generation() -> str:
-    return f"{HISTORICAL_GENERATION_PREFIX}{uuid.uuid4().hex}"
-
-
-def is_historical_generation(generation: str) -> bool:
-    return normalized_generation(generation).startswith(HISTORICAL_GENERATION_PREFIX)
-
-
 class SessionSettings(BaseModel):
     """Context inherited by a new conversation, never identity, lineage or a lease."""
 
@@ -111,6 +102,7 @@ class SessionSettings(BaseModel):
     execution_cwd: str | None = None
     claude_config_dir: str | None = None
     active_work_id: str | None = None
+    launch_policy_hash: str | None = None
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
 
@@ -149,7 +141,6 @@ class SessionRecord(SessionSettings, MuxTerminalFields):
 
     chat_id: PersistedChatId
     history_id: uuid.UUID | None = None
-    record_mode: Literal["live", "historical"] = "live"
     kind: Literal["primary", "spawn"]
     harness: str
     harness_session_id: OptionalPersistedHarnessSessionId
@@ -228,6 +219,7 @@ class SessionUpdateEvent(BaseModel):
     history_id: uuid.UUID | None = None
     startup_attempt_id: str | None = None
     source: BindSource | None = None
+    launch_policy_hash: str | None = None
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
     def key_fields(self) -> NativeKeyFields:
@@ -274,20 +266,6 @@ class SessionRelocateEvent(BaseModel):
     relocated_at: str
     paths: PathMove | None = None
     native_store: Replacement | None = None
-
-
-class SessionHistoricalEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    event: Literal["historical_import"] = "historical_import"
-    record: SessionRecord
-
-    @property
-    def chat_id(self) -> str:
-        return self.record.chat_id
-
-    @property
-    def session_instance_id(self) -> str:
-        return self.record.session_instance_id
 
 
 class ConversationModelSelection(BaseModel):
@@ -401,7 +379,6 @@ type SessionEvent = (
     SessionStartEvent
     | SessionStopEvent
     | SessionUpdateEvent
-    | SessionHistoricalEvent
     | SessionModelSelectionEvent
     | SessionRelocateEvent
 )
@@ -415,8 +392,6 @@ def parse_event(
         return None
     event_type = payload.get("event")
     try:
-        if event_type == "historical_import":
-            return SessionHistoricalEvent.model_validate(payload)
         if event_type == "start":
             return SessionStartEvent.model_validate(payload)
         if event_type == "stop":
@@ -468,11 +443,6 @@ def generation_matches(expected: str, actual: str) -> bool:
     return normalized_expected == normalized_actual
 
 
-def validate_historical_import(event: SessionHistoricalEvent) -> None:
-    if event.record.record_mode != "historical" or event.record.stopped_at is None:
-        raise ValueError("Historical imports must be inactive")
-
-
 def _relocated(record: SessionRecord, event: SessionRelocateEvent) -> SessionRecord:
     updates: dict[str, str | None] = {}
     if event.paths is not None:
@@ -498,16 +468,12 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
     """Apply one authoritative event; shared by replay and incremental discovery."""
     if isinstance(event, SessionRelocateEvent):
         existing = records.get(event.chat_id)
-        if existing is None or existing.record_mode == "historical":
+        if existing is None:
             return False
         relocated = _relocated(existing, event)
         if relocated == existing:
             return False
         records[event.chat_id] = relocated
-        return True
-    if isinstance(event, SessionHistoricalEvent):
-        validate_historical_import(event)
-        records[event.chat_id] = event.record
         return True
     if isinstance(event, SessionModelSelectionEvent):
         return False
@@ -529,13 +495,6 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
                     )
         records[record.chat_id] = record
         return True
-    existing = records.get(event.chat_id)
-    if (
-        existing is not None
-        and existing.record_mode == "historical"
-        and generation_matches(existing.session_instance_id, event.session_instance_id)
-    ):
-        raise ValueError("Historical session authority contains a mutation")
     if isinstance(event, SessionStopEvent):
         existing = records.get(event.chat_id)
         if existing is None:
@@ -576,6 +535,12 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
     if event.spawn_id is not None:
         normalized_spawn_id = event.spawn_id.strip()
         spawn_id = normalized_spawn_id or None
+    if event.launch_policy_hash is not None or event.launch_policy_snapshot is not None:
+        next_policy_hash = event.launch_policy_hash
+        next_policy_snapshot = event.launch_policy_snapshot
+    else:
+        next_policy_hash = existing.launch_policy_hash
+        next_policy_snapshot = existing.launch_policy_snapshot
     records[event.chat_id] = existing.model_copy(
         update={
             "harness_session_id": harness_session_id,
@@ -585,8 +550,8 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
             "claude_config_dir": claude_config_dir,
             "spawn_id": spawn_id,
             "history_id": event.history_id or existing.history_id,
-            "launch_policy_snapshot": event.launch_policy_snapshot
-            or existing.launch_policy_snapshot,
+            "launch_policy_hash": next_policy_hash,
+            "launch_policy_snapshot": next_policy_snapshot,
         }
     )
     return True
@@ -647,7 +612,7 @@ def _close_abandoned_generations(
         if prior_rows is None:
             continue
         prior = prior_rows.get(chat_id)
-        if prior is None or prior.record_mode == "historical" or prior.stopped_at is not None:
+        if prior is None or prior.stopped_at is not None:
             continue
         prior_rows[chat_id] = prior.model_copy(update={"stopped_at": stopped_at})
         changed.append(key)
@@ -705,15 +670,25 @@ def project_session_generation(
                 event.started_at,
             )
         )
-    rows = generations.setdefault((chat_id, generation), {})
-    if project_session_event(rows, event):
+    key = (chat_id, generation)
+    rows = generations.get(key)
+    if rows is None:
+        candidate: dict[str, SessionRecord] = {}
+        if not project_session_event(candidate, event):
+            return tuple(changed)
+        generations[key] = candidate
+        rows = candidate
+        projected = True
+    else:
+        projected = project_session_event(rows, event)
+    if projected:
         if isinstance(event, SessionStartEvent):
             rows[chat_id] = rows[chat_id].model_copy(
                 update={field: getattr(records[chat_id], field) for field in _CHAT_OWNED_FIELDS}
             )
         changed.append((chat_id, generation))
         current = rows[chat_id]
-        if current.record_mode == "live" and current.stopped_at is None:
+        if current.stopped_at is None:
             open_generations.setdefault(chat_id, set()).add(generation)
         else:
             remaining = open_generations.get(chat_id)

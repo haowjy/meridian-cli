@@ -134,9 +134,7 @@ def session_triage(
     }
     if chat is not None and chat.kind == "primary":
         live = is_session_lease_owner_alive(root, chat.chat_id)
-        facts["state"] = (
-            "historical" if chat.record_mode == "historical" else "running" if live else "stopped"
-        )
+        facts["state"] = "running" if live else "stopped"
         if live:
             facts["message_command"] = command_for_reader(
                 f'meridian message {chat.chat_id} "..."', project=project, ref=chat.chat_id

@@ -15,7 +15,6 @@ from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.core.depth import is_root_side_effect_process
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.plugin_hosted import holds_row
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.hooks.config import load_hooks_config_report
 from meridian.lib.machines.caller import command_for_reader
@@ -249,38 +248,6 @@ def _repair_stale_session_locks(
     return len(cleanup.cleaned_ids)
 
 
-def _capture_orphan_primaries(
-    project_root: Path, runtime_root: Path, orphan_primaries: list[str]
-) -> None:
-    """Capture native history for recovered primaries, after every orphan is terminal.
-
-    The capture guard defers while any row bound to the same native session is
-    still active, and crashed --continue generations share one native session.
-    """
-    if not orphan_primaries:
-        return
-    from meridian.lib.ops.session_archive import (
-        NativeCaptureDeferred,
-        materialize_native_history,
-    )
-
-    for spawn_id in sorted(orphan_primaries):
-        try:
-            materialize_native_history(project_root, runtime_root, spawn_id)
-        except NativeCaptureDeferred as exc:
-            logger.debug(
-                "orphan_primary_capture_deferred",
-                spawn_id=spawn_id,
-                owner=exc.owner,
-            )
-        except Exception:
-            logger.warning(
-                "orphan_primary_capture_failed",
-                spawn_id=spawn_id,
-                exc_info=True,
-            )
-
-
 def _repair_orphan_runs(
     project_root: Path,
     *,
@@ -296,17 +263,13 @@ def _repair_orphan_runs(
     # Terminal rows may carry a durable reaper cleanup claim left by a crash
     # after finalization. The reconciler is a no-op for other terminal rows.
     reconciled_orphans: list[str] = []
-    orphan_primaries: list[str] = []
     for spawn in iter_repair_candidates(resolved_runtime_root):
         was_active = is_active_spawn_status(spawn.status)
         reconciled = reconcile_active_spawn(project_root, resolved_runtime_root, spawn)
         if not was_active or is_active_spawn_status(reconciled.status):
             continue
         reconciled_orphans.append(reconciled.id)
-        if reconciled.kind == "primary":
-            orphan_primaries.append(reconciled.id)
     reconciled_orphans.sort()
-    _capture_orphan_primaries(project_root, resolved_runtime_root, orphan_primaries)
     return len(reconciled_orphans), tuple(reconciled_orphans)
 
 
@@ -341,12 +304,7 @@ def schedule_background_repairs(project_root: Path, *, repair_orphans: bool = Tr
             _repair_stale_session_locks(project_root, runtime_root=runtime_root)
             gc_orphaned_locks(runtime_root)
             if repair_orphans:
-                recovered = recover_crashed_launches(project_root, runtime_root)
-                _capture_orphan_primaries(
-                    project_root,
-                    runtime_root,
-                    [row.id for row in recovered if row.kind == "primary" and not holds_row(row)],
-                )
+                recover_crashed_launches(project_root, runtime_root)
                 send_owed_notices()
             gc_obsolete_history_indexes(runtime_root)
 
@@ -403,6 +361,28 @@ def _doctor_local(
         if orphan_runs > 0:
             repaired.append("orphan_runs")
 
+    if is_root_side_effect_process():
+        from meridian.lib.state.policy_store import compact_inline_policies
+
+        compaction = compact_inline_policies(runtime_root)
+        if compaction.total > 0:
+            repaired.append("inline_policy_snapshots")
+        if compaction.conflicting_total > 0:
+            warnings.append(
+                DoctorWarning(
+                    code="conflicting_launch_policy",
+                    message=(
+                        f"{compaction.conflicting_total} record(s) carry both a "
+                        "launch_policy_hash and a disagreeing inline launch_policy_snapshot "
+                        "and were left untouched."
+                    ),
+                    payload={
+                        "session_rows": compaction.conflicting_session_rows,
+                        "spawn_files": compaction.conflicting_spawns,
+                    },
+                )
+            )
+
     spawn_scan = spawn_store.list_spawns(runtime_root)
     spawns = spawn_scan.records
     obsolete_count = sum(report.obsolete for report in spawn_scan.quarantines)
@@ -412,6 +392,18 @@ def _doctor_local(
                 code="obsolete_spawn_rows",
                 message=f"{obsolete_count} obsolete spawn row(s); {OBSOLETE_SPAWN_REMEDY}.",
                 payload={"count": obsolete_count},
+            )
+        )
+    historical_count = sum(report.historical for report in spawn_scan.quarantines)
+    if historical_count:
+        warnings.append(
+            DoctorWarning(
+                code="historical_spawn_rows",
+                message=(
+                    f"{historical_count} retired historical archive spawn row(s) remain on disk "
+                    "and are quarantined; delete their spawn directories once no longer needed."
+                ),
+                payload={"count": historical_count},
             )
         )
     # Destructive pruning stays conservative: stored-active rows remain protected.

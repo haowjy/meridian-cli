@@ -33,7 +33,6 @@ from meridian.lib.harness.bundle import (
     ProcessPorts,
     register_harness,
 )
-from meridian.lib.harness.capture_qualify import CaptureObserver, PiObserver
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.connections.pi_rpc import BASE_COMMAND_PI, PiRpcConnection
 from meridian.lib.harness.extractors.pi import PI_EXTRACTOR
@@ -325,14 +324,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         return TranscriptFileFacts(
             header=header is not None and header.get("type") == "session" and bool(header.get("id"))
         )
-
-    def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
-        _ = kind, path
-        return "pi.session"
-
-    def capture_observer(self, *, session_id: str, dialect: str) -> CaptureObserver:
-        _ = dialect
-        return PiObserver(session_id)
 
     def reopen_projector(self) -> Callable[[str], TranscriptView] | None:
         return project_pi_reopen_default

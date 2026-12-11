@@ -254,6 +254,17 @@ class SpawnApplicationService:
         requested_by: Literal["user", "system"] = "user",
         force: bool = False,
     ) -> CancelOutcome:
+        return await self.cancel_observed(
+            self.require_spawn(spawn_id), requested_by=requested_by, force=force
+        )
+
+    async def cancel_observed(
+        self,
+        row: SpawnRecord,
+        *,
+        requested_by: Literal["user", "system"] = "user",
+        force: bool = False,
+    ) -> CancelOutcome:
         """Cancel a spawn: observe once, record the intent, claim a dead launch, else signal.
 
         One deadline covers every wait: ``_CANCEL_GRACE_SECS`` for the runner to stop on
@@ -265,7 +276,7 @@ class SpawnApplicationService:
         # Observe once. The stored row is read, not the derived one: a dead launch with no
         # terminal yet reads as terminal when derived, and the claim below must write it.
         # Nothing after this re-reads the row by ID.
-        row = self.require_spawn(spawn_id)
+        spawn_id = SpawnId(row.id)
         if self.is_terminal(row.status):
             self._cleanup_orphan_managed_primary(spawn_id, row)
             return _cancel_outcome_from_record(str(spawn_id), row, already_terminal=True)

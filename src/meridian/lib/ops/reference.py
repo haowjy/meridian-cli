@@ -146,8 +146,6 @@ def _resolve_spawn_reference(
     runtime_root: Path, row: SpawnRecord, project_root: Path
 ) -> ResolvedSessionReference:
     ref = row.id
-    if row.record_mode == "historical":
-        raise ValueError("Historical sessions are inert; read or export the transcript instead.")
 
     # One selection, one resolution path: the continue target's session record
     # owns settings/work whether a hook, a verified exit or the entry chose it.
@@ -195,7 +193,9 @@ def _resolve_spawn_reference(
         source_control_root=source_control_root,
         source_execution_cwd=source_execution_cwd,
         source_native_store=bound_session.native_store if bound_session else None,
-        source_launch_policy_snapshot=row.launch_policy_snapshot,
+        source_launch_policy_snapshot=spawn_store.get_spawn_launch_policy_snapshot(
+            runtime_root, row, strict=True
+        ),
         source_goal=row.goal,
     )
 
@@ -208,8 +208,6 @@ def _reference_from_session(
     *,
     spawn_id: str | None,
 ) -> ResolvedSessionReference:
-    if session.record_mode == "historical":
-        raise ValueError("Historical sessions are inert; read or export the transcript instead.")
     linked = spawn_store.get_spawn(runtime_root, spawn_id) if spawn_id is not None else None
     source_history_id = session.history_id
     if (
@@ -242,6 +240,7 @@ def _reference_from_session(
         source_launch_policy_snapshot=session_store.get_session_launch_policy_snapshot(
             runtime_root,
             session,
+            strict=True,
         ),
         source_goal=linked.goal if linked is not None else None,
     )

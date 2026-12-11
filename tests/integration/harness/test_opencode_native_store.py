@@ -27,9 +27,9 @@ from meridian.lib.harness.transcript import (
     iter_transcript_events,
     parse_transcript_events_with_prologues,
 )
+from meridian.lib.harness.transcript_frame import TranscriptValidation
 from meridian.lib.launch.extract import enrich_finalize
 from meridian.lib.state.native_identity import NativeKey
-from meridian.lib.state.native_snapshot import TranscriptValidation
 from tests.support.launch_paths import launch_paths
 from tests.support.opencode_db import (
     V2_MESSAGES,

@@ -18,7 +18,7 @@ from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.legacy_native_stores import (
-    LegacyNativeStores,
+    claude_legacy_native_stores,
     claude_sessions_in,
     pi_legacy_session_roots,
     pi_legacy_spawn_dirs,
@@ -30,7 +30,6 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import ChatHit, Located, Untracked, locate
 from meridian.lib.ops.session_repair_facts import (
     RetainedChatFacts,
-    configured_archive_destination,
     retained_chat_facts,
 )
 from meridian.lib.state import session_store
@@ -162,10 +161,7 @@ def _candidate_dirs(record: session_store.SessionRecord, fact: RetainedChatFacts
             directories |= pi_legacy_spawn_dirs(fact.spawn_ids)
         return sorted(directories)
     if record.harness == "claude":
-        if record.native_store:
-            return [Path(record.native_store)]
-        stores = LegacyNativeStores().candidates(record, [], {Path(cwd) for cwd in fact.cwds})
-        return sorted(stores)
+        return sorted(claude_legacy_native_stores(record, {Path(cwd) for cwd in fact.cwds}))
     return []
 
 
@@ -227,11 +223,7 @@ def repair_session_reference_sync(payload: SessionRepairInput) -> SessionRepairO
             binding=record.key_fields().render(),
         )
 
-    fact = retained_chat_facts(
-        runtime_root,
-        {chat_id: record},
-        archive_destination=configured_archive_destination(resolution.project_root),
-    )[chat_id]
+    fact = retained_chat_facts(runtime_root, {chat_id: record})[chat_id]
     elsewhere = _bound_elsewhere(records, record.harness, chat_id)
     if payload.native:
         return _bind(

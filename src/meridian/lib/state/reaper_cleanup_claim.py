@@ -78,11 +78,7 @@ def claim_active_spawn_scopes(
         lock_file(spawn_lock_path(spawns_dir, spawn_id_text), reentrant=False),
     ):
         current = read_state(spawns_dir, spawn_id_text)
-        if (
-            current is None
-            or current.record_mode == "historical"
-            or not is_active_spawn_status(current.status)
-        ):
+        if current is None or not is_active_spawn_status(current.status):
             return read_cleanup_claim(runtime_root, spawn_id)
         existing = read_cleanup_claim(runtime_root, spawn_id)
         projection = read_scope_projection(LaunchPaths.for_row(runtime_root, current))
@@ -116,7 +112,7 @@ def replace_cleanup_claim(
         lock_file(spawn_lock_path(spawns_dir, str(spawn_id)), reentrant=False),
     ):
         current = read_state(spawns_dir, str(spawn_id), include_prompt=False)
-        if current is None or current.record_mode == "historical":
+        if current is None:
             return
         path = cleanup_claim_path(runtime_root, spawn_id)
         if scopes:

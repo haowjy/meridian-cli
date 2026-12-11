@@ -249,7 +249,7 @@ def read_owed_snapshot(
             pending.append(key)
             unavailable.append(key)
             continue
-        if row is None or row.record_mode != "live":
+        if row is None:
             continue
         if row.parent_id not in scope.parent_ids or not is_owed_child(row):
             continue

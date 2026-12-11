@@ -63,8 +63,6 @@ def _has_harness_session(record: SessionRecord) -> bool:
 def record_reentry(record: SessionRecord, *, live: bool) -> SessionReentryDecision:
     """How a primary's chat ``record`` can be re-entered; ``live`` when its lease is held."""
 
-    if record.record_mode == "historical":
-        return Blocked("historical record; read-only, cannot resume or fork")
     if not _has_harness_session(record):
         return Blocked("no harness session recorded; cannot resume or fork")
     if record.native_key() is None:
@@ -83,8 +81,7 @@ def record_reentry(record: SessionRecord, *, live: bool) -> SessionReentryDecisi
 
 
 def decide_start_from(record: SessionRecord) -> StartFromDecision:
-    """``--from`` reads recorded state only, so running, stopped, restored and historical chats
-    all qualify."""
+    """``--from`` reads recorded state only, so running and stopped chats qualify."""
 
     if not _has_harness_session(record):
         return Blocked("no harness session recorded; cannot start from it")

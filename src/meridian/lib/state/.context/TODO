@@ -1,9 +1,5 @@
 # state/ — must-do follow-ups
 
-- Versioned ZIP membership/digest recipe and immutable capture descriptor for
-  `native-transcript.jsonl`. Preserve old ZIP compatibility; do not invent
-  descriptors for restored records.
-
 - process_scope_projection.py callers in spawn/service.py and spawn/cleanup.py:
   move synchronous projection reads off the async event-loop thread with
   `asyncio.to_thread()`. Reads now have a bounded lock wait, but can still block

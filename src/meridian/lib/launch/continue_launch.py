@@ -72,8 +72,6 @@ def resolve_continue_target(
     else:
         owner = spawn_store.get_spawn(runtime_root, str(owner_id))
         target = owner if owner is not None else named
-    if target.record_mode == "historical":
-        raise ValueError(f"{target.id} is a historical record; use --fork {target.id}")
     redirected = target.id != named.id
     if (redirected or not named_by_spawn_ref) and (
         target.parent_id != parent_id or target.kind != kind

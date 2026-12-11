@@ -34,11 +34,6 @@ from meridian.lib.harness.bundle import (
     ProcessPorts,
     register_harness,
 )
-from meridian.lib.harness.capture_qualify import (
-    CaptureObserver,
-    OpenCodeObserver,
-    OpenCodeV2Observer,
-)
 from meridian.lib.harness.connections.base import (
     PrimaryRuntimeEventSurface,
     PrimaryRuntimeRequestPolicy,
@@ -140,16 +135,6 @@ if TYPE_CHECKING:
     from meridian.lib.config.models import MeridianConfig
 
 logger = logging.getLogger(__name__)
-
-_OPENCODE_V2_DIALECT = "opencode.transcript.v2"
-
-
-def _opencode_db_is_v2(path: Path | None) -> bool:
-    try:
-        return detect_opencode_db_schema(path) == "sqlite_v2"
-    except (OSError, sqlite3.Error):
-        return False
-
 
 # Older OpenCode installs emit this log shape; current installs store session
 # metadata in opencode.db.
@@ -597,15 +582,6 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             refusal="OpenCode native history is stored in its database; "
             "use `meridian session log cN`."
         )
-
-    def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
-        if kind == "native_db" and _opencode_db_is_v2(path):
-            return _OPENCODE_V2_DIALECT
-        return "opencode.transcript.v1"
-
-    def capture_observer(self, *, session_id: str, dialect: str) -> CaptureObserver:
-        _ = session_id
-        return OpenCodeV2Observer() if dialect == _OPENCODE_V2_DIALECT else OpenCodeObserver()
 
     native_store_shared: ClassVar[bool] = True
 

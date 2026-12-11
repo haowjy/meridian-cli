@@ -15,8 +15,6 @@ stateDiagram-v2
   live --> stopped: stop event, lease removed, lock released
   live --> stopped: cleanup_stale_sessions (lock free, process gone)
   stopped --> live: a resume starts a new generation of the same chat
-  [*] --> historical: historical_import (restored from a retention archive)
-  historical --> [*]
 ```
 
 - **Writers.** `session_store.start_session` appends the start event, takes the chat's

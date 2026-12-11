@@ -8,7 +8,7 @@ from meridian.lib.bootstrap.services import (
 )
 from meridian.lib.catalog.agent import DEFAULT_BUILTIN_SUBAGENTS
 from meridian.lib.config.loader import load_config
-from meridian.lib.context.resolved import IndexedContextBackend
+from meridian.lib.context.resolved import IndexedContextBackend, LocalFilesystemBackend
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.caller_boundary import launcher_may_spawn
 from meridian.lib.core.domain import (
@@ -35,7 +35,12 @@ from meridian.lib.ops.work_membership import work_spawns
 from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.state import history_index
 from meridian.lib.state.caller import caller_in, same_runtime_root
-from meridian.lib.state.history_index import HistoryIndex, indexed_chat_record, indexed_spawn_scan
+from meridian.lib.state.history_index import (
+    HistoryIndex,
+    HistorySnapshot,
+    indexed_chat_record,
+    indexed_spawn_scan,
+)
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.machine_ids import recent_claim_roots
 from meridian.lib.state.paths import LaunchPaths
@@ -50,6 +55,7 @@ from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import (
     overlay_derived,
 )
+from meridian.lib.state.spawn_store import SpawnScan
 from meridian.lib.state.spawn_tree import collect_descendants, iter_descendant_ids
 from meridian.lib.state.user_paths import get_user_home, project_lifetime_lock_path
 
@@ -91,7 +97,25 @@ def _surface_primary_activity(status: str, activity: str | None) -> str | None:
     return (activity or "").strip() or "unknown"
 
 
-def _chat_records(runtime_root: Path, rows: Sequence[SpawnRecord]) -> dict[str, SessionRecord]:
+class _SnapshotContextBackend(LocalFilesystemBackend):
+    """Resolve current-work attachments against an already-open ``HistorySnapshot``."""
+
+    def __init__(self, runtime_root: Path, snapshot: HistorySnapshot) -> None:
+        self._runtime_root = runtime_root.resolve()
+        self._snapshot = snapshot
+
+    def get_session_active_work_id(self, runtime_root: Path, chat_id: str) -> str | None:
+        if runtime_root.resolve() == self._runtime_root:
+            records = self._snapshot.sessions(chat_ids={chat_id})
+            return records[0].active_work_id if records else None
+        return IndexedContextBackend().get_session_active_work_id(runtime_root, chat_id)
+
+
+def _chat_records(
+    rows: Sequence[SpawnRecord],
+    *,
+    snapshot: HistorySnapshot,
+) -> dict[str, SessionRecord]:
     """Each row's entry chat's session record, from the history index.
 
     The record holds the chat's current work item, as `spawn show` reports it (the row keeps
@@ -101,21 +125,18 @@ def _chat_records(runtime_root: Path, rows: Sequence[SpawnRecord]) -> dict[str, 
     """
 
     chat_ids = {row.entry_chat_id for row in rows if row.entry_chat_id}
-    return {
-        record.chat_id: record for record in HistoryIndex(runtime_root).sessions(chat_ids=chat_ids)
-    }
+    if not chat_ids:
+        return {}
+    return {record.chat_id: record for record in snapshot.sessions(chat_ids=chat_ids)}
 
 
-def _active_children(runtime_root: Path) -> Callable[[str], int]:
+def _active_children(rows: Sequence[SpawnRecord]) -> Callable[[str], int]:
     """Counts the running spawns under a spawn, at any depth.
 
-    Only running rows are read: closing a spawn cancels the spawns under it, so a running
+    Only running rows are needed: closing a spawn cancels the spawns under it, so a running
     spawn's ancestors are running too.
     """
 
-    rows = overlay_derived(
-        runtime_root, indexed_spawn_scan(runtime_root, statuses=set(ACTIVE_SPAWN_STATUSES)).records
-    )
     children: dict[str, list[str]] = {}
     for row in rows:
         if row.parent_id and is_active_spawn_status(row.status):
@@ -172,7 +193,12 @@ def _filter_listed(payload: SpawnListInput, spawns: list[SpawnRecord]) -> list[S
     return spawns
 
 
-def _listed_rows(runtime_root: Path, payload: SpawnListInput) -> list[SpawnRecord]:
+def _listed_rows(
+    runtime_root: Path,
+    payload: SpawnListInput,
+    *,
+    snapshot: HistorySnapshot,
+) -> list[SpawnRecord]:
     """The rows ``payload`` can list, oldest first, from the index.
 
     Unless the list is of every status, the index is asked for the stored-active rows and
@@ -186,14 +212,22 @@ def _listed_rows(runtime_root: Path, payload: SpawnListInput) -> list[SpawnRecor
     if payload.statuses != ():
         wanted = payload.statuses or ((payload.status,) if payload.status is not None else ())
         stored = {*ACTIVE_SPAWN_STATUSES, *map(str, wanted)}
-    scan = indexed_spawn_scan(runtime_root, statuses=stored)
+    scan = SpawnScan.ordered(snapshot.spawns(status=stored), ())
     return overlay_derived(runtime_root, scan.records)
 
 
 def _list_entries(
-    runtime_root: Path, rows: Sequence[SpawnRecord], *, machine: str | None, names: ProjectNames
+    runtime_root: Path,
+    rows: Sequence[SpawnRecord],
+    *,
+    machine: str | None,
+    names: ProjectNames,
+    snapshot: HistorySnapshot,
+    active_rows: Sequence[SpawnRecord] | None = None,
 ) -> list[SpawnListEntry]:
-    chats = _chat_records(runtime_root, rows)
+    if not rows:
+        return []
+    chats = _chat_records(rows, snapshot=snapshot)
     project_id = runtime_root_project_id(runtime_root)
     # An ad-hoc project's rows show no ID, but its name needs it to tell its folder's own.
     name_id = (
@@ -202,7 +236,17 @@ def _list_entries(
         else project_id
     )
     has_primary = any((row.kind or "").strip() == "primary" for row in rows)
-    active_children = _active_children(runtime_root) if has_primary else None
+    active_children: Callable[[str], int] | None = None
+    if has_primary:
+        descendant_rows = (
+            active_rows
+            if active_rows is not None
+            else overlay_derived(
+                runtime_root,
+                SpawnScan.ordered(snapshot.spawns(status=set(ACTIVE_SPAWN_STATUSES)), ()).records,
+            )
+        )
+        active_children = _active_children(descendant_rows)
     caller = caller_in(runtime_root)
     entries: list[SpawnListEntry] = []
     for row in rows:
@@ -326,8 +370,17 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
         # A project pruned or rebuilt while the list is built reads as empty, whichever of
         # its reads failed: its rows and their entries are read as one.
         try:
-            rows = _filter_listed(payload, _listed_rows(root, payload))
-            entries = _list_entries(root, rows, machine=machine, names=names)
+            with HistoryIndex(root).snapshot() as snap:
+                listed = _listed_rows(root, payload, snapshot=snap)
+                rows = _filter_listed(payload, listed)
+                entries = _list_entries(
+                    root,
+                    rows,
+                    machine=machine,
+                    names=names,
+                    snapshot=snap,
+                    active_rows=listed,
+                )
         except history_index.INDEX_READ_ERRORS:
             continue
         found.extend(zip(rows, entries, strict=True))
@@ -360,39 +413,51 @@ def spawn_list_sync(
     if runtime_root is None:
         return SpawnListOutput(spawns=())
 
-    work_id = resolve_current_work_alias(
-        payload.work,
-        usage="meridian spawn list --work <work-id>",
-        project_root=project_root,
-        runtime_root=runtime_root,
-        backend=IndexedContextBackend(),
-    )
-    if work_id is not None:
-        spawns = list(reversed(work_spawns(runtime_root, work_id)))
-    else:
-        spawns = list(reversed(_listed_rows(runtime_root, payload)))
-    spawns = _filter_listed(payload, spawns)
+    with HistoryIndex(runtime_root).snapshot() as snap:
+        work_id = resolve_current_work_alias(
+            payload.work,
+            usage="meridian spawn list --work <work-id>",
+            project_root=project_root,
+            runtime_root=runtime_root,
+            backend=_SnapshotContextBackend(runtime_root, snap),
+        )
+        if work_id is not None:
+            spawns = list(reversed(work_spawns(runtime_root, work_id, snapshot=snap)))
+            spawns = _filter_listed(payload, spawns)
+            active_rows: Sequence[SpawnRecord] | None = None
+        else:
+            listed = _listed_rows(runtime_root, payload, snapshot=snap)
+            active_rows = listed
+            spawns = _filter_listed(payload, list(reversed(listed)))
 
-    # When statuses is empty tuple, show all statuses but cap intelligently:
-    # always include all active spawns, pad with recent non-active up to limit.
-    show_all = payload.statuses == ()
-    total_count = len(spawns)
-    limit = payload.limit
+        # When statuses is empty tuple, show all statuses but cap intelligently:
+        # always include all active spawns, pad with recent non-active up to limit.
+        show_all = payload.statuses == ()
+        total_count = len(spawns)
+        limit = payload.limit
 
-    if show_all:
-        # Always include all active spawns, fill remaining slots with recent non-active.
-        active = [row for row in spawns if is_active_spawn_status(row.status)]
-        non_active = [row for row in spawns if not is_active_spawn_status(row.status)]
-        remaining = None if limit is None else max(len(active), limit) - len(active)
-        selected = active + non_active[:remaining]
-    else:
-        selected = spawns[:limit]
+        if show_all:
+            # Always include all active spawns, fill remaining slots with recent non-active.
+            active = [row for row in spawns if is_active_spawn_status(row.status)]
+            non_active = [row for row in spawns if not is_active_spawn_status(row.status)]
+            remaining = None if limit is None else max(len(active), limit) - len(active)
+            selected = active + non_active[:remaining]
+        else:
+            selected = spawns[:limit]
 
-    truncated = total_count > len(selected)
+        truncated = total_count > len(selected)
+        entries = tuple(
+            _list_entries(
+                runtime_root,
+                selected,
+                machine=_machine_name(),
+                names=ProjectNames(),
+                snapshot=snap,
+                active_rows=active_rows,
+            )
+        )
     return SpawnListOutput(
-        spawns=tuple(
-            _list_entries(runtime_root, selected, machine=_machine_name(), names=ProjectNames())
-        ),
+        spawns=entries,
         total_count=total_count if truncated else None,
         truncated=truncated,
     )
@@ -418,18 +483,16 @@ def spawn_children_sync(
         return SpawnListOutput(spawns=(), text_view="children")
     runtime_root = target.runtime_root
 
-    children = list(
-        reversed(
-            overlay_derived(
-                runtime_root,
-                indexed_spawn_scan(
+    with HistoryIndex(runtime_root).snapshot() as snap:
+        children = list(
+            reversed(
+                overlay_derived(
                     runtime_root,
-                    parent_id=target.spawn_id,
-                ).records,
+                    SpawnScan.ordered(snap.spawns(parent_id=target.spawn_id), ()).records,
+                )
             )
         )
-    )
-    chats = _chat_records(runtime_root, children)
+        chats = _chat_records(children, snapshot=snap)
     entries = tuple(
         SpawnListEntry(
             spawn_id=row.id,

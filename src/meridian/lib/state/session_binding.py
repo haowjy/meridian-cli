@@ -99,8 +99,6 @@ class SessionBindings:
         if startup_attempt_id is not None:
             sessions.validate_startup_identity(self.events, event)
         if isinstance(outcome, Bound) or startup_attempt_id is not None:
-            if sessions.is_historical_generation(event.session_instance_id):
-                raise ValueError("Historical sessions are inert and cannot be mutated")
             self._pending.append(event)
             self.events.append(event)
             sessions.project_session_event(self.records, event)

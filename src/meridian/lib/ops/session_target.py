@@ -2,12 +2,8 @@
 
 This module resolves user refs (chat, spawn, harness session id, or explicit file)
 into one exact native transcript. Read-only lookups use the history index (falling
-back to ``sessions.jsonl`` on index errors); capture preparation remains direct and
-file-authoritative. Resolution does not repair or mutate authoritative state.
-
-A sealed retained snapshot (``kind="snapshot"``) is selected only for a restored
-historical record or an explicit archive/import ref with no local binding. A live
-binding whose native source is missing never falls back to a snapshot.
+back to ``sessions.jsonl`` on index errors). Resolution does not repair or mutate
+authoritative state.
 """
 
 from __future__ import annotations
@@ -18,7 +14,6 @@ from typing import Literal, NamedTuple
 
 from sqlalchemy import or_, select
 
-from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
@@ -37,20 +32,12 @@ from meridian.lib.ops.locate import (
 )
 from meridian.lib.ops.run_boundary import spawn_view_label
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
-from meridian.lib.ops.spawn.query import read_stored_spawn_row
-from meridian.lib.state import session_identity, session_store, spawn_store
+from meridian.lib.state import session_store
 from meridian.lib.state.history_index import ALIASES, RECORDS, HistoryIndex, indexed_chat_record
 from meridian.lib.state.native_identity import (
     NativeIdentityError,
     NativeKey,
     NativeSessionUnavailable,
-)
-from meridian.lib.state.paths import LaunchPaths
-from meridian.lib.state.retention_archive import (
-    archive_locations,
-    read_receipts,
-    reclaimed_locally,
-    selected_snapshot_receipts,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
 
@@ -61,15 +48,11 @@ def native_source_label(harness: str) -> str:
 
 
 class TranscriptSource(NamedTuple):
-    kind: Literal["file", "native_file", "native_db", "snapshot"]
+    kind: Literal["file", "native_file", "native_db"]
     session_id: str
     harness: str | None
     source_label: str
     path: Path
-    # Snapshot binding. With ``manifest_sha256``, ``path`` is a verified ZIP and the
-    # reader streams this history's member from it; otherwise a local aggregate file.
-    history_id: str | None = None
-    manifest_sha256: str | None = None
 
     @classmethod
     def native(cls, harness: str, session_id: str, path: Path) -> TranscriptSource:
@@ -81,27 +64,6 @@ class TranscriptSource(NamedTuple):
             harness=harness,
             source_label=native_source_label(harness),
             path=path,
-        )
-
-    @classmethod
-    def retained(
-        cls,
-        row: SpawnRecord,
-        path: Path,
-        manifest_sha256: str | None = None,
-    ) -> TranscriptSource:
-        """A sealed snapshot, rendered as captured and bound to its history identity."""
-        if row.history_id is None:
-            raise NativeSessionUnavailable(row.id, "unbound")
-        harness = row.harness or "native"
-        return cls(
-            kind="snapshot",
-            session_id=str(row.history_id),
-            harness=row.harness,
-            source_label=f"retained {harness} snapshot",
-            path=path,
-            history_id=str(row.history_id),
-            manifest_sha256=manifest_sha256,
         )
 
 
@@ -158,68 +120,14 @@ def _target_from_record(record: session_store.SessionRecord) -> SessionLogTarget
     return _native_target(key, record)
 
 
-def _chat_target(runtime_root: Path, record: session_store.SessionRecord) -> SessionLogTarget:
-    if record.record_mode == "historical" and record.spawn_id:
-        row = spawn_store.get_spawn(runtime_root, record.spawn_id)
-        if row is not None and row.history_id == record.history_id:
-            return _restored_target(runtime_root, row, ref=record.chat_id)
-    return _target_from_record(record)
-
-
-def _restored_target(runtime_root: Path, row: SpawnRecord, *, ref: str) -> SessionLogTarget:
-    """Read a restored aggregate's own sealed snapshot; restored refs stay inert."""
-    if row.record_mode != "historical":
-        raise ValueError(f"{row.id} is not a historical record")
-    path = LaunchPaths.for_row(runtime_root, row).native_transcript
-    if not path.is_file():
-        raise FileNotFoundError(f"{ref} is historical and has no retained native snapshot")
-    return SessionLogTarget(
-        TranscriptSource.retained(row, path), view_label=f"{ref} · historical, read-only"
-    )
-
-
-def _archived_target(
-    runtime_root: Path,
-    row: SpawnRecord,
-    *,
-    ref: str,
-    project_root: Path | None,
-    deadline: float | None,
-) -> SessionLogTarget:
-    """Stream the catalog-selected ZIP member in place; nothing is extracted.
-
-    *project_root* is the project whose ``history.archive.destination`` applies: the
-    record's own, or ``None`` when its directory is unknown or gone."""
-    from meridian.lib.config.loader import load_config
-
-    if row.history_id is None:
-        raise NativeSessionUnavailable(ref, "unbound")
-    receipts = selected_snapshot_receipts(read_receipts(runtime_root), row.history_id)
-    configured = load_config(project_root).history.archive.destination if project_root else None
-    location = archive_locations(
-        receipts,
-        destination=Path(configured).expanduser() if configured else None,
-        deadline=deadline,
-    )[0]
-    return SessionLogTarget(
-        TranscriptSource.retained(row, location.path, location.receipt.manifest_sha256),
-        view_label=f"{ref} · archived snapshot {location.path}",
-    )
-
-
-class _IndexedRecord(NamedTuple):
-    row: SpawnRecord
-    archived: bool  # no local aggregate: only archive receipts hold this record
-
-
 def _indexed_spawn(
     runtime_root: Path, ref: str, *, deadline: float | None = None
-) -> _IndexedRecord | None:
+) -> SpawnRecord | None:
     """Recover only the record, never a transcript location, from the projection."""
     with HistoryIndex(runtime_root).query(deadline=deadline) as db:
         records = (
             db.execute(
-                select(RECORDS.c.record_json, RECORDS.c.archive_id)
+                select(RECORDS.c.record_json)
                 .where(
                     or_(
                         RECORDS.c.history_id == ref,
@@ -233,44 +141,14 @@ def _indexed_spawn(
                 )
                 .distinct()
             )
-            .tuples()
+            .scalars()
             .all()
         )
     if len(records) > 1:
-        raise ValueError("Ambiguous archive origin alias; use a portable history UUID")
+        raise ValueError("Ambiguous history alias; use a portable history UUID")
     if not records:
         return None
-    record_json, archive_id = records[0]
-    return _IndexedRecord(SpawnRecord.model_validate_json(record_json), archive_id is not None)
-
-
-def _indexed_target(
-    runtime_root: Path,
-    indexed: _IndexedRecord,
-    *,
-    ref: str,
-    project_root: Path | None,
-    deadline: float | None,
-) -> SessionLogTarget:
-    """Pick one source for an indexed record: archive, restored snapshot, or live binding.
-
-    An archive-only record that this runtime did not reclaim itself names chats from
-    another runtime; its local chat ids are not its bindings, so read the archive.
-    """
-    row = indexed.row
-    if indexed.archived and (
-        row.record_mode == "historical"
-        or row.history_id is None
-        or not reclaimed_locally(read_receipts(runtime_root), row.history_id)
-    ):
-        target = _archived_target(
-            runtime_root, row, ref=ref, project_root=project_root, deadline=deadline
-        )
-    elif row.record_mode == "historical":
-        target = _restored_target(runtime_root, row, ref=ref)
-    else:
-        target = _spawn_target(row=row, record_for=_stored_record(runtime_root))
-    return target._replace(spawn=row)
+    return SpawnRecord.model_validate_json(records[0])
 
 
 def _spawn_target(
@@ -303,43 +181,17 @@ def resolve_run_sources(
     return tuple(sources)
 
 
-def resolve_capture_source(
-    *, project_root: Path, runtime_root: Path, spawn_id: str
-) -> SessionLogTarget:
-    """The exact native source of a terminal spawn's own bound generation, for capture."""
-    row = read_stored_spawn_row(project_root, spawn_id, runtime_root=runtime_root)
-    if row is None:
-        raise RefNotFound(spawn_id, "spawn")
-    if (
-        row.record_mode == "historical"
-        or row.status not in TERMINAL_SPAWN_STATUSES
-        or row.history_id is None
-    ):
-        raise ValueError("Capture preparation requires an identified terminal record")
-    # Use only this aggregate and its exact session generation. A current chat,
-    # inferred harness or post-launch file discovery cannot establish binding.
-    session = session_identity.session_records_for_spawns(runtime_root, [row]).get(row.id)
-    key = session.native_key() if session else None
-    if key is None or session is None:
-        raise NativeSessionUnavailable(row.id, "unbound")
-    return _native_target(key, session)
-
-
 def _spawn_source(runtime_root: Path, row: SpawnRecord) -> SessionLogTarget:
-    if row.record_mode == "historical":
-        return _restored_target(runtime_root, row, ref=row.id)._replace(spawn=row)
     return _spawn_target(row=row, record_for=_stored_record(runtime_root))._replace(spawn=row)
 
 
 def _indexed_or_untracked(
     *, project_root: Path, runtime_root: Path, session_ref: str, deadline: float | None
 ) -> SessionLogTarget:
-    """A native ID, portable history UUID or archive alias with no local binding."""
+    """A native ID or portable history UUID with no direct local match."""
     indexed = _indexed_spawn(runtime_root, session_ref, deadline=deadline)
     if indexed is not None:
-        return _indexed_target(
-            runtime_root, indexed, ref=session_ref, project_root=project_root, deadline=deadline
-        )._replace(runtime_root=runtime_root)
+        return _spawn_source(runtime_root, indexed)._replace(runtime_root=runtime_root)
     return _untracked_target(project_root=project_root, session_ref=session_ref)
 
 
@@ -369,9 +221,8 @@ def resolve_transcript_source(
     """Resolve a reference to the one native transcript to read.
 
     Reading keeps fallbacks that resuming refuses: the history index finds reclaimed
-    spawns and archive-origin aliases, a portable history UUID names a record, and a
-    restored historical record renders read-only. Last, a native ID Meridian never
-    recorded is read untracked.
+    spawns and portable history UUIDs, and a native ID Meridian never recorded is
+    read untracked.
     """
 
     root = runtime_root or resolve_runtime_root_for_read(project_root)
@@ -396,28 +247,20 @@ def resolve_transcript_source(
     try:
         located = locate(project_root, normalized_ref, runtime_root=root)
     except RefNotFound as miss:
-        # A claimed ID's row may have been reclaimed from the root its claim names.
         history_root = miss.claimed_root or root
         if miss.kind != "spawn" or history_root is None:
             raise
         indexed = _indexed_spawn(history_root, normalized_ref, deadline=deadline)
         if indexed is None:
             raise
-        # Another project's record follows that project's config, never this one's.
-        owner = project_root
-        if miss.claimed_root is not None:
-            launched = indexed.row.control_root
-            owner = Path(launched) if launched and Path(launched).is_dir() else None
-        return _indexed_target(
-            history_root, indexed, ref=normalized_ref, project_root=owner, deadline=deadline
-        )._replace(runtime_root=history_root)
+        return _spawn_source(history_root, indexed)._replace(runtime_root=history_root)
 
     if isinstance(located, SpawnHit):
         return _found(_spawn_source(located.runtime_root, located.spawn), located)
     record: ChatHit | None = None
     if isinstance(located, ChatHit):
         if located.ref.kind == "chat":
-            return _found(_chat_target(located.runtime_root, located.chat), located)
+            return _found(_target_from_record(located.chat), located)
         chat = located.chat
         key = chat.native_key()
         # A legacy binding with no native store can't name its file: read it as untracked.
@@ -446,7 +289,6 @@ __all__ = [
     "SessionLogTarget",
     "TranscriptSource",
     "native_source_label",
-    "resolve_capture_source",
     "resolve_run_sources",
     "resolve_transcript_source",
 ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from typing import Any
 import psutil
 import pytest
 
-from meridian.lib.streaming.control_socket import legacy_socket_directory
+from meridian.lib.streaming.control_socket import fallback_socket_directory
 from tests.conftest import posix_only
 from tests.support.machine_ids import plant_id_claims
 from tests.support.process_observation import alive, named_pipe, read_ready, wait_exit
@@ -44,7 +45,7 @@ class Runtime:
             "USER": os.environ.get("USER", "test"),
             "PATH": str(root) + os.pathsep + os.environ["PATH"],
             "PYTHONPATH": f"{package}:{package / 'src'}",
-            "FAKE_SOCKET_ROOT": str(legacy_socket_directory().parent),
+            "FAKE_SOCKET_ROOT": str(fallback_socket_directory().parent),
             "FAKE_ROOT": str(root),
             "CLAUDE_CONFIG_DIR": str(root / "native"),
             "MERIDIAN_HOME": str(root / "home"),
@@ -280,7 +281,7 @@ def test_second_continue_before_first_worker_starts_is_refused(runtime: Runtime)
     assert not (runtime.root / "runtime/spawns/p1/launches/3").exists()
 
 
-def test_primary_continue_after_source_archive(runtime: Runtime) -> None:
+def test_primary_continue_when_source_spawn_dir_missing(runtime: Runtime) -> None:
     parent = runtime.cli("spawn", "-m", "haiku", "-p", "hold", "--bg")
     assert parent.wait(timeout=30) == 0
     runtime.started()
@@ -288,15 +289,12 @@ def test_primary_continue_after_source_archive(runtime: Runtime) -> None:
     wait = runtime.cli("spawn", "wait", "p1")
     assert wait.wait(timeout=30) == 0
 
-    archive = runtime.cli(
-        "session", "archive", "c1", "--destination", str(runtime.root / "archive"), "--apply"
-    )
-    assert archive.wait(timeout=30) == 0
+    shutil.rmtree(runtime.root / "runtime/spawns/p1")
     assert not (runtime.root / "runtime/spawns/p1").exists()
 
     dry_run = runtime.cli("--continue", "c1", "--dry-run")
     assert dry_run.wait(timeout=30) == 0
-    assert b" --resume " in (runtime.root / "cli-3.log").read_bytes()
+    assert b" --resume " in (runtime.root / "cli-2.log").read_bytes()
 
     continued = runtime.cli("--continue", "c1")
     runtime.started("p2")

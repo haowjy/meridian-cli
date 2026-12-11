@@ -348,8 +348,7 @@ project's file. The default is 30 idle days; a root whose source path is missing
 project marker, uses the shorter of that and 7 days, and every ad-hoc root needs an hour without
 activity even at `0`. `doctor --global` prints each root's ID, origin path, reason, last activity,
 size and `prunable: yes|no`; `--prune --global` deletes only the `yes` ones, with their matching
-`context/adhoc.*/` directories. Runner-history cleanup is separate:
-`meridian session archive --prune-runner-history` (a dry run unless you add `--apply`).
+`context/adhoc.*/` directories.
 
 ## Where a spawn's files live
 
@@ -396,13 +395,11 @@ meridian session index rebuild --reset           # damaged coordination for dirt
 `status` on a fresh project prints `History index: absent; pending sources: 0` and a native
 search line. A current schema does not prove complete coverage; the search line counts fresh,
 stale, unindexed and unavailable sources. A file whose schema does not match its name needs an
-explicit rebuild and is never queried silently. Files copied in by hand need `rebuild` or
-`session import`; normal writes are found automatically.
+explicit rebuild and is never queried silently. Files copied in by hand need `rebuild`; normal
+writes are found automatically.
 
 To remove the index by hand, stop everything that uses that runtime, then delete only its
 `history-index/` directory. Leave `locks/` alone and never unlink a held lock. Deleting SQLite
 alone does not clear a remembered failure. If a successful rebuild warns that it could not clear
 its old failure marker, restore write access and run any history read or rebuild before deleting
 the index.
-
-Archives, retention and restore are in [reference/commands.md](reference/commands.md).

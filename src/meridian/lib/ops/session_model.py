@@ -26,7 +26,7 @@ def session_model_refresh_sync(payload: SessionModelRefreshInput) -> SessionMode
         return SessionModelRefreshOutput(chat_id=payload.chat_id)
     record = records[0]
     key = record.native_key()
-    if key is None or record.record_mode == "historical":
+    if key is None:
         return SessionModelRefreshOutput(chat_id=payload.chat_id, model=record.model)
     token = observe_session_model(roots.runtime_root, key, project_root=record.control_root)
     model = token or index.last_executed_models({(record.harness, key.session_id)}).get(
