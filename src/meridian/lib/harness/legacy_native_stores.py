@@ -44,9 +44,13 @@ class LegacyNativeStores:
         chat: SessionRecord,
         spawns: list[SpawnRecord],
         recorded_cwds: set[Path],
+        *,
+        runtime_root: Path | None = None,
     ) -> set[Path]:
         if chat.native_store:
             return {Path(chat.native_store)}
+        from meridian.lib.state import spawn_store
+
         adapter = get_default_harness_registry().get(HarnessId(chat.harness))
         facts = [chat, *spawns]
         cwds = {
@@ -57,11 +61,15 @@ class LegacyNativeStores:
         }
         cwds.update(recorded_cwds)
         # Snapshots contain explicitly recorded env, not today's shell configuration.
-        envs = [
-            spawn.launch_policy_snapshot.env
-            for spawn in spawns
-            if spawn.launch_policy_snapshot and spawn.launch_policy_snapshot.env
-        ]
+        envs: list[dict[str, str]] = []
+        for spawn in spawns:
+            snapshot = (
+                spawn_store.get_spawn_launch_policy_snapshot(runtime_root, spawn)
+                if runtime_root is not None
+                else spawn.launch_policy_snapshot
+            )
+            if snapshot and snapshot.env:
+                envs.append(snapshot.env)
         if chat.harness == "claude":
             env = {"HOME": str(get_home_path())}
             if chat.claude_config_dir:

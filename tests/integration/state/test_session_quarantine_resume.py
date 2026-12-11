@@ -10,6 +10,7 @@ import pytest
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.launch_lock import LaunchSlot
+from meridian.lib.state.spawn.repository import MAX_STATE_VERSION
 
 
 def _stopped_chat(runtime_root: Path) -> str:
@@ -105,9 +106,13 @@ _NEWER_ERROR = "written by a newer Meridian"
         pytest.param("other", 3, True, None, id="invalid-v3-other-chat-held-lock"),
         pytest.param(None, 3, True, _OWNERSHIP_ERROR, id="invalid-v3-chatless-held-lock"),
         pytest.param(None, 3, False, None, id="invalid-v3-chatless-free-lock"),
-        pytest.param("same", 5, True, _NEWER_ERROR, id="newer-format-same-chat-held-lock"),
-        pytest.param("same", 5, False, None, id="newer-format-same-chat-free-lock"),
-        pytest.param(None, 5, True, None, id="newer-format-chatless-held-lock"),
+        pytest.param(
+            "same", MAX_STATE_VERSION + 1, True, _NEWER_ERROR, id="newer-format-same-chat-held-lock"
+        ),
+        pytest.param(
+            "same", MAX_STATE_VERSION + 1, False, None, id="newer-format-same-chat-free-lock"
+        ),
+        pytest.param(None, MAX_STATE_VERSION + 1, True, None, id="newer-format-chatless-held-lock"),
     ],
 )
 def test_quarantined_row_ownership_decides_resume(

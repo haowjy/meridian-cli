@@ -193,7 +193,9 @@ def _resolve_spawn_reference(
         source_control_root=source_control_root,
         source_execution_cwd=source_execution_cwd,
         source_native_store=bound_session.native_store if bound_session else None,
-        source_launch_policy_snapshot=row.launch_policy_snapshot,
+        source_launch_policy_snapshot=spawn_store.get_spawn_launch_policy_snapshot(
+            runtime_root, row
+        ),
         source_goal=row.goal,
     )
 

@@ -93,6 +93,11 @@ class RuntimePaths(BaseModel):
 
         return self.root_dir / "work-items"
 
+    @property
+    def policies_dir(self) -> Path:
+
+        return self.root_dir / "policies"
+
     @classmethod
     def from_root_dir(cls, root_dir: Path) -> Self:
 

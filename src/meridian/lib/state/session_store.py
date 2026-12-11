@@ -41,6 +41,7 @@ from meridian.lib.state.native_identity import (
     NativeSessionUnavailable,
 )
 from meridian.lib.state.paths import RuntimePaths, normalize_path_for_write
+from meridian.lib.state.policy_store import resolve_policy, write_policy
 from meridian.lib.state.session_fold import (
     ConversationModelSelection as ConversationModelSelection,
 )
@@ -342,6 +343,10 @@ def _append_session_rows(data_path: Path, rows: Iterable[BaseModel]) -> None:
                 event, (SessionUpdateEvent, SessionStopEvent, SessionRelocateEvent)
             ),
         )
+        if payload.get("launch_policy_snapshot") is None:
+            payload.pop("launch_policy_snapshot", None)
+        if payload.get("launch_policy_hash") is None:
+            payload.pop("launch_policy_hash", None)
         unsupported = UnsupportedSessionRecords()
         if not supported_session_event_version(payload, unsupported):
             unsupported.require_supported(data_path)
@@ -786,11 +791,12 @@ def update_session_launch_policy(
 ) -> None:
     """Make the final launch policy owned by this exact conversation generation."""
 
+    policy_hash = write_policy(runtime_root, snapshot)
     event = SessionUpdateEvent(
         chat_id=ChatId(chat_id),
         harness_session_id=None,
         session_instance_id=session_instance_id,
-        launch_policy_snapshot=snapshot,
+        launch_policy_hash=policy_hash,
     )
     append_chat_rows(runtime_root, {chat_id: [event]})
 
@@ -938,7 +944,11 @@ def get_initial_model_selection(
         (update.spawn_id for update in generation_updates if update.spawn_id),
         None,
     )
-    snapshot = start.launch_policy_snapshot or _linked_spawn_policy(runtime_root, spawn_id)
+    snapshot = resolve_policy(
+        runtime_root,
+        policy_hash=start.launch_policy_hash,
+        inline=start.launch_policy_snapshot,
+    ) or _linked_spawn_policy(runtime_root, spawn_id)
     selection = ConversationModelSelection(
         requested_token=start.model or None,
         selected_token=start.model or None,
@@ -1337,7 +1347,11 @@ def get_session_launch_policy_snapshot(
     record: SessionRecord,
 ) -> LaunchPolicySnapshot | None:
     """The generation's own policy; pre-snapshot generations read their exact run."""
-    return record.launch_policy_snapshot or _linked_spawn_policy(runtime_root, record.spawn_id)
+    return resolve_policy(
+        runtime_root,
+        policy_hash=record.launch_policy_hash,
+        inline=record.launch_policy_snapshot,
+    ) or _linked_spawn_policy(runtime_root, record.spawn_id)
 
 
 def _linked_spawn_policy(runtime_root: Path, spawn_id: str | None) -> LaunchPolicySnapshot | None:
@@ -1345,7 +1359,9 @@ def _linked_spawn_policy(runtime_root: Path, spawn_id: str | None) -> LaunchPoli
     from meridian.lib.state import spawn_store
 
     row = spawn_store.get_spawn(runtime_root, spawn_id) if spawn_id else None
-    return row.launch_policy_snapshot if row is not None else None
+    return (
+        spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row) if row is not None else None
+    )
 
 
 def get_or_create_observed_chat(
@@ -1427,7 +1443,13 @@ def _get_or_create_observed_chat_locked(
     generation = uuid.uuid4().hex
     now = utc_now_iso()
     settings = source.model_dump(include=set(SessionSettings.model_fields))
-    settings["launch_policy_snapshot"] = get_session_launch_policy_snapshot(runtime_root, source)
+    settings["launch_policy_snapshot"] = None
+    policy_hash = source.launch_policy_hash
+    if policy_hash is None:
+        source_snapshot = get_session_launch_policy_snapshot(runtime_root, source)
+        if source_snapshot is not None:
+            policy_hash = write_policy(runtime_root, source_snapshot)
+    settings["launch_policy_hash"] = policy_hash
     start = SessionStartEvent(
         chat_id=ChatId(chat_id),
         history_id=uuid.uuid4(),

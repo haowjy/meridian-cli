@@ -1,4 +1,4 @@
-"""Spawn state-file (v3, v4) persistence helpers.
+"""Spawn state-file (v3, v4, v5) persistence helpers.
 
 The helpers in this module persist one ``state.json`` per spawn under the
 runtime spawns directory.
@@ -30,7 +30,7 @@ from meridian.lib.state.paths import LaunchPaths, launch_archive
 from meridian.lib.state.spawn.model import SpawnRecord, SpawnStateFields
 from meridian.lib.utils.json_shapes import json_object
 
-MAX_STATE_VERSION = 4
+MAX_STATE_VERSION = 5
 OBSOLETE_BOUNDARY_FIELDS = frozenset(
     {"entry_chat_id", "exit_chat_id", "exit_identity", "trampoline_successor_id"}
 )
@@ -43,13 +43,13 @@ OBSOLETE_SPAWN_REMEDY = (
 
 
 class StoredSpawnState(SpawnStateFields):
-    """On-disk ``state.json`` representation: v3, or v4 when ``launch`` is present.
+    """On-disk ``state.json`` representation: v3, v4 (``launch``), or v5 (``launch_policy_hash``).
 
     The prompt body is stored separately in ``starting-prompt.md``; this model
     keeps only ``prompt_length`` metadata so state reads can stay lightweight.
     """
 
-    v: Literal[3, 4]
+    v: Literal[3, 4, 5]
     prompt_length: int | None = None
 
     @model_validator(mode="after")
@@ -58,19 +58,27 @@ class StoredSpawnState(SpawnStateFields):
 
         if (self.status in TERMINAL_SPAWN_STATUSES) != (self.terminal is not None):
             raise ValueError("terminal status and terminal facts must appear together")
-        if (self.v == 4) != (self.launch is not None):
-            raise ValueError("state v4 and the launch field must appear together")
+        if self.v == 3 and (self.launch is not None or self.launch_policy_hash is not None):
+            raise ValueError("state v3 cannot carry launch or launch_policy_hash")
+        if self.v == 4 and (self.launch is None or self.launch_policy_hash is not None):
+            raise ValueError("state v4 requires launch and cannot carry launch_policy_hash")
+        if self.v == 5 and self.launch_policy_hash is None:
+            raise ValueError("state v5 requires launch_policy_hash")
         return self
 
     @model_serializer(mode="wrap")
-    def _omit_v4_fields_from_v3(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A v3 row carries none of the v4 fields: older builds quarantine unknown keys."""
+    def _omit_absent_version_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Omit fields not present in the row's version so older readers don't see unknown keys."""
         data = cast("dict[str, Any]", handler(self))
         if self.launch is None:
             for name in V4_ONLY_FIELDS:
                 data.pop(name, None)
             if isinstance(data.get("terminal"), dict):
                 data["terminal"].pop("harness_cumulative", None)
+        if self.launch_policy_hash is None:
+            data.pop("launch_policy_hash", None)
+        if self.launch_policy_snapshot is None:
+            data.pop("launch_policy_snapshot", None)
         return data
 
 
@@ -201,10 +209,11 @@ def record_to_stored_state(
     and a row without one stays v3 and carries none of the v4 fields.
     """
 
+    version = 5 if record.launch_policy_hash is not None else 4 if record.launch is not None else 3
     return StoredSpawnState.model_validate(
         {
             **record.model_dump(exclude={"prompt"}),
-            "v": 4 if record.launch is not None else 3,
+            "v": version,
             "prompt_length": len(record.prompt) if record.prompt is not None else None,
         }
     )

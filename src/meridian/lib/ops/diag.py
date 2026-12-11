@@ -361,6 +361,12 @@ def _doctor_local(
         if orphan_runs > 0:
             repaired.append("orphan_runs")
 
+    if is_root_side_effect_process():
+        from meridian.lib.state.policy_store import compact_inline_policies
+
+        if compact_inline_policies(runtime_root).total > 0:
+            repaired.append("inline_policy_snapshots")
+
     spawn_scan = spawn_store.list_spawns(runtime_root)
     spawns = spawn_scan.records
     obsolete_count = sum(report.obsolete for report in spawn_scan.quarantines)

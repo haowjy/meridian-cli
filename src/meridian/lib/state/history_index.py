@@ -700,7 +700,7 @@ class HistoryIndex:
                         record.stopped_at,
                         canonical_time(record.stopped_at or record.started_at),
                         history_id,
-                        record.model_dump_json(),
+                        record.model_dump_json(exclude={"launch_policy_snapshot"}),
                     ),
                 )
                 source_id = f"session:{chat}:{generation}"
@@ -733,7 +733,7 @@ class HistoryIndex:
                             chat,
                             chat_ordinals[chat],
                             latest_blank.get(chat),
-                            records[chat].model_dump_json(),
+                            records[chat].model_dump_json(exclude={"launch_policy_snapshot"}),
                         )
                         for chat in dirty_chats
                     ],

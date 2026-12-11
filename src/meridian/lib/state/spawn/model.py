@@ -247,6 +247,7 @@ class SpawnStateFields(BaseModel):
     runner_exit: RunnerExitFacts | None = None
     cancel_intent: CancelIntent | None = None
     terminal: TerminalFacts | None = None
+    launch_policy_hash: str | None = None
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
     # State v4 (spawn-level). ``launch`` absent is a v3 row: its launch 1 lives in the spawn
     # directory, and the other two fields are never written for it.
@@ -294,13 +295,16 @@ class SpawnRecord(SpawnStateFields):
     prompt: str | None = None
 
     def index_json(self) -> str:
-        """The history index's ``record_json``: this row without its default-valued v4 fields.
+        """The history index's ``record_json``: this row without its default-valued v4 fields
+        or bulky inline policy snapshots.
 
         Most rows are v3 or never continued, so these fields would add bytes the index
         validates on every query. ``model_validate_json`` restores the defaults, so the
-        round trip is exact.
+        round trip is exact for indexed discovery fields.
         """
-        exclude: dict[str, Any] = {}
+        exclude: dict[str, Any] = {"launch_policy_snapshot": True}
+        if self.launch_policy_hash is None:
+            exclude["launch_policy_hash"] = True
         if self.launch is None:
             exclude["launch"] = True
         if self.prior_usage == _NO_PRIOR_USAGE:

@@ -29,7 +29,7 @@ from meridian.lib.launch.request import (
 )
 from meridian.lib.launch.types import SessionMode
 from meridian.lib.platform.launch_gate import ProcessIdentity
-from meridian.lib.state import session_store
+from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.spawn_store import list_spawns
 from tests.support.claude_boundary_process import ENTRY_SESSION_TOKEN
@@ -184,12 +184,18 @@ def test_primary_claude_exec_receives_prebound_identity(
     events = [json.loads(line) for line in binding_log.read_text().splitlines()]
     assert any(row.get("harness_session_id") == native_id for row in events)
     # The entry generation owns its final policy before native execution.
-    assert any(row.get("launch_policy_snapshot") for row in events)
+    assert any(row.get("launch_policy_hash") for row in events)
+    assert not any(row.get("launch_policy_snapshot") for row in events)
     assert outcome.chat_id is not None
     record = session_store.chat_record(context.runtime_root, outcome.chat_id)
     assert record is not None
     spawn_row = list_spawns(context.runtime_root).records[0]
-    assert record.launch_policy_snapshot == spawn_row.launch_policy_snapshot is not None
+    assert record.launch_policy_hash == spawn_row.launch_policy_hash is not None
+    assert (
+        session_store.get_session_launch_policy_snapshot(context.runtime_root, record)
+        == spawn_store.get_spawn_launch_policy_snapshot(context.runtime_root, spawn_row)
+        is not None
+    )
     assert record.harness_session_id == native_id == outcome.resolved_harness_session_id
     assert record.native_store == str(
         tmp_path / "home" / ".claude" / "projects" / project_slug(root)

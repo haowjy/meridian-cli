@@ -225,6 +225,7 @@ _BARE_REARM_WARNING = (
 
 
 def _signal_refusal(
+    runtime_root: Path,
     row: SpawnRecord,
     kind: SpawnSignalKind,
     accepted: frozenset[SpawnSignalKind] | None,
@@ -251,7 +252,7 @@ def _signal_refusal(
         commands = " or ".join(f"`meridian spawn {item}`" for item in sorted(accepted))
         return f"Spawn {label} does not consume {kind} signals; it accepts only {commands}."
     if kind == "rearm":
-        snapshot = row.launch_policy_snapshot
+        snapshot = spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row)
         budget = None if snapshot is None else snapshot.execution_policy.resident_rearm_budget
         if budget is not None and row.resident_rearm_count >= budget:
             return (
@@ -300,7 +301,7 @@ def _spawn_signal_sync(
             nonlocal refusal, reported
             row = read_derived(runtime_root, stored.id) or stored
             accepted = read_accepted_signals(launch)
-            refusal = _signal_refusal(row, kind, accepted)
+            refusal = _signal_refusal(runtime_root, row, kind, accepted)
             reported = accepted is not None
             return refusal is None
 

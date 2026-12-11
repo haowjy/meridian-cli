@@ -102,6 +102,7 @@ class SessionSettings(BaseModel):
     execution_cwd: str | None = None
     claude_config_dir: str | None = None
     active_work_id: str | None = None
+    launch_policy_hash: str | None = None
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
 
@@ -218,6 +219,7 @@ class SessionUpdateEvent(BaseModel):
     history_id: uuid.UUID | None = None
     startup_attempt_id: str | None = None
     source: BindSource | None = None
+    launch_policy_hash: str | None = None
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
     def key_fields(self) -> NativeKeyFields:
@@ -533,6 +535,12 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
     if event.spawn_id is not None:
         normalized_spawn_id = event.spawn_id.strip()
         spawn_id = normalized_spawn_id or None
+    next_policy_hash = event.launch_policy_hash or existing.launch_policy_hash
+    next_policy_snapshot = (
+        None
+        if event.launch_policy_hash is not None
+        else (event.launch_policy_snapshot or existing.launch_policy_snapshot)
+    )
     records[event.chat_id] = existing.model_copy(
         update={
             "harness_session_id": harness_session_id,
@@ -542,8 +550,8 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
             "claude_config_dir": claude_config_dir,
             "spawn_id": spawn_id,
             "history_id": event.history_id or existing.history_id,
-            "launch_policy_snapshot": event.launch_policy_snapshot
-            or existing.launch_policy_snapshot,
+            "launch_policy_hash": next_policy_hash,
+            "launch_policy_snapshot": next_policy_snapshot,
         }
     )
     return True
