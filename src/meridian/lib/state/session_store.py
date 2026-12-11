@@ -612,8 +612,7 @@ def start_session(
     session_instance_id = uuid.uuid4().hex
     try:
         started_at = utc_now_iso()
-        fresh_chat = not resolved_chat_id
-        if fresh_chat:
+        if not resolved_chat_id:
             resolved_chat_id = reserve_chat_id(runtime_root)
         handle = _acquire_chat_lock(paths, resolved_chat_id)
         event = SessionStartEvent(
@@ -645,12 +644,7 @@ def start_session(
             model_selection_protocol=model_selection_protocol,
         )
         with session_writes(runtime_root):
-            # A freshly reserved machine-wide chat ID has never appeared in sessions.jsonl.
-            existing = (
-                None
-                if fresh_chat
-                else chat_record(runtime_root, resolved_chat_id, require_supported=True)
-            )
+            existing = chat_record(runtime_root, resolved_chat_id, require_supported=True)
             if existing is not None:
                 from meridian.lib.state.session_identity import live_observer_for_chat
 
