@@ -98,6 +98,9 @@ impl Run {
                 }
             });
         }
+        if fault == "eio" {
+            cmd.stderr(File::create(dir.join("holder.stderr")).unwrap());
+        }
         let holder = cmd.spawn().unwrap();
         Self {
             dir,
@@ -420,6 +423,21 @@ fn full_disk_retries_short_append() {
     assert!(File::open(r.dir.join("log")).unwrap().try_lock().is_err());
     fs::remove_file(r.dir.join("fault")).unwrap();
     r.finished("code 23 group clean");
+}
+#[test]
+fn fatal_append_releases_lock_and_stdin() {
+    let mut r = Run::launch("eio");
+    let (mut s, _, _) = r.writer();
+    send(&mut s, b"unlogged");
+    assert!(!until(|| r.holder.try_wait().unwrap()).success());
+    r.unlocked();
+    assert_eq!(r.records().len(), 1);
+    assert!(
+        fs::read_to_string(r.dir.join("holder.stderr"))
+            .unwrap()
+            .contains("os error 5")
+    );
+    until(|| r.dir.join("saw-eof").exists().then_some(()));
 }
 #[cfg(target_os = "linux")]
 #[test]

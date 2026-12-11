@@ -28,6 +28,10 @@ ssize_t fault_write(int fd, const void *buf, size_t n) {
     if (!value || fd != atoi(value) || !flag || access(flag,F_OK))
         return REAL_WRITE(fd,buf,n);
     const char *mode = getenv("HOLD_TEST_FAULT");
+    if (!strcmp(mode,"eio") && n >= 4 && !memcmp(buf,"2 in",4)) {
+        errno = EIO;
+        return -1;
+    }
     if (!strcmp(mode,"exit-full")) {
         static int blocked;
         if (blocked) {errno=ENOSPC; return -1;}
@@ -36,6 +40,8 @@ ssize_t fault_write(int fd, const void *buf, size_t n) {
             return REAL_WRITE(fd,buf,2);
         }
     } else if (!strcmp(mode,"full")) {
+        static int transient;
+        if (transient < 2) { errno = transient++ ? EINTR : EAGAIN; return -1; }
         off_t left = 4096 - lseek(fd,0,SEEK_CUR);
         if (left <= 0) { errno = ENOSPC; return -1; }
         if ((size_t)left < n) n = (size_t)left;

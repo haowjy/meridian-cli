@@ -34,7 +34,7 @@ impl Lines {
             self.prefix
                 .extend_from_slice(&bytes[..bytes.len().min(CAP - self.prefix.len())]);
             if bytes.len() != part.len() {
-                log.record(kind, self.len, &self.prefix);
+                log.record(kind, self.len, &self.prefix)?;
                 self.len = 0;
                 self.prefix.clear();
             }
@@ -168,7 +168,7 @@ pub fn run(
                     "left"
                 }
             };
-            log.event("exit", format!("{status} group {outcome}").as_bytes());
+            log.event("exit", format!("{status} group {outcome}").as_bytes())?;
             return Ok(());
         }
         if kill_at.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -228,16 +228,16 @@ pub fn run(
                     let data = &frame[1..];
                     let failure = match frame[0] {
                         b'I' if !data.contains(&b'\n') && input.open() => {
-                            input.enqueue(log, data);
+                            input.enqueue(log, data)?;
                             None
                         }
                         b'C' if data.is_empty() => {
-                            log.event("close", b"");
+                            log.event("close", b"")?;
                             input.close();
                             None
                         }
                         b'S' if data.len() == 1 && data[0] > 0 => {
-                            log.event("signal", data[0].to_string().as_bytes());
+                            log.event("signal", data[0].to_string().as_bytes())?;
                             group
                                 .signal(data[0])
                                 .err()
@@ -245,7 +245,7 @@ pub fn run(
                         }
                         b'T' if let Ok(bytes) = data.try_into() => {
                             let grace = Duration::from_millis(u32::from_be_bytes(bytes).into());
-                            log.event("stop", b"");
+                            log.event("stop", b"")?;
                             match group.signal(15) {
                                 Ok(true) => {
                                     kill_at.get_or_insert_with(|| Instant::now() + grace);

@@ -12,6 +12,24 @@ pub struct Log {
     pub seq: u64,
 }
 
+fn retry_transient<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match op() {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::StorageFull
+                        | io::ErrorKind::Interrupted
+                        | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                thread::sleep(Duration::from_millis(100))
+            }
+            result => return result,
+        }
+    }
+}
+
 impl Log {
     pub fn new(file: File) -> io::Result<Self> {
         let end = file.metadata()?.len();
@@ -21,37 +39,39 @@ impl Log {
             log.file.read_exact_at(&mut last, end - 1)?;
             if last != *b"\n" {
                 // Never turn a torn but otherwise parseable record into evidence.
-                log.write(b"?\n");
+                log.write(b"?\n")?;
             }
         }
         Ok(log)
     }
 
-    fn write(&mut self, mut bytes: &[u8]) {
+    fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
-            match self.file.write(bytes) {
-                Ok(n) if n > 0 => {
-                    self.end += n as u64;
-                    bytes = &bytes[n..];
-                }
-                _ => thread::sleep(Duration::from_millis(100)),
+            let n = retry_transient(|| self.file.write(bytes))
+                .map_err(|e| io::Error::other(format!("writing holder log: {e}")))?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "writing holder log",
+                ));
             }
+            self.end += n as u64;
+            bytes = &bytes[n..];
         }
+        Ok(())
     }
 
-    pub fn record(&mut self, kind: &str, len: u64, data: &[u8]) {
+    pub fn record(&mut self, kind: &str, len: u64, data: &[u8]) -> io::Result<()> {
         self.seq += 1;
-        self.write(format!("{} {kind} {len}\t", self.seq).as_bytes());
-        self.write(data);
-        self.write(b"\t!\n");
+        self.write(format!("{} {kind} {len}\t", self.seq).as_bytes())?;
+        self.write(data)?;
+        self.write(b"\t!\n")
     }
-    pub fn event(&mut self, kind: &str, data: &[u8]) {
-        self.record(kind, data.len() as u64, data);
+    pub fn event(&mut self, kind: &str, data: &[u8]) -> io::Result<()> {
+        self.record(kind, data.len() as u64, data)
     }
-    pub fn sync(&self) {
-        while self.file.sync_all().is_err() {
-            thread::sleep(Duration::from_millis(100));
-        }
+    pub fn sync(&self) -> io::Result<()> {
+        retry_transient(|| self.file.sync_all())
     }
 }
 
@@ -80,10 +100,11 @@ impl Input {
     pub fn open(&self) -> bool {
         self.pipe.is_some() && !self.closing
     }
-    pub fn enqueue(&mut self, log: &mut Log, data: &[u8]) {
+    pub fn enqueue(&mut self, log: &mut Log, data: &[u8]) -> io::Result<()> {
         self.cursor.get_or_insert(Cursor::Header(log.end));
-        log.event("in", data);
+        log.event("in", data)?;
         self.tail = log.end;
+        Ok(())
     }
     pub fn close(&mut self) {
         self.closing = true;

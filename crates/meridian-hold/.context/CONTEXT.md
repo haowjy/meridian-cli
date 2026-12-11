@@ -53,7 +53,9 @@ invalidate it: merely adding LF could complete a record that never committed.
 
 Appends reach the kernel before acting; short writes resume at the unwritten
 suffix. No per-line fsync or machine power-loss guarantee. ENOSPC stalls all
-appends and eventually the harness's output pipes. Exit is synced before the
+appends and eventually the harness's output pipes. Only ENOSPC, EINTR and
+EAGAIN are retried; any other log write or sync error ends the holder with a
+stderr diagnostic. Exit is synced before the
 holder closes the log.
 
 ## Writing
@@ -118,6 +120,9 @@ If the holder dies before logging exit, status cannot be recovered.
 | Exit is final even with no client; a surviving group member cannot keep the output pipe open forever | exit_without_writer |
 | Stalled reader cannot block output; long records keep a bounded prefix | stalled_reader_cannot_block_output |
 | Short write followed by ENOSPC propagates backpressure; recovery loses/duplicates no lines and a stalled exit append retains the lock | full_disk_retries_short_append |
+| Permanent append failure releases the lock and stdin with a diagnostic | fatal_append_releases_lock_and_stdin |
+| Refused TERM or KILL and stop racing a zombie leader preserve exit status | stop_signal_failure_does_not_lose_status, stop_racing_exit_preserves_status |
+| A surviving group member prevents cleanup certification | failed_group_cleanup_is_recorded |
 | A Linux worker that starts its own session survives | adopted_detached_worker_survives |
 
 Windows compiles a refusal, not a weaker protocol: suspended creation and

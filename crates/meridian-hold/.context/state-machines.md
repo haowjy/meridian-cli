@@ -33,6 +33,6 @@ stateDiagram-v2
     open --> vacant: drainOldWriter / EOF
 ```
 
-A short or failed append stays in the same append action until the complete
-trailer is written. A separate stdin cursor advances through logged inputs;
+Short writes resume at the unwritten suffix. Transient errors delay the
+append; permanent log errors terminate the holder. A separate stdin cursor advances through logged inputs;
 it does not own the writer slot.

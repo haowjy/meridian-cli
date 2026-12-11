@@ -340,14 +340,14 @@ pub fn run() -> io::Result<()> {
         birth(child.group.pid)?,
         child.group.pid
     );
-    log.event("start", facts.as_bytes());
+    log.event("start", facts.as_bytes())?;
     release.write_all(&[1])?;
     drop(release);
-    let result = serve::run(listener, &path.0, child, &facts, &mut log);
-    log.sync();
+    serve::run(listener, &path.0, child, &facts, &mut log)?;
+    log.sync()?;
     drop(log);
     drop(path);
-    result
+    Ok(())
 }
 
 pub fn queued(fd: RawFd) -> io::Result<usize> {
