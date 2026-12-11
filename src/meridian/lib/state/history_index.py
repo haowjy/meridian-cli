@@ -1883,12 +1883,12 @@ def indexed_session_records(
     if not selected:
         return []
     try:
-        (runtime_root / "sessions.jsonl").stat()
-    except FileNotFoundError:
-        return []
-    try:
+        if not (runtime_root / "sessions.jsonl").exists():
+            return []
         return HistoryIndex(runtime_root).sessions(chat_ids=selected, deadline=deadline)
-    except INDEX_READ_ERRORS:
+    except (*INDEX_READ_ERRORS, ValueError):
+        # Catch-up folds the whole project; a malformed unrelated record must not
+        # block a keyed read. The authority still reports failures in the selected chats.
         return _authoritative_session_records(runtime_root, selected)
 
 
