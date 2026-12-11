@@ -72,7 +72,7 @@ that many bytes. First byte is the opcode:
 | I | Any bytes except LF | Append in; write the payload plus LF to stdin in FIFO order. |
 | C | None | Refuse further inputs and close stdin after queued lines. |
 | S | One nonzero unsigned byte | Signal the harness group immediately. |
-| T | None | TERM the group, escalate to KILL after 200 ms if still running. |
+| T | Four-byte big-endian grace in milliseconds (u32) | TERM the group, escalate to KILL after the grace if the leader is still running. Disconnect does not cancel or extend the deadline. |
 
 No per-request success reply. Bad length gets `ERR length\n` and disconnect
 (the next frame boundary is unknown). Unsupported opcodes, bad payloads or
@@ -94,7 +94,8 @@ reply to a different writer. Harness acknowledgement belongs in its output.
 
 **Exit fence.** Observe the leader's exit without reaping it. Drain the bytes
 already queued on each output pipe; do not wait for a descendant to close its
-copy. TERM/grace/KILL the group, reap the reserved leader, then probe for an empty
+copy. For exit cleanup, TERM the group, allow a fixed 200 ms grace, then KILL.
+Reap the reserved leader, then probe for an empty
 group before recording exit.
 A numeric group ID is never signalled after reaping its leader. On Linux,
 reap exited adoptees without signalling or waiting for workers outside the group; no other thread reaps and releases their PIDs. macOS has no equivalent

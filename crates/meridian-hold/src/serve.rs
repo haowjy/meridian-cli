@@ -233,11 +233,11 @@ pub fn run(
                                 .err()
                                 .map(|_| b"ERR signal\n".as_slice())
                         }
-                        b'T' if data.is_empty() => {
+                        b'T' if let Ok(bytes) = data.try_into() => {
+                            let grace = Duration::from_millis(u32::from_be_bytes(bytes).into());
                             log.event("stop", b"");
                             group.signal(15)?;
-                            kill_at
-                                .get_or_insert_with(|| Instant::now() + Duration::from_millis(200));
+                            kill_at.get_or_insert_with(|| Instant::now() + grace);
                             None
                         }
                         _ => Some(b"ERR request\n".as_slice()),

@@ -256,7 +256,13 @@ fn concurrent_writer_refused() {
     until(|| r.dir.join("ignoring").exists().then_some(()));
     s.write_all(&frame(b'S', &[15])).unwrap();
     s.write_all(&frame(b'T', b"")).unwrap();
+    s.read_exact(&mut refused).unwrap();
+    assert_eq!(&refused, b"ERR request\n");
+    let start = Instant::now();
+    s.write_all(&frame(b'T', &700_u32.to_be_bytes())).unwrap();
+    drop(s);
     r.finished("signal 9 group clean");
+    assert!(start.elapsed() >= Duration::from_millis(700));
 }
 #[test]
 fn killed_holder_releases_lock_and_stdin() {
