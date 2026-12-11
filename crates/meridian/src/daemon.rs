@@ -21,7 +21,7 @@ use crate::{
     holder::{self, Lock},
     launch, platform,
     run::{Run, outcome},
-    state::{self, Birth, Effect, Entry, Intent, IntentState, Limits, Sandbox, Status, Thread},
+    state::{self, Birth, Effect, Entry, Limits, Sandbox, Status, Thread},
     wire::{self, Cancel, Create, Error, Hello, PythonCaller, Reply, Request, Target, Wait},
 };
 
@@ -57,7 +57,6 @@ struct Daemon {
 }
 
 pub async fn serve(home: PathBuf, image: PathBuf) -> Result<()> {
-    platform::check_start_boundary()?;
     let run_dir = home.join("run");
     fs::create_dir_all(&run_dir)?;
     let lock = state::lock_file(&run_dir.join("daemon.lock"))?;
@@ -78,8 +77,11 @@ pub async fn serve(home: PathBuf, image: PathBuf) -> Result<()> {
     let stamp = platform::image_stamp(&std::env::current_exe()?)?;
     let threads = state::load_threads(&home)?;
     let key_path = run_dir.join("key");
-    let key = match fs::read(&key_path) {
-        Ok(key) => key,
+    let key = match fs::symlink_metadata(&key_path) {
+        Ok(_) => {
+            platform::check_owned_path(&key_path, 0o600, false)?;
+            fs::read(&key_path)?
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             ensure!(
                 !threads
@@ -239,21 +241,15 @@ impl Daemon {
                     self.live.insert(handle, Run::new(thread, None, None)?);
                 }
                 None if !thread.status.done() => {
-                    if !thread.intents.contains_key(&thread.birth.prompt_id) {
-                        thread.append(Entry::IntentJournaled(Intent {
-                            id: thread.birth.prompt_id,
-                            ask: None,
-                            state: IntentState::NotSent,
-                        }))?;
-                    }
-                    thread.append(Entry::Reconciled {
-                        effects: vec![Effect::PromptEnded(outcome(
-                            thread,
-                            None,
-                            None,
-                            Some("daemon stopped before process start"),
-                        ))],
-                    })?;
+                    let mut effects: Vec<_> =
+                        thread.unsent_unjournaled_prompt().into_iter().collect();
+                    effects.push(Effect::PromptEnded(outcome(
+                        thread,
+                        None,
+                        None,
+                        Some("daemon stopped before process start"),
+                    )));
+                    thread.append(Entry::Reconciled { effects })?;
                 }
                 _ => {}
             }

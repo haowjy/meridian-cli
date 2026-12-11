@@ -25,7 +25,24 @@ fn main() -> anyhow::Result<()> {
         stdout.write_all(b"\n")?;
         stdout.flush()
     };
-    let mut stdin = io::stdin().lock().lines();
+    let mut stdin = io::stdin().lock().lines().map(|line| -> io::Result<_> {
+        let line = line?;
+        if let Some(path) = std::env::var_os("FAKE_CLAUDE_READS") {
+            let mut reads = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?;
+            writeln!(reads, "{line}")?;
+        }
+        Ok(line)
+    });
+    let gate = |phase| {
+        if std::env::var("FAKE_CLAUDE_GATE").as_deref() == Ok(phase) {
+            while std::path::Path::new("gate").exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
     if std::env::var("FAKE_CLAUDE_MODE").as_deref() == Ok("ignore_stdin") {
         loop {
             std::thread::park();
@@ -43,12 +60,19 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_default()
             .to_owned()
     });
+    let delay = Duration::from_millis(
+        std::env::var("FAKE_CLAUDE_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(300),
+    );
     if mode == "exit_before_queued" {
         return Ok(());
     }
     if mode == "slow" {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(delay);
     }
+    gate("queued");
     for state in ["queued", "started"] {
         let mut row = fixture
             .iter()
@@ -69,6 +93,7 @@ fn main() -> anyhow::Result<()> {
         };
         let answer: Value = serde_json::from_str(&line)?;
         assert_eq!(answer["response"]["request_id"], ask["request_id"]);
+        gate("tool_result");
         let row = fixture.iter().find(|r| r["type"] == "user").unwrap();
         emit(row.clone())?;
     }
@@ -79,11 +104,12 @@ fn main() -> anyhow::Result<()> {
         .clone();
     text["message"]["content"][0]["text"] = json!("pineapple");
     emit(text)?;
+    gate("result");
     if mode == "exit_mid_turn" {
         std::process::exit(23);
     }
     if mode == "slow" {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(delay);
     }
     let mut result = fixture
         .iter()

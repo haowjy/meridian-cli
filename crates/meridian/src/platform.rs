@@ -1,5 +1,5 @@
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs, io,
     os::unix::{
         fs::{DirBuilderExt, MetadataExt},
@@ -13,6 +13,21 @@ use anyhow::{Context, Result, ensure};
 
 use crate::state::hash;
 
+pub fn check_owned_path(path: &Path, mode: u32, directory: bool) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    let expected_kind = if directory {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    };
+    ensure!(
+        expected_kind && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o7777 == mode,
+        "unsafe state path: {}",
+        path.display()
+    );
+    Ok(())
+}
+
 pub fn socket_path(path: &Path) -> Result<PathBuf> {
     let uid = unsafe { libc::geteuid() };
     let root = PathBuf::from(format!("/tmp/meridian-next-{uid}"));
@@ -21,12 +36,7 @@ pub fn socket_path(path: &Path) -> Result<PathBuf> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e.into()),
     }
-    let meta = fs::symlink_metadata(&root)?;
-    ensure!(
-        meta.is_dir() && meta.uid() == uid && meta.mode() & 0o7777 == 0o700,
-        "unsafe socket directory: {}",
-        root.display()
-    );
+    check_owned_path(&root, 0o700, true)?;
     Ok(root.join(format!(
         "{}.sock",
         &hash(path.as_os_str().as_encoded_bytes())[..32]
@@ -114,7 +124,7 @@ pub fn detach(image: &Path, home: &Path) -> Result<()> {
     check_start_boundary()?;
     let args = [OsStr::new("daemon"), OsStr::new("--home"), home.as_os_str()];
     #[cfg(not(feature = "crash-points"))]
-    let env: [(&str, OsString); 0] = [];
+    let env: [(&str, std::ffi::OsString); 0] = [];
     #[cfg(feature = "crash-points")]
     let env: Vec<_> = [
         "MERIDIAN_NEXT_CRASH_POINT",
@@ -153,7 +163,7 @@ pub fn detach(image: &Path, home: &Path) -> Result<()> {
             ))
             .args(["--working-directory=/", "/usr/bin/env", "-i"])
             .args(env.iter().map(|(key, value)| {
-                let mut pair = OsString::from(format!("{key}="));
+                let mut pair = std::ffi::OsString::from(format!("{key}="));
                 pair.push(value);
                 pair
             }))

@@ -19,6 +19,7 @@ pub async fn main(command: Command) -> Result<()> {
     let image = platform::invoked_image()?;
     match command {
         Command::Daemon { home } => {
+            platform::check_start_boundary()?;
             let home = resolve_home(home)?;
             let image = if image == home.join("run/bin/meridian") {
                 fs::read_link(image)?
@@ -137,11 +138,13 @@ fn resolve_home(override_path: Option<PathBuf>) -> Result<PathBuf> {
         .recursive(true)
         .mode(0o700)
         .create(&resolved)?;
+    platform::check_owned_path(&resolved, 0o700, true)?;
     let run = resolved.join("run");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&run)?;
+    platform::check_owned_path(&run, 0o700, true)?;
     Ok(resolved)
 }
 

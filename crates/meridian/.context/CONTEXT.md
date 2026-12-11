@@ -52,3 +52,16 @@ can safely republish the same content after any interrupted write.
   that replacing the daemon does not stop its holders. A Linux holder is a
   subreaper; a daemon double-forked from inside such a holder without the user
   service manager can be adopted by and cleaned up with it.
+
+## Crash fixtures
+
+Build with `cargo build --locked -p meridian-hold -p meridian --features meridian/crash-points`.
+Set `MERIDIAN_NEXT_CRASH_POINT` on daemon startup to abort once it reaches a named
+seam. Clear it before starting the recovery daemon. For test launches,
+`MERIDIAN_NEXT_TEST_CLAUDE` and `MERIDIAN_NEXT_TEST_MARS` override the executable paths,
+`MERIDIAN_NEXT_TEST_HOLDER_DELAY_MS` delays admission, and
+`MERIDIAN_NEXT_TEST_CACHE_SECS` shortens warm retention. Pass
+`FAKE_CLAUDE_MODE=slow|ask|exit_before_queued|exit_mid_turn|ignore_stdin` from the
+client; `FAKE_CLAUDE_DELAY_MS` controls the two pauses in `slow`. The other
+test modes are inferred from the prompt when the mode variable is absent;
+`ignore_stdin` must be set in the environment because it never reads the prompt.

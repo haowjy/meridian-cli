@@ -249,10 +249,22 @@ impl Thread {
         for effect in effects {
             match effect {
                 Effect::IntentState { id, state } => {
-                    self.intents
-                        .get_mut(&id)
-                        .context("state without an intent")?
-                        .state = state;
+                    if let Some(intent) = self.intents.get_mut(&id) {
+                        intent.state = state;
+                    } else {
+                        ensure!(
+                            id == self.birth.prompt_id && state == IntentState::NotSent,
+                            "state without an intent"
+                        );
+                        self.intents.insert(
+                            id,
+                            Intent {
+                                id,
+                                ask: None,
+                                state,
+                            },
+                        );
+                    }
                 }
                 Effect::TurnStarted => self.status = Status::Running,
                 Effect::NativeBound => self.native_bound = true,
@@ -271,6 +283,14 @@ impl Thread {
     pub fn append(&mut self, entry: Entry) -> Result<()> {
         append(&self.dir.join("journal.jsonl"), &entry)?;
         self.apply(entry)
+    }
+
+    pub fn unsent_unjournaled_prompt(&self) -> Option<Effect> {
+        let id = self.birth.prompt_id;
+        (!self.intents.contains_key(&id)).then_some(Effect::IntentState {
+            id,
+            state: IntentState::NotSent,
+        })
     }
 
     pub fn report(&self) -> PathBuf {

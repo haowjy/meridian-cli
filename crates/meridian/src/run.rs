@@ -257,8 +257,7 @@ impl Run {
     }
 
     fn end_unstarted(&mut self, thread: &mut Thread) -> Result<()> {
-        self.ensure_prompt_intent(thread)?;
-        let mut effects = Vec::new();
+        let mut effects: Vec<_> = thread.unsent_unjournaled_prompt().into_iter().collect();
         if !thread.status.done() {
             effects.push(Effect::PromptEnded(outcome(
                 thread,
@@ -273,25 +272,13 @@ impl Run {
         Ok(())
     }
 
-    fn ensure_prompt_intent(&self, thread: &mut Thread) -> Result<()> {
-        let id = thread.birth.prompt_id;
-        if !thread.intents.contains_key(&id) {
-            thread.append(Entry::IntentJournaled(Intent {
-                id,
-                ask: None,
-                state: IntentState::NotSent,
-            }))?;
-        }
-        Ok(())
-    }
-
     fn end_lost(&mut self, thread: &mut Thread, complete: bool) -> Result<()> {
-        self.ensure_prompt_intent(thread)?;
         let outputs = self.step(Input::Log(LogRecord::Exit(Exit {
             code: None,
             signal: None,
         })));
         let mut effects = self.effects(thread, outputs, None, false)?;
+        effects.extend(thread.unsent_unjournaled_prompt());
         for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
             if !effects
                 .iter()
@@ -459,10 +446,10 @@ impl Run {
             }
             if exiting {
                 crash("after_exit_seen");
-                self.ensure_prompt_intent(thread)?;
             }
             let mut effects = self.effects(thread, outputs, report, true)?;
             if exiting {
+                effects.extend(thread.unsent_unjournaled_prompt());
                 for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
                     if !effects
                         .iter()
