@@ -102,7 +102,7 @@ jobs:
       # Members that claim to build on Windows; checked, not linked or tested.
       - name: Windows compile check
         if: hashFiles('crates/meridian-hold/Cargo.toml') != ''
-        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian-hold
+        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian-hold -p meridian-harness -p meridian
 
   runtime-extensions:
     runs-on: ubuntu-latest

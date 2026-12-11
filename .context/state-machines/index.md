@@ -19,6 +19,14 @@ reasons, and what a rewrite could drop.
 | An inbox message | waiting, taken, pruned | [inbox](../../src/meridian/lib/inbox/.context/state-machines.md) |
 | An agy watcher | one background command that wakes an idle agy conversation | [agy](../../src/meridian/lib/harness/agy/.context/state-machines.md) |
 
+## The Rust Meridian (step 1, beside Python)
+
+| Machine | What it is the state of | Page |
+|---|---|---|
+| A holder's lifetime and writer fence | one harness process under `meridian-hold` | [meridian-hold](../../crates/meridian-hold/.context/state-machines.md) |
+| A Claude process, its turn, an ask, an intent | the Claude stdio adapter | [meridian-harness](../../crates/meridian-harness/.context/state-machines.md) |
+| Launch and recovery; intent and explicit wait | the daemon's view of a thread's process | [meridian](../../crates/meridian/.context/state-machines.md) |
+
 A launch's startup phases (`launching_subprocess` to `harness.ready`) are telemetry, not stored
 state, and have no page.
 
