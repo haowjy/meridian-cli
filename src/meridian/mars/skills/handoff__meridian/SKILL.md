@@ -51,10 +51,10 @@ the end of its log, search), in the same project or another.
   `meridian work start`. In another project, omit `--work` unless attaching to or creating
   an item there (`--from` still names this session's work directory by path).
 - **`--task-dir /absolute/task/directory`**: Pass when the new lead should work in a
-  directory other than the one it would otherwise get—a git worktree instead of the project
+  directory other than the one it would otherwise get: a git worktree instead of the project
   root, or the project root when an inherited work item points to a worktree. `--from` does
   not copy this session's `--task-dir`; it only inherits a task directory recorded on the
   attached work item.
 - **From your own shell**: `MERIDIAN_PROJECT_DIR` is set there and wins over `cd`, so a
-  command your shell runs in another project needs `-C /other/project`. A person's terminal,
-  or one opened with `hc run`, needs no `-C`.
+  command your shell runs in another project needs `-C /other/project`. A terminal the user
+  types into doesn't have it and needs no `-C`.

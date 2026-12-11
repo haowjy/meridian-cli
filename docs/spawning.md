@@ -433,10 +433,11 @@ $ head -20 c21569.md
 
 A running primary can't be continued while it runs, so its block offers `--fork` instead. For a
 spawn the commands are `meridian spawn --continue` and `--from`, and a running spawn's block
-says to message it. Each command is on one line, ready to paste; `-C` is added outside the session's project so the
-new or forked session starts there (a post-0.28 ID does not need `-C` on its own). For a spawn, "What it was asked" quotes its brief: the launch facts
-and `--from` context Meridian put above the brief are left out. The asked and ended turns are
-cut at 15 lines; the full text follows in the transcript.
+says to message it. Each command is on one line, ready to paste; outside the session's project,
+`-C` is added so a new or forked session starts in that project. For a spawn, "What it was
+asked" quotes its brief: the launch facts and `--from` context Meridian put above the brief
+are left out. The asked and ended turns are cut at 15 lines; the full text follows in the
+transcript.
 
 ### Go back to the terminal a session ran in
 
