@@ -6,13 +6,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #ifdef __APPLE__
+static int fault_kill(pid_t pid, int sig);
 static ssize_t fault_write(int fd, const void *buf, size_t n);
 __attribute__((used, section("__DATA,__interpose")))
-static const void *interpose[] = { (void *)fault_write, (void *)write };
+static const void *interpose[] = { (void *)fault_write, (void *)write, (void *)fault_kill, (void *)kill };
+#define REAL_KILL kill
 #define REAL_WRITE write
 #else
+#define fault_kill kill
+#define REAL_KILL ((int(*)(pid_t,int))dlsym(RTLD_NEXT,"kill"))
 #define fault_write write
 #define REAL_WRITE ((ssize_t(*)(int,const void*,size_t))dlsym(RTLD_NEXT,"write"))
 #endif
@@ -34,10 +39,27 @@ ssize_t fault_write(int fd, const void *buf, size_t n) {
         off_t left = 4096 - lseek(fd,0,SEEK_CUR);
         if (left <= 0) { errno = ENOSPC; return -1; }
         if ((size_t)left < n) n = (size_t)left;
-    } else if (!strcmp(mode,"torn") || (n == 3 && !memcmp(buf,"\t!\n",3))) {
+    } else if (!strcmp(mode,"torn") || (!strcmp(mode,"named") && n == 3 && !memcmp(buf,"\t!\n",3))) {
         ssize_t count = REAL_WRITE(fd,buf,!strcmp(mode,"torn") ? 1 : n);
         raise(SIGSTOP);
         return count;
     }
     return REAL_WRITE(fd,buf,n);
+}
+
+int fault_kill(pid_t pid, int sig) {
+    const char *mode = getenv("HOLD_TEST_FAULT");
+    static int raced;
+    if (!raced && pid < 0 && sig == SIGTERM && mode && !strcmp(mode,"exit-race")) {
+        raced = 1;
+        if (REAL_KILL(-pid,SIGKILL)) abort();
+        siginfo_t status;
+        if (waitid(P_PID,(id_t)-pid,&status,WEXITED|WNOWAIT)) abort();
+    }
+    if (pid < 0 && mode && (!strcmp(mode,"deny-term") || !strcmp(mode,"deny-kill"))
+        && sig == (!strcmp(mode,"deny-term") ? SIGTERM : SIGKILL)) {
+        errno = EPERM;
+        return -1;
+    }
+    return REAL_KILL(pid,sig);
 }

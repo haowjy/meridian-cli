@@ -8,6 +8,7 @@ while IFS= read -r line; do
         quit) exit 23 ;;
         burst) awk 'BEGIN {for(i=0;i<4096;i++) printf "%06d:%0250d\n",i,0}'; touch burst-done ;;
         long) awk 'BEGIN {for(i=0;i<1100000;i++) printf "x"; print ""}' ;;
+        trap-term) trap '' TERM; touch ignoring ;;
         ignore) trap '' TERM; touch ignoring; sleep 20 ;;
         residual) sh -c 'trap "" TERM; echo $$ > residual; exec sleep 12' & ;;
         detached) setsid sh -c 'echo ready > detached; read token < release-worker; echo $token > survived' </dev/null >/dev/null 2>&1 & ;;

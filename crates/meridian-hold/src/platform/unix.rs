@@ -162,11 +162,8 @@ impl Group {
             )
         }))
     }
-    pub fn signal(&self, sig: u8) -> io::Result<()> {
-        checked(unsafe { kill(-self.pid, i32::from(sig)) }).map(|_| ())
-    }
-    pub fn finish(self) -> io::Result<bool> {
-        let remaining = |sig| match self.signal(sig) {
+    pub fn signal(&self, sig: u8) -> io::Result<bool> {
+        match checked(unsafe { kill(-self.pid, i32::from(sig)) }) {
             #[cfg(target_os = "macos")]
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 // Darwin killpg reports EPERM even for the sole zombie leader.
@@ -180,7 +177,10 @@ impl Group {
                         size_of_val(&members) as i32,
                     )
                 };
-                if n == size_of::<i32>() as i32 && members[0] == self.pid {
+                if n == size_of::<i32>() as i32
+                    && members[0] == self.pid
+                    && self.exited()?.is_some()
+                {
                     Ok(false)
                 } else {
                     Err(e)
@@ -188,10 +188,12 @@ impl Group {
             }
             Err(e) if e.raw_os_error() == Some(3) => Ok(false),
             result => result.map(|_| true),
-        };
-        if remaining(15).unwrap_or(true) {
+        }
+    }
+    pub fn finish(self) -> io::Result<bool> {
+        if self.signal(15).unwrap_or(true) {
             std::thread::sleep(Duration::from_millis(200));
-            let _ = remaining(9);
+            let _ = self.signal(9);
         }
         reap(self.pid)?;
         let deadline = Instant::now() + Duration::from_millis(200);
@@ -199,7 +201,7 @@ impl Group {
             reap_exited()?;
             // After reap the ID may be reused. Only probe it; reuse can yield
             // a conservative "left", never permission to send another signal.
-            if self.signal(0).is_err_and(|e| e.raw_os_error() == Some(3)) {
+            if checked(unsafe { kill(-self.pid, 0) }).is_err_and(|e| e.raw_os_error() == Some(3)) {
                 return Ok(true);
             }
             if Instant::now() >= deadline {

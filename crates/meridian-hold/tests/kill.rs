@@ -107,7 +107,10 @@ impl Run {
     }
     fn connect(&self) -> Option<(UnixStream, String)> {
         let mut sock = UnixStream::connect(self.dir.join("sock")).ok()?;
-        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // Darwin may have already received BUSY and EOF before setsockopt.
+        if let Err(e) = sock.set_read_timeout(Some(Duration::from_secs(2))) {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        }
         let mut msg = String::new();
         BufReader::new(&mut sock).read_line(&mut msg).ok()?;
         Some((sock, msg))
@@ -263,6 +266,50 @@ fn concurrent_writer_refused() {
     drop(s);
     r.finished("signal 9 group clean");
     assert!(start.elapsed() >= Duration::from_millis(700));
+}
+#[test]
+fn stop_signal_failure_does_not_lose_status() {
+    for mode in ["deny-term", "deny-kill"] {
+        let mut r = Run::launch(mode);
+        let (mut s, _, _) = r.writer();
+        send(&mut s, b"trap-term");
+        until(|| r.dir.join("ignoring").exists().then_some(()));
+        s.write_all(&frame(b'T', &0_u32.to_be_bytes())).unwrap();
+        let mut reply = String::new();
+        BufReader::new(&mut s).read_line(&mut reply).unwrap();
+        assert_eq!(reply, "ERR signal\n");
+        send(&mut s, b"quit");
+        r.finished("code 23 group clean");
+    }
+}
+#[test]
+fn stop_racing_exit_preserves_status() {
+    let mut r = Run::launch("exit-race");
+    let (mut s, _, _) = r.writer();
+    s.write_all(&frame(b'T', &0_u32.to_be_bytes())).unwrap();
+    r.finished("signal 9 group clean");
+}
+#[test]
+fn failed_group_cleanup_is_recorded() {
+    let mut r = Run::launch("deny-kill");
+    let (mut s, _, _) = r.writer();
+    send(&mut s, b"residual");
+    let pid = until(|| {
+        fs::read_to_string(r.dir.join("residual"))
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()
+    });
+    send(&mut s, b"quit");
+    r.finished("code 23 group left");
+    assert!(
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 #[test]
 fn killed_holder_releases_lock_and_stdin() {

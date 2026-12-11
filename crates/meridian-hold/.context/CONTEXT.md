@@ -77,6 +77,8 @@ that many bytes. First byte is the opcode:
 No per-request success reply. Bad length gets `ERR length\n` and disconnect
 (the next frame boundary is unknown). Unsupported opcodes, bad payloads or
 input after close get `ERR request\n`; a failed signal gets `ERR signal\n`.
+A failed stop escalation reports the error to stderr and to the requesting
+writer if still connected. Neither refusal discards the later exit status.
 Keep parsing after a refused frame of known length. All replies are
 nonblocking: if the entire short reply cannot be sent, disconnect. Add new
 opcodes/kinds, never reinterpret an existing one; an incompatible exchange

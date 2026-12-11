@@ -63,6 +63,7 @@ impl Lines {
 
 struct Writer {
     sock: UnixStream,
+    requested_stop: bool,
     header: [u8; 4],
     body: Vec<u8>,
     pos: usize,
@@ -130,6 +131,7 @@ fn accept(
     }
     Ok(Some(Writer {
         sock,
+        requested_stop: false,
         header: [0; 4],
         body: Vec::new(),
         pos: 0,
@@ -170,7 +172,15 @@ pub fn run(
             return Ok(());
         }
         if kill_at.is_some_and(|deadline| Instant::now() >= deadline) {
-            group.signal(9)?;
+            if let Err(e) = group.signal(9) {
+                eprintln!("stop escalation: {e}");
+                if writer
+                    .as_mut()
+                    .is_some_and(|w| w.requested_stop && !w.refuse(b"ERR signal\n"))
+                {
+                    writer = None;
+                }
+            }
             kill_at = None;
         }
         if Instant::now() >= check_path {
@@ -236,9 +246,15 @@ pub fn run(
                         b'T' if let Ok(bytes) = data.try_into() => {
                             let grace = Duration::from_millis(u32::from_be_bytes(bytes).into());
                             log.event("stop", b"");
-                            group.signal(15)?;
-                            kill_at.get_or_insert_with(|| Instant::now() + grace);
-                            None
+                            match group.signal(15) {
+                                Ok(true) => {
+                                    kill_at.get_or_insert_with(|| Instant::now() + grace);
+                                    w.requested_stop = true;
+                                    None
+                                }
+                                Ok(false) => None,
+                                Err(_) => Some(b"ERR signal\n".as_slice()),
+                            }
                         }
                         _ => Some(b"ERR request\n".as_slice()),
                     };
