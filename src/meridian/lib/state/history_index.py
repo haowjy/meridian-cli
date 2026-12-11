@@ -707,10 +707,7 @@ class HistoryIndex:
                 offset=offset,
                 extent=snapshot_extent,
             ):
-                if (
-                    isinstance(parsed_event, (SessionStartEvent, SessionUpdateEvent))
-                    and parsed_event.active_work_id
-                ):
+                if isinstance(parsed_event, SessionUpdateEvent) and parsed_event.active_work_id:
                     work_chats.add((parsed_event.active_work_id.strip(), parsed_event.chat_id))
                 if parsed_event is not None:
                     chat = parsed_event.chat_id
@@ -1623,6 +1620,17 @@ class HistoryIndex:
                 )
                 if row[0]
             }
+
+    def active_work_chat_ids(self, work_id: str, *, deadline: float | None = None) -> set[str]:
+        # work_chats records attachment updates, not a work ID carried by a start.
+        row = SESSION_CHATS.c.record_json
+        stmt = select(SESSION_CHATS.c.chat).where(
+            func.json_extract(row, "$.stopped_at").is_(None),
+            func.json_extract(row, "$.record_mode") == "live",
+            func.json_extract(row, "$.active_work_id") == work_id,
+        )
+        with self.query(deadline=deadline) as db:
+            return set(db.scalars(stmt))
 
     def recent_sessions(
         self,
