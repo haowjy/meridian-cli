@@ -222,9 +222,9 @@ def native_chats(
     unsupported = UnsupportedSessionRecords()
 
     def select(row: dict[str, object]) -> str | None:
-        if not supported_session_event_version(row, unsupported):
-            return None
         if native_id not in native_ids(row):
+            return None
+        if not supported_session_event_version(row, unsupported):
             return None
         record = _row_record(row)
         chat = record.get("chat_id")
@@ -259,9 +259,9 @@ def native_observations(
     unsupported = UnsupportedSessionRecords()
 
     def select(row: dict[str, object]) -> SessionModelObservationEvent | None:
-        if not supported_session_event_version(row, unsupported):
-            return None
         if native_id not in native_ids(row):
+            return None
+        if not supported_session_event_version(row, unsupported):
             return None
         return parse_model_observation(row)
 
