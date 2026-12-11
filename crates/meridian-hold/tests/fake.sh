@@ -10,7 +10,7 @@ while IFS= read -r line; do
         long) awk 'BEGIN {for(i=0;i<1100000;i++) printf "x"; print ""}' ;;
         ignore) trap '' TERM; touch ignoring; sleep 20 ;;
         residual) sh -c 'trap "" TERM; echo $$ > residual; exec sleep 12' & ;;
-        detached) setsid sh -c 'echo $$ > detached; exec sleep 600' </dev/null >/dev/null 2>&1 & ;;
+        detached) setsid sh -c 'echo ready > detached; read token < release-worker; echo $token > survived' </dev/null >/dev/null 2>&1 & ;;
         sleep) sleep 0.1 ;;
         *) printf 'ack:%s\n' "$line"; printf 'err:%s\n' "$line" >&2 ;;
     esac

@@ -194,21 +194,19 @@ impl Group {
             remaining(9)?;
         }
         reap(self.pid)?;
-        #[cfg(target_os = "linux")]
-        loop {
-            // Only this thread reaps. Each direct child stays ours until waitpid;
-            // killing one can reparent another generation to the subreaper.
-            let children = fs::read_to_string("/proc/thread-self/children")?;
-            if children.trim().is_empty() {
-                break;
-            }
-            for pid in children.split_whitespace() {
-                let pid = pid.parse::<i32>().map_err(io::Error::other)?;
-                checked(unsafe { kill(pid, 9) })?;
-                reap(pid)?;
-            }
-        }
+        reap_exited()?;
         Ok(())
+    }
+}
+fn reap_exited() -> io::Result<()> {
+    loop {
+        match checked(unsafe { waitpid(-1, std::ptr::null_mut(), 1) }) {
+            Ok(0) => return Ok(()),
+            Ok(_) => continue,
+            Err(e) if e.raw_os_error() == Some(10) => return Ok(()), // ECHILD
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
 }
 fn reap(pid: i32) -> io::Result<()> {

@@ -370,18 +370,25 @@ fn full_disk_retries_short_append() {
 }
 #[cfg(target_os = "linux")]
 #[test]
-fn adopted_detached_grandchild_ended_and_reaped() {
+fn adopted_detached_worker_survives() {
     let mut r = Run::launch("");
     let (mut s, _, _) = r.writer();
+    assert!(
+        Command::new("mkfifo")
+            .arg(r.dir.join("release-worker"))
+            .status()
+            .unwrap()
+            .success()
+    );
     send(&mut s, b"detached");
-    let pid = until(|| {
-        fs::read_to_string(r.dir.join("detached"))
-            .ok()?
-            .trim()
-            .parse::<u32>()
-            .ok()
-    });
+    until(|| r.dir.join("detached").exists().then_some(()));
     send(&mut s, b"quit");
     r.finished("code 23");
-    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    let writer = OpenOptions::new()
+        .write(true)
+        .custom_flags(0o4000)
+        .open(r.dir.join("release-worker"))
+        .unwrap();
+    writeln!(&writer, "alive").unwrap();
+    until(|| (fs::read_to_string(r.dir.join("survived")).ok()?.trim() == "alive").then_some(()));
 }

@@ -96,8 +96,7 @@ reply to a different writer. Harness acknowledgement belongs in its output.
 already queued on each output pipe; do not wait for a descendant to close its
 copy. Record exit, TERM/grace/KILL the group, then reap the reserved leader.
 A numeric group ID is never signalled after reaping its leader. On Linux,
-terminate and reap remaining direct children of this subreaper until none
-remain; no other thread reaps and releases their PIDs. macOS has no equivalent
+reap exited adoptees without signalling or waiting for workers outside the group; no other thread reaps and releases their PIDs. macOS has no equivalent
 for detached descendants. A killed holder closes stdin, but a running harness
 need not exit on EOF; its logged identity is the launcher's recovery target.
 If the holder dies before logging exit, status cannot be recovered.
@@ -115,7 +114,7 @@ If the holder dies before logging exit, status cannot be recovered.
 | Exit is final even with no client; a surviving group member cannot keep the output pipe open forever | exit_without_writer |
 | Stalled reader cannot block output; long records keep a bounded prefix | stalled_reader_cannot_block_output |
 | Short write followed by ENOSPC propagates backpressure; recovery loses/duplicates no lines and a stalled exit append retains the lock | full_disk_retries_short_append |
-| Detached Linux descendants do not survive or remain zombies | adopted_detached_grandchild_ended_and_reaped |
+| A Linux worker that starts its own session survives | adopted_detached_worker_survives |
 
 Windows compiles a refusal, not a weaker protocol: suspended creation and
 resume, job assignment, lock-byte handoff and local IPC must work together
