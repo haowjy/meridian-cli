@@ -77,8 +77,8 @@ narrowing outside `session_writes()` and the history mutation gate
   (one chat -> `tuple[SessionRecord, ...]`), `indexed_session_records` (chat IDs ->
   `list[SessionRecord]`), and `indexed_last_executed_model` fall back to `session_store`
   on index or catch-up validation errors (`INDEX_READ_ERRORS`, `ValueError`).
-- `HistoryIndex.snapshot()` runs one catch-up and shares one SQLite connection across
-  multiple index queries (`spawns`, `sessions`, `chat_generations`) in the same read path.
+- `HistoryIndex.snapshot()` runs one catch-up and holds a single read-only SQLite
+  transaction across multiple index queries (`spawns`, `sessions`) in the same read path.
 - `indexed_spawn_ids_for_chats` narrows loose spawn candidates for chat-scoped operations
   (returning `None` on index errors so callers fall back to scanning `spawns/`). Callers
   that mutate, cancel, or reclaim targets still verify each candidate authoritatively on disk.

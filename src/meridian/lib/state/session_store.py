@@ -134,12 +134,7 @@ def _field_prefilter(
     targets = frozenset(values)
     if not targets:
         return lambda _raw: False
-    needles: tuple[bytes, ...] | None = None
-    if len(targets) <= 8:
-        encoded = [_safe_ascii_needle(item) for item in targets]
-        if all(item is not None for item in encoded):
-            needles = tuple(item for item in encoded if item is not None)
-    single_needle = needles[0] if needles is not None and len(needles) == 1 else None
+    single_needle = _safe_ascii_needle(next(iter(targets))) if len(targets) == 1 else None
 
     def matches(raw: bytes) -> bool:
         if b"\x00" in raw:
@@ -147,10 +142,7 @@ def _field_prefilter(
         if b"\\u00" in raw:
             if escaped_key_re.search(raw) is not None:
                 return True
-        elif single_needle is not None:
-            if single_needle not in raw:
-                return False
-        elif needles is not None and not any(needle in raw for needle in needles):
+        elif single_needle is not None and single_needle not in raw:
             return False
         if key_bytes not in raw:
             return False
@@ -635,8 +627,7 @@ def start_session(
     session_instance_id = uuid.uuid4().hex
     try:
         started_at = utc_now_iso()
-        fresh_chat_id = not resolved_chat_id
-        if fresh_chat_id:
+        if not resolved_chat_id:
             resolved_chat_id = reserve_chat_id(runtime_root)
         handle = _acquire_chat_lock(paths, resolved_chat_id)
         event = SessionStartEvent(
@@ -668,12 +659,7 @@ def start_session(
             model_selection_protocol=model_selection_protocol,
         )
         with session_writes(runtime_root):
-            # A freshly reserved machine-unique chat ID has no prior rows in sessions.jsonl.
-            existing = (
-                None
-                if fresh_chat_id
-                else chat_record(runtime_root, resolved_chat_id, require_supported=True)
-            )
+            existing = chat_record(runtime_root, resolved_chat_id, require_supported=True)
             if existing is not None:
                 from meridian.lib.state.session_identity import live_observer_for_chat
 
@@ -1029,24 +1015,6 @@ def _initial_model_selection_from_events(
     )
 
 
-def get_initial_model_selection(
-    runtime_root: Path,
-    harness: str,
-    harness_session_id: str,
-    *,
-    source_chat_id: str | None = None,
-) -> SessionModelSelectionEvent | None:
-    """Read a legacy conversation's original value without seeding or replaying attempts."""
-    events = _native_scope(runtime_root, harness_session_id, source_chat_id=source_chat_id)
-    return _initial_model_selection_from_events(
-        runtime_root,
-        events,
-        harness,
-        harness_session_id,
-        source_chat_id=source_chat_id,
-    )
-
-
 def _model_selection_from_events(
     events: list[SessionEvent],
     harness: str,
@@ -1065,19 +1033,6 @@ def _model_selection_from_events(
             seen_invocations.add(event.spawn_id)
             current = event.selection
     return current if current is not None else seed
-
-
-def get_model_selection(
-    runtime_root: Path,
-    harness: str,
-    harness_session_id: str,
-) -> ConversationModelSelection | None:
-    """Read latest committed intent without changing historical session records."""
-    return _model_selection_from_events(
-        _native_scope(runtime_root, harness_session_id),
-        harness,
-        harness_session_id,
-    )
 
 
 def resolve_continue_model_selection(

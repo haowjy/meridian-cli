@@ -688,7 +688,7 @@ class HistoryIndex:
                             started_generation = latest_blank[chat]
                         started_key = (chat, started_generation)
                         if started_key in changed:
-                            ordinals[started_key] = offset
+                            ordinals.setdefault(started_key, offset)
                 offset = end
             for chat, generation in dirty:
                 record = generations[(chat, generation)][chat]
@@ -1357,20 +1357,26 @@ class HistoryIndex:
             f"({formatted}). Retry the command."
         )
 
-    @contextmanager
-    def query(self, *, deadline: float | None = None) -> Generator[Connection]:
+    def _catch_up_for_query(self, deadline: float | None) -> float:
         self._ensure_baseline()
-        deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
+        resolved_deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
         with self._translate_busy():
-            coverage = self._current_catch_up(deadline)
+            coverage = self._current_catch_up(resolved_deadline)
             if not coverage.complete:
                 raise self._deadline_error(coverage.pending)
+        return resolved_deadline
+
+    @contextmanager
+    def query(self, *, deadline: float | None = None) -> Generator[Connection]:
+        resolved_deadline = self._catch_up_for_query(deadline)
         with ExitStack() as stack:
             with self._translate_busy():
                 stack.enter_context(
-                    lock_file(self.database_lock, mode="shared", timeout=_remaining(deadline))
+                    lock_file(
+                        self.database_lock, mode="shared", timeout=_remaining(resolved_deadline)
+                    )
                 )
-                db = stack.enter_context(_connect(self.path, timeout=_remaining(deadline)))
+                db = stack.enter_context(_connect(self.path, timeout=_remaining(resolved_deadline)))
             yield db
 
     @contextmanager
@@ -1425,8 +1431,10 @@ class HistoryIndex:
 
     @contextmanager
     def snapshot(self, *, deadline: float | None = None) -> Generator[HistorySnapshot]:
-        """Catch up once and share one read-only SQLite connection across multiple queries."""
-        with self.query(deadline=deadline) as db:
+        """Catch up once and hold one read-only SQLite transaction across multiple queries."""
+        resolved_deadline = self._catch_up_for_query(deadline)
+        with self._snapshot(resolved_deadline) as db:
+            db.exec_driver_sql("BEGIN")
             yield HistorySnapshot(db)
 
     def spawns(
@@ -1778,7 +1786,7 @@ def _chat_generations_on(db: Connection, chat_id: str) -> tuple[SessionRecord, .
 
 @dataclass(frozen=True)
 class HistorySnapshot:
-    """One caught-up read-only SQLite connection shared across multiple index queries."""
+    """One caught-up read-only SQLite snapshot transaction shared across multiple queries."""
 
     db: Connection
 
@@ -1797,12 +1805,6 @@ class HistorySnapshot:
         chat_ids: set[str] | None = None,
     ) -> list[SessionRecord]:
         return _sessions_on(self.db, limit=limit, chat_ids=chat_ids)
-
-    def chat_generations(self, chat_id: str) -> tuple[SessionRecord, ...]:
-        normalized = chat_id.strip()
-        if not normalized:
-            return ()
-        return _chat_generations_on(self.db, normalized)
 
 
 def indexed_chat_generations(

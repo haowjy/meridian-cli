@@ -42,10 +42,9 @@ class RuntimeContext(BaseModel):
         project_root: Path | None = None,
         runtime_root: Path | None = None,
     ) -> Self:
-        resolved = ResolvedContext.from_environment(
-            explicit_project_root=project_root,
-            explicit_runtime_root=runtime_root,
-            backend=IndexedContextBackend(),
+        resolved = resolve_runtime_context(
+            project_root=project_root,
+            runtime_root=runtime_root,
         )
 
         return cls(
@@ -59,7 +58,9 @@ class RuntimeContext(BaseModel):
         )
 
 
-def resolve_runtime_context(*, project_root: Path, runtime_root: Path | None) -> ResolvedContext:
+def resolve_runtime_context(
+    *, project_root: Path | None, runtime_root: Path | None
+) -> ResolvedContext:
 
     return ResolvedContext.from_environment(
         explicit_project_root=project_root,

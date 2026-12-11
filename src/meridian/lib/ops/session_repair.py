@@ -18,7 +18,7 @@ from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.util import FormatContext
 from meridian.lib.harness.legacy_native_stores import (
-    LegacyNativeStores,
+    claude_legacy_native_stores,
     claude_sessions_in,
     pi_legacy_session_roots,
     pi_legacy_spawn_dirs,
@@ -161,10 +161,7 @@ def _candidate_dirs(record: session_store.SessionRecord, fact: RetainedChatFacts
             directories |= pi_legacy_spawn_dirs(fact.spawn_ids)
         return sorted(directories)
     if record.harness == "claude":
-        if record.native_store:
-            return [Path(record.native_store)]
-        stores = LegacyNativeStores().candidates(record, [], {Path(cwd) for cwd in fact.cwds})
-        return sorted(stores)
+        return sorted(claude_legacy_native_stores(record, {Path(cwd) for cwd in fact.cwds}))
     return []
 
 
