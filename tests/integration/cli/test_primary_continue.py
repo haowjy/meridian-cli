@@ -198,15 +198,10 @@ def test_primary_exit_reporting_preserves_saved_identity(tmp_path, monkeypatch):
     assert run_boundary_summary(observed, include_unverified=False) == (
         "entry c9002 (session-41) → last observed chat c-observed"
     )
-    historical = observed.model_copy(
-        update={
-            "record_mode": "historical",
-            "run_boundary": RunBoundaryOutcome(status="verified"),
-        }
-    )
-    assert historical.continue_chat_id is None
-    assert run_boundary_summary(historical) == "entry c9002 (session-41) → exit c-observed"
-    assert spawn_view_label(historical) == "p41 → c-observed (verified exit chat)"
+    verified = observed.model_copy(update={"run_boundary": RunBoundaryOutcome(status="verified")})
+    assert verified.continue_chat_id == "c-observed"
+    assert run_boundary_summary(verified) == "entry c9002 (session-41) → exit c-observed"
+    assert spawn_view_label(verified) == "p41 → c-observed (verified exit chat)"
 
 
 def test_primary_continue_spawn_session_ref_uses_linked_spawn_snapshot(
@@ -310,19 +305,9 @@ def test_primary_continue_does_not_inherit_ambient_work(
     monkeypatch.setattr(
         "meridian.lib.launch.process.runner.run_harness_process", run_harness_process
     )
-    maintained: list[str] = []
-
-    def maintain_history(project: Path, primary_spawn_id: str) -> None:
-        assert project == project_root
-        maintained.append(primary_spawn_id)
-
-    monkeypatch.setattr(
-        "meridian.lib.ops.session_archive.session_stop_maintenance", maintain_history
-    )
 
     _run_primary_continue(project_root, "p45")
 
-    assert maintained == ["p45-continue"]
     context = contexts[0]
     assert context.work_id is None
     assert context.binding.work_id is None

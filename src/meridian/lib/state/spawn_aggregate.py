@@ -54,11 +54,7 @@ def published_artifact_lock(
         ),
     ):
         current = read_state(paths.spawns_dir, resolved_spawn_id, include_prompt=False)
-        if (
-            current is None
-            or current.record_mode == "historical"
-            or (can_mutate is not None and not can_mutate(current))
-        ):
+        if current is None or (can_mutate is not None and not can_mutate(current)):
             raise PublishedArtifactUnavailable(resolved_spawn_id)
         yield
 

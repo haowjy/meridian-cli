@@ -24,6 +24,7 @@ from meridian.lib.platform.process_scope.base import (
 )
 from meridian.lib.platform.process_scope.dispatch import terminate_scope_sync
 from meridian.lib.platform.process_scope.fallback import terminate_tree_sync
+from meridian.lib.state.history_index import indexed_spawn_ids_for_chats
 from meridian.lib.state.launch_lock import LaunchHandle, try_exclusive
 from meridian.lib.state.liveness import is_process_alive, is_process_alive_with_birth
 from meridian.lib.state.paths import LaunchPaths
@@ -416,8 +417,17 @@ def reclaim_session_owned_scopes_for_chats(
     if not selected:
         return []
     spawns_dir = runtime_root / "spawns"
+    if not spawns_dir.is_dir():
+        return []
+    indexed_ids = indexed_spawn_ids_for_chats(runtime_root, selected)
+    if indexed_ids is not None:
+        if held is not None:
+            indexed_ids.add(str(held.spawn_id))
+        candidate_ids = sorted(indexed_ids)
+    else:
+        candidate_ids = list(iter_spawn_ids(spawns_dir))
     candidates: list[SpawnRecord] = []
-    for stored_spawn_id in iter_spawn_ids(spawns_dir):
+    for stored_spawn_id in candidate_ids:
         try:
             record = read_state(spawns_dir, stored_spawn_id, include_prompt=False)
         except SpawnStateQuarantined:

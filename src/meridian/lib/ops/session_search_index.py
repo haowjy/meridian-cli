@@ -78,8 +78,6 @@ class SearchProjection:
     index: NativeSearchIndex | None
     stored: dict[NativeKey, SourceRecord]
     cold: bool = False
-    # Historical chats read retained snapshots only by explicit ref; never indexed.
-    retained: tuple[str, ...] = ()
     sources: dict[NativeKey, NativeSource] = field(default_factory=dict[NativeKey, NativeSource])
     fresh: set[NativeKey] = field(default_factory=set[NativeKey])
     errors: dict[NativeKey, str] = field(default_factory=dict[NativeKey, str])
@@ -102,7 +100,7 @@ class SearchProjection:
     def _over(
         cls, runtime_root: Path, project_root: Path, history: NativeBindings
     ) -> SearchProjection:
-        bindings, retained, started_ns = history
+        bindings, started_ns = history
         path = native_search_index_path(runtime_root)
         cold = not path.exists()
         try:
@@ -131,7 +129,6 @@ class SearchProjection:
             index,
             stored,
             cold=cold,
-            retained=retained,
         )
 
     def scope(self, chat_filter: frozenset[str] | None) -> dict[NativeKey, tuple[str, ...]]:

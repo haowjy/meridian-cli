@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol, cast
 
 from meridian.lib.harness.opencode_storage import resolve_opencode_home_dir
-from meridian.lib.state.native_snapshot import TranscriptValidation
+from meridian.lib.harness.transcript_frame import TranscriptValidation
 from meridian.lib.utils.json_shapes import json_object, loads_json_object
 
 OpenCodeDbSchema = Literal["sqlite_v1", "sqlite_v2"]

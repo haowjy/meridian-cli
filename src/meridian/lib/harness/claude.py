@@ -39,7 +39,6 @@ from meridian.lib.harness.bundle import (
     ProcessPorts,
     register_harness,
 )
-from meridian.lib.harness.capture_qualify import CaptureObserver, ClaudeObserver
 from meridian.lib.harness.claude_boundary import (
     claude_boundary_journal_path,
     read_observations,
@@ -703,14 +702,6 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             and isinstance(header.get("type"), str),
             in_store=".claude" in path.parts,
         )
-
-    def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
-        _ = kind, path
-        return "claude.jsonl"
-
-    def capture_observer(self, *, session_id: str, dialect: str) -> CaptureObserver:
-        _ = session_id, dialect
-        return ClaudeObserver()
 
     def seed_session(
         self,

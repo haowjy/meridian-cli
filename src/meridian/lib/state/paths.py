@@ -93,6 +93,11 @@ class RuntimePaths(BaseModel):
 
         return self.root_dir / "work-items"
 
+    @property
+    def policies_dir(self) -> Path:
+
+        return self.root_dir / "policies"
+
     @classmethod
     def from_root_dir(cls, root_dir: Path) -> Self:
 
@@ -341,9 +346,8 @@ def resolve_spawn_dir(runtime_root: Path, spawn_id: SpawnId | str) -> Path:
 # Per-launch file names. This module is the only place they appear as literals
 # (``meridian.dev.lints``, in both gates, enforces it, and flags a
 # private name imported elsewhere). Code that must recognize a name rather than reach a
-# file (retention, transcript discovery, legacy import) uses ``LAUNCH_FILE_NAMES``.
+# file (transcript discovery, legacy import) uses ``LAUNCH_FILE_NAMES``.
 _HISTORY_FILENAME = "history.jsonl"  # retired runner stream; never written
-_NATIVE_SNAPSHOT_FILENAME = "native-transcript.jsonl"
 _PROCESS_SCOPES_FILENAME = "process_scopes.json"
 _STARTING_PROMPT_FILENAME = "starting-prompt.md"
 _REPORT_FILENAME = "report.md"
@@ -360,22 +364,10 @@ class LaunchFileNames:
     """Per-launch names for code that recognizes a name instead of reaching a file."""
 
     history: str = _HISTORY_FILENAME
-    native_snapshot: str = _NATIVE_SNAPSHOT_FILENAME
     starting_prompt: str = _STARTING_PROMPT_FILENAME
     report: str = _REPORT_FILENAME
     pi_runtime_meta: str = _PI_RUNTIME_META_FILENAME
     retired_runner_stream: tuple[str, ...] = (_HISTORY_FILENAME, "last-observed-event.json")
-    # Skip old runtime artifacts too when archiving rows upgraded by 0.29.
-    retention_excluded: frozenset[str] = frozenset(
-        {
-            "heartbeat",
-            "finalize-evidence.json",
-            "launch-boundary.jsonl",
-            _PROCESS_SCOPES_FILENAME,
-            REAPER_CLEANUP_CLAIM_FILENAME,
-            "restored-from.json",
-        }
-    )
 
 
 LAUNCH_FILE_NAMES = LaunchFileNames()
@@ -555,10 +547,6 @@ class LaunchPaths:
     @property
     def debug(self) -> Path:
         return self.dir / "debug.jsonl"
-
-    @property
-    def native_transcript(self) -> Path:
-        return self.dir / _NATIVE_SNAPSHOT_FILENAME
 
     @property
     def background_stdout(self) -> Path:

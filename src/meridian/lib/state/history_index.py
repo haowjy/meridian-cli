@@ -28,12 +28,10 @@ from sqlalchemy import (
     exists,
     func,
     insert,
-    literal,
     or_,
     select,
     text,
     tuple_,
-    union_all,
 )
 from sqlalchemy.engine import Connection, Engine  # noqa: TC002
 from sqlalchemy.exc import DBAPIError
@@ -55,11 +53,10 @@ from meridian.lib.state.history_changes import (
     HistorySource,
     versioned,
 )
-from meridian.lib.state.history_codec import canonical_time, last_activity
+from meridian.lib.state.history_codec import canonical_time
 from meridian.lib.state.jsonl import iter_jsonl_file
 from meridian.lib.state.native_identity import NativeKey, NativeKeyFields
 from meridian.lib.state.session_fold import (
-    SessionHistoricalEvent,
     SessionRecord,
     SessionStartEvent,
     SessionUpdateEvent,
@@ -67,6 +64,9 @@ from meridian.lib.state.session_fold import (
     parse_event,
     project_session_generation,
     supported_session_event_version,
+)
+from meridian.lib.state.session_store import (
+    get_last_executed_model as _authoritative_last_executed_model,
 )
 from meridian.lib.state.session_store import (
     get_session_records as _authoritative_session_records,
@@ -118,10 +118,9 @@ RECORDS = Table(
     Column("started", Text, nullable=False),
     Column("activity", Text, nullable=False),
     Column("active", Integer, nullable=False),
-    Column("archive_id", Text),
     Column("record_json", Text, nullable=False),
 )
-Index("loose_alias", RECORDS.c.local_id, unique=True, sqlite_where=RECORDS.c.archive_id.is_(None))
+Index("loose_alias", RECORDS.c.local_id, unique=True)
 Index("owner_records", RECORDS.c.owner, RECORDS.c.started)
 Index("chat_records", RECORDS.c.chat, RECORDS.c.started)
 Index("parent_records", RECORDS.c.parent)
@@ -129,30 +128,6 @@ Index("work_records", RECORDS.c.work, RECORDS.c.started)
 Index("status_records", RECORDS.c.status, RECORDS.c.started)
 Index("activity_records", RECORDS.c.activity)
 Index("active_records", RECORDS.c.local_id, sqlite_where=RECORDS.c.active == 1)
-LOCATIONS = Table(
-    "locations",
-    INDEX_SCHEMA,
-    Column("source_id", Text, primary_key=True),
-    Column("history_id", Text, nullable=False),
-    Column("kind", Text, nullable=False),
-    Column("ordinal", Integer, nullable=False),
-    Column("activity", Text, nullable=False),
-    Column("record_json", Text, nullable=False),
-    Column("receipt_json", Text),
-    Column("portable_digest", Text),
-)
-Index(
-    "history_locations",
-    LOCATIONS.c.history_id,
-    LOCATIONS.c.kind,
-    LOCATIONS.c.ordinal.desc(),
-)
-ARCHIVE_HEADS = Table(
-    "archive_heads",
-    INDEX_SCHEMA,
-    Column("history_id", Text, primary_key=True),
-    Column("portable_digest", Text, nullable=False),
-)
 ALIASES = Table(
     "aliases",
     INDEX_SCHEMA,
@@ -261,11 +236,9 @@ def _metadata_match(
         .concat(" ")
         .concat(field(record_json, "$.task_cwd", "$.execution_cwd"))
     )
-    # An archive without a receipt shows the model observed for its own record's identity.
-    identity = func.coalesce(session_json, record_json)
     observed = exists().where(
-        MODEL_OBSERVATIONS.c.harness == field(identity, "$.harness"),
-        MODEL_OBSERVATIONS.c.session == field(identity, "$.harness_session_id"),
+        MODEL_OBSERVATIONS.c.harness == field(session_json, "$.harness"),
+        MODEL_OBSERVATIONS.c.session == field(session_json, "$.harness_session_id"),
         func.instr(func.lower(MODEL_OBSERVATIONS.c.model), needle) > 0,
     )
     return or_(func.instr(haystack, needle) > 0, observed)
@@ -273,8 +246,6 @@ def _metadata_match(
 
 class NativeBindings(NamedTuple):
     chats: dict[NativeKey, tuple[str, ...]]
-    # Restored chats: their retained snapshots are read only by explicit ref.
-    historical: tuple[str, ...]
     # When each native session's newest chat started, in nanoseconds since the epoch; 0 when
     # its record has no start.
     started_ns: dict[NativeKey, int]
@@ -291,9 +262,8 @@ class SpawnLink(NamedTuple):
 
 
 class BrowsePage(NamedTuple):
-    records: list[SessionRecord | SpawnRecord]
+    records: list[SessionRecord]
     total: int
-    archived: dict[str, SessionRecord]
 
 
 class HistoryIndexIncomplete(RuntimeError):
@@ -336,15 +306,6 @@ class _InitializationFailure(BaseModel):
     code: Literal["timeout", "io", "sqlite", "authority"]
     reason: str = Field(max_length=1024)
     failed_at: str
-
-
-class HistorySnapshot(BaseModel):
-    model_config = ConfigDict(frozen=True)
-    history_id: str
-    archive_id: str
-    portable_digest: str
-    current: bool
-    path: str
 
 
 def _remaining(deadline: float) -> float:
@@ -521,32 +482,6 @@ class HistoryIndex:
                 names.add((session.harness_session_id, "harness"))
         return [(source_id, name, kind, history_id) for name, kind in names]
 
-    def _refresh(self, db: Connection, history_id: str) -> None:
-        location = (
-            db.exec_driver_sql(
-                "SELECT kind, activity, record_json, receipt_json FROM locations "
-                "WHERE history_id = ? AND (kind = 'spawn' OR portable_digest = "
-                "(SELECT portable_digest FROM archive_heads "
-                "WHERE archive_heads.history_id = locations.history_id)) "
-                "ORDER BY (kind = 'spawn') DESC, ordinal DESC, source_id LIMIT 1",
-                (history_id,),
-            )
-            .mappings()
-            .first()
-        )
-        db.exec_driver_sql("DELETE FROM records WHERE history_id = ?", (history_id,))
-        if location is None:
-            return
-        record = SpawnRecord.model_validate_json(location["record_json"])
-        receipt = json.loads(location["receipt_json"]) if location["receipt_json"] else None
-        activity = (
-            location["activity"]
-            if location["kind"] == "spawn"
-            else last_activity(record, None, location["activity"])
-        )
-        archive_id = receipt["archive_id"] if receipt else None
-        self._insert_record(db, history_id, record, record.index_json(), activity, archive_id)
-
     @staticmethod
     def _insert_record(
         db: Connection,
@@ -554,13 +489,12 @@ class HistoryIndex:
         record: SpawnRecord,
         record_json: str,
         activity: str,
-        archive_id: str | None,
     ) -> None:
-        active = record.record_mode != "historical" and record.status not in TERMINAL_SPAWN_STATUSES
+        active = record.status not in TERMINAL_SPAWN_STATUSES
         db.exec_driver_sql(
             "INSERT INTO records (history_id, local_id, chat, owner, parent, work, status, "
-            "kind, started, activity, active, archive_id, record_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "kind, started, activity, active, record_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 history_id,
                 record.id,
@@ -572,8 +506,7 @@ class HistoryIndex:
                 record.kind,
                 canonical_time(record.started_at or ""),
                 activity,
-                int(active and archive_id is None),
-                archive_id,
+                int(active),
                 record_json,
             ),
         )
@@ -581,7 +514,7 @@ class HistoryIndex:
     def _spawn(self, db: Connection, key: str) -> bool:
         source_id = f"spawn:{key}"
         old = db.exec_driver_sql(
-            "SELECT history_id, record_json FROM locations WHERE source_id = ?", (source_id,)
+            "SELECT history_id, record_json FROM records WHERE local_id = ?", (key,)
         ).first()
         try:
             record = read_state(self.root / "spawns", key, include_prompt=False)
@@ -589,17 +522,13 @@ class HistoryIndex:
             # An unsupported row stays on disk but is absent from discovery.
             logger.warning("%s; skipped", exc)
             record = None
-        active = record is not None and (
-            record.record_mode != "historical" and record.status not in TERMINAL_SPAWN_STATUSES
-        )
+        active = record is not None and record.status not in TERMINAL_SPAWN_STATUSES
         record_json = record.index_json() if record is not None else ""
         if record is not None and old and old[1] == record_json:
             return active  # Unchanged: rewriting would only cost a FULL-sync commit.
-        db.exec_driver_sql("DELETE FROM locations WHERE source_id = ?", (source_id,))
+        db.exec_driver_sql("DELETE FROM records WHERE local_id = ?", (key,))
         db.exec_driver_sql("DELETE FROM aliases WHERE source_id = ?", (source_id,))
         db.execute(delete(OWED_LAUNCHES).where(OWED_LAUNCHES.c.local_id == key))
-        if old:
-            self._refresh(db, old[0])
         if record is None:
             return False
         if record.owed_launches:
@@ -611,24 +540,13 @@ class HistoryIndex:
                 ],
             )
         history_id = str(record.history_id or uuid5(NAMESPACE_URL, f"{self.root}:{key}"))
-        if db.exec_driver_sql(
-            "SELECT 1 FROM locations WHERE history_id = ? AND kind = 'spawn'", (history_id,)
-        ).first():
+        if db.exec_driver_sql("SELECT 1 FROM records WHERE history_id = ?", (history_id,)).first():
             raise ValueError(f"Conflicting loose copies of history {history_id}")
         activity = canonical_time(
             record.terminal.finished_at if record.terminal else record.started_at or "",
         )
-        db.exec_driver_sql(
-            "INSERT INTO locations (source_id, history_id, kind, ordinal, activity, "
-            "record_json, receipt_json, portable_digest) "
-            "VALUES (?, ?, 'spawn', 0, ?, ?, NULL, NULL)",
-            (source_id, history_id, activity, record_json),
-        )
         self._aliases(db, source_id, history_id, state=record)
-        # The loose copy just inserted is the one ``_refresh`` would pick (it must be
-        # unique, checked above), so project it directly instead of reading it back.
-        db.exec_driver_sql("DELETE FROM records WHERE history_id = ?", (history_id,))
-        self._insert_record(db, history_id, record, record_json, activity, None)
+        self._insert_record(db, history_id, record, record_json, activity)
         return active
 
     def _sessions(self, db: Connection) -> None:
@@ -728,10 +646,7 @@ class HistoryIndex:
                         ):
                             generation_record = SessionRecord.model_validate_json(raw)
                             generations[(chat, generation)] = {chat: generation_record}
-                            if (
-                                generation_record.record_mode == "live"
-                                and generation_record.stopped_at is None
-                            ):
+                            if generation_record.stopped_at is None:
                                 open_generations.setdefault(chat, set()).add(generation)
                             ordinals[(chat, generation)] = ordinal
                         loaded_chats.add(chat)
@@ -744,7 +659,7 @@ class HistoryIndex:
                         parsed_event,
                         ordinal=offset,
                     )
-                    started = isinstance(parsed_event, (SessionStartEvent, SessionHistoricalEvent))
+                    started = isinstance(parsed_event, SessionStartEvent)
                     if records.get(chat) is not prior:
                         dirty_chats.add(chat)
                         if started:
@@ -752,7 +667,7 @@ class HistoryIndex:
                     dirty.update(changed)
                     if started and changed:
                         started_generation = parsed_event.session_instance_id
-                        if isinstance(parsed_event, SessionStartEvent) and not started_generation:
+                        if not started_generation:
                             started_generation = latest_blank[chat]
                         started_key = (chat, started_generation)
                         if started_key in changed:
@@ -763,13 +678,13 @@ class HistoryIndex:
                 history_id = str(record.history_id) if record.history_id else None
                 if history_id is None and record.spawn_id:
                     linked = db.exec_driver_sql(
-                        "SELECT history_id FROM locations WHERE source_id = ?",
-                        (f"spawn:{record.spawn_id}",),
+                        "SELECT history_id FROM records WHERE local_id = ?",
+                        (record.spawn_id,),
                     ).first()
                     history_id = linked[0] if linked else None
                 if history_id is None and generation:
                     linked = db.exec_driver_sql(
-                        "SELECT history_id FROM records WHERE chat = ? AND archive_id IS NULL "
+                        "SELECT history_id FROM records WHERE chat = ? "
                         "AND json_extract(record_json, '$.session_instance_id') = ? LIMIT 1",
                         (chat, generation),
                     ).first()
@@ -785,7 +700,7 @@ class HistoryIndex:
                         record.stopped_at,
                         canonical_time(record.stopped_at or record.started_at),
                         history_id,
-                        record.model_dump_json(),
+                        record.model_dump_json(exclude={"launch_policy_snapshot"}),
                     ),
                 )
                 source_id = f"session:{chat}:{generation}"
@@ -818,7 +733,7 @@ class HistoryIndex:
                             chat,
                             chat_ordinals[chat],
                             latest_blank.get(chat),
-                            records[chat].model_dump_json(),
+                            records[chat].model_dump_json(exclude={"launch_policy_snapshot"}),
                         )
                         for chat in dirty_chats
                     ],
@@ -850,55 +765,8 @@ class HistoryIndex:
     def _project(self, db: Connection, source: HistorySource) -> bool:
         if source.kind == "spawn":
             return self._spawn(db, source.key)
-        if source.kind == "sessions":
-            self._sessions(db)
-            return False
-        self._catalog(db)
+        self._sessions(db)
         return False
-
-    def _catalog(self, db: Connection) -> None:
-        from meridian.lib.state.retention_archive import catalog_heads, read_receipts
-
-        receipts = read_receipts(self.root)
-        db.execute(delete(ARCHIVE_HEADS))
-        heads = [
-            {"history_id": history_id, "portable_digest": digest}
-            for history_id, digest in catalog_heads(receipts).items()
-        ]
-        if heads:
-            db.execute(insert(ARCHIVE_HEADS), heads)
-        affected = {
-            row[0]
-            for row in db.execute(
-                select(LOCATIONS.c.history_id).where(LOCATIONS.c.kind == "archive")
-            )
-        }
-        db.execute(delete(LOCATIONS).where(LOCATIONS.c.kind == "archive"))
-        db.execute(delete(ALIASES).where(ALIASES.c.source_id.like("archive:%")))
-        for ordinal, receipt in enumerate(receipts):
-            for record in receipt.records:
-                history_id = str(record.history_id)
-                source_id = f"archive:{receipt.archive_id}:{receipt.location_id}:{history_id}"
-                db.execute(
-                    insert(LOCATIONS)
-                    .prefix_with("OR REPLACE")
-                    .values(
-                        source_id=source_id,
-                        history_id=history_id,
-                        kind="archive",
-                        ordinal=ordinal,
-                        activity=canonical_time(record.activity),
-                        record_json=record.state.model_dump_json(),
-                        receipt_json=receipt.model_copy(
-                            update={"records": (record,)}
-                        ).model_dump_json(),
-                        portable_digest=record.portable_digest,
-                    )
-                )
-                self._aliases(db, source_id, history_id, state=record.state, session=record.session)
-                affected.add(history_id)
-        for history_id in affected:
-            self._refresh(db, history_id)
 
     def _drain(
         self,
@@ -952,11 +820,7 @@ class HistoryIndex:
         marked = {marker.source.name for marker in target}
         sources = [
             HistorySource(kind="spawn", key=key)
-            for (key,) in db.execute(
-                select(RECORDS.c.local_id).where(
-                    RECORDS.c.active == 1, RECORDS.c.archive_id.is_(None)
-                )
-            )
+            for (key,) in db.execute(select(RECORDS.c.local_id).where(RECORDS.c.active == 1))
             if key
         ]
         sources.append(HistorySource(kind="sessions"))
@@ -991,10 +855,9 @@ class HistoryIndex:
         except FileNotFoundError:
             return []
         held = {
-            source_id.removeprefix("spawn:")
-            for (source_id,) in db.exec_driver_sql(
-                "SELECT source_id FROM locations WHERE source_id LIKE 'spawn:%'"
-            )
+            local_id
+            for (local_id,) in db.exec_driver_sql("SELECT local_id FROM records")
+            if local_id
         }
         active: list[str] = []
         skipped = False
@@ -1069,10 +932,9 @@ class HistoryIndex:
                         self._spawn(db, key)
                 if stamp is not None:
                     self._write_spawns_dir_cursor(db, stamp)
-                for kind in ("sessions", "catalog"):
-                    source = HistorySource(kind=kind)
-                    with _source_lock(source.lock_path(self.root), deadline):
-                        self._project(db, source)
+                sessions_source = HistorySource(kind="sessions")
+                with _source_lock(sessions_source.lock_path(self.root), deadline):
+                    self._project(db, sessions_source)
                 _, target = changes.capture(timeout=_remaining(deadline))
                 acknowledged, pending, active, busy = self._drain(db, target, deadline)
                 if pending:
@@ -1427,7 +1289,6 @@ class HistoryIndex:
             self.database_lock.resolve(): "history index database gate",
             changes.marker_lock.resolve(): "history marker gate",
             (self.root / "sessions.jsonl.flock").resolve(): "session writer gate",
-            (self.root / "history-archives" / "catalog.lock").resolve(): "archive catalog gate",
         }
         if gate := gates.get(path):
             return gate
@@ -1478,43 +1339,42 @@ class HistoryIndex:
                 )
             yield db
 
-    def snapshots(self, *, destination: Path | None = None) -> tuple[HistorySnapshot, ...]:
-        from meridian.lib.state.retention_archive import ArchiveReceipt, archive_display_path
-
-        with self.query() as db:
-            rows = (
+    @contextmanager
+    def _current_session_snapshot(self) -> Generator[Connection]:
+        """Use the cached fold only if it covers the current journal, without waiting."""
+        path = self.root / "sessions.jsonl"
+        if not self.path.is_file():
+            raise HistoryIndexIncomplete("No session projection")
+        with (
+            lock_file(self.database_lock, mode="shared", timeout=0, read_only_existing=True),
+            _connect(self.path, timeout=0, readonly=True) as db,
+            path.open("rb") as handle,
+        ):
+            # The result and its cursor must come from the same SQLite snapshot.
+            db.exec_driver_sql("BEGIN")
+            cursor = (
                 db.execute(
-                    select(
-                        LOCATIONS,
-                        ARCHIVE_HEADS.c.portable_digest.label("current_digest"),
-                        RECORDS.c.archive_id,
+                    select(CURSORS).where(
+                        CURSORS.c.source == "sessions",
+                        exists().where(
+                            META.c.version == SCHEMA_VERSION,
+                            META.c.generation == self.changes.read_generation(),
+                        ),
                     )
-                    .select_from(
-                        LOCATIONS.outerjoin(
-                            ARCHIVE_HEADS,
-                            ARCHIVE_HEADS.c.history_id == LOCATIONS.c.history_id,
-                        ).outerjoin(RECORDS, RECORDS.c.history_id == LOCATIONS.c.history_id)
-                    )
-                    .where(LOCATIONS.c.kind == "archive")
-                    .order_by(LOCATIONS.c.history_id, LOCATIONS.c.ordinal.desc())
                 )
                 .mappings()
-                .all()
+                .first()
             )
-        result: list[HistorySnapshot] = []
-        for row in rows:
-            receipt = ArchiveReceipt.model_validate_json(row["receipt_json"])
-            result.append(
-                HistorySnapshot(
-                    history_id=row["history_id"],
-                    archive_id=str(receipt.archive_id),
-                    portable_digest=row["portable_digest"],
-                    current=row["archive_id"] is not None
-                    and row["portable_digest"] == row["current_digest"],
-                    path=str(archive_display_path(receipt, destination)),
-                )
-            )
-        return tuple(result)
+            stat = os.fstat(handle.fileno())
+            if (
+                cursor is None
+                or cursor["unsupported"]
+                or cursor["inode"] != f"{stat.st_dev}:{stat.st_ino}"
+                or cursor["extent"] != stat.st_size
+                or cursor["tail"] != _tail(handle, stat.st_size)
+            ):
+                raise HistoryIndexIncomplete("Session projection does not cover the journal")
+            yield db
 
     def spawns(
         self,
@@ -1531,7 +1391,7 @@ class HistoryIndex:
             "spawn_id": RECORDS.c.local_id,
             "kind": RECORDS.c.kind,
         }
-        conditions: list[ColumnElement[bool]] = [RECORDS.c.archive_id.is_(None)]
+        conditions: list[ColumnElement[bool]] = []
         for key, value in filters.items():
             if key not in columns:
                 raise ValueError(f"Unknown history filter: {key}")
@@ -1550,11 +1410,11 @@ class HistoryIndex:
             return tuple(SpawnRecord.model_validate_json(row[0]) for row in db.execute(stmt))
 
     def spawn_links(self, *, deadline: float | None = None) -> tuple[SpawnLink, ...]:
-        """Every unarchived spawn's link. A whole project's tree costs a fraction of
+        """Every spawn's link. A whole project's tree costs a fraction of
         validating each record, so a tree view loads records only for what it shows."""
         stmt = select(
             RECORDS.c.local_id, RECORDS.c.parent, RECORDS.c.kind, RECORDS.c.work, RECORDS.c.started
-        ).where(RECORDS.c.archive_id.is_(None))
+        )
         with self.query(deadline=deadline) as db:
             return tuple(SpawnLink(*row) for row in db.execute(stmt))
 
@@ -1575,26 +1435,26 @@ class HistoryIndex:
         *,
         active_only: bool = False,
         deadline: float | None = None,
-    ) -> tuple[tuple[str, str | None, bool], ...]:
+    ) -> tuple[tuple[str, str | None], ...]:
         # Traverse inactive ancestors too; callers must re-read lifecycle state from authority.
         statement = text(
             """
-            WITH RECURSIVE subtree(local_id, parent, archived, active, path) AS (
-                SELECT local_id, parent, archive_id IS NOT NULL, active,
+            WITH RECURSIVE subtree(local_id, parent, active, path) AS (
+                SELECT local_id, parent, active,
                        ',' || local_id || ','
                   FROM records
                  WHERE parent IN (SELECT value FROM json_each(:roots))
                    AND local_id NOT IN (SELECT value FROM json_each(:roots))
                 UNION ALL
                 SELECT child.local_id, child.parent,
-                       child.archive_id IS NOT NULL, child.active,
+                       child.active,
                        subtree.path || child.local_id || ','
                   FROM records AS child
                   JOIN subtree ON child.parent = subtree.local_id
                  WHERE child.local_id NOT IN (SELECT value FROM json_each(:roots))
                    AND instr(subtree.path, ',' || child.local_id || ',') = 0
             )
-            SELECT local_id, parent, archived
+            SELECT local_id, parent
               FROM subtree
              WHERE :active_only = 0 OR active = 1
              ORDER BY local_id
@@ -1602,7 +1462,7 @@ class HistoryIndex:
         )
         with self.query(deadline=deadline) as db:
             return tuple(
-                (str(row[0]), str(row[1]) if row[1] is not None else None, bool(row[2]))
+                (str(row[0]), str(row[1]) if row[1] is not None else None)
                 for row in db.execute(
                     statement,
                     {"roots": json.dumps(list(root_spawn_ids)), "active_only": active_only},
@@ -1626,7 +1486,6 @@ class HistoryIndex:
         row = SESSION_CHATS.c.record_json
         stmt = select(SESSION_CHATS.c.chat).where(
             func.json_extract(row, "$.stopped_at").is_(None),
-            func.json_extract(row, "$.record_mode") == "live",
             func.json_extract(row, "$.active_work_id") == work_id,
         )
         with self.query(deadline=deadline) as db:
@@ -1636,26 +1495,12 @@ class HistoryIndex:
         self,
         *,
         limit: int,
-        status: Literal["active", "archived"] | None = None,
         sort: Literal["updated", "created"] = "updated",
         chat_ids: set[str] | None = None,
         exclude_chat_ids: set[str] | None = None,
         query: str = "",
     ) -> BrowsePage:
         newer = SESSIONS.alias("newer")
-        # The archive receipt's retained session, read once for ordering, matching and rows.
-        archive_session = (
-            select(func.json_extract(LOCATIONS.c.receipt_json, "$.records[0].session"))
-            .join(ARCHIVE_HEADS, ARCHIVE_HEADS.c.history_id == LOCATIONS.c.history_id)
-            .where(
-                LOCATIONS.c.history_id == RECORDS.c.history_id,
-                LOCATIONS.c.kind == "archive",
-                LOCATIONS.c.portable_digest == ARCHIVE_HEADS.c.portable_digest,
-            )
-            .order_by(LOCATIONS.c.ordinal.desc(), LOCATIONS.c.source_id)
-            .limit(1)
-            .scalar_subquery()
-        )
 
         def created(json: ColumnElement[str]) -> ColumnElement[str]:
             return func.coalesce(
@@ -1663,76 +1508,38 @@ class HistoryIndex:
                 func.json_extract(json, "$.started_at"),
             )
 
-        sessions = select(
-            SESSIONS.c.record_json,
-            SESSIONS.c.record_json.label("session_json"),
-            literal("session").label("source"),
-            func.json_extract(SESSIONS.c.record_json, "$.chat_id").label("chat"),
-            SESSIONS.c.activity,
-            created(SESSIONS.c.record_json).label("created"),
-            func.cast(func.substr(SESSIONS.c.chat, 2), Integer).label("tie"),
-        ).where(
-            SESSIONS.c.kind == "primary",
-            ~exists().where(newer.c.chat == SESSIONS.c.chat, newer.c.ordinal > SESSIONS.c.ordinal),
-            ~exists().where(
-                RECORDS.c.archive_id.is_not(None),
-                RECORDS.c.history_id == SESSIONS.c.history_id,
-            ),
-        )
-        archives = select(
-            RECORDS.c.record_json,
-            archive_session.label("session_json"),
-            literal("archive").label("source"),
-            RECORDS.c.history_id.label("chat"),
-            RECORDS.c.activity,
-            RECORDS.c.started,
-            literal(0).label("tie"),
-        ).where(RECORDS.c.archive_id.is_not(None), RECORDS.c.kind == "primary")
-        archived = archives.subquery("archived_raw")
-        browse = union_all(
-            sessions,
+        browse = (
             select(
-                archived.c.record_json,
-                archived.c.session_json,
-                archived.c.source,
-                archived.c.chat,
-                archived.c.activity,
-                func.coalesce(created(archived.c.session_json), archived.c.started).label(
-                    "created"
-                ),
-                archived.c.tie,
-            ),
-        ).cte("browse")
-        if chat_ids is not None:
-            browse = (
-                select(browse)
-                .where(browse.c.source == "session", browse.c.chat.in_(sorted(chat_ids)))
-                .cte("addressed")
+                SESSIONS.c.record_json,
+                func.json_extract(SESSIONS.c.record_json, "$.chat_id").label("chat"),
+                SESSIONS.c.activity,
+                created(SESSIONS.c.record_json).label("created"),
+                func.cast(func.substr(SESSIONS.c.chat, 2), Integer).label("tie"),
             )
-        else:
-            conditions: list[ColumnElement[bool]] = []
-            if status is not None:
-                conditions.append(
-                    browse.c.source == ("archive" if status == "archived" else "session")
-                )
-            if exclude_chat_ids:
-                conditions.append(
-                    or_(
-                        browse.c.source != "session", browse.c.chat.not_in(sorted(exclude_chat_ids))
-                    )
-                )
-            if conditions:
-                browse = select(browse).where(*conditions).cte("scoped")
+            .where(
+                SESSIONS.c.kind == "primary",
+                ~exists().where(
+                    newer.c.chat == SESSIONS.c.chat, newer.c.ordinal > SESSIONS.c.ordinal
+                ),
+            )
+            .cte("browse")
+        )
+        if chat_ids is not None:
+            browse = select(browse).where(browse.c.chat.in_(sorted(chat_ids))).cte("addressed")
+        elif exclude_chat_ids:
+            browse = (
+                select(browse).where(browse.c.chat.not_in(sorted(exclude_chat_ids))).cte("scoped")
+            )
         needle = query.strip().lower()
         if needle:
             match = _metadata_match(
-                browse.c.chat, browse.c.record_json, browse.c.session_json, needle
+                browse.c.chat, browse.c.record_json, browse.c.record_json, needle
             )
             browse = select(browse).where(match).cte("matched")
         with self.query() as db:
             total = db.execute(select(func.count()).select_from(browse)).scalar() or 0
             rows = db.execute(
-                select(browse.c.record_json, browse.c.source, browse.c.chat, browse.c.session_json)
+                select(browse.c.record_json)
                 .order_by(
                     *(
                         (browse.c.activity.desc(), browse.c.tie.desc())
@@ -1742,21 +1549,21 @@ class HistoryIndex:
                 )
                 .limit(limit)
             )
-            records: list[SessionRecord | SpawnRecord] = []
-            archived_sessions: dict[str, SessionRecord] = {}
-            for record_json, source, chat, session_json in rows:
-                if source == "session":
-                    records.append(SessionRecord.model_validate_json(record_json))
-                    continue
-                records.append(SpawnRecord.model_validate_json(record_json))
-                if session_json is not None:
-                    archived_sessions[chat] = SessionRecord.model_validate_json(session_json)
-            return BrowsePage(records, total, archived_sessions)
+            return BrowsePage(
+                [SessionRecord.model_validate_json(record_json) for (record_json,) in rows],
+                total,
+            )
 
-    def last_executed_models(self, identities: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    def last_executed_models(
+        self,
+        identities: set[tuple[str, str]],
+        *,
+        deadline: float | None = None,
+        catch_up: bool = True,
+    ) -> dict[tuple[str, str], str]:
         if not identities:
             return {}
-        with self.query() as db:
+        with self.query(deadline=deadline) if catch_up else self._current_session_snapshot() as db:
             return {
                 (row[0], row[1]): row[2]
                 for row in db.execute(
@@ -1767,6 +1574,28 @@ class HistoryIndex:
                     )
                 )
             }
+
+    def spawn_ids_for_chats(
+        self,
+        chat_ids: Collection[str],
+        *,
+        deadline: float | None = None,
+    ) -> set[str]:
+        selected = sorted({chat_id.strip() for chat_id in chat_ids if chat_id.strip()})
+        if not selected:
+            return set()
+        # Only a known terminal row for another chat can be excluded. A writer on
+        # another schema may publish a loose ID without marking this index, or
+        # may still be binding the entry chat of an active row.
+        excluded = select(RECORDS.c.local_id).where(
+            RECORDS.c.active == 0,
+            or_(RECORDS.c.chat.is_(None), RECORDS.c.chat.not_in(selected)),
+        )
+        with self.query(deadline=deadline) as db:
+            with os.scandir(self.root / "spawns") as entries:
+                loose = {entry.name for entry in entries if entry.is_dir()}
+            loose.difference_update(db.scalars(excluded))
+            return loose
 
     def lineage_edges(self, chat_id: str) -> list[tuple[str, str, str]]:
         # Traverse both directions in SQLite, including multiple context parents.
@@ -1792,6 +1621,7 @@ class HistoryIndex:
         limit: int | None = None,
         chat_ids: set[str] | None = None,
         deadline: float | None = None,
+        catch_up: bool = True,
     ) -> list[SessionRecord]:
         if chat_ids is not None and not chat_ids:
             return []
@@ -1803,7 +1633,7 @@ class HistoryIndex:
             if limit <= 0:
                 raise ValueError("Session limit must be positive")
             stmt = stmt.limit(limit)
-        with self.query(deadline=deadline) as db:
+        with self.query(deadline=deadline) if catch_up else self._current_session_snapshot() as db:
             return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
 
     def native_bindings(
@@ -1823,16 +1653,12 @@ class HistoryIndex:
             field("harness"),
             field("native_store"),
             field("harness_session_id"),
-            field("record_mode"),
             field("started_at"),
         ).order_by(field("started_at").desc(), SESSION_CHATS.c.ordinal.desc())
         chats: dict[NativeKey, list[str]] = {}
-        historical: list[str] = []
         started_ns: dict[NativeKey, int] = {}
         with self.query(deadline=deadline) if catch_up else self._snapshot(deadline) as db:
-            for chat, harness, store, session_id, mode, started in db.execute(stmt):
-                if mode == "historical":
-                    historical.append(chat)
+            for chat, harness, store, session_id, started in db.execute(stmt):
                 if (key := NativeKeyFields(harness, store, session_id).complete()) is not None:
                     if key not in chats:
                         # A missing or malformed start time sorts last instead of failing the read.
@@ -1841,9 +1667,7 @@ class HistoryIndex:
                         except ValueError:
                             started_ns[key] = 0
                     chats.setdefault(key, []).append(chat)
-        return NativeBindings(
-            {key: tuple(aliases) for key, aliases in chats.items()}, tuple(historical), started_ns
-        )
+        return NativeBindings({key: tuple(aliases) for key, aliases in chats.items()}, started_ns)
 
 
 def indexed_spawn_scan(
@@ -1873,6 +1697,7 @@ def indexed_session_records(
     chat_ids: Collection[str],
     *,
     deadline: float | None = None,
+    catch_up: bool = True,
 ) -> list[SessionRecord]:
     """Read-only session lookup through the history index, falling back to ``sessions.jsonl``.
 
@@ -1885,7 +1710,9 @@ def indexed_session_records(
     try:
         if not (runtime_root / "sessions.jsonl").exists():
             return []
-        return HistoryIndex(runtime_root).sessions(chat_ids=selected, deadline=deadline)
+        return HistoryIndex(runtime_root).sessions(
+            chat_ids=selected, deadline=deadline, catch_up=catch_up
+        )
     except (*INDEX_READ_ERRORS, ValueError):
         # Catch-up folds the whole project; a malformed unrelated record must not
         # block a keyed read. The authority still reports failures in the selected chats.
@@ -1897,6 +1724,7 @@ def indexed_chat_record(
     chat_id: str | None,
     *,
     deadline: float | None = None,
+    catch_up: bool = True,
 ) -> SessionRecord | None:
     """Read-only single-chat lookup through the history index, falling back to ``sessions.jsonl``.
 
@@ -1904,5 +1732,59 @@ def indexed_chat_record(
     """
     if chat_id is None:
         return None
-    records = indexed_session_records(runtime_root, (chat_id,), deadline=deadline)
+    records = indexed_session_records(
+        runtime_root, (chat_id,), deadline=deadline, catch_up=catch_up
+    )
     return records[0] if records else None
+
+
+def indexed_spawn_ids_for_chats(
+    runtime_root: Path,
+    chat_ids: Collection[str],
+    *,
+    deadline: float | None = None,
+) -> set[str] | None:
+    """Return candidate loose spawn IDs for ``chat_ids`` from the index, or ``None`` on error.
+
+    Callers that act on the returned spawns must verify each candidate authoritatively on disk
+    and fall back to scanning ``spawns/`` when this returns ``None``. Never call while holding
+    ``session_writes`` or ``mutation_lock``.
+    """
+    selected = {chat_id.strip() for chat_id in chat_ids if chat_id.strip()}
+    if not selected:
+        return set()
+    try:
+        if not (runtime_root / "spawns").is_dir():
+            return set()
+        index = HistoryIndex(runtime_root)
+        # Never initialize a project-wide index synchronously during shutdown.
+        if not index.path.is_file():
+            return None
+        return index.spawn_ids_for_chats(
+            selected, deadline=deadline if deadline is not None else time.monotonic() + 0.05
+        )
+    except (*INDEX_READ_ERRORS, ValueError):
+        return None
+
+
+def indexed_last_executed_model(
+    runtime_root: Path,
+    harness: str,
+    harness_session_id: str,
+    *,
+    deadline: float | None = None,
+) -> str | None:
+    """Read the latest model observation through the index, falling back to ``sessions.jsonl``.
+
+    Never call while holding ``session_writes`` or ``mutation_lock``.
+    """
+    try:
+        if not (runtime_root / "sessions.jsonl").exists():
+            return None
+        found = HistoryIndex(runtime_root).last_executed_models(
+            {(harness, harness_session_id)},
+            deadline=deadline,
+        )
+        return found.get((harness, harness_session_id))
+    except (*INDEX_READ_ERRORS, ValueError):
+        return _authoritative_last_executed_model(runtime_root, harness, harness_session_id)

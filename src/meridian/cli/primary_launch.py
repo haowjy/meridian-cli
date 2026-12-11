@@ -688,14 +688,6 @@ def run_primary_launch(
         row = spawn_store.get_spawn(runtime_root, launch_result.primary_spawn_id)
         if row is not None:
             continue_chat_id = row.continue_chat_id
-    history_warning = None
-    if not dry_run and launch_result.primary_spawn_id:
-        try:
-            from meridian.lib.ops.session_archive import session_stop_maintenance
-
-            history_warning = session_stop_maintenance(project_root, launch_result.primary_spawn_id)
-        except ImportError as exc:
-            history_warning = f"Session close maintenance failed: {exc}"
     return PrimaryLaunchOutput(
         boundary_summary=(
             run_boundary_summary(row, include_unverified=False)
@@ -723,7 +715,6 @@ def run_primary_launch(
         ),
         warning=_merge_warnings(
             continue_warning,
-            history_warning,
             launch_result.warning,
         ),
         terminal_surface_mode=getattr(launch_result, "terminal_surface_mode", None),

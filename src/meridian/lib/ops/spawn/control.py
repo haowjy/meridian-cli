@@ -43,6 +43,7 @@ from meridian.lib.state.session_identity import (
     spawn_owner_chat_id,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
+from meridian.lib.state.spawn.repository import read_state
 from meridian.lib.state.spawn_signals import (
     RearmRequest,
     SpawnSignalKind,
@@ -52,7 +53,7 @@ from meridian.lib.state.spawn_signals import (
 from meridian.lib.state.spawn_status import (
     read_derived,
 )
-from meridian.lib.state.spawn_tree import descendant_id_set
+from meridian.lib.state.spawn_tree import iter_ancestor_ids
 from meridian.lib.telemetry.init import setup_telemetry
 from meridian.lib.telemetry.observer import register_spawn_telemetry_observer
 from meridian.lib.telemetry.observers import register_debug_trace_observer
@@ -97,14 +98,23 @@ def _spawn_cancel_output_from_outcome(outcome: CancelOutcome) -> SpawnActionOutp
 
 
 def _row_in_caller_scope(
+    runtime_root: Path,
     row: SpawnRecord,
     *,
-    descendant_ids: set[str] | None,
+    caller_spawn_id: str | None,
     caller_chat_id: str | None,
 ) -> bool:
-    """Match descendants of a spawn caller, or the spawns owned by a chat-only caller."""
-    if descendant_ids is not None:
-        return row.id in descendant_ids
+    if caller_spawn_id is not None:
+
+        def parent_of(spawn_id: str) -> str | None:
+            ancestor = (
+                row
+                if spawn_id == row.id
+                else read_state(runtime_root / "spawns", spawn_id, include_prompt=False)
+            )
+            return ancestor.parent_id if ancestor else None
+
+        return caller_spawn_id in iter_ancestor_ids(row.id, parent_of)
     return (
         caller_chat_id is not None
         and caller_chat_id != TERMINAL_OWNER_CHAT_ID
@@ -185,20 +195,15 @@ def _resolve_signal_spawn(
     record = spawn_store.get_spawn(target.runtime_root, target.spawn_id)
     if record is None:
         raise RefNotFound(target.spawn_id, "spawn")
-    if record.record_mode == "historical":
-        raise ValueError("Historical records have no live process ownership")
     if not has_session:
         return record, target
     caller_spawn_id, caller_chat_id = _caller_anchors(
         resolved_context, own_root=runtime_root, root=target.runtime_root
     )
     if record.id == caller_spawn_id or _row_in_caller_scope(
+        target.runtime_root,
         record,
-        descendant_ids=(
-            None
-            if caller_spawn_id is None
-            else descendant_id_set(caller_spawn_id, indexed_spawn_scan(target.runtime_root).records)
-        ),
+        caller_spawn_id=caller_spawn_id,
         caller_chat_id=caller_chat_id,
     ):
         return record, target
@@ -220,6 +225,7 @@ _BARE_REARM_WARNING = (
 
 
 def _signal_refusal(
+    runtime_root: Path,
     row: SpawnRecord,
     kind: SpawnSignalKind,
     accepted: frozenset[SpawnSignalKind] | None,
@@ -246,7 +252,7 @@ def _signal_refusal(
         commands = " or ".join(f"`meridian spawn {item}`" for item in sorted(accepted))
         return f"Spawn {label} does not consume {kind} signals; it accepts only {commands}."
     if kind == "rearm":
-        snapshot = row.launch_policy_snapshot
+        snapshot = spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row)
         budget = None if snapshot is None else snapshot.execution_policy.resident_rearm_budget
         if budget is not None and row.resident_rearm_count >= budget:
             return (
@@ -295,7 +301,7 @@ def _spawn_signal_sync(
             nonlocal refusal, reported
             row = read_derived(runtime_root, stored.id) or stored
             accepted = read_accepted_signals(launch)
-            refusal = _signal_refusal(row, kind, accepted)
+            refusal = _signal_refusal(runtime_root, row, kind, accepted)
             reported = accepted is not None
             return refusal is None
 
@@ -376,7 +382,7 @@ async def _spawn_cancel_impl(
     resolved_context = runtime_context(ctx)
     _refuse_remote_session_cancel()
     project_root, runtime_root = _cancel_roots(payload.project_root, prepared)
-    _, target = _resolve_signal_spawn(
+    row, target = _resolve_signal_spawn(
         project_root=project_root,
         runtime_root=runtime_root,
         spawn_id=payload.spawn_id,
@@ -384,7 +390,7 @@ async def _spawn_cancel_impl(
         allow_terminal=True,
     )
     return await _cancel_target(
-        target, payload, resolved_context, project_root, runtime_root, prepared=prepared
+        target, row, payload, resolved_context, project_root, runtime_root, prepared=prepared
     )
 
 
@@ -400,6 +406,7 @@ def _cancel_roots(project: str | None, prepared: RuntimeWriteContext | None) -> 
 
 async def _cancel_target(
     target: RunTarget,
+    row: SpawnRecord,
     payload: SpawnCancelInput,
     resolved_context: RuntimeContext,
     project_root: Path,
@@ -429,7 +436,7 @@ async def _cancel_target(
         setup_telemetry(runtime_root=runtime_root, logical_owner=cancel_owner)
     register_spawn_telemetry_observer()
     try:
-        outcome = await spawn_service.cancel(SpawnId(spawn_id), force=payload.force)
+        outcome = await spawn_service.cancel_observed(row, force=payload.force)
     except RuntimeError as exc:
         return SpawnActionOutput(
             command="spawn.cancel",
@@ -485,39 +492,49 @@ def spawn_cancel_all_sync(
             "No session context. Use --include-others to cancel all non-primary running spawns."
         )
 
-    stored_rows = indexed_spawn_scan(runtime_root).records
+    stored_rows = indexed_spawn_scan(runtime_root, statuses=set(ACTIVE_SPAWN_STATUSES)).records
     active_work_ids = (
-        active_session_work_ids(runtime_root, session_store.get_session_records)
+        active_session_work_ids(runtime_root)
         if work_id is not None and payload.include_primaries
         else {}
     )
 
-    descendant_ids = (
-        descendant_id_set(caller_spawn_id, stored_rows) if caller_spawn_id is not None else None
-    )
-    target_rows = [
-        row
-        for row in stored_rows
-        if row.status in ACTIVE_SPAWN_STATUSES
-        and row.record_mode != "historical"
-        and (work_id is None or spawn_work_id(row, active_work_ids) == work_id)
-        and (payload.include_primaries or (row.kind or "").strip() != "primary")
-        and (
-            payload.include_others
-            or _row_in_caller_scope(
-                row,
-                descendant_ids=descendant_ids,
-                caller_chat_id=caller_chat_id,
-            )
-        )
-    ]
-
     results: list[SpawnActionOutput] = []
-    for row in target_rows:
+    for candidate in stored_rows:
+        if work_id is not None and spawn_work_id(candidate, active_work_ids) != work_id:
+            continue
+        row = read_state(runtime_root / "spawns", candidate.id, include_prompt=False)
+        if (
+            row is None
+            or row.status not in ACTIVE_SPAWN_STATUSES
+            or (row.kind == "primary" and not payload.include_primaries)
+            or not (
+                payload.include_others
+                or _row_in_caller_scope(
+                    runtime_root,
+                    row,
+                    caller_spawn_id=caller_spawn_id,
+                    caller_chat_id=caller_chat_id,
+                )
+            )
+        ):
+            continue
+        if work_id is not None:
+            if row.kind == "primary":
+                if not row.chat_id or row.chat_id not in session_store.list_active_sessions(
+                    runtime_root
+                ):
+                    continue
+                chat = session_store.chat_record(runtime_root, row.chat_id, require_supported=True)
+                if chat is None or (chat.active_work_id or "").strip() != work_id:
+                    continue
+            elif spawn_work_id(row, {}) != work_id:
+                continue
         try:
             result = asyncio.run(
                 _cancel_target(
                     RunTarget(SpawnId(row.id), runtime_root, project_root),
+                    row,
                     SpawnCancelInput(
                         spawn_id=row.id,
                         force=payload.include_primaries,
@@ -553,7 +570,7 @@ def spawn_cancel_all_sync(
     )
     return SpawnCancelAllOutput(
         work=work_id,
-        total_running=len(target_rows),
+        total_running=len(results),
         cancelled_count=cancelled_count,
         finalizing_count=finalizing_count,
         failed_count=failed_count,

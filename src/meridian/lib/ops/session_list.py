@@ -10,10 +10,8 @@ from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.formatting import relative_time, tabular
 from meridian.lib.core.util import FormatContext
 from meridian.lib.idle.deadline import cache_deadline
-from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.ops.session_reentry import (
-    Blocked,
     SessionReentryDecision,
     StartFromDecision,
     decide_start_from,
@@ -24,7 +22,6 @@ from meridian.lib.state import session_store
 from meridian.lib.state.history_index import BrowsePage, HistoryIndex
 from meridian.lib.state.idle_store import IdleState, IdleStore
 from meridian.lib.state.paths import RuntimePaths
-from meridian.lib.state.spawn.model import SpawnRecord
 
 
 class SessionListInput(BaseModel):
@@ -32,9 +29,8 @@ class SessionListInput(BaseModel):
 
     project_root: str | None = None
     limit: int = Field(default=50, gt=0)
-    status: Literal["active", "archived"] = "active"
     sort: Literal["updated", "created"] = "updated"
-    # Address specific chats (lineage nodes); overrides ``status``.
+    # Address specific chats (lineage nodes).
     chat_ids: tuple[str, ...] | None = None
     # Case-insensitive substring over chat id, mux terminal, work, agent, model and cwd; applied
     # before ``limit`` so ``total_count`` is the matching scope.
@@ -46,7 +42,6 @@ class SessionListRow(BaseModel):
 
     chat_id: str
     session_generation: str = ""
-    archived: bool = False
     created_at: str = ""
     harness: str = ""
     mux_terminal: MuxTerminal | None = None
@@ -162,18 +157,14 @@ def _recent_by_last_turn(
     sessions are fetched whole, placed by their last turn from the idle file, and merged.
     """
 
-    stopped = index.recent_sessions(
-        limit=limit, status="active", exclude_chat_ids=live_chat_ids, query=query
-    )
+    stopped = index.recent_sessions(limit=limit, exclude_chat_ids=live_chat_ids, query=query)
     running = (
         index.recent_sessions(limit=len(live_chat_ids), chat_ids=live_chat_ids, query=query).records
         if live_chat_ids
         else []
     )
-    keyed: list[tuple[float, int, session_store.SessionRecord | SpawnRecord]] = []
+    keyed: list[tuple[float, int, session_store.SessionRecord]] = []
     for record in running:
-        if isinstance(record, SpawnRecord):
-            continue
         key = (record.harness, record.harness_session_id or "")
         if record.harness and record.harness_session_id and key not in idle_states:
             idle_states[key] = idle_store.read(*key)
@@ -182,22 +173,17 @@ def _recent_by_last_turn(
         )
         keyed.append((_epoch(last_turn), _chat_number(record.chat_id), record))
     for record in stopped.records:
-        if isinstance(record, SpawnRecord):
-            activity = record.terminal.finished_at if record.terminal else record.started_at
-            keyed.append((_epoch(activity or ""), 0, record))
-        else:
-            keyed.append(
-                (
-                    _epoch(record.stopped_at or record.started_at),
-                    _chat_number(record.chat_id),
-                    record,
-                )
+        keyed.append(
+            (
+                _epoch(record.stopped_at or record.started_at),
+                _chat_number(record.chat_id),
+                record,
             )
+        )
     keyed.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return BrowsePage(
         [record for _, _, record in keyed[:limit]],
         stopped.total + len(running),
-        stopped.archived,
     )
 
 
@@ -223,80 +209,29 @@ def session_list_sync(
     index = HistoryIndex(roots.runtime_root)
     idle_store = IdleStore()
     idle_states: dict[tuple[str, str], IdleState | None] = {}
-    if payload.chat_ids is None and payload.status == "active" and payload.sort == "updated":
+    if payload.chat_ids is None and payload.sort == "updated":
         page = _recent_by_last_turn(
             index, payload.limit, live_chat_ids, idle_store, idle_states, payload.query
         )
     else:
         page = index.recent_sessions(
             limit=payload.limit,
-            status=payload.status,
             sort=payload.sort,
             chat_ids=set(payload.chat_ids) if payload.chat_ids is not None else None,
             query=payload.query,
         )
-    visible_records, archived_metadata = page.records, page.archived
+    visible_records = page.records
     identities: set[tuple[str, str]] = {
         (record.harness, record.harness_session_id)
         for record in visible_records
         if record.harness and record.harness_session_id
     }
-    identities.update(
-        (record.harness, record.harness_session_id)
-        for record in archived_metadata.values()
-        if record.harness_session_id
-    )
     models = index.last_executed_models(identities)
     for key in identities - idle_states.keys():
         idle_states[key] = idle_store.read(*key)
 
     rows: list[SessionListRow] = []
     for record in visible_records:
-        if isinstance(record, SpawnRecord):
-            ref = str(record.history_id)
-            metadata = archived_metadata.get(ref)
-            harness = metadata.harness if metadata else record.harness or ""
-            native_id = metadata.harness_session_id if metadata else record.harness_session_id
-            fallback = (
-                (metadata.stopped_at or metadata.started_at)
-                if metadata
-                else record.terminal.finished_at
-                if record.terminal
-                else record.started_at or ""
-            )
-            last_turn, cache_deadline = _turn_metadata(
-                harness,
-                fallback,
-                False,
-                idle_states.get((harness, native_id or "")),
-            )
-            archived = (
-                f"archived history; read with {command_for_reader(f'meridian session log {ref}')}"
-            )
-            rows.append(
-                SessionListRow(
-                    chat_id=ref,
-                    session_generation=record.session_instance_id or "",
-                    archived=True,
-                    last_turn_at=last_turn,
-                    cache_deadline=cache_deadline,
-                    created_at=(metadata.created_at or metadata.started_at)
-                    if metadata
-                    else record.started_at or "",
-                    mux_terminal=metadata.mux_terminal if metadata else None,
-                    harness=harness,
-                    activity_at=record.terminal.finished_at
-                    if record.terminal
-                    else record.started_at or "",
-                    reentry=Blocked(archived),
-                    start_from=Blocked(archived),
-                    agent=record.agent or "",
-                    model=models.get((harness, native_id or ""), record.model or ""),
-                    work_label=record.work_id or "",
-                    task_cwd=record.task_cwd or record.execution_cwd or "",
-                )
-            )
-            continue
         live = record.chat_id in live_chat_ids
         idle = idle_states.get((record.harness, record.harness_session_id or ""))
         fallback = record.stopped_at or record.started_at

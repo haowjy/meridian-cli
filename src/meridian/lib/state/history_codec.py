@@ -1,12 +1,9 @@
-"""Portable transcript identity; mutable lifecycle facts stay in record files."""
+"""Canonical timestamp helpers shared by history indexing."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
-from uuid import UUID
-
-from pydantic import BaseModel, ConfigDict
+from typing import TYPE_CHECKING
 
 from meridian.lib.state.spawn.model import SpawnRecord
 
@@ -31,55 +28,3 @@ def last_activity(state: SpawnRecord, session: SessionRecord | None, transcript_
     if session is not None:
         values.extend((session.started_at, session.stopped_at or ""))
     return max(canonical_time(value) for value in values)
-
-
-class TranscriptOrigin(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    project_id: str
-    spawn_id: str
-    chat_id: str | None
-    owner_chat_id: str | None
-    parent_spawn_id: str | None
-
-
-class HistoryRelationships(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    parent_history_id: UUID | None = None
-    owner_history_id: UUID | None = None
-    forked_from_history_id: UUID | None = None
-
-
-class TranscriptHeader(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    record: Literal["meridian.transcript"] = "meridian.transcript"
-    version: Literal[2] = 2
-    history_id: UUID
-    origin: TranscriptOrigin
-    kind: Literal["primary", "spawn"]
-    created_at: str
-    relationships: HistoryRelationships
-
-
-def transcript_header(state: SpawnRecord, project_id: str) -> TranscriptHeader:
-    if state.history_id is None:
-        raise ValueError("Portable transcript requires file-authoritative history identity")
-    return TranscriptHeader(
-        history_id=state.history_id,
-        origin=TranscriptOrigin(
-            project_id=project_id,
-            spawn_id=state.id,
-            chat_id=state.chat_id,
-            owner_chat_id=state.owner_chat_id,
-            parent_spawn_id=state.parent_id,
-        ),
-        kind="primary" if state.kind == "primary" else "spawn",
-        created_at=state.started_at or "",
-        relationships=HistoryRelationships(
-            parent_history_id=state.parent_history_id,
-            owner_history_id=state.owner_history_id,
-            forked_from_history_id=state.forked_from_history_id,
-        ),
-    )

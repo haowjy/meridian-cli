@@ -29,7 +29,6 @@ from meridian.lib.harness.bundle import (
     ProcessPorts,
     register_harness,
 )
-from meridian.lib.harness.capture_qualify import CaptureObserver, CodexObserver
 from meridian.lib.harness.codex_idle import (
     CODEX_NATIVE_IDLE_HOOK,
     primary_idle_sensor,
@@ -349,14 +348,6 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             in_store=".codex" in path.parts,
             session_id=rollout.group("session_id") if rollout else None,
         )
-
-    def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
-        _ = kind, path
-        return "codex.rollout"
-
-    def capture_observer(self, *, session_id: str, dialect: str) -> CaptureObserver:
-        _ = session_id, dialect
-        return CodexObserver()
 
     def resolve_native_session_file(self, *, session_id: str, native_store: Path) -> Path | None:
         return find_rollout(native_store, session_id)

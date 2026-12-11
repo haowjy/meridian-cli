@@ -8,7 +8,6 @@ cannot pass the suite. Legacy archive inventory may still hash the bytes.
 from __future__ import annotations
 
 import builtins
-import inspect
 import io
 from pathlib import Path
 from typing import Any
@@ -29,15 +28,8 @@ def _is_runner_history(path: object) -> bool:
     )
 
 
-def _allowed_caller() -> bool:
-    return any(
-        frame.frame.f_globals.get("__name__") == "meridian.lib.state.retention_archive"
-        for frame in inspect.stack()[2:]
-    )
-
-
 def _guard(path: object, reading: bool) -> None:
-    if reading and _is_runner_history(path) and not _allowed_caller():
+    if reading and _is_runner_history(path):
         raise AssertionError(f"runner history read is disabled: {path}")
 
 

@@ -30,7 +30,6 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.locate import ChatHit, Located, Untracked, locate
 from meridian.lib.ops.session_repair_facts import (
     RetainedChatFacts,
-    configured_archive_destination,
     retained_chat_facts,
 )
 from meridian.lib.state import session_store
@@ -227,11 +226,7 @@ def repair_session_reference_sync(payload: SessionRepairInput) -> SessionRepairO
             binding=record.key_fields().render(),
         )
 
-    fact = retained_chat_facts(
-        runtime_root,
-        {chat_id: record},
-        archive_destination=configured_archive_destination(resolution.project_root),
-    )[chat_id]
+    fact = retained_chat_facts(runtime_root, {chat_id: record})[chat_id]
     elsewhere = _bound_elsewhere(records, record.harness, chat_id)
     if payload.native:
         return _bind(

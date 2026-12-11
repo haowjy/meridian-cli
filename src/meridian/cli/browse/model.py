@@ -9,19 +9,16 @@ from meridian.cli.browse.transcript import Line, TranscriptWindow, entry_lines
 from meridian.lib.ops.session_lineage import SessionLineageEdge
 from meridian.lib.ops.session_list import SessionListOutput, SessionListRow
 
-type Status = Literal["active", "archived"]
 type Sort = Literal["updated", "created"]
-type Control = Literal["status", "sort"]
+type Control = Literal["sort"]
 type SearchMode = Literal["off", "input", "running", "results"]
 
-STATUSES: tuple[Status, ...] = ("active", "archived")
 SORTS: tuple[Sort, ...] = ("updated", "created")
 
 
 @dataclass
 class ListState:
     listing: SessionListOutput
-    status: Status
     sort: Sort
     filter_text: str = ""
     highlight: int = 0
@@ -35,15 +32,15 @@ class ListState:
     message: str | None = None
     # A reload is in flight; ``loaded`` is the scope the current listing answers.
     pending: bool = False
-    loaded: tuple[Status, Sort, str] | None = None
+    loaded: tuple[Sort, str] | None = None
 
     def __post_init__(self) -> None:
         self.loaded = self.scope
 
     @property
-    def scope(self) -> tuple[Status, Sort, str]:
+    def scope(self) -> tuple[Sort, str]:
         """The query inputs: the session_list query is the only definition of a match."""
-        return self.status, self.sort, self.filter_text.strip()
+        return self.sort, self.filter_text.strip()
 
     @property
     def loading(self) -> bool:
@@ -78,22 +75,17 @@ class ListState:
         self.message = None
 
     def cycle_focus(self) -> None:
-        order: tuple[Control | None, ...] = (None, "status", "sort")
+        order: tuple[Control | None, ...] = (None, "sort")
         self.focus = order[(order.index(self.focus) + 1) % len(order)]
 
     def step_focused(self, delta: int) -> bool:
         """Change the focused control; return whether the query inputs changed."""
-        if self.focus == "status":
-            changed = STATUSES[(STATUSES.index(self.status) + delta) % len(STATUSES)]
-            moved = changed != self.status
-            self.status = changed
-        elif self.focus == "sort":
+        if self.focus == "sort":
             changed = SORTS[(SORTS.index(self.sort) + delta) % len(SORTS)]
             moved = changed != self.sort
             self.sort = changed
-        else:
-            return False
-        return moved
+            return moved
+        return False
 
     def begin_reload(self) -> None:
         """Query inputs changed: stop any transcript search, which belonged to the old scope."""

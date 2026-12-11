@@ -5,7 +5,6 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
-from uuid import UUID
 
 from meridian.lib.core.command_strings import format_command_for_display
 from meridian.lib.harness.cost import CacheMissCounter
@@ -17,22 +16,16 @@ from meridian.lib.harness.transcript import (
     ToolCall,
     TranscriptEventParser,
     TranscriptMessage,
-    is_native_snapshot,
     iter_transcript_events,
     parse_transcript_events_with_prologues,
 )
+from meridian.lib.harness.transcript_frame import TranscriptValidation
 from meridian.lib.ops.runtime import resolve_runtime_authority_for_read
 from meridian.lib.ops.session_target import (
     SessionLogTarget,
     TranscriptSource,
     resolve_transcript_source,
 )
-from meridian.lib.state.native_snapshot import (
-    SnapshotHeader,
-    TranscriptValidation,
-    snapshot_binding,
-)
-from meridian.lib.state.retention_archive import iter_archived_events
 
 _PROLOGUE_PLACEHOLDER = "[prologue slot reserved: no extractable system prompt]"
 _HANDOFF_PLACEHOLDER = "[compaction handoff slot reserved: no extractable handoff]"
@@ -99,12 +92,7 @@ class ParsedSessionTranscript(NamedTuple):
 
     @property
     def search_ready(self) -> bool:
-        validation = self.storage_validation
-        # Ordinary append streams retain their existing partial-result contract.
-        # Snapshot prefixes have not proved their enclosing integrity yet.
-        return (
-            validation is None or validation.state == "complete" or validation.header is None
-        ) and not self.completeness_reasons
+        return not self.completeness_reasons
 
 
 def flatten_transcript_segments(
@@ -339,50 +327,26 @@ class NativeRead:
     witness: Witness | None = None
 
 
-def _source_binding(source: TranscriptSource) -> Callable[[SnapshotHeader], None]:
-    """Header binding: a live file names its native session; a retained one its history."""
-    if source.kind == "native_file":
-        return snapshot_binding(harness=source.harness, native_session_id=source.session_id)
-    if source.kind == "snapshot":
-        return snapshot_binding(history_id=source.history_id, harness=source.harness)
-    return snapshot_binding()
-
-
 def _source_events(
     source: TranscriptSource, validation: TranscriptValidation, budget: TranscriptBudget | None
 ) -> Generator[dict[str, object]]:
     current = budget.current if budget else None
     consume = budget.consume if budget else None
-    check_header = _source_binding(source)
-    if source.kind == "snapshot" and source.manifest_sha256 is not None:
-        if source.history_id is None:
-            raise ValueError("Archived snapshot source requires its history identity")
-        return iter_archived_events(
-            source.path,
-            UUID(source.history_id),
-            source.manifest_sha256,
-            validation=validation,
-            current=current,
-            consume=consume,
-            check_header=check_header,
-        )
     return iter_transcript_events(
         source.path,
         validation=validation,
         current=current,
         consume=consume,
-        check_header=check_header,
     )
 
 
 def read_native_source(
     source: TranscriptSource, *, budget: TranscriptBudget | None = None
 ) -> NativeRead:
-    """One native byte/snapshot read for log, preview and search.
+    """One native byte read for log, preview and search.
 
     The iterator owns the read-only connection; callers must exhaust or close it.
     Validation, Pi view metadata and the before witness belong to these same bytes.
-    Retained snapshots stream through the same codec and render as captured.
     """
 
     reader = get_default_harness_registry().find_reader(source.harness)
@@ -404,7 +368,7 @@ def read_native_source(
             project = reader.reopen_projector() if reader else None
             try:
                 if project is not None:
-                    if source.kind == "native_file" and not is_native_snapshot(source.path):
+                    if source.kind == "native_file":
                         data = source.path.read_bytes()
                         if budget:
                             budget.consume(len(data))
@@ -427,7 +391,6 @@ def read_native_source(
             if budget and budget.exhausted:
                 validation.state = "partial"
                 validation.reason = "Transcript read budget exhausted before complete validation"
-                validation.descriptor = None
 
     read = NativeRead(events())
     return read

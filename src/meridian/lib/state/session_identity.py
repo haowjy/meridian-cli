@@ -169,11 +169,7 @@ def live_observer_for_chat(
             raise ValueError(f"Cannot establish current-chat ownership; run `{doctor}`")
         records = scan.records
     for row in records:
-        if (
-            row.record_mode != "live"
-            or row.current_chat_id != chat_id
-            or row.id == excluding_spawn_id
-        ):
+        if row.current_chat_id != chat_id or row.id == excluding_spawn_id:
             continue
         if row.chat_id and session_store.is_session_lease_owner_alive(
             runtime_root,

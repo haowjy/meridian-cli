@@ -53,7 +53,6 @@ from meridian.lib.state.paths import LaunchPaths
 
 if TYPE_CHECKING:
     from meridian.lib.config.models import MeridianConfig
-    from meridian.lib.harness.capture_qualify import CaptureObserver
     from meridian.lib.harness.transcript import TranscriptEventParser
 
 
@@ -93,15 +92,6 @@ class BaseNativeStoreReader:
         from meridian.lib.harness.transcript import DefaultTranscriptEventParser
 
         return DefaultTranscriptEventParser()
-
-    def capture_dialect(self, *, kind: str, path: Path | None) -> str | None:
-        _ = kind, path
-        return None
-
-    def capture_observer(self, *, session_id: str, dialect: str) -> CaptureObserver:
-        raise NotImplementedError(
-            f"{type(self).__name__} declares capture dialect {dialect!r} but no observer"
-        )
 
     def resolve_native_session_file(
         self,

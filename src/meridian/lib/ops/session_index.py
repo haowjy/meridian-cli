@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict
-from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.lib.config.loader import load_config
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.ops.session_search_index import SearchProjection, SearchStatus
 from meridian.lib.state.history_changes import HistoryChanges
@@ -79,14 +77,6 @@ def session_index_rebuild_sync(payload: SessionIndexRebuildInput) -> SessionInde
     roots = resolve_roots_for_read(payload.project_root)
     if roots is None:
         return SessionIndexOutput(baseline="absent")
-    from meridian.lib.state.retention_archive import import_archive
-
-    destination = load_config(roots.project_root).history.archive.destination
-    if destination:
-        directory = Path(destination).expanduser()
-        if directory.is_dir():
-            for archive in sorted(directory.glob("meridian-history-*.zip")):
-                import_archive(roots.runtime_root, archive, select=False)
     coverage = HistoryIndex(roots.runtime_root).rebuild(reset=payload.reset)
     search: SearchStatus = {}
     if not payload.metadata_only:

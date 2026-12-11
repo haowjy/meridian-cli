@@ -130,9 +130,7 @@ class ReconciledDescendantEvidence:
             deadline=time.monotonic() + QUERY_TIMEOUT,
         )
         stored_descendants: list[SpawnRecord] = []
-        for spawn_id, _parent_id, archived in selected:
-            if archived:
-                continue
+        for spawn_id, _parent_id in selected:
             row = spawn_store.get_spawn(self._runtime_root, spawn_id)
             if row is None:
                 raise RuntimeError(f"indexed descendant state is missing: {spawn_id}")

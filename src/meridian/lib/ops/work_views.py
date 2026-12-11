@@ -47,7 +47,6 @@ from meridian.lib.state.project_identity import (
     resolve_project_identity,
 )
 from meridian.lib.state.runtime_root import runtime_root_project_id
-from meridian.lib.state.session_fold import SessionRecord
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_ownership import owned_parent_ids
 from meridian.lib.state.spawn_status import overlay_derived, read_derived
@@ -670,10 +669,10 @@ def _recent(
         page = index.recent_sessions(limit=_RECENT_SESSIONS + len(live), chat_ids=chat_ids)
     else:
         # Sessions on no work item: read further back, most recent ones are on items.
-        page = index.recent_sessions(limit=_RECENT_SESSIONS * 4, status="active")
+        page = index.recent_sessions(limit=_RECENT_SESSIONS * 4)
     rows: list[RecentSession] = []
     for record in page.records:
-        if not isinstance(record, SessionRecord) or record.chat_id in live:
+        if record.chat_id in live:
             continue
         if chat_ids is None and (record.active_work_id or "").strip():
             continue

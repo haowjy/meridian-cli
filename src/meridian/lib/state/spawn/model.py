@@ -208,12 +208,10 @@ class SpawnStateFields(BaseModel):
 
     id: str
     history_id: UUID | None = None
-    record_mode: Literal["live", "historical"] = "live"
     session_instance_id: str | None = None
     parent_history_id: UUID | None = None
     owner_history_id: UUID | None = None
     forked_from_history_id: UUID | None = None
-    retained_history_ids: tuple[UUID, ...] = ()
     state_revision: int = Field(default=0, ge=0)
     chat_id: OptionalPersistedChatId = None
     current_chat_id: OptionalPersistedChatId = None
@@ -249,6 +247,7 @@ class SpawnStateFields(BaseModel):
     runner_exit: RunnerExitFacts | None = None
     cancel_intent: CancelIntent | None = None
     terminal: TerminalFacts | None = None
+    launch_policy_hash: str | None = None
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
     # State v4 (spawn-level). ``launch`` absent is a v3 row: its launch 1 lives in the spawn
     # directory, and the other two fields are never written for it.
@@ -263,21 +262,31 @@ class SpawnStateFields(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _read_legacy_exit_pointer(cls, data: object) -> object:
-        """0.9.4 kept a verified exit chat in ``run_boundary``; read it as current."""
+    def _read_legacy_fields(cls, data: object) -> object:
+        """Normalize retired fields from older builds on read."""
         if not isinstance(data, dict):
             return data
         raw = cast("dict[str, Any]", data)
+        normalized: dict[str, Any] | None = None
+        if "record_mode" in raw:
+            mode = raw["record_mode"]
+            if mode == "historical":
+                raise ValueError("Historical archive spawn records are no longer supported")
+            if mode == "live":
+                normalized = dict(raw) if normalized is None else normalized
+                normalized.pop("record_mode", None)
+        if "retained_history_ids" in raw:
+            normalized = dict(raw) if normalized is None else normalized
+            normalized.pop("retained_history_ids", None)
         boundary = raw.get("run_boundary")
-        if not isinstance(boundary, dict) or "exit_chat_id" not in boundary:
-            return raw
-        legacy = LegacyRunBoundaryOutcome.model_validate(boundary)
-        current_chat_id = normalize_optional_identity(raw.get("current_chat_id"))
-        normalized = dict(raw)
-        normalized["run_boundary"] = legacy.model_dump(exclude={"exit_chat_id"})
-        if current_chat_id is None and legacy.exit_chat_id is not None:
-            normalized["current_chat_id"] = legacy.exit_chat_id
-        return normalized
+        if isinstance(boundary, dict) and "exit_chat_id" in boundary:
+            legacy = LegacyRunBoundaryOutcome.model_validate(boundary)
+            current_chat_id = normalize_optional_identity(raw.get("current_chat_id"))
+            normalized = dict(raw) if normalized is None else normalized
+            normalized["run_boundary"] = legacy.model_dump(exclude={"exit_chat_id"})
+            if current_chat_id is None and legacy.exit_chat_id is not None:
+                normalized["current_chat_id"] = legacy.exit_chat_id
+        return normalized if normalized is not None else raw
 
 
 class SpawnRecord(SpawnStateFields):
@@ -286,13 +295,16 @@ class SpawnRecord(SpawnStateFields):
     prompt: str | None = None
 
     def index_json(self) -> str:
-        """The history index's ``record_json``: this row without its default-valued v4 fields.
+        """The history index's ``record_json``: this row without its default-valued v4 fields
+        or bulky inline policy snapshots.
 
         Most rows are v3 or never continued, so these fields would add bytes the index
         validates on every query. ``model_validate_json`` restores the defaults, so the
-        round trip is exact.
+        round trip is exact for indexed discovery fields.
         """
-        exclude: dict[str, Any] = {}
+        exclude: dict[str, Any] = {"launch_policy_snapshot": True}
+        if self.launch_policy_hash is None:
+            exclude["launch_policy_hash"] = True
         if self.launch is None:
             exclude["launch"] = True
         if self.prior_usage == _NO_PRIOR_USAGE:
@@ -353,8 +365,6 @@ class SpawnRecord(SpawnStateFields):
     @property
     def continue_chat_id(self) -> str | None:
         """Last published current chat, otherwise the immutable entry chat."""
-        if self.record_mode == "historical":
-            return None
         if self.run_boundary is not None and self.run_boundary.status == "mismatch":
             return self.entry_chat_id
         return self.current_chat_id or self.entry_chat_id

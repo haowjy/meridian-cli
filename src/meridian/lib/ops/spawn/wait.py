@@ -196,7 +196,7 @@ def _discover_pending_spawns(
     )
 
     candidates: list[SpawnRecord] = []
-    for spawn_id, _parent, _archived in selected:
+    for spawn_id, _parent in selected:
         row = spawn_store.get_spawn(runtime_root, spawn_id)
         if row is None:
             # Retirement can race the projection query just as it can race wait polling.
@@ -528,12 +528,7 @@ def spawn_wait_sync(
     pins: dict[str, int] = {}
     for spawn_id in blocked_on_ids:
         record = spawn_store.get_spawn(runtime_roots[spawn_id], spawn_id)
-        if record is not None and record.record_mode == "historical":
-            raise ValueError("Historical records cannot be waited on")
         pins[spawn_id] = stored_pins.get(spawn_id) or (record.launch_number if record else 1)
-    for owed_row in owed_rows:
-        if owed_row.record_mode == "historical":
-            raise ValueError("Historical records cannot be waited on")
     observed_keys = tuple(
         (
             *(str(LaunchKey(spawn_id, n)) for spawn_id, n in pins.items() if spawn_id in own_ids),

@@ -41,14 +41,12 @@ from meridian.lib.state.native_identity import (
     NativeSessionUnavailable,
 )
 from meridian.lib.state.paths import RuntimePaths, normalize_path_for_write
+from meridian.lib.state.policy_store import resolve_policy, write_policy
 from meridian.lib.state.session_fold import (
     ConversationModelSelection as ConversationModelSelection,
 )
 from meridian.lib.state.session_fold import (
     SessionEvent as SessionEvent,
-)
-from meridian.lib.state.session_fold import (
-    SessionHistoricalEvent as SessionHistoricalEvent,
 )
 from meridian.lib.state.session_fold import (
     SessionModelObservationEvent as SessionModelObservationEvent,
@@ -67,11 +65,9 @@ from meridian.lib.state.session_fold import (
     UnsupportedSessionRecords,
     fold_session_generations,
     generation_matches,
-    is_historical_generation,
     parse_event,
     session_instance_for_event,
     supported_session_event_version,
-    validate_historical_import,
     validate_startup_identity,
     with_key,
 )
@@ -100,6 +96,9 @@ from meridian.lib.utils.json_shapes import (
 _SESSION_CHAT_ID_FIELD = re.compile(rb'"chat_id"\s*:\s*"((?:[^"\\]|\\.)*)"')
 # Only ``\u00XX`` escapes can spell a letter of ``chat_id`` (c h a t _ i d).
 _ESCAPED_CHAT_ID_KEY_LETTER = re.compile(rb"\\u00(?:6[13489]|74|5[fF])")
+_SESSION_NATIVE_ID_FIELD = re.compile(rb'"harness_session_id"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# Only ``\u00XX`` escapes can spell a letter of ``harness_session_id`` (h a r n e s _ i o d).
+_ESCAPED_NATIVE_ID_KEY_LETTER = re.compile(rb"\\u00(?:5[fF]|6[14589eEfF]|7[23])")
 _CHAT_LOCK_WAIT_SECONDS = 2.0
 
 
@@ -143,9 +142,22 @@ def native_ids(row: Mapping[str, object]) -> frozenset[str]:
 
 
 def _row_may_name_native(raw: bytes, native_id: str) -> bool:
-    # Escapes and non-UTF8 JSON may spell a key/value differently. Nominate them;
-    # only native_ids on the decoded object decides membership.
-    return b"\\" in raw or b"\x00" in raw or native_id.encode() in raw
+    """Byte prefilter for native-ID scans. It may only nominate, never decide.
+
+    Avoids ``b"\\\\" in raw`` because embedded markdown strings (e.g. ``\\n``)
+    would otherwise nominate every policy-snapshot row for ``json.loads``.
+    """
+    if b"\x00" in raw or _ESCAPED_NATIVE_ID_KEY_LETTER.search(raw) is not None:
+        return True
+    for match in _SESSION_NATIVE_ID_FIELD.finditer(raw):
+        token = match.group(1)
+        try:
+            value: str = json.loads(b'"' + token + b'"') if b"\\" in token else token.decode()
+        except ValueError:  # Includes UnicodeDecodeError; let the decoder judge it.
+            return True
+        if value.strip() == native_id:
+            return True
+    return False
 
 
 class ChatRows(dict[str, list[SessionEvent]]):
@@ -206,9 +218,9 @@ def native_chats(
     unsupported = UnsupportedSessionRecords()
 
     def select(row: dict[str, object]) -> str | None:
-        if not supported_session_event_version(row, unsupported):
-            return None
         if native_id not in native_ids(row):
+            return None
+        if not supported_session_event_version(row, unsupported):
             return None
         record = _row_record(row)
         chat = record.get("chat_id")
@@ -243,9 +255,9 @@ def native_observations(
     unsupported = UnsupportedSessionRecords()
 
     def select(row: dict[str, object]) -> SessionModelObservationEvent | None:
-        if not supported_session_event_version(row, unsupported):
-            return None
         if native_id not in native_ids(row):
+            return None
+        if not supported_session_event_version(row, unsupported):
             return None
         return parse_model_observation(row)
 
@@ -325,24 +337,16 @@ class StartedSession(NamedTuple):
 def _append_session_rows(data_path: Path, rows: Iterable[BaseModel]) -> None:
     lines: list[str] = []
     for event in rows:
-        if isinstance(event, SessionHistoricalEvent):
-            validate_historical_import(event)
-            if not is_historical_generation(event.session_instance_id):
-                raise ValueError("Historical imports must use the reserved generation prefix")
-        if isinstance(event, SessionStartEvent) and is_historical_generation(
-            event.session_instance_id
-        ):
-            raise ValueError("Live sessions cannot use the reserved historical generation prefix")
-        if isinstance(
-            event, (SessionUpdateEvent, SessionStopEvent, SessionModelSelectionEvent)
-        ) and is_historical_generation(event.session_instance_id):
-            raise ValueError("Historical sessions are inert and cannot be mutated")
         payload = event.model_dump(
             mode="json",
             exclude_none=isinstance(
                 event, (SessionUpdateEvent, SessionStopEvent, SessionRelocateEvent)
             ),
         )
+        if payload.get("launch_policy_snapshot") is None:
+            payload.pop("launch_policy_snapshot", None)
+        if payload.get("launch_policy_hash") is None:
+            payload.pop("launch_policy_hash", None)
         unsupported = UnsupportedSessionRecords()
         if not supported_session_event_version(payload, unsupported):
             unsupported.require_supported(data_path)
@@ -742,7 +746,7 @@ def set_work_attachments(runtime_root: Path, changes: Mapping[str, str | None]) 
         batch: dict[str, list[SessionEvent]] = {}
         for chat_id, work_id in changes.items():
             record = records.get(chat_id)
-            if record is None or record.record_mode != "live":
+            if record is None:
                 continue
             attached.add(chat_id)
             wanted = (work_id or "").strip()
@@ -787,11 +791,12 @@ def update_session_launch_policy(
 ) -> None:
     """Make the final launch policy owned by this exact conversation generation."""
 
+    policy_hash = write_policy(runtime_root, snapshot)
     event = SessionUpdateEvent(
         chat_id=ChatId(chat_id),
         harness_session_id=None,
         session_instance_id=session_instance_id,
-        launch_policy_snapshot=snapshot,
+        launch_policy_hash=policy_hash,
     )
     append_chat_rows(runtime_root, {chat_id: [event]})
 
@@ -939,7 +944,11 @@ def get_initial_model_selection(
         (update.spawn_id for update in generation_updates if update.spawn_id),
         None,
     )
-    snapshot = start.launch_policy_snapshot or _linked_spawn_policy(runtime_root, spawn_id)
+    snapshot = resolve_policy(
+        runtime_root,
+        policy_hash=start.launch_policy_hash,
+        inline=start.launch_policy_snapshot,
+    ) or _linked_spawn_policy(runtime_root, spawn_id)
     selection = ConversationModelSelection(
         requested_token=start.model or None,
         selected_token=start.model or None,
@@ -1333,22 +1342,16 @@ def cleanup_stale_sessions(runtime_root: Path) -> StaleSessionCleanup:
     )
 
 
-def append_historical_session(runtime_root: Path, record: SessionRecord) -> None:
-    with session_writes(runtime_root):
-        existing = chat_record(runtime_root, record.chat_id, require_supported=True)
-        if existing is not None:
-            if existing == record:
-                return
-            raise ValueError("Historical session alias conflict")
-        append_chat_rows(runtime_root, {record.chat_id: [SessionHistoricalEvent(record=record)]})
-
-
 def get_session_launch_policy_snapshot(
     runtime_root: Path,
     record: SessionRecord,
 ) -> LaunchPolicySnapshot | None:
     """The generation's own policy; pre-snapshot generations read their exact run."""
-    return record.launch_policy_snapshot or _linked_spawn_policy(runtime_root, record.spawn_id)
+    return resolve_policy(
+        runtime_root,
+        policy_hash=record.launch_policy_hash,
+        inline=record.launch_policy_snapshot,
+    ) or _linked_spawn_policy(runtime_root, record.spawn_id)
 
 
 def _linked_spawn_policy(runtime_root: Path, spawn_id: str | None) -> LaunchPolicySnapshot | None:
@@ -1356,7 +1359,9 @@ def _linked_spawn_policy(runtime_root: Path, spawn_id: str | None) -> LaunchPoli
     from meridian.lib.state import spawn_store
 
     row = spawn_store.get_spawn(runtime_root, spawn_id) if spawn_id else None
-    return row.launch_policy_snapshot if row is not None else None
+    return (
+        spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row) if row is not None else None
+    )
 
 
 def get_or_create_observed_chat(
@@ -1421,14 +1426,14 @@ def _get_or_create_observed_chat_locked(
     spawn_id: str | None = None,
 ) -> str:
     source = chat_record(runtime_root, source_chat_id, require_supported=True)
-    if source is None or source.record_mode != "live":
-        raise ValueError(f"Source chat is missing or historical: {source_chat_id}")
+    if source is None:
+        raise ValueError(f"Source chat is missing: {source_chat_id}")
     records: dict[str, SessionRecord] = {}
     for event in _native_scope(runtime_root, session_id, require_supported=True):
         project_session_event(records, event)
     # Dict insertion follows the first accepted row, even with tied/backwards clocks.
     for record in (source, *records.values()):
-        if record.record_mode == "live" and (
+        if (
             record.harness,
             record.native_store,
             record.harness_session_id,
@@ -1438,7 +1443,13 @@ def _get_or_create_observed_chat_locked(
     generation = uuid.uuid4().hex
     now = utc_now_iso()
     settings = source.model_dump(include=set(SessionSettings.model_fields))
-    settings["launch_policy_snapshot"] = get_session_launch_policy_snapshot(runtime_root, source)
+    settings["launch_policy_snapshot"] = None
+    policy_hash = source.launch_policy_hash
+    if policy_hash is None:
+        source_snapshot = get_session_launch_policy_snapshot(runtime_root, source)
+        if source_snapshot is not None:
+            policy_hash = write_policy(runtime_root, source_snapshot)
+    settings["launch_policy_hash"] = policy_hash
     start = SessionStartEvent(
         chat_id=ChatId(chat_id),
         history_id=uuid.uuid4(),

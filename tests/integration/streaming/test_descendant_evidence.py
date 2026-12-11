@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from meridian.lib.core.types import HarnessId, SpawnId
-from meridian.lib.ops.session_archive import archive_history
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.streaming import descendant_evidence as descendant_evidence_module
 from meridian.lib.streaming.descendant_evidence import ReconciledDescendantEvidence
@@ -36,7 +35,7 @@ def test_reconciled_descendant_evidence_reports_invalid_rows_as_unknown(
     assert "meridian doctor" not in assessment.failure.detail
 
 
-def test_archived_intermediate_preserves_live_grandchild_membership(
+def test_terminal_intermediate_preserves_live_grandchild_membership(
     tmp_path: Path, live_launches
 ) -> None:
     start_row(tmp_path, "p1", HarnessId.PI, None)
@@ -46,12 +45,6 @@ def test_archived_intermediate_preserves_live_grandchild_membership(
     )
     descendant_evidence_module.spawn_store.finalize_spawn(
         tmp_path, SpawnId("p1"), "succeeded", 0, origin="runner"
-    )
-    archive_history(
-        tmp_path,
-        destination=tmp_path.parent / f"{tmp_path.name}-archives",
-        refs=("p2",),
-        apply=True,
     )
     start_row(tmp_path, "p3", HarnessId.CODEX, "p2", launch_lock=live_launches())
     legacy_rows.mark_finalizing(tmp_path, "p3")
