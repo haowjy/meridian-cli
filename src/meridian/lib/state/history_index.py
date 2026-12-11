@@ -1785,13 +1785,19 @@ class HistoryIndex:
         selected = sorted({chat_id.strip() for chat_id in chat_ids if chat_id.strip()})
         if not selected:
             return set()
-        stmt = select(RECORDS.c.local_id).where(
+        # Only a known terminal row for another chat can be excluded. A writer on
+        # another schema may publish a loose ID without marking this index, or
+        # may still be binding the entry chat of an active row.
+        excluded = select(RECORDS.c.local_id).where(
             RECORDS.c.archive_id.is_(None),
-            RECORDS.c.local_id.is_not(None),
-            RECORDS.c.chat.in_(selected),
+            RECORDS.c.active == 0,
+            or_(RECORDS.c.chat.is_(None), RECORDS.c.chat.not_in(selected)),
         )
         with self.query(deadline=deadline) as db:
-            return {row for row in db.scalars(stmt) if row}
+            with os.scandir(self.root / "spawns") as entries:
+                loose = {entry.name for entry in entries if entry.is_dir()}
+            loose.difference_update(db.scalars(excluded))
+            return loose
 
     def lineage_edges(self, chat_id: str) -> list[tuple[str, str, str]]:
         # Traverse both directions in SQLite, including multiple context parents.
@@ -1951,7 +1957,13 @@ def indexed_spawn_ids_for_chats(
     try:
         if not (runtime_root / "spawns").is_dir():
             return set()
-        return HistoryIndex(runtime_root).spawn_ids_for_chats(selected, deadline=deadline)
+        index = HistoryIndex(runtime_root)
+        # Never initialize a project-wide index synchronously during shutdown.
+        if not index.path.is_file():
+            return None
+        return index.spawn_ids_for_chats(
+            selected, deadline=deadline if deadline is not None else time.monotonic() + 0.05
+        )
     except (*INDEX_READ_ERRORS, ValueError):
         return None
 
