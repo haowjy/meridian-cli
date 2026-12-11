@@ -40,13 +40,6 @@ if TYPE_CHECKING:
     from meridian.lib.launch.context import LaunchContext
 
 
-# Outside the walked packages, but part of capture's lazy close-time closure.
-_CLOSE_PATH_MODULES = (
-    "meridian.lib.harness.capture_qualify",
-    "meridian.lib.harness.transcript_capture",
-)
-
-
 def warm_close_imports() -> threading.Thread:
     """Pin close-path code before an in-place package upgrade can replace it."""
 
@@ -57,8 +50,6 @@ def warm_close_imports() -> threading.Thread:
                     package = importlib.import_module(name)
                     for module in pkgutil.walk_packages(package.__path__, name + "."):
                         importlib.import_module(module.name)
-                for name in _CLOSE_PATH_MODULES:
-                    importlib.import_module(name)
                 # Close-path code reads the adapters the harness bootstrap loads.
                 from meridian.lib.harness import ensure_bootstrap
 

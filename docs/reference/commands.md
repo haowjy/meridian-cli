@@ -228,8 +228,8 @@ max_uncompressed_bytes = 1073741824
 
 Use a writable local or mounted destination that supports POSIX file locks, hard-link publication
 and fsync. Unsupported publication fails without reclaiming loose history. Automation runs a
-finite maintenance pass after a primary stops, at the configured interval, with the same
-eligibility and verification as manual archiving. Active records and dependencies are protected.
+finite pass in the background when a primary starts and the configured interval has elapsed.
+It uses the same eligibility and verification as manual archiving. Active records and dependencies are protected.
 Published ZIPs are never expired or deleted automatically.
 
 ```sh
