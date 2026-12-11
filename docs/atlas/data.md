@@ -182,8 +182,7 @@ private-`/tmp` sandboxes do not break running sessions. When the home path would
 socket past 96 bytes, both runners and senders fall back to
 `/tmp/meridian-<uid>/control-<32 hex>.sock`. The hash is SHA-256 of the runtime root and
 spawn ID. A socket exists only while its spawn runs, and stale sockets from crashed runners
-are swept on startup. During the v0.36.0 compatibility window, runners also keep a symlink at
-the legacy `/tmp` path for v0.35 senders.
+are swept on startup.
 
 - Kind: files
 - Paths: `src/meridian/lib/streaming/control_socket.py`

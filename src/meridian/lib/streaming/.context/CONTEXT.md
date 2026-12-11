@@ -60,14 +60,6 @@ unlinking: a stream probe can refuse a live listener with a full backlog. Uncert
 files belonging to other users are left alone. The spawn's [launch lock](../../state/launch_lock.py)
 prevents another runner of that spawn from binding the same endpoint while the owner is live.
 
-During the v0.36.0 compatibility window, runners also create a best-effort symlink at the legacy
-`/tmp/meridian-<uid>/control-<32 hex>.sock` path (managed by `launch/primary_hold.py` for all
-primaries and by `SpawnManager` for background spawns), `candidate_socket_paths` serves senders,
-`can_receive_reply` and `primary_hold.py` (skipping the legacy dir unless `lstat` shows a real
-directory owned by our uid), `launch/context.py` projects `legacy_socket_directory()` alongside
-`socket_directory()`, and the stale sweep scans both directories. See `TODO` here for v0.37.0
-removal.
-
 The socket accepts one newline-delimited JSON `user_message` request per connection. A
 successful response distinguishes `posted` (written, no receipt) from `acknowledged`
 (harness receipt); failures say when delivery may have occurred. A caller must not retry an

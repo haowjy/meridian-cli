@@ -2,6 +2,28 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.37.0
+
+### Legacy `/tmp` control-socket compatibility removed
+
+No action is needed when upgrading from 0.36.x: 0.36 and 0.37 both use `~/.meridian/s/` and
+message each other in both directions. If you still have running sessions started by 0.35 or
+older, relaunch them after upgrading.
+
+- **What changed.** The one-minor compatibility layer added in 0.36.0 is gone: runners no longer
+  create a symlink at `/tmp/meridian-<uid>/control-<32 hex>.sock`, senders no longer check that
+  path, and sandboxes no longer project `/tmp/meridian-<uid>/` unless `MERIDIAN_HOME` is long
+  enough to trigger the 96-byte path-length fallback.
+- **Sessions from 0.35 or older.** `meridian message` from 0.37 cannot reach a session started by
+  0.35 or older (it fails with `no_route` because no socket exists under `~/.meridian/s/`, and
+  `meridian live` shows it with `, no route`), and a 0.35 build cannot message a session started
+  by 0.37. End any 0.35 session and relaunch it with `--continue`, which keeps its ID and binds
+  under `~/.meridian/s/`.
+
+Rollback to 0.36 works: both versions use `~/.meridian/s/`, and no stored session files changed
+format. Rollback to 0.35 does not preserve live messaging for sessions started on 0.37. See
+[Messaging](messaging.md).
+
 ## 0.36.0
 
 ### Control sockets move under `~/.meridian/s/`
