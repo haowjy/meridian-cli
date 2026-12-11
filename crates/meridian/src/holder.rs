@@ -1,0 +1,304 @@
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    io::{self, BufRead as _, BufReader},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::OpenOptionsExt, process::CommandExt},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use meridian_harness::{Control, Exit, HolderAction, LogRecord};
+use tokio::{io::AsyncWriteExt, net::UnixStream};
+
+use crate::{platform, wire};
+
+const CAP: usize = 16 * 1024 * 1024;
+
+pub struct Launch {
+    pub child: Child,
+    pub _lock: File,
+}
+
+pub fn start(
+    holder: &Path,
+    log: &Path,
+    socket: &Path,
+    cwd: &Path,
+    argv: &[String],
+    env: BTreeMap<String, String>,
+) -> Result<Launch> {
+    let file = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(log)?;
+    file.lock()?;
+    super::crash("after_log_created");
+    let fd = file.as_raw_fd();
+    let mut command = Command::new(holder);
+    command
+        .arg(fd.to_string())
+        .arg(socket)
+        .arg("--")
+        .args(argv)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(move || {
+            // Never make the daemon's own descriptor inheritable.
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let child = command.spawn()?;
+    super::crash("before_holder_answer");
+    Ok(Launch { child, _lock: file })
+}
+
+pub enum Lock {
+    Missing,
+    Held,
+    Free,
+}
+
+pub fn lock_status(log: &Path) -> Result<Lock> {
+    let f = match File::open(log) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Lock::Missing),
+        Err(e) => return Err(e.into()),
+    };
+    match f.try_lock() {
+        Ok(()) => Ok(Lock::Free),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Lock::Held),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+pub struct Admission {
+    pub socket: UnixStream,
+    pub seq: u64,
+    pub end: u64,
+    pub identity: Identity,
+}
+
+pub async fn admit(path: &Path) -> Result<Option<Admission>> {
+    let sock = match UnixStream::connect(path).await {
+        Ok(s) => s,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut reader = tokio::io::BufReader::new(sock);
+    let reply = match tokio::time::timeout(
+        Duration::from_millis(100),
+        wire::read_line(&mut reader, 512),
+    )
+    .await
+    {
+        Ok(Ok(Some(reply))) => reply,
+        Ok(Ok(None)) | Err(_) => return Ok(None),
+        Ok(Err(e)) if e.downcast_ref::<io::Error>().is_some() => return Ok(None),
+        Ok(Err(e)) => return Err(e),
+    };
+    let line = std::str::from_utf8(&reply)?.trim_end();
+    if line == "BUSY" {
+        return Ok(None);
+    }
+    let mut fields = line.split_whitespace();
+    ensure!(
+        fields.next() == Some("OK") && fields.next() == Some("1"),
+        "unsupported holder admission"
+    );
+    let seq = fields.next().context("missing sequence")?.parse()?;
+    let end = fields.next().context("missing byte offset")?.parse()?;
+    let identity = Identity::parse(fields)?;
+    Ok(Some(Admission {
+        socket: reader.into_inner(),
+        seq,
+        end,
+        identity,
+    }))
+}
+
+pub async fn frame(socket: &mut UnixStream, action: HolderAction) -> Result<()> {
+    let body = match action {
+        HolderAction::WriteLine(line) => {
+            ensure!(
+                !line.contains('\n') && line.len() < CAP,
+                "invalid stdin frame"
+            );
+            let mut body = Vec::with_capacity(line.len() + 1);
+            body.push(b'I');
+            body.extend(line.into_bytes());
+            body
+        }
+        HolderAction::Control(Control::CloseStdin) => vec![b'C'],
+        HolderAction::Control(Control::Stop) => vec![b'T'],
+        HolderAction::Control(Control::Signal { signal }) => vec![b'S', u8::try_from(signal)?],
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        socket.write_all(&(body.len() as u32).to_be_bytes()).await?;
+        socket.write_all(&body).await
+    })
+    .await??;
+    Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Identity {
+    holder: i32,
+    holder_birth: String,
+    harness: i32,
+    harness_birth: String,
+    pgid: i32,
+}
+impl Identity {
+    fn parse(mut fields: std::str::SplitWhitespace<'_>) -> Result<Self> {
+        let mut next = || fields.next().context("incomplete process identity");
+        let s = Self {
+            holder: next()?.parse()?,
+            holder_birth: next()?.into(),
+            harness: next()?.parse()?,
+            harness_birth: next()?.into(),
+            pgid: next()?.parse()?,
+        };
+        ensure!(
+            fields.next().is_none() && s.holder > 0 && s.harness > 0 && s.harness == s.pgid,
+            "invalid process identity"
+        );
+        Ok(s)
+    }
+    pub fn sweep(&self) -> Result<bool> {
+        platform::sweep(self.harness, &self.harness_birth)
+    }
+}
+
+pub struct Record {
+    pub seq: u64,
+    pub end: u64,
+    pub body: Body,
+}
+pub enum Body {
+    Start(Identity),
+    Log(LogRecord),
+}
+
+pub struct Reader {
+    pub path: PathBuf,
+    reader: BufReader<File>,
+    buf: Vec<u8>,
+    pub seq: u64,
+    pub end: u64,
+}
+
+impl Reader {
+    pub fn open(path: PathBuf) -> Result<Self> {
+        let reader = BufReader::new(File::open(&path)?);
+        Ok(Self {
+            path,
+            reader,
+            buf: Vec::new(),
+            seq: 0,
+            end: 0,
+        })
+    }
+    pub fn next(&mut self) -> Result<Option<Record>> {
+        self.reader.read_until(b'\n', &mut self.buf)?;
+        if self.buf.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        let n = self.buf.len();
+        let result = parse(&self.buf);
+        self.buf.clear();
+        let (seq, body) =
+            result.with_context(|| format!("{} at byte {}", self.path.display(), self.end))?;
+        ensure!(seq == self.seq + 1, "non-contiguous holder log");
+        self.seq = seq;
+        self.end += n as u64;
+        Ok(Some(Record {
+            seq,
+            end: self.end,
+            body,
+        }))
+    }
+}
+
+fn parse(line: &[u8]) -> Result<(u64, Body)> {
+    let tab = line
+        .iter()
+        .position(|b| *b == b'\t')
+        .context("missing log header")?;
+    let head = std::str::from_utf8(&line[..tab])?;
+    let mut it = head.split(' ');
+    let seq = it.next().context("missing sequence")?.parse()?;
+    let kind = it.next().context("missing kind")?;
+    let len: usize = it.next().context("missing length")?.parse()?;
+    let bytes = line[tab + 1..]
+        .strip_suffix(b"\t!\n")
+        .context("uncommitted log line")?;
+    let stored = if matches!(kind, "out" | "err") {
+        len.min(1024 * 1024)
+    } else {
+        len
+    };
+    ensure!(
+        it.next().is_none() && bytes.len() == stored,
+        "invalid log length"
+    );
+    let text = || String::from_utf8_lossy(bytes).into_owned();
+    let body = match kind {
+        "start" => {
+            return Ok((
+                seq,
+                Body::Start(Identity::parse(
+                    std::str::from_utf8(bytes)?.split_whitespace(),
+                )?),
+            ));
+        }
+        "in" => LogRecord::Input(text()),
+        "out" => LogRecord::Stdout(text()),
+        "err" => LogRecord::Stderr(text()),
+        "close" => LogRecord::Control(Control::CloseStdin),
+        "stop" => LogRecord::Control(Control::Stop),
+        "signal" => LogRecord::Control(Control::Signal {
+            signal: text().parse()?,
+        }),
+        "exit" => {
+            let value = std::str::from_utf8(bytes)?;
+            let (kind, n) = value.split_once(' ').context("invalid exit")?;
+            let n = n.parse()?;
+            LogRecord::Exit(match kind {
+                "code" => Exit {
+                    code: Some(n),
+                    signal: None,
+                },
+                "signal" => Exit {
+                    code: None,
+                    signal: Some(n),
+                },
+                _ => bail!("invalid exit kind"),
+            })
+        }
+        _ => bail!("unsupported holder record {kind}"),
+    };
+    Ok((seq, Body::Log(body)))
+}
