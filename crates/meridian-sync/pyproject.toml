@@ -23,8 +23,10 @@ strip = true
 
 [tool.uv]
 # uv rebuilds a path source only when these change; without them a Rust edit is ignored.
+# The lockfile and profiles live in the workspace root.
 cache-keys = [
   { file = "Cargo.toml" },
-  { file = "Cargo.lock" },
   { file = "src/**/*.rs" },
+  { file = "../../Cargo.toml" },
+  { file = "../../Cargo.lock" },
 ]

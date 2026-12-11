@@ -60,14 +60,11 @@ jobs:
       - name: Run fast gate
         run: scripts/preflight.sh fast
 
-  sync-crate:
+  rust:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: crates/meridian-sync
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -76,20 +73,36 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: x86_64-pc-windows-gnu
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/meridian-sync
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: Lint
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --workspace
+
+      # meridian-hold must stay std-only: only itself in its normal dependency tree, on any
+      # target (cargo tree shows only the host's by default).
+      - name: meridian-hold has no dependencies
+        if: hashFiles('crates/meridian-hold/Cargo.toml') != ''
+        run: |
+          tree=$(cargo tree --locked -p meridian-hold --edges normal --prefix none --target all)
+          if [ "$(printf '%s\n' "$tree" | wc -l)" -ne 1 ]; then
+            echo "::error::meridian-hold must have no dependencies:"
+            printf '%s\n' "$tree"
+            exit 1
+          fi
+
+      # Members that claim to build on Windows; checked, not linked or tested.
+      - name: Windows compile check
+        if: hashFiles('crates/meridian-hold/Cargo.toml') != ''
+        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian-hold
 
   runtime-extensions:
     runs-on: ubuntu-latest

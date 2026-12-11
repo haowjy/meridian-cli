@@ -171,7 +171,7 @@ def test_version_lint_reports_a_location_that_disagrees(tmp_path: Path) -> None:
         '[dependencies.x]\nversion = "9.9.9"\n\n[package]\nname = "meridian-sync"\n'
         'version = "1.2.4"\n',
     )
-    plant("crates/meridian-sync/Cargo.lock", 'name = "meridian-sync"\nversion = "1.2.3"\n')
+    plant("Cargo.lock", 'name = "meridian-sync"\nversion = "1.2.3"\n')
 
     violations = version_location_violations(read_sources(tmp_path / "src"))
 
