@@ -26,10 +26,12 @@ def work_session_chat_ids(
         return set()
 
     chat_ids: set[str] = set()
+    index = HistoryIndex(runtime_root)
+    candidate_chats = index.work_chat_ids(normalized_work_id, deadline=deadline)
     if include_all:
-        return HistoryIndex(runtime_root).work_chat_ids(normalized_work_id, deadline=deadline)
+        return candidate_chats
 
-    for record in HistoryIndex(runtime_root).sessions():
+    for record in index.sessions(chat_ids=candidate_chats, deadline=deadline):
         if record.stopped_at is not None or record.record_mode == "historical":
             continue
         if record.active_work_id == normalized_work_id:

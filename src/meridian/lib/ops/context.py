@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from meridian.lib.autosync.clones import require_outside_clone
 from meridian.lib.catalog.mars_cli import MarsRoot
 from meridian.lib.config.context_config import ContextConfig
-from meridian.lib.context.resolved import ResolvedContext
+from meridian.lib.context.resolved import IndexedContextBackend, ResolvedContext
 from meridian.lib.context.resolver import (
     ResolvedContext as ResolvedContextEntry,
 )
@@ -308,6 +308,7 @@ def _resolve_runtime_context(
         explicit_project_root=project_root,
         explicit_runtime_root=runtime_root,
         explicit_chat_id=normalized_chat_id or None,
+        backend=IndexedContextBackend(),
     )
 
 
@@ -369,7 +370,7 @@ def _validated_task_dir_path(path: str) -> Path:
 def _resolve_effective_task_dir_output() -> TaskDirOutput:
     authority = resolve_runtime_authority_for_read()
     runtime_ctx = RuntimeContext.from_environment()
-    resolved = ResolvedContext.from_environment()
+    resolved = ResolvedContext.from_environment(backend=IndexedContextBackend())
     spawn_id = str(runtime_ctx.spawn_id) if runtime_ctx.spawn_id is not None else None
     effective = resolve_effective_task_dir(
         project_root=authority.project_root,
@@ -499,6 +500,7 @@ def context_dir_sync(name: str) -> str:
     resolved = ResolvedContext.from_environment(
         explicit_project_root=authority.project_root,
         explicit_runtime_root=authority.runtime_root,
+        backend=IndexedContextBackend(),
     )
     path = resolved.context_dir(name)
     return path.as_posix() if path is not None else ""

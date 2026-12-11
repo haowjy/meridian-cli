@@ -6,7 +6,7 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -67,6 +67,9 @@ from meridian.lib.state.session_fold import (
     parse_event,
     project_session_generation,
     supported_session_event_version,
+)
+from meridian.lib.state.session_store import (
+    get_session_records as _authoritative_session_records,
 )
 from meridian.lib.state.session_store import parse_model_observation
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -704,7 +707,10 @@ class HistoryIndex:
                 offset=offset,
                 extent=snapshot_extent,
             ):
-                if isinstance(parsed_event, SessionUpdateEvent) and parsed_event.active_work_id:
+                if (
+                    isinstance(parsed_event, (SessionStartEvent, SessionUpdateEvent))
+                    and parsed_event.active_work_id
+                ):
                     work_chats.add((parsed_event.active_work_id.strip(), parsed_event.chat_id))
                 if parsed_event is not None:
                     chat = parsed_event.chat_id
@@ -1773,7 +1779,11 @@ class HistoryIndex:
             ]
 
     def sessions(
-        self, *, limit: int | None = None, chat_ids: set[str] | None = None
+        self,
+        *,
+        limit: int | None = None,
+        chat_ids: set[str] | None = None,
+        deadline: float | None = None,
     ) -> list[SessionRecord]:
         if chat_ids is not None and not chat_ids:
             return []
@@ -1785,7 +1795,7 @@ class HistoryIndex:
             if limit <= 0:
                 raise ValueError("Session limit must be positive")
             stmt = stmt.limit(limit)
-        with self.query() as db:
+        with self.query(deadline=deadline) as db:
             return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
 
     def native_bindings(
@@ -1848,3 +1858,43 @@ def indexed_spawn_scan(
         deadline=deadline,
     )
     return SpawnScan.ordered(records, ())
+
+
+def indexed_session_records(
+    runtime_root: Path,
+    chat_ids: Collection[str],
+    *,
+    deadline: float | None = None,
+) -> list[SessionRecord]:
+    """Read-only session lookup through the history index, falling back to ``sessions.jsonl``.
+
+    Never call while holding ``session_writes`` or ``mutation_lock``: index catch-up takes
+    ``catchup_lock`` outside the mutation gate.
+    """
+    selected = {chat_id.strip() for chat_id in chat_ids if chat_id.strip()}
+    if not selected:
+        return []
+    try:
+        (runtime_root / "sessions.jsonl").stat()
+    except FileNotFoundError:
+        return []
+    try:
+        return HistoryIndex(runtime_root).sessions(chat_ids=selected, deadline=deadline)
+    except INDEX_READ_ERRORS:
+        return _authoritative_session_records(runtime_root, selected)
+
+
+def indexed_chat_record(
+    runtime_root: Path,
+    chat_id: str | None,
+    *,
+    deadline: float | None = None,
+) -> SessionRecord | None:
+    """Read-only single-chat lookup through the history index, falling back to ``sessions.jsonl``.
+
+    Never call while holding ``session_writes`` or ``mutation_lock``.
+    """
+    if chat_id is None:
+        return None
+    records = indexed_session_records(runtime_root, (chat_id,), deadline=deadline)
+    return records[0] if records else None

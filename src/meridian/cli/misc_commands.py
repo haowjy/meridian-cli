@@ -11,7 +11,6 @@ from cyclopts import App, Parameter
 
 from meridian.cli.invocation import current_output_sink, emit, get_global_options
 from meridian.cli.params import INSPECT_REF_FORMS, Target
-from meridian.cli.streaming_serve import streaming_serve
 from meridian.lib.core.types import harness_names_text
 
 
@@ -112,6 +111,8 @@ def register_misc_commands(
             raise ValueError("harness required: pass --harness")
         if not prompt.strip():
             raise ValueError("prompt required: pass --prompt")
+        from meridian.cli.streaming_serve import streaming_serve
+
         asyncio.run(
             streaming_serve(
                 harness=resolved_harness,

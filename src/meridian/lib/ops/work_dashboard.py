@@ -4,6 +4,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
+from meridian.lib.context.resolved import IndexedContextBackend
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.formatting import kv_block, tabular
@@ -17,13 +18,6 @@ from meridian.lib.ops.work_attachment import (
     resolve_work_id_argument,
     resolve_work_reference,
 )
-from meridian.lib.ops.work_membership import (
-    active_session_work_ids,
-    active_spawns,
-    spawn_work_id,
-    work_spawns,
-)
-from meridian.lib.ops.work_sessions import work_session_chat_ids
 from meridian.lib.state import session_store, work_store
 from meridian.lib.state.spawn.model import SpawnRecord
 
@@ -404,6 +398,9 @@ def _work_sessions_for_work_id(
     include_all: bool,
     primary_only: bool = False,
 ) -> tuple[WorkSessionItem, ...]:
+    from meridian.lib.ops.work_sessions import work_session_chat_ids
+    from meridian.lib.state.history_index import indexed_session_records
+
     active_chat_ids = set(session_store.list_active_sessions(runtime_root))
     chat_ids = work_session_chat_ids(
         project_root,
@@ -411,7 +408,7 @@ def _work_sessions_for_work_id(
         work_id,
         include_all=include_all,
     )
-    records = session_store.get_session_records(runtime_root, chat_ids)
+    records = indexed_session_records(runtime_root, chat_ids)
     if primary_only:
         records = [r for r in records if r.kind == "primary"]
     records.sort(key=lambda record: (record.started_at, record.chat_id))
@@ -439,6 +436,12 @@ def work_dashboard_sync(
     project_root = roots.project_root
     project_state_dir = roots.project_state_dir
     runtime_state_root = roots.runtime_root
+    from meridian.lib.ops.work_membership import (
+        active_session_work_ids,
+        active_spawns,
+        spawn_work_id,
+    )
+
     work_items, work_warnings = work_store.list_work_items(project_state_dir)
     items_by_name = {item.name: item for item in work_items}
     active_work_ids = active_session_work_ids(runtime_state_root)
@@ -543,6 +546,7 @@ def work_show_sync(
         payload.work_id,
         project_root=roots.project_root,
         runtime_root=roots.runtime_root,
+        backend=IndexedContextBackend(),
     )
     if resolved_work_id is None:
         return WorkShowResult(root=None)
@@ -552,9 +556,11 @@ def work_show_sync(
 def work_show_for(roots: ResolvedRoots, work_id: str, *, include_sessions: bool) -> WorkShowOutput:
     """The item *work_id* names, once the caller has resolved which one.
 
-    Without *include_sessions* the session rows stay empty: building them scans the
-    session store, which a caller that never prints them should not pay for.
+    Without *include_sessions* the session rows stay empty so callers that never print
+    them avoid loading session details.
     """
+
+    from meridian.lib.ops.work_membership import work_spawns
 
     project_root = roots.project_root
     project_state_dir = roots.project_state_dir
@@ -624,6 +630,7 @@ def work_sessions_sync(
         usage="meridian work sessions <work_id>",
         project_root=project_root,
         runtime_root=runtime_state_root,
+        backend=IndexedContextBackend(),
     )
 
     item = work_store.get_work_item(project_state_dir, resolved_work_id)

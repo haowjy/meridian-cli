@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import structlog
 from cyclopts import App, Parameter
@@ -29,79 +29,26 @@ from meridian.cli.utils import (
     resolve_cli_observer_context,
     resolve_cli_project_root,
 )
-from meridian.lib.bootstrap.services import (
-    RuntimeReadContext,
-    RuntimeWriteContext,
-    prepare_for_runtime_read,
-    prepare_for_runtime_write,
-)
-from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, ALL_SPAWN_STATUSES, SpawnStatus
 from meridian.lib.core.types import harness_names_text
 from meridian.lib.core.util import FormatContext
 from meridian.lib.extensions.registry import get_command_registry
-from meridian.lib.harness.command_ports import hold_blocking_command
-from meridian.lib.launch.continue_replay import MODEL_OVERRIDE_WARNING
-from meridian.lib.launch.request import NetworkOverrides
-from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import (
     command_for_reader,
     read_parameter_text,
     require_own_session,
 )
-from meridian.lib.ops.spawn.control import (
-    spawn_cancel_all_sync,
-    spawn_cancel_sync,
-    spawn_done_sync,
-    spawn_rearm_sync,
-)
-from meridian.lib.ops.spawn.create import (
-    spawn_create_sync,
-)
-from meridian.lib.ops.spawn.follow_up import (
-    spawn_continue_sync,
-    spawn_fork_sync,
-)
-from meridian.lib.ops.spawn.models import (
-    SpawnActionOutput,
-    SpawnCancelAllInput,
-    SpawnCancelInput,
-    SpawnChildrenInput,
-    SpawnContinueInput,
-    SpawnCreateInput,
-    SpawnForkInput,
-    SpawnLaunchOptionUpdates,
-    SpawnListInput,
-    SpawnRearmInput,
-    SpawnShowInput,
-    SpawnSignalInput,
-    SpawnStatsInput,
-    SpawnStatusInput,
-    SpawnSubagentsInput,
-    SpawnWaitInput,
-    normalize_goal,
-)
-from meridian.lib.ops.spawn.owed import (
-    SpawnAckInput,
-    SpawnCollectInput,
-    ack_owed_sync,
-    collect_owed_sync,
-)
-from meridian.lib.ops.spawn.read import (
-    spawn_children_sync,
-    spawn_list_sync,
-    spawn_show_sync,
-    spawn_stats_sync,
-    spawn_status_sync,
-    spawn_subagents_sync,
-)
-from meridian.lib.ops.spawn.trace import SpawnTraceInput, spawn_trace_sync
-from meridian.lib.ops.spawn.tree import SpawnTreeInput, spawn_tree_sync
-from meridian.lib.ops.spawn.wait import (
-    spawn_wait_sync,
-)
 from meridian.lib.state.caller import caller_spawn_id
+
+if TYPE_CHECKING:
+    from meridian.lib.bootstrap.services import RuntimeReadContext, RuntimeWriteContext
+    from meridian.lib.ops.spawn.models import (
+        SpawnActionOutput,
+        SpawnLaunchOptionUpdates,
+        SpawnShowInput,
+        SpawnStatusInput,
+    )
 
 logger = structlog.get_logger(__name__)
 _LISTABLE_SPAWN_STATUS_VALUES = tuple(
@@ -135,11 +82,15 @@ _SPAWN_WAIT_HELP_EPILOGUE = (
 )
 
 
-def _prepare_spawn_runtime_read() -> RuntimeReadContext:
+def _prepare_spawn_runtime_read() -> "RuntimeReadContext":
+    from meridian.lib.bootstrap.services import prepare_for_runtime_read
+
     return prepare_for_runtime_read(resolve_cli_project_root())
 
 
-def _prepare_spawn_runtime_write() -> RuntimeWriteContext:
+def _prepare_spawn_runtime_write() -> "RuntimeWriteContext":
+    from meridian.lib.bootstrap.services import prepare_for_runtime_write
+
     logger.debug("spawn_launcher_phase", phase="bootstrap", launcher_pid=os.getpid())
     prepared = prepare_for_runtime_write(resolve_cli_project_root())
     logger.debug(
@@ -164,7 +115,7 @@ def _foreground_spawn_id_notifier(*, quiet: bool) -> Callable[[str], None] | Non
     return _notify
 
 
-def _spawn_create_exit_code(result: SpawnActionOutput) -> int:
+def _spawn_create_exit_code(result: "SpawnActionOutput") -> int:
     if result.exit_code is not None:
         return result.exit_code
     if result.status in {"succeeded", "running", "finalizing", "dry-run"}:
@@ -172,7 +123,7 @@ def _spawn_create_exit_code(result: SpawnActionOutput) -> int:
     return 1
 
 
-def _emit_spawn_warnings(*results: SpawnActionOutput) -> None:
+def _emit_spawn_warnings(*results: "SpawnActionOutput") -> None:
     """Emit action warnings on stderr; JSON also keeps them in the result."""
 
     sink = current_output_sink()
@@ -300,7 +251,9 @@ def _shared_launch_input_kwargs(
     task_ping_reset_on_activity: bool | None,
     env: tuple[str, ...],
     ignore_direnv: bool | None = None,
-) -> SpawnLaunchOptionUpdates:
+) -> "SpawnLaunchOptionUpdates":
+    from meridian.lib.launch.request import NetworkOverrides
+
     return {
         "dry_run": dry_run,
         "verbose": verbose,
@@ -702,6 +655,19 @@ def _spawn_create(
         _validate_positional_spawn_prompt(positional_prompt, subcommands=subcommands)
         raise ValueError(f"unexpected positional arguments: {', '.join(extra_positional)}")
 
+    from meridian.lib.config.loader import load_config
+    from meridian.lib.harness.command_ports import hold_blocking_command
+    from meridian.lib.launch.continue_replay import MODEL_OVERRIDE_WARNING
+    from meridian.lib.launch.resolve import resolve_agent_launch_input
+    from meridian.lib.ops.spawn.create import spawn_create_sync
+    from meridian.lib.ops.spawn.follow_up import spawn_continue_sync, spawn_fork_sync
+    from meridian.lib.ops.spawn.models import (
+        SpawnContinueInput,
+        SpawnCreateInput,
+        SpawnForkInput,
+        normalize_goal,
+    )
+
     # Passthrough lives on GlobalOptions, not a function parameter — see
     # _split_passthrough_args() for why cyclopts can't handle ``--`` correctly.
     passthrough = get_global_options().passthrough_args
@@ -957,6 +923,9 @@ def _spawn_list(
     else:
         normalized_statuses = view_map[normalized_view]
 
+    from meridian.lib.ops.spawn.models import SpawnListInput
+    from meridian.lib.ops.spawn.read import spawn_list_sync
+
     result = spawn_list_sync(
         SpawnListInput(
             status=normalized_status,
@@ -988,6 +957,9 @@ def _spawn_children(
         ),
     ] = None,
 ) -> None:
+    from meridian.lib.ops.spawn.models import SpawnChildrenInput
+    from meridian.lib.ops.spawn.read import spawn_children_sync
+
     if spawn_id is None:
         require_own_session("`spawn children`")
     emit(
@@ -1047,6 +1019,8 @@ def _spawn_tree(
         raise ValueError("--depth takes a number of levels (1 or more) or `all`.")
     if ref is None and work is None:
         require_own_session("`spawn tree`")
+    from meridian.lib.ops.spawn.tree import SpawnTreeInput, spawn_tree_sync
+
     emit(
         spawn_tree_sync(
             SpawnTreeInput(ref=ref, work=work, depth=levels, all_skills=all_skills),
@@ -1088,6 +1062,8 @@ def _spawn_trace(
         ),
     ] = None,
 ) -> None:
+    from meridian.lib.ops.spawn.trace import SpawnTraceInput, spawn_trace_sync
+
     emit(
         spawn_trace_sync(
             SpawnTraceInput(spawn_ids=spawn_ids, work=work, checkout=checkout),
@@ -1124,6 +1100,9 @@ def _spawn_show(
         ),
     ] = True,
 ) -> None:
+    from meridian.lib.ops.spawn.models import SpawnShowInput
+    from meridian.lib.ops.spawn.read import spawn_show_sync
+
     output_format = get_global_options().output.format
     include_report_body = full if full is not None else output_format != "json"
     _spawn_show_like(
@@ -1169,6 +1148,9 @@ def _spawn_status(
         ),
     ] = True,
 ) -> None:
+    from meridian.lib.ops.spawn.models import SpawnStatusInput
+    from meridian.lib.ops.spawn.read import spawn_status_sync
+
     _spawn_show_like(
         emit,
         spawn_ids=spawn_ids,
@@ -1188,7 +1170,7 @@ def _spawn_show_like(
     *,
     spawn_ids: tuple[str, ...],
     verbose: bool,
-    build_input: Callable[[str], SpawnShowInput | SpawnStatusInput],
+    build_input: Callable[[str], "SpawnShowInput | SpawnStatusInput"],
     handler: Callable[..., Any],
     observe: bool,
 ) -> None:
@@ -1244,6 +1226,9 @@ def _spawn_stats(
         Parameter(name="--flat", help="Only show the specified spawn, exclude descendants."),
     ] = False,
 ) -> None:
+    from meridian.lib.ops.spawn.models import SpawnStatsInput
+    from meridian.lib.ops.spawn.read import spawn_stats_sync
+
     emit(
         spawn_stats_sync(
             SpawnStatsInput(
@@ -1287,6 +1272,9 @@ def _spawn_cancel(
         ),
     ] = True,
 ) -> None:
+    from meridian.lib.ops.spawn.control import spawn_cancel_sync
+    from meridian.lib.ops.spawn.models import SpawnCancelInput
+
     displaced_caller = get_global_options().caller
     result = spawn_cancel_sync(
         SpawnCancelInput(
@@ -1379,6 +1367,10 @@ def _spawn_wait(
     ] = True,
     tool_wait_budget_secs: Annotated[float | None, Parameter(show=False)] = None,
 ) -> None:
+    from meridian.lib.harness.command_ports import hold_blocking_command
+    from meridian.lib.ops.spawn.models import SpawnWaitInput
+    from meridian.lib.ops.spawn.wait import spawn_wait_sync
+
     output_format = get_global_options().output.format
     include_report_body = full if full is not None else output_format != "json"
     with hold_blocking_command():
@@ -1418,6 +1410,8 @@ def _spawn_collect(
         Parameter(name="--exclude", show=False),
     ] = "",
 ) -> None:
+    from meridian.lib.ops.spawn.owed import SpawnCollectInput, collect_owed_sync
+
     result = collect_owed_sync(
         SpawnCollectInput(
             exclude=parse_csv_list(exclude, field_name="exclude"),
@@ -1434,6 +1428,8 @@ def _spawn_ack(
         Parameter(name="spawn_id", show=False),
     ],
 ) -> None:
+    from meridian.lib.ops.spawn.owed import SpawnAckInput, ack_owed_sync
+
     if get_global_options().project_named and caller_spawn_id() is None:
         raise ValueError("Spawn acknowledgement must run in the caller's project")
     result = ack_owed_sync(
@@ -1444,9 +1440,12 @@ def _spawn_ack(
     emit(result.to_wire())
 
 
-def _spawn_create_metadata_output(result: SpawnActionOutput) -> Any | None:
+def _spawn_create_metadata_output(result: "SpawnActionOutput") -> Any | None:
     if result.spawn_id is None or result.background or result.status == "dry-run":
         return None
+    from meridian.lib.ops.spawn.models import SpawnShowInput
+    from meridian.lib.ops.spawn.read import spawn_show_sync
+
     try:
         return spawn_show_sync(
             SpawnShowInput(
@@ -1485,6 +1484,9 @@ def _spawn_subagents(
         ),
     ] = False,
 ) -> None:
+    from meridian.lib.ops.spawn.models import SpawnSubagentsInput
+    from meridian.lib.ops.spawn.read import spawn_subagents_sync
+
     emit(
         spawn_subagents_sync(
             SpawnSubagentsInput(all=all_agents, name=name),
@@ -1514,6 +1516,9 @@ def _spawn_cancel_all(
     ] = False,
 ) -> None:
     """Cancel running descendants without cancelling the calling spawn."""
+    from meridian.lib.ops.spawn.control import spawn_cancel_all_sync
+    from meridian.lib.ops.spawn.models import SpawnCancelAllInput
+
     displaced_caller = get_global_options().caller
     result = spawn_cancel_all_sync(
         SpawnCancelAllInput(
@@ -1545,6 +1550,9 @@ def _spawn_done(
         ),
     ] = None,
 ) -> None:
+    from meridian.lib.ops.spawn.control import spawn_done_sync
+    from meridian.lib.ops.spawn.models import SpawnSignalInput
+
     result = spawn_done_sync(
         SpawnSignalInput(spawn_id=spawn_id),
         ctx=RuntimeContext.from_environment(),
@@ -1597,6 +1605,9 @@ def _spawn_rearm(
         ),
     ] = False,
 ) -> None:
+    from meridian.lib.ops.spawn.control import spawn_rearm_sync
+    from meridian.lib.ops.spawn.models import SpawnRearmInput
+
     result = spawn_rearm_sync(
         SpawnRearmInput(
             spawn_id=spawn_id, reason=_resolve_rearm_reason(reason, reason_file), long=long

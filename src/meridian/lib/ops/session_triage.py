@@ -16,9 +16,9 @@ from meridian.lib.markdown.types import MarkdownText
 from meridian.lib.ops.locate import Located, SpawnHit
 from meridian.lib.ops.session_reentry import decide_start_from, record_reentry
 from meridian.lib.platform.mux import MuxTerminal, attach_command
+from meridian.lib.state.history_index import indexed_chat_record
 from meridian.lib.state.session_store import (
     SessionRecord,
-    chat_record,
     is_session_lease_owner_alive,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -83,7 +83,7 @@ def _subject_records(
     root = subject.runtime_root
     if isinstance(subject, SpawnHit):
         spawn = subject.spawn
-        return root, chat_record(root, spawn.continue_chat_id), spawn
+        return root, indexed_chat_record(root, spawn.continue_chat_id), spawn
     chat = subject.chat
     spawn = read_derived(root, chat.spawn_id) if chat.spawn_id else None
     return root, chat, spawn

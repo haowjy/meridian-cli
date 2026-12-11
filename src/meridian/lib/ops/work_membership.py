@@ -4,7 +4,7 @@ from pathlib import Path
 
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, is_active_spawn_status
 from meridian.lib.state import session_store
-from meridian.lib.state.history_index import HistoryIndex
+from meridian.lib.state.history_index import HistoryIndex, indexed_session_records
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import overlay_derived
 from meridian.lib.state.spawn_store import SpawnScan
@@ -13,7 +13,9 @@ from meridian.lib.state.spawn_store import SpawnScan
 def active_session_work_ids(runtime_root: Path) -> dict[str, str]:
     """Map each active session's chat id to the work item it is attached to."""
     attached: dict[str, str] = {}
-    for record in session_store.list_active_session_records(runtime_root):
+    for record in indexed_session_records(
+        runtime_root, session_store.list_active_sessions(runtime_root)
+    ):
         active_work_id = (record.active_work_id or "").strip()
         if active_work_id:
             attached[record.chat_id] = active_work_id
