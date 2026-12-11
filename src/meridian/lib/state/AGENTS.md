@@ -92,10 +92,14 @@ changing locks, projection, or transcript retry.
 
 `policy_store.py` stores resolved `LaunchPolicySnapshot` payloads content-addressed under
 `policies/<sha256>.json` and returns the 64-hex digest. Always call `write_policy()` before
-persisting a `launch_policy_hash` in `state.json` or `sessions.jsonl`. Readers resolve via
-`get_spawn_launch_policy_snapshot()` / `get_session_launch_policy_snapshot()` (hash first,
-legacy inline fallback). `compact_inline_policies()` runs in `meridian doctor` to extract
-legacy inline snapshots without losing unknown or malformed rows.
+persisting a `launch_policy_hash` in `state.json` or `sessions.jsonl`; `write_policy()` repairs
+a missing or hash-mismatched blob, and `read_policy()` verifies SHA-256 on every read. Readers
+resolve via `get_spawn_launch_policy_snapshot()` / `get_session_launch_policy_snapshot()`; replay
+and control callers pass `strict=True` so an unrecoverable `launch_policy_hash` raises
+`LaunchPolicyUnavailable` rather than falling back to a default policy. `compact_inline_policies()`
+runs in `meridian doctor` (terminal, launch-lock-uncontended spawns and stopped sessions only;
+preserving unknown/future/conflicting rows verbatim; staging `sessions.jsonl` mode `0600` via
+`atomic_replace`).
 
 ## Sessions
 

@@ -535,12 +535,12 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
     if event.spawn_id is not None:
         normalized_spawn_id = event.spawn_id.strip()
         spawn_id = normalized_spawn_id or None
-    next_policy_hash = event.launch_policy_hash or existing.launch_policy_hash
-    next_policy_snapshot = (
-        None
-        if event.launch_policy_hash is not None
-        else (event.launch_policy_snapshot or existing.launch_policy_snapshot)
-    )
+    if event.launch_policy_hash is not None or event.launch_policy_snapshot is not None:
+        next_policy_hash = event.launch_policy_hash
+        next_policy_snapshot = event.launch_policy_snapshot
+    else:
+        next_policy_hash = existing.launch_policy_hash
+        next_policy_snapshot = existing.launch_policy_snapshot
     records[event.chat_id] = existing.model_copy(
         update={
             "harness_session_id": harness_session_id,

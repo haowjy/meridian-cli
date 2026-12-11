@@ -221,9 +221,8 @@ def resolve_transcript_source(
     """Resolve a reference to the one native transcript to read.
 
     Reading keeps fallbacks that resuming refuses: the history index finds reclaimed
-    spawns and archive-origin aliases, a portable history UUID names a record, and a
-    restored historical record renders read-only. Last, a native ID Meridian never
-    recorded is read untracked.
+    spawns and portable history UUIDs, and a native ID Meridian never recorded is
+    read untracked.
     """
 
     root = runtime_root or resolve_runtime_root_for_read(project_root)

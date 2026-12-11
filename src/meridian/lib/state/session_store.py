@@ -1345,22 +1345,34 @@ def cleanup_stale_sessions(runtime_root: Path) -> StaleSessionCleanup:
 def get_session_launch_policy_snapshot(
     runtime_root: Path,
     record: SessionRecord,
+    *,
+    strict: bool = False,
 ) -> LaunchPolicySnapshot | None:
     """The generation's own policy; pre-snapshot generations read their exact run."""
-    return resolve_policy(
-        runtime_root,
-        policy_hash=record.launch_policy_hash,
-        inline=record.launch_policy_snapshot,
-    ) or _linked_spawn_policy(runtime_root, record.spawn_id)
+    if record.launch_policy_hash is not None or record.launch_policy_snapshot is not None:
+        return resolve_policy(
+            runtime_root,
+            policy_hash=record.launch_policy_hash,
+            inline=record.launch_policy_snapshot,
+            strict=strict,
+        )
+    return _linked_spawn_policy(runtime_root, record.spawn_id, strict=strict)
 
 
-def _linked_spawn_policy(runtime_root: Path, spawn_id: str | None) -> LaunchPolicySnapshot | None:
+def _linked_spawn_policy(
+    runtime_root: Path,
+    spawn_id: str | None,
+    *,
+    strict: bool = False,
+) -> LaunchPolicySnapshot | None:
     """Bounded legacy read: an exact recorded link, never a newest-owner guess."""
     from meridian.lib.state import spawn_store
 
     row = spawn_store.get_spawn(runtime_root, spawn_id) if spawn_id else None
     return (
-        spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row) if row is not None else None
+        spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row, strict=strict)
+        if row is not None
+        else None
     )
 
 
@@ -1444,11 +1456,12 @@ def _get_or_create_observed_chat_locked(
     now = utc_now_iso()
     settings = source.model_dump(include=set(SessionSettings.model_fields))
     settings["launch_policy_snapshot"] = None
-    policy_hash = source.launch_policy_hash
-    if policy_hash is None:
-        source_snapshot = get_session_launch_policy_snapshot(runtime_root, source)
-        if source_snapshot is not None:
-            policy_hash = write_policy(runtime_root, source_snapshot)
+    source_snapshot = get_session_launch_policy_snapshot(runtime_root, source)
+    policy_hash = (
+        write_policy(runtime_root, source_snapshot)
+        if source_snapshot is not None
+        else source.launch_policy_hash
+    )
     settings["launch_policy_hash"] = policy_hash
     start = SessionStartEvent(
         chat_id=ChatId(chat_id),

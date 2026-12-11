@@ -252,7 +252,7 @@ def _signal_refusal(
         commands = " or ".join(f"`meridian spawn {item}`" for item in sorted(accepted))
         return f"Spawn {label} does not consume {kind} signals; it accepts only {commands}."
     if kind == "rearm":
-        snapshot = spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row)
+        snapshot = spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row, strict=True)
         budget = None if snapshot is None else snapshot.execution_policy.resident_rearm_budget
         if budget is not None and row.resident_rearm_count >= budget:
             return (

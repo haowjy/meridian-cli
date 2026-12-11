@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -34,10 +33,7 @@ SUPPORTED = frozenset({"claude", "codex", "opencode", "pi"})
 
 
 class LegacyNativeStores:
-    """One import's Codex inventory; other harness candidates are direct paths."""
-
-    def __init__(self) -> None:
-        self._codex: dict[Path, dict[str, list[Path]]] = {}
+    """Bounded legacy native store candidate resolution for older records."""
 
     def candidates(
         self,
@@ -106,46 +102,6 @@ class LegacyNativeStores:
                     )
                 )
         return stores
-
-    def matching_stores(
-        self,
-        chat: SessionRecord,
-        spawns: list[SpawnRecord],
-        session_id: str,
-        recorded_cwds: set[Path],
-    ) -> tuple[set[Path], bool]:
-        matches: set[Path] = set()
-        ambiguous = False
-        adapter = get_default_harness_registry().get(HarnessId(chat.harness))
-        try:
-            candidates = self.candidates(chat, spawns, recorded_cwds)
-        except NativeSessionUnavailable:
-            return matches, ambiguous
-        for store in candidates:
-            try:
-                if chat.harness == "codex":
-                    if store not in self._codex:
-                        index: dict[str, list[Path]] = defaultdict(list)
-                        for path in store.rglob("rollout-*.jsonl"):
-                            match = CODEX_ROLLOUT_FILENAME_RE.match(path.name)
-                            if match:
-                                index[match["session_id"]].append(path)
-                        self._codex[store] = index
-                    source = resolve_exact_rollout(
-                        session_id, self._codex[store].get(session_id, [])
-                    )
-                else:
-                    source = adapter.resolve_native_session_file(
-                        session_id=session_id,
-                        native_store=store,
-                    )
-                if source is not None:
-                    matches.add(store)
-            except NativeEntryMismatch:
-                continue
-            except NativeSessionUnavailable as exc:
-                ambiguous |= exc.reason == "ambiguous_native_file"
-        return matches, ambiguous
 
 
 #

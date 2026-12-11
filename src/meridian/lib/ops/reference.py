@@ -194,7 +194,7 @@ def _resolve_spawn_reference(
         source_execution_cwd=source_execution_cwd,
         source_native_store=bound_session.native_store if bound_session else None,
         source_launch_policy_snapshot=spawn_store.get_spawn_launch_policy_snapshot(
-            runtime_root, row
+            runtime_root, row, strict=True
         ),
         source_goal=row.goal,
     )
@@ -240,6 +240,7 @@ def _reference_from_session(
         source_launch_policy_snapshot=session_store.get_session_launch_policy_snapshot(
             runtime_root,
             session,
+            strict=True,
         ),
         source_goal=linked.goal if linked is not None else None,
     )

@@ -27,9 +27,9 @@ primary launch (after crash recovery) and in doctor. Newer ones stay: a newer bu
 a downgrade. Locks cannot show an installed build that will query again, so the namespace must
 also be idle a week, judged by the newest mtime across all its files. A query rewrites the
 database's mtime, but a read-only snapshot touches only its `-wal` and `-shm`, and on `noatime`
-mounts (this machine's) atime never moves, so checking the database alone would remove a
-namespace still read through snapshots; atime counts where it is recorded. An older build that
-queries after removal rebuilds its index (7.4 s cold on the largest project here). Removal holds
+mounts atime never moves, so checking the database alone would remove a
+namespace still read through snapshots; atime is used only on mounts that record it. An older build that
+queries after removal rebuilds its index (~6–7 s cold on a 2,500-spawn project). Removal holds
 the namespace's catch-up, database and marker locks, unlinked last, and runs in an order that is
 safe to stop at any step: the initialization latch first (left alone it would block the rebuild),
 a non-empty WAL folded in before the database goes (a stale WAL would be replayed into a rebuilt
@@ -54,8 +54,14 @@ finds them by listing `spawns/`, gated by that directory's modification time, ke
 `spawns-dir` cursor row (nanoseconds in `extent`). Publishing a spawn renames its staged
 directory into `spawns/`, which changes the time, so a reserved ID is found when it is
 published, whatever its number; nothing reads `spawn-id-counter`. The time is read before
-listing. It is not remembered when a spawn's lock was busy, or when it is within two
+listing. The `spawns-dir` cursor is not updated when a spawn's lock was busy, or when it is within two
 seconds of the read (coarse-timestamp file systems), so the next catch-up lists again.
+Each projected spawn row also stores `state_stamp` (`ino:mtime_ns:size` of `state.json`): catch-up
+rereads any projected terminal row whose `state.json` stamp changed on disk (such as a reopen
+written by an older build on another schema), and `spawn_ids_for_chats()` excludes a terminal row
+only when its current disk stamp still matches. Recognized unsupported or retired spawn formats
+(`SpawnStateNewer`, `SpawnStateObsolete`, `SpawnStateHistorical`) are skipped during projection so
+they stay quarantined on direct reads without blocking healthy records.
 Discovery projects only `p<digits>` names: a stray `p1.bak` with a `state.json` would
 otherwise fail every catch-up. The full rebuild's `scan_spawn_ids` accepts any directory
 with a `state.json`, so explicit non-`p` IDs are indexed by a rebuild but not found by

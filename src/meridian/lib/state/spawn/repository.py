@@ -90,6 +90,7 @@ class SpawnStateQuarantineReport:
     state_path: Path
     validation_errors: tuple[object, ...]
     obsolete: bool = False
+    historical: bool = False
     # Set when a later build wrote the row (``v`` above the supported version): its state
     # version and the two chat fields as written. None for every other quarantine.
     newer_version: int | None = None
@@ -116,6 +117,14 @@ class SpawnStateObsolete(SpawnStateQuarantined):
     def __init__(self, report: SpawnStateQuarantineReport) -> None:
         super().__init__(report)
         self.args = (f"{self}; {OBSOLETE_SPAWN_REMEDY}",)
+
+
+class SpawnStateHistorical(SpawnStateQuarantined):
+    """A retired historical archive row (``record_mode == 'historical'``)."""
+
+    def __init__(self, report: SpawnStateQuarantineReport) -> None:
+        super().__init__(report)
+        self.args = (f"{self}; historical archive spawn records are no longer supported",)
 
 
 class SpawnStateNewer(SpawnStateQuarantined):
@@ -283,6 +292,21 @@ def _read_stored_state(spawns_dir: Path, spawn_id: str) -> StoredSpawnState | No
                 raise SpawnStateObsolete(
                     SpawnStateQuarantineReport(
                         spawn_id=spawn_id, state_path=path, validation_errors=(), obsolete=True
+                    )
+                )
+            if raw.get("record_mode") == "historical":
+                raise SpawnStateHistorical(
+                    SpawnStateQuarantineReport(
+                        spawn_id=spawn_id,
+                        state_path=path,
+                        validation_errors=(
+                            {
+                                "type": "retired_format",
+                                "loc": ("record_mode",),
+                                "msg": "Historical archive spawn records are no longer supported",
+                            },
+                        ),
+                        historical=True,
                     )
                 )
             stored = StoredSpawnState.model_validate(raw)
