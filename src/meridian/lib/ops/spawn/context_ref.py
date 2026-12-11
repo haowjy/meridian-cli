@@ -23,17 +23,13 @@ from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.ops.locate import Located, SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.ops.work_attachment import resolve_active_work_id
-from meridian.lib.state import session_store, spawn_store
+from meridian.lib.state import session_store, spawn_store, work_store
 from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
 from meridian.lib.state.project_identity import resolve_project_identity, state_id
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
-from meridian.lib.state.work_state import (
-    is_work_slug,
-    load_work_item_from_dir,
-    locate_work_dirs,
-)
+from meridian.lib.state.work_state import is_work_slug
 from meridian.plugin_api.types import SpawnKind
 
 from .query import read_report, read_spawn_row
@@ -107,6 +103,13 @@ def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") 
     there, by ``meridian spawn context``.
     """
 
+    found, _ = _resolve_context(project_root, ref, label=label)
+    return found
+
+
+def _resolve_context(
+    project_root: Path, ref: str, *, label: str = "--from"
+) -> tuple[ContextRef, Path | None]:
     normalized = ref.strip()
     if not normalized:
         raise ValueError("context reference is required")
@@ -125,7 +128,10 @@ def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") 
     except MachineError as exc:
         raise ContextReadError(visible(exc.text), exc.kind) from exc
     if machine is not None:
-        return _remote_context_ref(machine, parse_ref(normalized).value, project_root, label=label)
+        return (
+            _remote_context_ref(machine, parse_ref(normalized).value, project_root, label=label),
+            None,
+        )
 
     located = locate(project_root, normalized)
     if isinstance(located, Untracked):
@@ -137,29 +143,42 @@ def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") 
         if row is None:
             raise RefNotFound(located.spawn.id, "spawn")
         if row.kind != "primary" or not row.continue_chat_id:
-            return _spawn_context_ref(row, source_checkout, root, same_project=same_project)
+            return (
+                _spawn_context_ref(row, source_checkout, root, same_project=same_project),
+                source_checkout,
+            )
         # A primary's spawn is its conversation: show the session form, built from the
         # row the caller named so its status, report and ID stay theirs.
         chat_hit = locate(project_root, row.continue_chat_id, runtime_root=root)
         if isinstance(chat_hit, SpawnHit | Untracked):
-            return _spawn_context_ref(row, source_checkout, root, same_project=same_project)
-        return _session_context_ref(
-            row, chat_hit.chat, source_checkout, root, same_project=same_project
+            return (
+                _spawn_context_ref(row, source_checkout, root, same_project=same_project),
+                source_checkout,
+            )
+        return (
+            _session_context_ref(
+                row, chat_hit.chat, source_checkout, root, same_project=same_project
+            ),
+            source_checkout,
         )
 
     chat = located.chat
     owner = chat_spawn(located)
     owner_row = spawn_store.get_spawn(root, owner) if owner is not None else None
     if owner_row is not None:
-        return _session_context_ref(
-            owner_row, chat, source_checkout, root, same_project=same_project
+        return (
+            _session_context_ref(owner_row, chat, source_checkout, root, same_project=same_project),
+            source_checkout,
         )
     if not (chat.harness_session_id or "").strip():
         raise ValueError(
             f"Session '{chat.chat_id}' exists but no transcript is available yet "
             "(no harness session id recorded)."
         )
-    return _session_context_ref_from_record(chat, source_checkout, same_project=same_project)
+    return (
+        _session_context_ref_from_record(chat, source_checkout, same_project=same_project),
+        source_checkout,
+    )
 
 
 def _remote_context_ref(
@@ -236,16 +255,25 @@ def _resolve_source_checkout(project_root: Path, located: Located) -> tuple[bool
     same_project = launching_runtime_root is not None and same_runtime_root(
         located.runtime_root, launching_runtime_root
     )
-    source_checkout = (
+    candidate = (
         located.project_root
         if located.project_root is not None
         else (project_root if same_project else None)
     )
-    return same_project, source_checkout
+    if candidate is None or not candidate.is_dir():
+        return same_project, None
+    # A recorded checkout path is only a hint: verify that the project at that path
+    # still resolves to the located runtime root before reading its identity or work store.
+    checkout_runtime_root = resolve_runtime_root_for_read(candidate)
+    if checkout_runtime_root is None or not same_runtime_root(
+        checkout_runtime_root, located.runtime_root
+    ):
+        return same_project, None
+    return same_project, candidate
 
 
 def _source_project_id(source_checkout: Path | None) -> str | None:
-    if source_checkout is None or not source_checkout.is_dir():
+    if source_checkout is None:
         return None
     return state_id(resolve_project_identity(source_checkout))
 
@@ -254,15 +282,9 @@ def context_for_machine(project_root: Path, ref: str) -> ContextRef:
     """Add the work proof only to the answer another machine reads."""
     from meridian.lib.ops.work_join import work_entry
 
-    found = resolve_context_ref(project_root, ref).model_copy(update={"work_dir": None})
-    if found.work_id is None:
-        return found
-    # A claimed ID can belong to a different project than the handler's cwd.
-    located = locate(project_root, ref)
-    if isinstance(located, Untracked):
-        raise RefNotFound(located.native_id, "native")
-    _, source_checkout = _resolve_source_checkout(project_root, located)
-    if source_checkout is None or not source_checkout.is_dir():
+    found, source_checkout = _resolve_context(project_root, ref)
+    found = found.model_copy(update={"work_dir": None})
+    if found.work_id is None or source_checkout is None:
         return found
     entry, synced = work_entry(source_checkout, found.work_id)
     return found.model_copy(
@@ -278,16 +300,14 @@ def context_for_machine(project_root: Path, ref: str) -> ContextRef:
 def _resolve_source_work(
     source_checkout: Path | None, work_id: str | None
 ) -> tuple[str | None, str | None]:
-    if source_checkout is None or work_id is None or not source_checkout.is_dir():
+    if source_checkout is None or work_id is None:
         return None, None
-    paths = resolve_project_paths(source_checkout)
-    if paths.work_dir is None:
+    found = work_store.get_work_item_with_dir(
+        resolve_project_paths(source_checkout).root_dir, work_id
+    )
+    if found is None:
         return None, None
-    active_dir, archived_dir = locate_work_dirs(paths, work_id)
-    existing_dir = active_dir or archived_dir
-    if existing_dir is None:
-        return None, None
-    item = load_work_item_from_dir(existing_dir, archived=active_dir is None, mark_unsupported=True)
+    item, existing_dir = found
     goal = (item.goal or item.description or "").strip() or None
     return goal, existing_dir.as_posix()
 

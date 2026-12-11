@@ -385,7 +385,13 @@ ends. A bare `meridian --continue` opens `meridian session browse` to pick one. 
 
 Pass `--from` more than once to start from several sessions at once, as in
 `meridian --from c12 --from c15`: each source gets its own reference block in the prompt, and
-the new session joins the first source's work item that exists here.
+the new session joins the first source's work item that belongs to this project. A source's
+work item attaches only in its own project; when you start in another project, the new session
+gets that item's folder by path instead:
+
+```bash
+cd /other/project && meridian -a AGENT --from cNNN
+```
 
 `--from` also tells the new spawn where the old one stopped: for a chat or primary it
 shows the session and the report of the spawn that ran it, or, with no report, the catch-up

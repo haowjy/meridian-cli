@@ -112,9 +112,11 @@ def _one_line(text: str) -> str:
 
 
 def _safe_path(text: str) -> str:
-    """Render a local path on one line without collapsing repeated spaces."""
+    """Render a local path unchanged; quote only when it holds a control character."""
 
-    return _unclosing(text.replace("\r", " ").replace("\n", " ").replace("\t", " "))
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return _unclosing(repr(text))
+    return _unclosing(text)
 
 
 def _work_lines(ref: ContextRef) -> list[str]:

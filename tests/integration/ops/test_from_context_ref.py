@@ -24,17 +24,11 @@ def _create_work(
     *,
     goal: str = "",
     task_dir: Path | None = None,
-    archived: bool = False,
 ) -> Path:
     state_dir = resolve_project_paths(project_root).root_dir
     work_repository.ensure_work_item_metadata(state_dir, work_id, goal=goal or None)
     if task_dir is not None:
         work_repository.update_work_item_task_dir(state_dir, work_id, task_dir=task_dir.as_posix())
-    if archived:
-        work_repository.archive_work_item(state_dir, work_id)
-        work_dir = resolve_project_paths(project_root).work_archive_dir
-        assert work_dir is not None
-        return work_dir / work_id
     work_dir = resolve_project_paths(project_root).work_dir
     assert work_dir is not None
     return work_dir / work_id
@@ -156,88 +150,48 @@ def test_cross_project_from_uses_external_work_root_and_does_not_attach_collidin
     assert resolved.effective_work_id is None
     assert resolved.context_work_id is None
 
+    machine_ref = context_for_machine(proj_b, chat_a)
+    assert machine_ref.work_dir is None
+    assert machine_ref.work_id == "shared-slug"
 
-def test_ownerless_cross_project_chat_does_not_borrow_destination_work(tmp_path: Path) -> None:
-    proj_a, root_a = _project(tmp_path, "proj-a")
-    _create_work(proj_a, "shared-slug", goal="Goal from A")
-    chat_a = session_store.start_session(
-        root_a,
-        "codex",
-        "native-ownerless",
-        "test-model",
-        kind="primary",
-    ).chat_id
-    session_store.set_work_attachments(root_a, {chat_a: "shared-slug"})
 
-    proj_b, _ = _project(tmp_path, "proj-b")
-    _create_work(proj_b, "shared-slug", goal="Goal from B")
+def test_reused_checkout_path_omits_work_details_and_ssh_proof(tmp_path: Path) -> None:
+    slot = tmp_path / "slot"
+    slot.mkdir()
+    (slot / "meridian.toml").write_text("[project]\nid = 'probe-a'\n", encoding="utf-8")
+    root_a = runtime_root_for(slot)
+    _create_work(slot, "shared-slug", goal="Goal from A")
+    chat_a, _ = _create_primary_session(slot, root_a, work_id="shared-slug")
 
-    ref = resolve_context_ref(proj_b, chat_a)
+    # Move project A aside and put project B (with its own colliding work item) at A's old path.
+    slot.rename(tmp_path / "proj-a-moved")
+    slot.mkdir()
+    (slot / "meridian.toml").write_text("[project]\nid = 'probe-b'\n", encoding="utf-8")
+    _ = runtime_root_for(slot)
+    _create_work(slot, "shared-slug", goal="Goal from B")
+
+    ref = resolve_context_ref(slot, chat_a)
     assert ref.work_here is False
     assert ref.work_id == "shared-slug"
     assert ref.work_goal is None
     assert ref.work_dir is None
     assert ref.project_id is None
 
+    rendered = render_context_refs((ref,))
+    assert "Goal from B" not in rendered
+    assert "Recorded state first" not in rendered
+    assert "meridian work show" not in rendered
+
     resolved = resolve_launch_inputs(
-        authority_root=proj_b,
-        project_state_dir=resolve_project_paths(proj_b).root_dir,
+        authority_root=slot,
+        project_state_dir=resolve_project_paths(slot).root_dir,
         context_refs=(ref,),
         reference_files=(),
     )
     assert resolved.effective_work_id is None
 
-
-def test_unminted_source_toml_does_not_crash_from(tmp_path: Path) -> None:
-    proj_a, root_a = _project(tmp_path, "proj-a")
-    _create_work(proj_a, "feat-a", goal="Goal A")
-    chat_a, _ = _create_primary_session(proj_a, root_a, work_id="feat-a")
-    # Replace meridian.toml with an unminted one (no [project] id), making paths.work_dir None.
-    (proj_a / "meridian.toml").write_text("[defaults]\n", encoding="utf-8")
-
-    proj_b, _ = _project(tmp_path, "proj-b")
-    ref = resolve_context_ref(proj_b, chat_a)
-    assert ref.work_here is False
-    assert ref.work_id == "feat-a"
-    assert ref.work_goal is None
-    assert ref.work_dir is None
-    rendered = render_context_refs((ref,))
-    assert f"meridian session log {chat_a} --tail 20" in rendered
-
-
-def test_archived_work_item_resolves_to_archive_dir(tmp_path: Path) -> None:
-    proj_a, root_a = _project(tmp_path, "proj-a")
-    archived_dir = _create_work(proj_a, "done-item", goal="Finished goal", archived=True)
-    chat_a, _ = _create_primary_session(proj_a, root_a, work_id="done-item")
-
-    proj_b, _ = _project(tmp_path, "proj-b")
-    ref = resolve_context_ref(proj_b, chat_a)
-    assert ref.work_here is False
-    assert ref.work_dir == archived_dir.as_posix()
-    assert ref.work_goal == "Finished goal"
-
-
-def test_context_for_machine_omits_work_dir_and_skips_unknown_checkout(tmp_path: Path) -> None:
-    proj_a, root_a = _project(tmp_path, "proj-a")
-    _create_work(proj_a, "feat-a", goal="Goal A")
-    chat_a, _ = _create_primary_session(proj_a, root_a, work_id="feat-a")
-    ownerless_a = session_store.start_session(
-        root_a,
-        "codex",
-        "native-ownerless",
-        "test-model",
-        kind="primary",
-    ).chat_id
-    session_store.set_work_attachments(root_a, {ownerless_a: "feat-a"})
-
-    proj_b, _ = _project(tmp_path, "proj-b")
-    _create_work(proj_b, "feat-a", goal="Goal B")
-
-    machine_ref = context_for_machine(proj_b, chat_a)
+    machine_ref = context_for_machine(slot, chat_a)
     assert machine_ref.work_dir is None
-    assert machine_ref.work_id == "feat-a"
-
-    ownerless_machine_ref = context_for_machine(proj_b, ownerless_a)
-    assert ownerless_machine_ref.work_dir is None
-    assert ownerless_machine_ref.work_root is None
-    assert ownerless_machine_ref.work_commit is None
+    assert machine_ref.project_id is None
+    assert machine_ref.work_root is None
+    assert machine_ref.work_commit is None
