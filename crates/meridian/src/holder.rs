@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use meridian_harness::{Control, Exit, HolderAction, LogRecord};
 use tokio::{io::AsyncWriteExt, net::UnixStream};
 
-use crate::{platform, wire};
+use crate::{platform, state::End, wire};
 
 // Matches Python's default timeouts.kill_grace_minutes.
 pub const KILL_GRACE: Duration = Duration::from_secs(2);
@@ -107,29 +107,35 @@ pub struct Admission {
 }
 
 pub async fn admit(path: &Path) -> Result<Option<Admission>> {
-    let sock = match UnixStream::connect(path).await {
-        Ok(s) => s,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
+    match tokio::time::timeout(Duration::from_millis(100), admission(path)).await {
+        Ok(Ok(admission)) => Ok(admission),
+        Ok(Err(err))
+            if err.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::NotConnected
+                )
+            }) =>
         {
-            return Ok(None);
+            Ok(None)
         }
-        Err(e) => return Err(e.into()),
-    };
+        Ok(Err(err)) => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+async fn admission(path: &Path) -> Result<Option<Admission>> {
+    let sock = UnixStream::connect(path).await?;
     let mut reader = tokio::io::BufReader::new(sock);
-    let reply = match tokio::time::timeout(
-        Duration::from_millis(100),
-        wire::read_line(&mut reader, 512),
-    )
-    .await
-    {
-        Ok(Ok(Some(reply))) => reply,
-        Ok(Ok(None)) | Err(_) => return Ok(None),
-        Ok(Err(e)) if e.downcast_ref::<io::Error>().is_some() => return Ok(None),
-        Ok(Err(e)) => return Err(e),
+    let Some(reply) = wire::read_line(&mut reader, 512).await? else {
+        return Ok(None);
     };
     let line = std::str::from_utf8(&reply)?.trim_end();
     if line == "BUSY" {
@@ -143,6 +149,11 @@ pub async fn admit(path: &Path) -> Result<Option<Admission>> {
     let seq = fields.next().context("missing sequence")?.parse()?;
     let end = fields.next().context("missing byte offset")?.parse()?;
     let identity = Identity::parse(fields)?;
+    let peer = reader.get_ref().peer_cred()?;
+    ensure!(
+        peer.uid() == unsafe { libc::geteuid() } && peer.pid() == Some(identity.holder),
+        "admission does not match holder socket peer"
+    );
     Ok(Some(Admission {
         socket: reader.into_inner(),
         seq,
@@ -179,7 +190,7 @@ pub async fn frame(socket: &mut UnixStream, action: HolderAction) -> Result<()> 
     Ok(())
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
     holder: i32,
     holder_birth: String,
@@ -206,6 +217,51 @@ impl Identity {
     pub fn sweep(&self) -> Result<bool> {
         platform::sweep(self.harness, &self.harness_birth)
     }
+}
+
+// Called only after the writer lock is free. A damaged record cannot certify exit.
+pub fn fault_exit(log: PathBuf, mut identity: Option<Identity>) -> Result<End> {
+    let mut incomplete_cleanup = true;
+    if let Ok(mut reader) = Reader::open(log) {
+        loop {
+            match reader.next() {
+                Ok(Some(Record {
+                    seq: 1,
+                    body: Body::Start(start),
+                    ..
+                })) => {
+                    identity.get_or_insert(start);
+                }
+                Ok(Some(Record {
+                    body: Body::Log(LogRecord::Exit(exit)),
+                    ..
+                })) => {
+                    return Ok(End {
+                        code: exit.code,
+                        signal: exit.signal,
+                        incomplete_cleanup: exit.incomplete_cleanup,
+                        reason: None,
+                    });
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    // A holder cannot release the harness before logging start.
+                    incomplete_cleanup = reader.seq != 0 || identity.is_some();
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        if let Some(identity) = identity {
+            incomplete_cleanup = !identity.sweep()?;
+        }
+    }
+    Ok(End {
+        code: None,
+        signal: None,
+        incomplete_cleanup,
+        reason: Some("holder exit could not be replayed".into()),
+    })
 }
 
 pub struct Record {

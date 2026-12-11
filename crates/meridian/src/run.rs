@@ -34,9 +34,9 @@ pub struct Run {
     writer: Option<UnixStream>,
     prompt: Option<String>,
     delay_until: Instant,
-    admit_by: Instant,
     admitted: bool,
-    last_admission: Option<Instant>,
+    retry_at: Instant,
+    retry_delay: Duration,
     ending: Ending,
     cancel_fallback_at: Option<Instant>,
     saw_stream: bool,
@@ -49,6 +49,7 @@ enum Work {
     Admit(JoinHandle<Result<Option<Admission>>>),
     Frame(JoinHandle<Result<UnixStream>>, Option<Ending>),
     Sweep(JoinHandle<Result<bool>>),
+    FaultExit(JoinHandle<Result<End>>),
     Read(JoinHandle<Result<Batch>>),
     Report(JoinHandle<Result<()>>, Box<Entry>),
 }
@@ -90,9 +91,9 @@ impl Run {
             writer: None,
             prompt,
             delay_until: Instant::now() + Duration::from_millis(delay),
-            admit_by: Instant::now() + Duration::from_millis(delay) + Duration::from_secs(15),
             admitted: false,
-            last_admission: None,
+            retry_at: Instant::now(),
+            retry_delay: Duration::from_millis(40),
             ending: Ending::Open,
             cancel_fallback_at: None,
             saw_stream: false,
@@ -124,6 +125,7 @@ impl Run {
             Work::Admit(job) => job.is_finished(),
             Work::Frame(job, _) => job.is_finished(),
             Work::Sweep(job) => job.is_finished(),
+            Work::FaultExit(job) => job.is_finished(),
             Work::Read(job) => job.is_finished(),
             Work::Report(job, _) => job.is_finished(),
         };
@@ -149,11 +151,17 @@ impl Run {
                 }
                 Err(_) => {
                     self.admitted = false;
-                    self.admit_by = Instant::now() + Duration::from_secs(15);
                 }
             },
             Work::Sweep(job) => {
                 self.end_lost(thread, job.await??)?;
+                platform::remove_socket(&self.socket)?;
+            }
+            Work::FaultExit(job) => {
+                let end = job.await??;
+                thread.append(Entry::Reconciled {
+                    effects: vec![Effect::ProcessEnded(end)],
+                })?;
                 platform::remove_socket(&self.socket)?;
             }
             Work::Read(job) => {
@@ -192,6 +200,9 @@ impl Run {
             ));
             self.launched = None;
         }
+        if thread.fault.is_some() {
+            return self.follow_fault(thread);
+        }
         if self.writer.is_none() {
             if let Some(admission) = self.admission.take() {
                 if !self.read(thread, Some(admission.seq))? {
@@ -209,26 +220,13 @@ impl Run {
                     self.child = Some(child);
                 }
                 self.writer = Some(admission.socket);
+                self.retry_delay = Duration::from_millis(40);
                 self.admitted = true;
                 self.restart_intents(thread)?;
             } else {
                 match holder::lock_status(&thread.log())? {
                     Lock::Held => {
-                        let now = Instant::now();
-                        if now < self.delay_until {
-                            return Ok(());
-                        }
-                        ensure!(now < self.admit_by, "holder did not admit a writer");
-                        if self
-                            .last_admission
-                            .is_none_or(|t| t.elapsed() >= Duration::from_millis(40))
-                        {
-                            self.last_admission = Some(now);
-                            let socket = self.socket.clone();
-                            self.work = Some(Work::Admit(tokio::spawn(async move {
-                                holder::admit(&socket).await
-                            })));
-                        }
+                        self.admit();
                         return Ok(());
                     }
                     Lock::Missing | Lock::Free => {
@@ -263,7 +261,6 @@ impl Run {
         if !matches!(holder::lock_status(&thread.log())?, Lock::Held) {
             self.writer = None;
             self.admitted = false;
-            self.admit_by = Instant::now() + Duration::from_secs(15);
             return Ok(());
         }
         match self.plan(thread, state::now_ms()) {
@@ -310,12 +307,76 @@ impl Run {
         Ok(())
     }
 
+    fn admit(&mut self) {
+        let now = Instant::now();
+        if now >= self.delay_until && now >= self.retry_at {
+            self.retry_at = now + self.retry_delay;
+            self.retry_delay = (self.retry_delay * 2).min(Duration::from_secs(1));
+            let socket = self.socket.clone();
+            self.work = Some(Work::Admit(tokio::spawn(async move {
+                holder::admit(&socket).await
+            })));
+        }
+    }
+
+    pub fn enter_fault(&mut self) {
+        self.prompt = None;
+        self.writer = None;
+        self.admission = None;
+        self.reader = None;
+        self.batch = None;
+        self.machine = claude::Machine::default();
+        self.ending = Ending::Open;
+        self.cancel_fallback_at = None;
+        self.retry_at = self
+            .retry_at
+            .max(Instant::now() + Duration::from_millis(250));
+        if let Some(Launch { child, .. }) = self.launched.take() {
+            self.child = Some(child);
+        }
+    }
+
+    fn follow_fault(&mut self, thread: &Thread) -> Result<()> {
+        if self.writer.is_none() && self.admission.is_none() && Instant::now() < self.retry_at {
+            return Ok(());
+        }
+        let log = thread.log();
+        match holder::lock_status(&log)? {
+            Lock::Held => {
+                if let Some(admission) = self.admission.take() {
+                    ensure!(
+                        self.identity
+                            .as_ref()
+                            .is_none_or(|identity| *identity == admission.identity),
+                        "admission does not match the previously verified holder"
+                    );
+                    self.identity = Some(admission.identity);
+                    self.writer = Some(admission.socket);
+                }
+                if self.writer.is_some() {
+                    self.stop(true, false);
+                } else {
+                    self.admit();
+                }
+            }
+            Lock::Free | Lock::Missing => {
+                self.writer = None;
+                let identity = self.identity.clone();
+                self.work = Some(Work::FaultExit(tokio::task::spawn_blocking(move || {
+                    holder::fault_exit(log, identity)
+                })));
+            }
+        }
+        Ok(())
+    }
+
     pub fn open_asks(&self) -> impl Iterator<Item = &str> {
         self.machine.open_asks().map(|ask| ask.id.0.as_str())
     }
 
     pub fn answerable(&self, thread: &Thread, ask: &str) -> bool {
         self.writer.is_some()
+            && thread.fault.is_none()
             && self.work.is_none()
             && !thread.cancelled
             && !thread.status.done()

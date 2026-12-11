@@ -28,10 +28,14 @@ the journal byte offset for a future index transaction. Pass 2 admits a new log
 writer or proves the log lock is free. A journal that cannot be replayed is
 preserved in place and excluded from service; `spawn show` reports the reason
 to the owner without reusing its handle. Recovery runs independently for each
-open run. Show refuses that run while the writer and log are being recovered
-(the CLI retries); callers can operate on unrelated runs. A run-level failure
-is recorded as `thread.faulted` in its own journal. A fault is not evidence that
-its process exited. The Claude adapter must replay the entire
+open run. A lost writer or admission timeout keeps the run recovering; admission
+retries with capped backoff. Show refuses that run while the writer and log are
+being recovered (the CLI retries); callers can operate on unrelated runs. A defect
+such as an invalid log is recorded as `thread.faulted` in its own journal. Faulted
+runs with open processes still recover for cleanup, including on restart: stop
+through the lock and peer-verified holder socket, then record the exit or sweep
+behind the free lock without treating damaged records as proof of exit.
+The Claude adapter must replay the entire
 open log to reconstruct transient correlation state; suppress journal effects
 through the recorded cursor. Never classify a missing input before handoff.
 Publish the final result file before journaling its successful outcome, so replay

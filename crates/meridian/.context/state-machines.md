@@ -14,19 +14,22 @@ stateDiagram-v2
 stateDiagram-v2
     [*] --> journaledStart: journal process recipe
     journaledStart --> held: create and lock log / launch holder
-    held --> held: BUSY / retry independently
+    held --> held: BUSY or admission timeout / retry with capped backoff
     held --> admitted: writer answer / fenced replay
     held --> sweeping: holder died and lock free
     journaledStart --> sweeping: missing log in recovery
     admitted --> held: writer lost
+    closing --> held: writer lost
     admitted --> warm: result published and journaled
     admitted --> closing: cancel requested / stop
     warm --> closing: deadline or capacity / close stdin
     admitted --> dormant: complete exit record
     closing --> dormant: complete exit record
     sweeping --> dormant: record cleanup and failed prompt
-    held --> faulted: admission timeout or invalid log
+    held --> faulted: invalid log or admission
     admitted --> faulted: per-run I/O or replay failure
+    faulted --> faulted: re-follow on restart / admit only to stop
+    faulted --> sweeping: lock free / replay exit or verify cleanup
 ```
 
 Cancel is a durable requested outcome even in `held`. The daemon does not
@@ -35,7 +38,9 @@ proves neither an exit nor a missing input. Reconcile a durable cancel against
 all open descendant processes, not just active prompts. Cancel writes an in-band
 interrupt for an active turn and closes stdin. If it is still open after two
 seconds (Python's default kill grace), the holder gets a stop with that same
-two-second TERM-to-KILL grace.
+two-second TERM-to-KILL grace. A faulted run uses the peer-verified holder
+connection for shutdown, not prompt or answer frames. Its fault stays visible
+even after exit has been reconciled.
 
 ## Intent and explicit wait
 

@@ -249,9 +249,6 @@ impl Daemon {
         let handles: Vec<_> = self.threads.keys().cloned().collect();
         for handle in handles {
             let thread = self.threads.get_mut(&handle).unwrap();
-            if thread.fault.is_some() {
-                continue;
-            }
             match &thread.process {
                 Some(p) if p.end.is_none() => match Run::new(thread, None) {
                     Ok(run) => {
@@ -300,6 +297,9 @@ impl Daemon {
         if err.is::<state::JournalWrite>() {
             return Err(err);
         }
+        if thread.fault.is_some() {
+            return Ok(());
+        }
         let reason = format!("{err:#}");
         eprintln!("{} faulted: {reason}", thread.birth.handle);
         thread.append(Entry::Fault { reason })
@@ -343,8 +343,7 @@ impl Daemon {
             let thread = self.threads.get_mut(handle).unwrap();
             if let Err(err) = run.tick(thread).await {
                 Self::fault(thread, err)?;
-                done.push(handle.clone());
-                continue;
+                run.enter_fault();
             }
             if thread.process.as_ref().unwrap().end.is_some() {
                 match run.reap() {
@@ -358,6 +357,7 @@ impl Daemon {
             } else if let Some(o) = &thread.outcome
                 && o.status == Status::Ok
                 && o.cache_deadline_ms > state::now_ms()
+                && thread.fault.is_none()
                 && run.warm_idle()
             {
                 idle.push((o.cache_deadline_ms, handle.clone()));
@@ -488,8 +488,10 @@ impl Daemon {
                     return Ok(());
                 };
                 if self.accessible(caller.as_deref(), &target.handle) {
-                    let mut value = show(&self.threads[&target.handle]);
-                    let recovering = self.live.get(&target.handle).is_some_and(Run::recovering);
+                    let thread = &self.threads[&target.handle];
+                    let mut value = show(thread);
+                    let recovering = thread.fault.is_none()
+                        && self.live.get(&target.handle).is_some_and(Run::recovering);
                     if recovering {
                         send_error(reply, id, "recovering", "thread is recovering");
                         return Ok(());
@@ -730,7 +732,17 @@ impl Daemon {
             Ok(run) => {
                 self.live.insert(handle.clone(), run);
             }
-            Err(err) => Self::fault(&mut thread, err)?,
+            Err(err) => {
+                Self::fault(&mut thread, err)?;
+                thread.append(Entry::Reconciled {
+                    effects: vec![Effect::ProcessEnded(state::End {
+                        code: None,
+                        signal: None,
+                        incomplete_cleanup: false,
+                        reason: None,
+                    })],
+                })?;
+            }
         }
         let value = show(&thread);
         self.threads.insert(handle.clone(), thread);
@@ -840,7 +852,7 @@ impl Daemon {
                 Err(err) => {
                     let reason = format!("{err:#}");
                     Self::fault(thread, err)?;
-                    self.live.remove(&handle);
+                    run.enter_fault();
                     send_error(reply, id, "thread_faulted", reason);
                     return Ok(());
                 }
