@@ -112,9 +112,10 @@ def _one_line(text: str) -> str:
 
 
 def _safe_path(text: str) -> str:
-    """Render a local path unchanged; quote only when it holds a control character."""
+    """A local path unchanged, or quoted as ``repr`` does when it holds a character that
+    doesn't print (a line break among them), so it stays one line and decodes back."""
 
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+    if not text.isprintable():
         return _unclosing(repr(text))
     return _unclosing(text)
 
