@@ -20,6 +20,7 @@ from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.state import session_store
+from meridian.lib.state.history_index import indexed_chat_generations
 from meridian.lib.state.native_identity import (
     NativeKeyFields,
     NativeSessionUnavailable,
@@ -201,7 +202,7 @@ def relocate_hint(
     exists, for reads, which never launch from a second checkout, and for a transcript that is
     missing, which a live directory does not explain.
     """
-    generations = session_store.chat_generations(runtime_root, chat_id)
+    generations = indexed_chat_generations(runtime_root, chat_id)
     if not generations:
         return None
     moves = _relocations(runtime_root, chat_id)
@@ -253,7 +254,7 @@ def copy_checkout_note(
     """
     if chat_id is None:
         return None
-    generations = session_store.chat_generations(runtime_root, chat_id)
+    generations = indexed_chat_generations(runtime_root, chat_id)
     adapter = adapter_for(generations[-1].harness) if generations else None
     if adapter is None or "resume" not in adapter.continues_in_source_store:
         return None

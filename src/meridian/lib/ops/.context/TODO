@@ -7,8 +7,3 @@
   session that switches items still counts. The wider rule is `work sessions`' existing
   behavior, so folding it into the shared helper would change that command's output.
   Jimmy owns that product decision; record it here when made.
-- `work show`, `spawn list --work` and the `meridian work` overview (`work_dashboard.py`)
-  still spend most of their time on session reads. On a runtime with a 98 MB `sessions.jsonl` (~59k events),
-  `active_session_work_ids` replays it on every call (~200-365 ms) and
-  `work_session_chat_ids` plus the index's `sessions()` take about 0.9 s. Narrow or
-  cache the session read rather than adding a parallel fast path.

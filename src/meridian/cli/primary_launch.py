@@ -61,8 +61,9 @@ from meridian.lib.ops.relocate_gate import (
 from meridian.lib.ops.run_boundary import run_boundary_summary
 from meridian.lib.ops.spawn.context_ref import resolve_context_ref
 from meridian.lib.ops.spawn.models import normalize_goal
-from meridian.lib.state import session_store, spawn_store
+from meridian.lib.state import spawn_store
 from meridian.lib.state.caller import caller_in
+from meridian.lib.state.history_index import indexed_chat_generations
 from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.paths import resolve_project_runtime_root
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -187,7 +188,7 @@ def _refuse_if_harness_directory_gone(
     if chat_id is None or harness_id is None:
         return
     runtime_root = resolve_project_runtime_root(project_root)
-    generations = session_store.chat_generations(runtime_root, chat_id)
+    generations = indexed_chat_generations(runtime_root, chat_id)
     gone = needs_relocate(generations)
     if gone is None:
         return
@@ -219,7 +220,7 @@ def _stop_on_store_moved(project_root: Path, chat_id: str | None) -> Generator[N
             if hinted is exc:
                 raise
             raise hinted from exc
-        generations = session_store.chat_generations(runtime_root, chat_id)
+        generations = indexed_chat_generations(runtime_root, chat_id)
         raise RelocateStop(
             hinted,
             chat_id=chat_id,
