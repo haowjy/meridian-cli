@@ -308,7 +308,7 @@ impl Run {
             signal: None,
             incomplete_cleanup: !complete,
         })));
-        let mut effects = self.effects(thread, outputs, None, false)?;
+        let mut effects = self.effects(thread, outputs, false)?;
         effects.extend(thread.unsent_unjournaled_prompt());
         for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
             if !effects
@@ -387,7 +387,7 @@ impl Run {
                 facts.push(output);
             }
         }
-        let effects = self.effects(thread, facts, None, false)?;
+        let effects = self.effects(thread, facts, false)?;
         if !effects.is_empty() {
             thread.append(Entry::Reconciled { effects })?;
         }
@@ -405,7 +405,7 @@ impl Run {
             })
             .collect();
         let outputs = self.step(Input::Restarted { pending });
-        let effects = self.effects(thread, outputs, None, false)?;
+        let effects = self.effects(thread, outputs, false)?;
         let not_sent = effects.iter().any(|e| matches!(e, Effect::IntentState { id, state: IntentState::NotSent } if *id == thread.birth.prompt_id));
         let mut effects = effects;
         if not_sent && !thread.status.done() {
@@ -462,14 +462,6 @@ impl Run {
                 _ => {}
             }
             let exiting = matches!(log, LogRecord::Exit(_));
-            let report = if record.seq > cursor {
-                match &log {
-                    LogRecord::Stdout(line) => result_text(line),
-                    _ => None,
-                }
-            } else {
-                None
-            };
             let outputs = self.step(Input::Log(log));
             if record.seq <= cursor {
                 continue;
@@ -477,7 +469,7 @@ impl Run {
             if exiting {
                 crash("after_exit_seen");
             }
-            let mut effects = self.effects(thread, outputs, report, true)?;
+            let mut effects = self.effects(thread, outputs, true)?;
             if exiting {
                 effects.extend(thread.unsent_unjournaled_prompt());
                 for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
@@ -507,13 +499,7 @@ impl Run {
         Ok(())
     }
 
-    fn effects(
-        &mut self,
-        thread: &Thread,
-        outputs: Vec<Output>,
-        report: Option<String>,
-        log: bool,
-    ) -> Result<Vec<Effect>> {
+    fn effects(&mut self, thread: &Thread, outputs: Vec<Output>, log: bool) -> Result<Vec<Effect>> {
         let mut effects = Vec::new();
         for output in outputs {
             match output {
@@ -562,26 +548,28 @@ impl Run {
                     outcome: result,
                     intents,
                     cost_usd,
+                    final_text,
+                    reason,
                     ..
                 }) if !thread.status.done()
                     && intents
                         .iter()
                         .any(|id| id.0 == thread.birth.prompt_id.to_string()) =>
                 {
-                    let mut outcome = outcome(thread, Some(result), cost_usd, None);
+                    let mut outcome = outcome(thread, Some(result), cost_usd, reason.as_deref());
                     if outcome.status == Status::Ok {
                         if !(thread.native_bound
                             || effects.iter().any(|e| matches!(e, Effect::NativeBound)))
                         {
                             outcome.status = Status::Failed;
                             outcome.reason =
-                                Some("Claude did not bind the reserved native session ID".into());
-                        } else if let Some(text) = &report {
+                                Some("harness did not bind the reserved native session ID".into());
+                        } else if let Some(text) = final_text {
                             crash("before_report_written");
                             state::atomic(&thread.report(), text.as_bytes())?;
                         } else {
                             outcome.status = Status::Failed;
-                            outcome.reason = Some("Claude result contained no final text".into());
+                            outcome.reason = Some("harness result contained no final text".into());
                         }
                     }
                     effects.push(Effect::PromptEnded(outcome));
@@ -636,16 +624,4 @@ pub fn outcome(
         cost_usd,
         reason: reason.map(str::to_owned),
     }
-}
-
-// The adapter's TurnEnded event carries correlation and cost, but not Claude's final result.
-fn result_text(line: &str) -> Option<String> {
-    if !line.contains("\"result\"") {
-        return None;
-    }
-    let raw: serde_json::Value = serde_json::from_str(line).ok()?;
-    if raw.get("type")?.as_str()? != "result" {
-        return None;
-    }
-    Some(raw.get("result")?.as_str()?.to_owned())
 }

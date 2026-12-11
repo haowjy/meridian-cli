@@ -21,7 +21,7 @@ use crate::{
     holder::{self, Lock},
     launch, platform,
     run::{Run, outcome},
-    state::{self, Birth, Effect, Entry, Limits, Sandbox, Status, Thread},
+    state::{self, Birth, Effect, Entry, Status, Thread},
     wire::{self, Cancel, Create, Error, Hello, PythonCaller, Reply, Request, Target, Wait},
 };
 
@@ -504,73 +504,24 @@ impl Daemon {
         }
         let env = launch::filtered(std::mem::take(&mut request.env));
         let native = Uuid::new_v4();
-        let prepared = async {
-            let cwd = request
-                .cwd
-                .canonicalize()
-                .context("cannot resolve workspace")?;
-            ensure!(
-                cwd.is_dir() && !request.agent.is_empty() && !request.prompt.is_empty(),
-                "workspace, agent and prompt are required"
-            );
-            let parent = caller
-                .as_ref()
-                .and_then(|name| self.threads.get(name))
-                .map(|thread| &thread.process.as_ref().unwrap().recipe.limits);
-            let python_workspace = python
-                .as_ref()
-                .map(|p| p.workspace.canonicalize())
-                .transpose()?;
-            let workspace = parent
-                .map(|p| p.workspace.as_path())
-                .or(python_workspace.as_deref());
-            let project = launch::project(&cwd, workspace)?;
-            let mut sandbox = Sandbox::Default;
-            let mut remaining_depth = project.max_depth;
-            if let Some(python) = &python {
-                let boundary = &python.boundary;
-                ensure!(
-                    boundary.spawn == Some(true),
-                    "Python caller does not have spawn capability"
-                );
-                let available = python
-                    .max_depth
-                    .unwrap_or(project.max_depth)
-                    .min(project.max_depth)
-                    .saturating_sub(python.depth);
-                ensure!(available > 0, "Python caller cannot spawn at this depth");
-                remaining_depth = available - 1;
-                sandbox = boundary.sandbox;
-                if boundary.pid_namespace.is_some()
-                    && boundary.pid_namespace != platform::namespace()
-                {
-                    sandbox = sandbox.min(Sandbox::ReadOnly);
-                }
-            }
-            if let Some(parent) = parent {
-                ensure!(
-                    parent.may_spawn && parent.remaining_depth > 0,
-                    "caller cannot spawn at this depth"
-                );
-                ensure!(
-                    !self.ancestor_cancelled(caller.as_deref().unwrap()),
-                    "caller has been cancelled"
-                );
-                remaining_depth = remaining_depth.min(parent.remaining_depth - 1);
-                sandbox = sandbox.min(parent.sandbox);
-            }
-            let limits = Limits {
-                sandbox,
-                workspace: project.workspace.clone(),
-                may_spawn: remaining_depth > 0,
-                remaining_depth,
-            };
-            let recipe =
-                launch::prepare(&self.home, &cwd, &request, &env, &project, limits, native).await?;
-            Ok::<_, anyhow::Error>((project, recipe))
+        let parent = caller
+            .as_ref()
+            .and_then(|key| self.threads.get(key))
+            .map(|thread| thread.process.as_ref().unwrap().recipe.limits.clone());
+        if caller
+            .as_deref()
+            .is_some_and(|handle| self.ancestor_cancelled(handle))
+        {
+            send_error(reply, id, "launch_refused", "caller has been cancelled");
+            return Ok(());
         }
-        .await;
-        let (project, recipe) = match prepared {
+        let prepared = launch::resolve(&self.home, &request, python, parent, env, native).await;
+        let launch::Prepared {
+            project_id,
+            recipe,
+            env,
+            files,
+        } = match prepared {
             Ok(value) => value,
             Err(err) => {
                 send_error(reply, id, "launch_refused", format!("{err:#}"));
@@ -593,13 +544,13 @@ impl Daemon {
         let dir = self
             .home
             .join("state/projects")
-            .join(&project.id)
+            .join(&project_id)
             .join("threads")
             .join(&handle);
         let birth = Birth {
             handle: handle.clone(),
             parent: caller,
-            project: project.id,
+            project: project_id,
             agent: request.agent,
             description: request.desc,
             native_id: native,
@@ -622,6 +573,9 @@ impl Daemon {
         let log = thread.log();
         let process = thread.process.as_ref().unwrap();
         let socket = platform::socket_path(&log)?;
+        for file in files {
+            state::atomic(&file.path, file.contents.as_bytes())?;
+        }
         let launched = holder::start(
             &self.holder,
             &log,
@@ -907,7 +861,7 @@ fn show(t: &Thread) -> Value {
     let p = t.process.as_ref();
     let exit = p.and_then(|p| p.end.as_ref());
     json!({
-        "handle": t.birth.handle, "status": t.status, "harness": "claude",
+        "handle": t.birth.handle, "status": t.status, "harness": meridian_harness::claude::NAME,
         "agent": t.birth.agent, "description": t.birth.description,
         "model": p.and_then(|p| p.recipe.model.as_ref()),
         "native_session_id": t.native_bound.then_some(t.birth.native_id), "intents": t.intents.values().collect::<Vec<_>>(),

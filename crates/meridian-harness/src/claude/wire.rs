@@ -1,10 +1,3 @@
-//! Claude's stream-json lines, read for only the fields the machine uses. Every field is
-//! optional or defaulted: a line from a newer Claude with a changed shape must not drop
-//! the whole line.
-//!
-//! The `initialize` control response carries the account's email and organisation; only
-//! `subtype` and `request_id` are read from any control response, so they never get out.
-
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -28,7 +21,6 @@ pub fn parse<'a, T: Deserialize<'a>>(line: &'a str) -> Parsed<T> {
     }
 }
 
-/// A line Claude wrote to stdout.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OutLine {
@@ -140,6 +132,10 @@ impl From<WireUsage> for Usage {
 
 #[derive(Deserialize)]
 pub struct ResultLine {
+    // Fields whose absence is usable stay optional/defaulted so a changed Claude shape
+    // does not discard the entire line.
+    #[serde(default)]
+    pub result: Option<String>,
     #[serde(default)]
     pub subtype: Option<String>,
     #[serde(default)]
@@ -201,10 +197,10 @@ pub struct ControlResponse {
 
 #[derive(Deserialize)]
 pub struct ControlResponseBody {
+    // Other fields can contain account data from initialize.
     pub request_id: String,
 }
 
-/// A line written to Claude's stdin, as the holder logged it.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InLine {

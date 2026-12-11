@@ -16,6 +16,8 @@ stateDiagram-v2
     Compacting --> Generating: system status cleared
     Generating --> Idle: result
     Waiting --> Idle: result
+    Generating --> Idle: holder truncated stdout (turn.ended error)
+    Waiting --> Idle: holder truncated stdout (turn.ended error)
     Idle --> StdinClosed: holder closed stdin
     Generating --> StdinClosed: holder closed stdin
     StdinClosed --> Exited: exit record

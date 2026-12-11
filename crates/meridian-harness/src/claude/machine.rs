@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::wire::{self, Block, Content, InLine, OutLine, Parsed};
 use crate::{
@@ -14,6 +14,7 @@ pub struct Machine {
     process: Process,
     native_id: Option<String>,
     turn: Option<Turn>,
+    awaiting_result: BTreeSet<IntentId>,
     asks: BTreeMap<AskId, Ask>,
     intents: BTreeMap<IntentRef, Progress>,
     totals: Totals,
@@ -157,6 +158,26 @@ impl Machine {
         match record {
             LogRecord::Stdout(line) => self.on_stdout(&line, out),
             LogRecord::Input(line) => self.on_input(&line, out),
+            LogRecord::TruncatedStdout { original_bytes } => {
+                self.finish_response(out);
+                self.turn = None;
+                let intents = std::mem::take(&mut self.awaiting_result);
+                if !intents.is_empty() {
+                    event(
+                        out,
+                        HarnessEvent::TurnEnded {
+                            outcome: TurnOutcome::Error,
+                            intents: intents.into_iter().collect(),
+                            usage: Usage::default(),
+                            cost_usd: None,
+                            final_text: None,
+                            reason: Some(format!(
+                                "Claude stdout line truncated by holder (1 MiB cap; {original_bytes} bytes)"
+                            )),
+                        },
+                    );
+                }
+            }
             LogRecord::Stderr(_) => {}
             LogRecord::Control(Control::CloseStdin) => {
                 if self.process == Process::Running {
@@ -185,6 +206,9 @@ impl Machine {
             _ => return,
         };
         if matches!(self.intents.get(&key), None | Some(Progress::Requested)) {
+            if let IntentRef::Turn(id) = &key {
+                self.awaiting_result.insert(id.clone());
+            }
             let state = if matches!(&key, IntentRef::Answer(ask) if !self.asks.contains_key(ask)) {
                 IntentState::Unknown
             } else {
@@ -327,6 +351,9 @@ impl Machine {
                         .map(IntentId)
                         .collect()
                 };
+                for id in &intents {
+                    self.awaiting_result.remove(id);
+                }
                 let usage = Usage::from(result.usage);
                 let cost_usd = result
                     .model_usage_since_last_result
@@ -344,6 +371,8 @@ impl Machine {
                         intents,
                         usage,
                         cost_usd,
+                        final_text: result.result,
+                        reason: None,
                     },
                 );
             }
@@ -362,6 +391,8 @@ impl Machine {
                     intents: turn.intents,
                     usage: Usage::default(),
                     cost_usd: None,
+                    final_text: None,
+                    reason: Some("harness exited before reporting a result".into()),
                 },
             );
         }

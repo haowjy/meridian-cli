@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fs::{File, OpenOptions},
     io::{self, BufRead as _, BufReader},
     os::{
@@ -33,7 +34,7 @@ pub fn start(
     socket: &Path,
     cwd: &Path,
     argv: &[String],
-    env: BTreeMap<String, String>,
+    env: BTreeMap<String, OsString>,
 ) -> Result<Launch> {
     let file = OpenOptions::new()
         .create_new(true)
@@ -282,6 +283,9 @@ fn parse(line: &[u8]) -> Result<(u64, Body)> {
             ));
         }
         "in" => LogRecord::Input(text()),
+        "out" if len > stored => LogRecord::TruncatedStdout {
+            original_bytes: len,
+        },
         "out" => LogRecord::Stdout(text()),
         "err" => LogRecord::Stderr(text()),
         "close" => LogRecord::Control(Control::CloseStdin),

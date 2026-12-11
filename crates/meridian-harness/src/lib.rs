@@ -1,7 +1,3 @@
-//! The harness adapter boundary: what a harness can do, how to launch it, and, for a
-//! harness Meridian reaches through the holder's stdio, a state machine with no I/O that
-//! turns the holder's log and the daemon's intents into harness events and holder actions.
-
 pub mod claude;
 
 use std::collections::BTreeMap;
@@ -33,30 +29,22 @@ pub struct LaunchRequest {
     pub effort: Option<String>,
     pub session: NativeSession,
     pub system_prompt_file: Option<PathBuf>,
-    /// Profile name the harness shows for the session.
     pub agent: Option<String>,
     pub permission_mode: PermissionMode,
-    /// The only tools offered, when set.
     pub tools: Option<Vec<String>>,
     pub disallowed_tools: Vec<String>,
     pub mcp_config: Option<PathBuf>,
     pub settings_file: Option<PathBuf>,
+    pub lockdown_dir: Option<PathBuf>,
     pub prompt_cache: PromptCache,
     pub autocompact_pct: Option<u8>,
-    /// The account: the harness configuration directory to run against.
     pub account_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeSession {
-    /// A new native session, with its ID chosen up front when given.
-    New {
-        id: Option<String>,
-    },
-    Resume {
-        id: String,
-        fork: bool,
-    },
+    New { id: Option<String> },
+    Resume { id: String, fork: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,12 +64,11 @@ pub enum PromptCache {
     OneHour,
 }
 
-/// What the daemon starts. Planning it starts nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipe {
     pub argv: Vec<OsString>,
     pub cwd: PathBuf,
-    /// Never secrets: the recipe is stored in the thread's journal.
+    // Launch-only projection; never journal this environment.
     pub env: BTreeMap<String, OsString>,
     pub env_remove: Vec<String>,
     pub files: Vec<FileToWrite>,
@@ -106,10 +93,12 @@ pub enum Connection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogRecord {
     Stdout(String),
+    TruncatedStdout {
+        original_bytes: usize,
+    },
     Stderr(String),
     /// A line the holder accepted for the harness's stdin.
     Input(String),
-    /// An action the holder accepted.
     Control(Control),
     /// Always the last record.
     Exit(Exit),
@@ -133,7 +122,6 @@ pub struct Exit {
     pub incomplete_cleanup: bool,
 }
 
-/// What the daemon wants carried out.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     SendTurn {
@@ -216,7 +204,6 @@ pub enum Output {
     },
 }
 
-/// What a writer can ask of the holder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum HolderAction {
@@ -257,6 +244,8 @@ pub enum HarnessEvent {
         intents: Vec<IntentId>,
         usage: Usage,
         cost_usd: Option<f64>,
+        final_text: Option<String>,
+        reason: Option<String>,
     },
     #[serde(rename = "harness.exited")]
     HarnessExited { exit: Exit },
@@ -277,7 +266,6 @@ pub enum StreamKind {
     Reasoning,
 }
 
-/// The harness needs a person: here, permission to run a tool.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ask {
     pub id: AskId,

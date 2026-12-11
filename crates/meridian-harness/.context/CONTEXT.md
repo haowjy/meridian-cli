@@ -8,12 +8,17 @@ come from `specs/intent.qnt` at the repo root.
 
 - **Describe** (`claude::describe`): what the harness can do, as data.
 - **Plan a launch** (`claude::plan_launch`): a pure function from a `LaunchRequest` to a
-  `Recipe`. The recipe is stored in the thread's journal, so its env never holds secrets.
-  Nothing goes on argv that `pkill -f` users would trip on: no prompt, no settings content.
+  `Recipe`. The environment is a launch-only projection, not journaled. In the
+  step-1 lockdown the adapter chooses the native flags and supplies empty MCP and
+  lockdown settings files; the daemon applies all recipe files and environment
+  changes. No prompt or settings content goes on argv.
 - **The machine** (`StdioMachine::step`): `(state, input) -> (state, outputs)`, no I/O, no
   clock. Inputs are the holder's log records, the daemon's intents and `Restarted`.
   Outputs are harness events, holder actions and intent state changes. An intent only
   ever produces a holder action; its state moves only when its line shows up in the log.
+  `TurnEnded` supplies the final text when available. A truncated stdout record
+  leaves the remaining turn evidence unreliable, so it ends pending turns with an
+  explicit truncation error.
 
 ## Intent IDs map to Claude's IDs by identity
 

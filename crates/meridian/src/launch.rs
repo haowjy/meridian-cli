@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -8,16 +8,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use meridian_harness::{LaunchRequest, NativeSession, PermissionMode, PromptCache, claude};
+use meridian_harness::{
+    FileToWrite, LaunchRequest, NativeSession, PermissionMode, PromptCache, claude,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::{
-    platform::executable_on_path,
+    platform::{self, executable_on_path},
     state::{self, Limits, Recipe, Sandbox},
-    wire::{self, Create},
+    wire::{self, Create, PythonCaller},
 };
 
 pub const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -30,7 +32,7 @@ pub fn filtered(env: BTreeMap<String, String>) -> BTreeMap<String, String> {
                 && !upper.starts_with("_MERIDIAN_")
                 && !upper.starts_with("DYLD_")
                 && !upper.starts_with("LD_")
-                && !matches!(upper.as_str(), "CLAUDECODE" | "BASH_ENV" | "ENV")
+                && !matches!(upper.as_str(), "BASH_ENV" | "ENV")
                 && !name.is_empty()
                 && !name.contains(['=', '\0'])
                 && !value.contains('\0')
@@ -49,25 +51,20 @@ pub fn shim(home: &Path, image: &Path) -> Result<PathBuf> {
 }
 
 pub fn child_env(
-    mut env: BTreeMap<String, String>,
+    mut env: BTreeMap<String, OsString>,
     home: &Path,
     shim: &Path,
     token: String,
-) -> Result<BTreeMap<String, String>> {
-    let path = env.get("PATH").map(String::as_str).unwrap_or(DEFAULT_PATH);
+) -> Result<BTreeMap<String, OsString>> {
+    let path = env
+        .get("PATH")
+        .map(OsString::as_os_str)
+        .unwrap_or(OsStr::new(DEFAULT_PATH));
     let path =
         std::env::join_paths(std::iter::once(shim.to_owned()).chain(std::env::split_paths(path)))?;
-    env.insert(
-        "PATH".into(),
-        path.into_string()
-            .map_err(|_| anyhow::anyhow!("non-UTF-8 PATH"))?,
-    );
-    env.insert(
-        wire::HOME.into(),
-        home.to_str().context("non-UTF-8 home")?.into(),
-    );
-    env.insert(wire::TOKEN.into(), token);
-    env.insert("CLAUDE_CODE_PROMPT_CACHE_TTL".into(), "5m".into());
+    env.insert("PATH".into(), path);
+    env.insert(wire::HOME.into(), home.into());
+    env.insert(wire::TOKEN.into(), token.into());
     Ok(env)
 }
 
@@ -108,7 +105,7 @@ struct Rule {
     capability: String,
 }
 
-pub struct Project {
+struct Project {
     pub id: String,
     pub workspace: PathBuf,
     pub max_depth: u32,
@@ -130,7 +127,7 @@ struct Defaults {
     max_depth: Option<u32>,
 }
 
-pub fn project(cwd: &Path, parent_workspace: Option<&Path>) -> Result<Project> {
+fn project(cwd: &Path, parent_workspace: Option<&Path>) -> Result<Project> {
     if let Some(root) = parent_workspace {
         ensure!(
             cwd.starts_with(root),
@@ -187,7 +184,81 @@ pub fn project(cwd: &Path, parent_workspace: Option<&Path>) -> Result<Project> {
     })
 }
 
-pub async fn prepare(
+pub async fn resolve(
+    home: &std::path::Path,
+    request: &Create,
+    python: Option<PythonCaller>,
+    parent: Option<Limits>,
+    env: BTreeMap<String, String>,
+    native: Uuid,
+) -> Result<Prepared> {
+    ensure!(
+        !request.agent.is_empty() && !request.prompt.is_empty(),
+        "agent and prompt are required"
+    );
+    let requested_cwd = request.cwd.clone();
+    let (cwd, project, limits) = tokio::task::spawn_blocking(move || {
+        let cwd = requested_cwd
+            .canonicalize()
+            .context("cannot resolve workspace")?;
+        ensure!(cwd.is_dir(), "workspace must be a directory");
+        let python_workspace = python
+            .as_ref()
+            .map(|p| p.workspace.canonicalize())
+            .transpose()?;
+        let workspace = parent
+            .as_ref()
+            .map(|p| p.workspace.as_path())
+            .or(python_workspace.as_deref());
+        let project = project(&cwd, workspace)?;
+        let mut sandbox = Sandbox::Default;
+        let mut remaining_depth = project.max_depth;
+        if let Some(python) = &python {
+            let boundary = &python.boundary;
+            ensure!(
+                boundary.spawn == Some(true),
+                "Python caller does not have spawn capability"
+            );
+            let available = python
+                .max_depth
+                .unwrap_or(project.max_depth)
+                .min(project.max_depth)
+                .saturating_sub(python.depth);
+            ensure!(available > 0, "Python caller cannot spawn at this depth");
+            remaining_depth = available - 1;
+            sandbox = boundary.sandbox;
+            if boundary.pid_namespace.is_some() && boundary.pid_namespace != platform::namespace() {
+                sandbox = sandbox.min(Sandbox::ReadOnly);
+            }
+        }
+        if let Some(parent) = parent {
+            ensure!(
+                parent.may_spawn && parent.remaining_depth > 0,
+                "caller cannot spawn at this depth"
+            );
+            remaining_depth = remaining_depth.min(parent.remaining_depth - 1);
+            sandbox = sandbox.min(parent.sandbox);
+        }
+        let limits = Limits {
+            sandbox,
+            workspace: project.workspace.clone(),
+            may_spawn: remaining_depth > 0,
+            remaining_depth,
+        };
+        Ok::<_, anyhow::Error>((cwd, project, limits))
+    })
+    .await??;
+    prepare(home, &cwd, request, &env, &project, limits, native).await
+}
+
+pub struct Prepared {
+    pub project_id: String,
+    pub recipe: Recipe,
+    pub env: BTreeMap<String, OsString>,
+    pub files: Vec<FileToWrite>,
+}
+
+async fn prepare(
     home: &Path,
     cwd: &Path,
     request: &Create,
@@ -195,7 +266,7 @@ pub async fn prepare(
     project: &Project,
     mut limits: Limits,
     native: Uuid,
-) -> Result<Recipe> {
+) -> Result<Prepared> {
     let path = OsStr::new(env.get("PATH").map(String::as_str).unwrap_or(DEFAULT_PATH));
     let account_home = env.get("HOME").map(PathBuf::from);
     let explicit_mars = test_path("MERIDIAN_NEXT_TEST_MARS");
@@ -215,6 +286,7 @@ pub async fn prepare(
                 .filter(|p| p.is_file())
         })
         .context("Mars not found; install it alongside Python Meridian or on PATH")?;
+    let provided = provided_agents(&mars);
     let mut command = Command::new(mars);
     command
         .current_dir(cwd)
@@ -227,7 +299,7 @@ pub async fn prepare(
             "--no-refresh-models",
             "--json",
             "--harness",
-            "claude",
+            claude::NAME,
             "--agent",
         ])
         .arg(&request.agent)
@@ -236,8 +308,7 @@ pub async fn prepare(
     if let Some(model) = &request.model {
         command.arg("--model").arg(model);
     }
-    let provided = project.workspace.join("src/meridian/mars");
-    if provided.join("agents").is_dir() {
+    if let Some(provided) = provided {
         command.arg("--provided-root").arg(provided);
     }
     let output = tokio::time::timeout(Duration::from_secs(10), command.output())
@@ -255,7 +326,7 @@ pub async fn prepare(
     let bundle: Bundle =
         serde_json::from_value(raw.clone()).context("invalid Mars launch bundle")?;
     ensure!(
-        bundle.version == 4 && bundle.routing.harness == "claude",
+        bundle.version == 4 && bundle.routing.harness == claude::NAME,
         "unsupported Mars bundle"
     );
     limits.may_spawn &=
@@ -267,7 +338,7 @@ pub async fn prepare(
     }
     let inputs = home.join("state/projects").join(&project.id).join("inputs");
     let policy = serde_json::json!({
-        "harness": "claude",
+        "harness": claude::NAME,
         "model": bundle.routing.harness_model,
         "sandbox": limits.sandbox,
         "approval": raw.pointer("/execution_policy/approval"),
@@ -279,14 +350,13 @@ pub async fn prepare(
             "disallowed": raw.pointer("/tools/disallowed"),
         },
     });
-    let policy = store_input(&inputs, &serde_json::to_vec(&policy)?)?;
+    let mut files = Vec::new();
+    let policy = plan_input(&mut files, &inputs, policy.to_string());
     let mut system = bundle.agent_body;
     for skill in bundle.skills.loaded {
         system.push_str(&format!("\n\n## {}\n\n{}", skill.name, skill.body));
     }
-    let system_prompt = (!system.is_empty())
-        .then(|| store_input(&inputs, system.as_bytes()))
-        .transpose()?;
+    let system_prompt = (!system.is_empty()).then(|| plan_input(&mut files, &inputs, system));
     let launch = claude::plan_launch(&LaunchRequest {
         cwd: cwd.into(),
         model: bundle.routing.harness_model.clone(),
@@ -296,11 +366,12 @@ pub async fn prepare(
         },
         system_prompt_file: system_prompt.as_ref().map(|hash| inputs.join(hash)),
         agent: Some(request.agent.clone()),
-        permission_mode: PermissionMode::DontAsk,
-        tools: Some(Vec::new()),
+        permission_mode: PermissionMode::Default,
+        tools: None,
         disallowed_tools: Vec::new(),
         mcp_config: None,
         settings_file: None,
+        lockdown_dir: Some(inputs.join("step1-lockdown")),
         prompt_cache: PromptCache::FiveMinutes,
         autocompact_pct: None,
         account_dir: None,
@@ -313,18 +384,13 @@ pub async fn prepare(
                 .map_err(|_| anyhow::anyhow!("non-UTF-8 recipe"))
         })
         .collect::<Result<_>>()?;
-    // Step 1 does not project arbitrary sandbox policies into native tools or plugins.
-    argv.extend(
-        [
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-            "--settings",
-            r#"{"disableAllHooks":true,"enabledPlugins":{}}"#,
-        ]
-        .map(str::to_owned),
-    );
+    files.extend(launch.files);
+    let mut projected: BTreeMap<String, OsString> = env
+        .iter()
+        .filter(|(key, _)| !launch.env_remove.contains(key))
+        .map(|(key, value)| (key.clone(), value.into()))
+        .collect();
+    projected.extend(launch.env);
     let claude = test_path("MERIDIAN_NEXT_TEST_CLAUDE")
         .or_else(|| executable_on_path(OsStr::new(&argv[0]), path, cwd))
         .context("Claude executable not found")?;
@@ -332,25 +398,40 @@ pub async fn prepare(
         .to_str()
         .context("non-UTF-8 Claude executable")?
         .into();
-    Ok(Recipe {
-        argv,
-        cwd: launch.cwd,
-        model: bundle.routing.harness_model,
-        limits,
-        policy,
-        system_prompt,
-        cache_secs: test_number("MERIDIAN_NEXT_TEST_CACHE_SECS")
-            .unwrap_or(launch.cache_ttl_secs.unwrap_or(300)),
+    Ok(Prepared {
+        project_id: project.id.clone(),
+        env: projected,
+        files,
+        recipe: Recipe {
+            argv,
+            cwd: launch.cwd,
+            model: bundle.routing.harness_model,
+            limits,
+            policy,
+            system_prompt,
+            cache_secs: test_number("MERIDIAN_NEXT_TEST_CACHE_SECS")
+                .unwrap_or(launch.cache_ttl_secs.unwrap_or(300)),
+        },
     })
 }
 
-fn store_input(dir: &Path, contents: &[u8]) -> Result<String> {
-    let hash = state::hash(contents);
-    let path = dir.join(&hash);
-    if !path.try_exists()? {
-        state::atomic(&path, contents)?;
-    }
-    Ok(hash)
+fn provided_agents(mars: &Path) -> Option<PathBuf> {
+    // A Mars bundled with the installed Python host doesn't locate its host layer by itself.
+    let site_dirs = fs::read_dir(mars.parent()?.parent()?.join("lib")).ok()?;
+    site_dirs
+        .filter_map(Result::ok)
+        .filter(|dir| dir.file_name().to_string_lossy().starts_with("python"))
+        .map(|dir| dir.path().join("site-packages/meridian/mars"))
+        .find(|dir| dir.join("agents").is_dir())
+}
+
+fn plan_input(files: &mut Vec<FileToWrite>, dir: &Path, contents: String) -> String {
+    let hash = state::hash(contents.as_bytes());
+    files.push(FileToWrite {
+        path: dir.join(&hash),
+        contents,
+    });
+    hash
 }
 
 pub fn test_path(key: &str) -> Option<PathBuf> {

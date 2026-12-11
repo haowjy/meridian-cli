@@ -1,5 +1,3 @@
-//! Claude Code under `claude -p` with stream-json in both directions.
-
 mod machine;
 mod wire;
 
@@ -9,8 +7,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use crate::{
-    Capabilities, Connection, LaunchRequest, NativeSession, PermissionMode, PromptCache, Recipe,
+    Capabilities, Connection, FileToWrite, LaunchRequest, NativeSession, PermissionMode,
+    PromptCache, Recipe,
 };
+
+pub const NAME: &str = "claude";
 
 pub fn describe() -> Capabilities {
     Capabilities {
@@ -28,7 +29,7 @@ pub fn describe() -> Capabilities {
 
 pub fn plan_launch(request: &LaunchRequest) -> Recipe {
     let mut argv: Vec<OsString> = [
-        "claude",
+        NAME,
         "-p",
         "--input-format",
         "stream-json",
@@ -69,27 +70,50 @@ pub fn plan_launch(request: &LaunchRequest) -> Recipe {
     if let Some(path) = &request.system_prompt_file {
         flag(&mut argv, "--append-system-prompt-file", path.into());
     }
-    if let Some(path) = &request.mcp_config {
-        flag(&mut argv, "--mcp-config", path.into());
-    }
-    flag(
-        &mut argv,
-        "--permission-mode",
-        permission_mode(request.permission_mode).into(),
-    );
-    if let Some(tools) = &request.tools {
-        flag(&mut argv, "--tools", tools.join(",").into());
-    }
-    if !request.disallowed_tools.is_empty() {
+    let mut files = Vec::new();
+    if let Some(dir) = &request.lockdown_dir {
+        let path = dir.join("claude-settings.json");
+        files.push(FileToWrite {
+            path: path.clone(),
+            contents: r#"{"disableAllHooks":true,"enabledPlugins":{}}"#.into(),
+        });
+        let mcp = dir.join("claude-mcp.json");
+        files.push(FileToWrite {
+            path: mcp.clone(),
+            contents: r#"{"mcpServers":{}}"#.into(),
+        });
+        flag(&mut argv, "--tools", "".into());
+        flag(&mut argv, "--permission-mode", "dontAsk".into());
+        flag(&mut argv, "--setting-sources", "".into());
+        flag(&mut argv, "--mcp-config", mcp.into());
+        argv.extend([
+            "--strict-mcp-config".into(),
+            "--disable-slash-commands".into(),
+        ]);
+        flag(&mut argv, "--settings", path.into());
+    } else {
+        if let Some(path) = &request.mcp_config {
+            flag(&mut argv, "--mcp-config", path.into());
+        }
         flag(
             &mut argv,
-            "--disallowedTools",
-            request.disallowed_tools.join(",").into(),
+            "--permission-mode",
+            permission_mode(request.permission_mode).into(),
         );
-    }
-    // Claude keeps only the last --settings, so this one must stay the only one.
-    if let Some(path) = &request.settings_file {
-        flag(&mut argv, "--settings", path.into());
+        if let Some(tools) = &request.tools {
+            flag(&mut argv, "--tools", tools.join(",").into());
+        }
+        if !request.disallowed_tools.is_empty() {
+            flag(
+                &mut argv,
+                "--disallowedTools",
+                request.disallowed_tools.join(",").into(),
+            );
+        }
+        // Claude keeps only the last --settings.
+        if let Some(path) = &request.settings_file {
+            flag(&mut argv, "--settings", path.into());
+        }
     }
 
     let mut env = BTreeMap::new();
@@ -120,7 +144,7 @@ pub fn plan_launch(request: &LaunchRequest) -> Recipe {
         env,
         // Claude refuses to start as a child of a Claude Code session that set it.
         env_remove: vec!["CLAUDECODE".into()],
-        files: Vec::new(),
+        files,
         connection: Connection::Stdio,
         cache_ttl_secs,
     }

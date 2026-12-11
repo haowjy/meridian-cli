@@ -16,6 +16,7 @@ fn request(session: NativeSession) -> LaunchRequest {
         tools: Some(vec!["Read".into(), "Write".into()]),
         disallowed_tools: vec!["WebFetch".into()],
         mcp_config: Some("/state/runs/1/mcp.json".into()),
+        lockdown_dir: None,
         settings_file: Some("/state/runs/1/settings.json".into()),
         prompt_cache: PromptCache::FiveMinutes,
         autocompact_pct: Some(80),
