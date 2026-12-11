@@ -57,5 +57,7 @@ and daemon refuse to launch there until their `platform` modules gain a Windows 
 ## Gate
 
 `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D
-warnings`, `cargo test --locked --workspace`. The kill matrix and the live Claude cases
-run by hand, as `crates/meridian/.context/CONTEXT.md` says.
+warnings`, `cargo test --locked --workspace`. CI also builds with `crash-points` and
+runs the deterministic kill matrix on Linux (job `rust-crash-matrix`). The full-disk
+cases, macOS and the paid live Claude cases run by hand, as
+`crates/meridian/.context/CONTEXT.md` says.
