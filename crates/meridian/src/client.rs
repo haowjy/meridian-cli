@@ -177,14 +177,18 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
             Ok(mut stream) => {
                 let (read, mut write) = stream.split();
                 let mut read = BufReader::new(read);
+                let mut handshook = false;
                 let exchanged = async {
                     wire::write(&mut write, &hello).await?;
                     let peer = tokio::time::timeout(
                         Duration::from_secs(3),
                         wire::read::<Hello>(&mut read),
                     )
-                    .await??;
-                    let Some(peer) = peer else {
+                    .await;
+                    let Ok(peer) = peer else {
+                        return Ok(None);
+                    };
+                    let Some(peer) = peer? else {
                         return Ok(None);
                     };
                     ensure!(
@@ -192,6 +196,7 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
                         "daemon build {} does not speak protocol v1",
                         peer.build
                     );
+                    handshook = true;
                     wire::write(&mut write, &request).await?;
                     wire::read::<Reply>(&mut read).await
                 }
@@ -207,7 +212,7 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
                     Err(e) => return Err(e),
                 }
                 // A long wait can lose its connection after the startup deadline.
-                if start.elapsed() >= Duration::from_secs(20) {
+                if handshook && start.elapsed() >= Duration::from_secs(20) {
                     start = Instant::now();
                     last_launch = None;
                 }

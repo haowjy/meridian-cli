@@ -113,7 +113,13 @@ pub async fn read_line(
     loop {
         let buf = reader.fill_buf().await?;
         if buf.is_empty() {
-            ensure!(line.is_empty(), "partial protocol line");
+            if !line.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "partial protocol line",
+                )
+                .into());
+            }
             return Ok(None);
         }
         let end = buf.iter().position(|b| *b == b'\n').map(|i| i + 1);
