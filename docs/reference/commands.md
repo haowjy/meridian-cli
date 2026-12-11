@@ -173,19 +173,13 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 
 | Command | Does |
 | --- | --- |
-| `meridian session browse [--status active\|archived] [--sort updated\|created]` | Browse sessions (Space opens a transcript, `l` the fork and `--from` lineage, Tab the Status and Sort filters); `/` searches the bound native transcripts of the rows the Status view shows, never ZIP contents |
-| `meridian session log REF` | Read a chat, spawn, harness session or ZIP-backed history UUID, about 8 KB a page; `--tail`, `--around`, `--from`, `--before`, `--limit`, `--segment`, `--user`, `--tools`, `--no-truncate`, `--full`, `--raw`, `--file` ([Read a transcript](../spawning.md#read-a-transcript)) |
-| `meridian session search "query" [REF]` | Search one session or a corpus (`--workspace`, `--global`, `--work`); includes bound archived chats, never runner history |
+| `meridian session browse [--sort updated\|created]` | Browse sessions (Space opens a transcript, `l` the fork and `--from` lineage, Tab the Sort filter); `/` searches bound native transcripts |
+| `meridian session log REF` | Read a chat, spawn, harness session or history UUID, about 8 KB a page; `--tail`, `--around`, `--from`, `--before`, `--limit`, `--segment`, `--user`, `--tools`, `--no-truncate`, `--full`, `--raw`, `--file` ([Read a transcript](../spawning.md#read-a-transcript)) |
+| `meridian session search "query" [REF]` | Search one session or a corpus (`--workspace`, `--global`, `--work`); searches bound native transcripts, never runner history |
 | `meridian session export REF` | A full transcript as clean markdown, after a triage block: state, the continue or fork and `--from` commands, the terminal and its attach command, the first ask and the last answer ([Decide whether to continue a session](../spawning.md#decide-whether-to-continue-a-session)) |
 | `meridian dashboard [--port N] [--open]` | Serve a read-only web page on 127.0.0.1 of open work items across projects, their sessions, spawn trees, transcripts, work files and reports; runs until Ctrl+C. See [The dashboard](../dashboard.md) |
 | `meridian session index status` | Metadata and native-search coverage, without rebuilding or indexing; native-search coverage is left out while the history index isn't `current` |
-| `meridian session index rebuild [--reset] [--metadata-only]` | Rebuild discovery metadata and native search from authoritative files and available ZIPs; `--reset` repairs dirty-source coordination; `--metadata-only` skips the native-search rebuild |
-| `meridian session archive REF... --destination PATH` | Plan retention of selected histories; `--apply` verifies and reclaims loose copies |
-| `meridian session archive --eligible --destination PATH` | Plan retention by last activity (`--after-days`, default 30; `--apply`) |
-| `meridian session archive --prune-runner-history [--apply] [--after-days N]` | Prune redundant runner-stream files (dry run unless `--apply`; age defaults to 14 days) |
-| `meridian session archive --list` | The current and snapshot ZIPs and their registered locations |
-| `meridian session import ZIP` | Select a verified transferred ZIP snapshot for direct reads |
-| `meridian session restore REF... --archive ZIP_OR_UUID` | Restore only the selected histories with fresh inert local aliases; the ZIP is kept |
+| `meridian session index rebuild [--reset] [--metadata-only]` | Rebuild discovery metadata and native search from authoritative files; `--reset` repairs dirty-source coordination; `--metadata-only` skips the native-search rebuild |
 | `meridian session repair REF` | Read-only. For an unbound chat (`c123`, its spawn `p123`, a raw harness session ID, or a symbolic reference), lists candidate native session files with evidence and the exact bind command; for a bound chat, shows its binding |
 | `meridian session repair REF --native PATH [--force]` | Bind an unbound chat to that native session file after validation; `--force` accepts a cwd mismatch or a start outside the chat's time window |
 | `meridian session relocate --from OLD --to NEW [--dry-run]` | After a project directory moved (`OLD` no longer exists): rewrite every chat's recorded paths under `OLD` to `NEW`, plus spawn rows, work items and `task` links, and update each harness's own record of the directory. Refused while `OLD` exists |
@@ -209,75 +203,6 @@ to the session journal; rerun the same command to finish after a crash. `--conti
 project stops before launch and prints the relocate command (`--dry-run` exits 1 with it too; on a
 terminal it offers to run it). `spawn --continue` stops with the command; `session log`, `export`
 and `search` print it only when the transcript is unreadable and the recorded directory is gone.
-
-### History retention and archive
-
-`[history.archive]` controls optional ZIP retention, not the UI visibility archive or stale-state
-pruning. Keys and environment variables are in [Configuration](configuration.md#history-zip-retention).
-Automation is off by default:
-
-```toml
-[history.archive]
-automatic = true
-after_days = 30
-destination = "/mnt/history/meridian"
-interval_hours = 24
-max_records = 256
-max_uncompressed_bytes = 1073741824
-```
-
-Use a writable local or mounted destination that supports POSIX file locks, hard-link publication
-and fsync. Unsupported publication fails without reclaiming loose history. Automation runs a
-finite pass in the background when a primary starts and the configured interval has elapsed.
-It uses the same eligibility and verification as manual archiving. Active records and dependencies are protected.
-Published ZIPs are never expired or deleted automatically.
-
-```sh
-meridian session archive --list
-meridian session archive --eligible --destination /mnt/history/meridian
-meridian session archive --eligible --apply --destination /mnt/history/meridian
-meridian session archive p123 --apply --destination /mnt/history/meridian
-```
-
-Without `--apply`, archive is a dry run: it copies nothing and lists the records whose native
-transcripts `--apply` would capture. `--eligible` applies the age threshold to last activity;
-explicit references (spawn IDs, chat IDs, history UUIDs) select records without the threshold but
-cannot override activity or dependency protections. A pass takes at most 256 records or about
-1 GiB (one oversized record may occupy its own ZIP); repeat eligible passes for a larger backlog.
-`--apply` copies each exact, inactive native source into a verified snapshot before final
-selection. Every ZIP is verified against both source selection and member bytes before originals
-are removed; changed sources keep their loose copy. An interrupted removal leaves the verified ZIP
-readable. A failure may leave a private partial ZIP or restore stage, which is not a published
-archive and no reason to delete source history.
-
-**Runner streams.** Older builds wrote runner `history.jsonl` files beside native conversations.
-`--prune-runner-history` deletes only those retired streams (`history.jsonl` and
-`last-observed-event.json`, attempt copies included) for terminal spawns with resolvable exact
-native transcripts; skipped rows report why. It never touches native transcripts, session
-authority, reports or lifecycle state, and never runs automatically. Claude deletes its own
-transcripts older than `cleanupPeriodDays` (default 30) whether or not you prune; such a chat then
-reads as `native_transcript_missing`. To keep them, raise that setting or archive them
-([Upgrading](../upgrading.md)).
-
-**Read, transfer and restore.**
-
-```sh
-meridian session import /mnt/history/meridian/meridian-history-UUID.zip
-meridian session log HISTORY_UUID
-meridian session search "phrase"
-meridian session browse --status archived
-meridian session restore HISTORY_UUID --archive /mnt/history/meridian/meridian-history-UUID.zip
-```
-
-`import` selects a verified ZIP for direct reads without extracting it; run it again after moving
-a ZIP to update its locator. Rebuild and automatic recovery find orphan ZIPs as snapshot-only
-metadata, and `archive --list` shows them with the selected ones. Loose authority wins while it
-exists; offline content can use an equivalent verified copy but never falls back silently to an
-older, different snapshot. `restore` accepts a path or a known archive UUID, selects only the
-requested histories, keeps the ZIP, and assigns new local aliases, printed beside each history
-UUID; `browse` labels these rows historical. Restored state is historical: foreign processes,
-leases and harness continuation identifiers cannot become live. Repeating a restore is safe;
-conflicting changed content or session metadata is rejected, not overwritten.
 
 Search answers complete when its scope is one session, or up to 100 sessions in one runtime root
 such as a work item (`--work`) or a small project. A search of one session reads it directly; a
@@ -306,19 +231,16 @@ No match then says nothing about the sessions it didn't reach. Run the rebuild o
 every session in a project, or search one session by reference or a work item with `--work`. A
 root whose history index is first being built takes up to 60 seconds. A corpus search prints the 100
 newest matches and a session search every match; `--limit N` sets the number for either, and
-says when there were more. Common words can fill the 100 with the newest sessions. Corpus
-`session search` includes bound archived chats whose native file is still on disk; ZIP snapshots
-are left out and reported as a warning (search one by reference:
-`session search "phrase" HISTORY_UUID`). Coverage warnings and unavailable
-sources are reported with the results and never turn confirmed matches into false negatives.
+says when there were more. Common words can fill the 100 with the newest sessions. Coverage warnings
+and unavailable sources are reported with the results and never turn confirmed matches into false
+negatives.
 
 `session browse` reads no transcript while you move through the list. Space opens a detail view
 that reads and parses the selected chat's transcript once, off the UI thread; it reloads only when
-the chat's session generation changes. A ZIP-only transcript is read from the archive, and reading
-never restores it. Pi logs show recorded append order, including messages from earlier branches;
-compactions start segments with their recorded summaries, and branch summaries and parent changes
-appear as annotations. They do not reconstruct Pi's active prompt context, and unsupported
-material is reported as incomplete rendering.
+the chat's session generation changes. Pi logs show recorded append order, including messages from
+earlier branches; compactions start segments with their recorded summaries, and branch summaries
+and parent changes appear as annotations. They do not reconstruct Pi's active prompt context, and
+unsupported material is reported as incomplete rendering.
 
 ## Messages, inbox and machines
 

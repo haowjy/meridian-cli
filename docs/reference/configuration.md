@@ -161,7 +161,6 @@ it overrides the file.
 | `state.retention_days` | int | 30 | Age for pruning stale state (`-1` never, `0` immediately) | `MERIDIAN_STATE_RETENTION_DAYS` |
 | `environment.ignore_direnv` | bool | `false` | Undo inherited direnv changes before a harness launch; see [below](#ignoring-direnv-during-harness-launches) | `MERIDIAN_IGNORE_DIRENV` |
 | `experimental.skill_delivery` | `inline`\|`named` | `inline` | How a profile's loaded skills reach the prompt; see [below](#skill-delivery-experimental) | `MERIDIAN_EXPERIMENTAL_SKILL_DELIVERY` |
-| `history.archive.*` | | off | Optional ZIP retention; see [below](#history-zip-retention) | `MERIDIAN_HISTORY_ARCHIVE_*` |
 | `notify.*` | | | Push and email backends | `MERIDIAN_NOTIFY_*` |
 | `idle.*`, `harness.<h>.idle.*` | | | Idle push, cache warning, keepwarm, state reminder | `MERIDIAN_IDLE_*`, `MERIDIAN_HARNESS_IDLE_<KEY>_<H>` |
 
@@ -261,24 +260,6 @@ descendants. Override it with `MERIDIAN_IGNORE_DIRENV=true|false`, or `--ignore-
 and user config. With no `DIRENV_DIFF` the restore does nothing; with it, direnv must be installed
 and its recorded diff valid, or the launch stops. The restore target is `/`, which must hold neither
 `.envrc` nor `.env`, and a shell hook or tool that loads `.env` again can bring the values back.
-
-### History ZIP retention
-
-`[history.archive]` controls optional ZIP retention, not the UI archive or stale-state pruning.
-Automatic retention is **off**. To run a retention pass in the background when a primary
-session starts, set `history.archive.automatic = true` and configure a destination. Session
-exit does not capture native transcripts; an archive pass captures eligible records on demand. The archive command's `--destination` and `--after-days` override
-these keys; `config set/get/reset` take the canonical names. Commands and behavior:
-[Command reference](commands.md#history-retention-and-archive).
-
-| Key | Default | Meaning | Variable |
-| --- | --- | --- | --- |
-| `history.archive.automatic` | `false` | Run finite retention passes in the background at primary startup | `MERIDIAN_HISTORY_ARCHIVE_AUTOMATIC` |
-| `history.archive.after_days` | 30 | Days since last activity, not creation | `MERIDIAN_HISTORY_ARCHIVE_AFTER_DAYS` |
-| `history.archive.destination` | unset | Writable local or mounted ZIP directory; required for archiving | `MERIDIAN_HISTORY_ARCHIVE_DESTINATION` |
-| `history.archive.interval_hours` | 24 | Minimum gap between automatic passes | |
-| `history.archive.max_records` | 256 | Records selected per pass | |
-| `history.archive.max_uncompressed_bytes` | 1073741824 | Bundle target per pass (one oversized record may stand alone) | |
 
 ### Built-in agents
 

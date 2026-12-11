@@ -8,8 +8,8 @@ identity reader and writer.
 
 The one statement of cross-store lock order; other docs link here. Outer to inner:
 
-1. history mutation gate (`locks/history-mutation.lock`, shared; restore/archive/index
-   rebuild hold it exclusive)
+1. history mutation gate (`locks/history-mutation.lock`, shared; index rebuild holds it
+   exclusive)
 2. `spawns_flock`, only for spawn ID allocation, initial row publication, and staging GC
 3. `locks/spawns/<id>.lock` (`write_state_locked()`)
 4. `locks/process-scopes/<id>.lock` (process-scope projection)
@@ -59,7 +59,7 @@ from a durable report, cancellation from a cancel intent, or failure otherwise. 
 
 - Readers get status only from `spawn_status.py` (`read_derived()`, `overlay_derived()`);
   they may return in-memory terminal status but never persist or terminate processes.
-- Cancel/archive/destruction selection uses stored status until dead-launch finalization
+- Cancel and destruction selection use stored status until dead-launch finalization
   persists an outcome. Only a `Claimed` result from `claim_dead_launch()` authorizes
   `SpawnApplicationService.finalize_dead_launch()`, the sole writer of a dead lock-backed
   launch's outcome.
@@ -82,12 +82,20 @@ narrowing outside `session_writes()` and the history mutation gate
 
 Never call `HistoryIndex` inside `session_writes()` or the history mutation gate: catch-up
 takes `catchup_lock` outside the gate, so calling it inside inverts lock order. Keep
-mutations under `session_writes()` and archive/restore ownership on direct `session_store`
-reads. Indexed writers mark the source before mutating files; SQLite is never a writer
-dependency. Never migrate an index in place: a new `SCHEMA_VERSION` or session event version
-builds a new file from `sessions.jsonl` and spawn files. Read
-[.context/history.md](.context/history.md) before changing locks, projection, transcript
-retry, ZIP retention, or restore.
+mutations under `session_writes()` on direct `session_store` reads. Indexed writers mark
+the source before mutating files; SQLite is never a writer dependency. Never migrate an
+index in place: a new `SCHEMA_VERSION` or session event version builds a new file from
+`sessions.jsonl` and spawn files. Read [.context/history.md](.context/history.md) before
+changing locks, projection, or transcript retry.
+
+## Policies
+
+`policy_store.py` stores resolved `LaunchPolicySnapshot` payloads content-addressed under
+`policies/<sha256>.json` and returns the 64-hex digest. Always call `write_policy()` before
+persisting a `launch_policy_hash` in `state.json` or `sessions.jsonl`. Readers resolve via
+`get_spawn_launch_policy_snapshot()` / `get_session_launch_policy_snapshot()` (hash first,
+legacy inline fallback). `compact_inline_policies()` runs in `meridian doctor` to extract
+legacy inline snapshots without losing unknown or malformed rows.
 
 ## Sessions
 
