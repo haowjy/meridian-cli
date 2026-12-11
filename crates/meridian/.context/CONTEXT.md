@@ -16,11 +16,11 @@ in Python's store. Restrict the workspace by real path before choosing that root
 
 | Rule | Check |
 |---|---|
-| Never send a prompt twice: authorize on one journaled UUID, then use only logged evidence after a crash; never call the adapter's send path on a retry. | [intent model](../../../specs/intent.qnt), [daemon restart test](../tests/restart.rs) |
-| Curtail a surviving harness only after proving the holder's lock is free. On Linux pin the target with pidfd before checking the recorded birth and signal through that same fd. On macOS report incomplete cleanup; do not signal. | [holder model](../../../specs/holder.qnt), [holder tests](../../meridian-hold/tests/kill.rs) |
-| One writer per file, one journal append for all effects of one source log line. A torn journal tail is truncated by the next writer. | [replay model](../../../specs/replay.qnt), [holder writer fence](../../meridian-hold/.context/CONTEXT.md), [daemon restart test](../tests/restart.rs) |
-| No environment in a journal, input file, report mechanism, or command arguments. Filter the request's environment, not the daemon's. The launch token is passed only through the child environment; the POSIX local client forwards it in the socket hello. | [environment projection](../src/launch.rs), [token and recipe](../src/daemon.rs) |
-| The native session is Claude's: launch with a preassigned native UUID without disabling session persistence. | [adapter launch tests](../../meridian-harness/tests/claude/launch.rs); live bare-Claude resume is a separate acceptance check. |
+| Never send a prompt twice: authorize on one journaled UUID, then use only logged evidence after a crash; never call the adapter's send path on a retry. | [intent model](../../../specs/intent.qnt), [daemon restart test](../tests/restart.rs); matrix: `test_before_send`, `test_holder_accepted`, `test_queued`, `test_mid_turn`, `test_answer_written`, `test_answer_journaled` |
+| Curtail a surviving harness only after proving the holder's lock is free. On Linux pin the target with pidfd before checking the recorded birth and signal through that same fd. On macOS report incomplete cleanup; do not signal. | [holder model](../../../specs/holder.qnt), [holder tests](../../meridian-hold/tests/kill.rs); matrix: `test_holder_death`, `test_delayed_start`, `test_cancel_during_start` |
+| One writer per file, one journal append for all effects of one source log line. A torn journal tail is truncated by the next writer. | [replay model](../../../specs/replay.qnt), [holder writer fence](../../meridian-hold/.context/CONTEXT.md), matrix: `test_log_enospc`, `test_journal_enospc`, `test_successful_exit_while_down`, `test_failed_exit_while_down`, `test_image_replacement` |
+| No environment in a journal, input file, report mechanism, or command arguments. Filter the request's environment, not the daemon's. The launch token is passed only through the child environment; the POSIX local client forwards it in the socket hello. | [environment projection](../src/launch.rs), [token and recipe](../src/daemon.rs); `test_mid_turn` checks the client marker reaches only the harness, not the persisted thread |
+| The native session is Claude's: launch with a preassigned native UUID without disabling session persistence. | [adapter launch tests](../../meridian-harness/tests/claude/launch.rs); matrix: `test_live_queued`, `test_live_mid_turn` require a result bound to the reserved ID. Bare-Claude resume is a separate acceptance check. |
 
 Pass 1 folds the journals into memory. Its append-sized replay callback carries
 the journal byte offset for a future index transaction. Pass 2 admits a new log
@@ -68,3 +68,37 @@ seam. Clear it before starting the recovery daemon. For test launches,
 client; `FAKE_CLAUDE_DELAY_MS` controls the two pauses in `slow`. The other
 test modes are inferred from the prompt when the mode variable is absent;
 `ignore_stdin` must be set in the environment because it never reads the prompt.
+
+## Run the kill matrix
+
+From the workspace root, build both profiles so [the matrix](../tests/kill/matrix.py)
+can replace a running debug installation with a different release build. Use a
+private target directory when other processes might build without crash points.
+
+```sh
+export CARGO_TARGET_DIR="$(mktemp -d)"
+export MATRIX_BIN="$CARGO_TARGET_DIR/debug"
+cargo build --locked -p meridian-hold -p meridian --features meridian/crash-points
+cargo build --release --locked -p meridian-hold -p meridian --features meridian/crash-points
+ulimit -c 0
+uv run --no-project python crates/meridian/tests/kill/matrix.py
+sh crates/meridian/tests/kill/full-disk.sh
+```
+
+The disk runner mounts a private 6 MiB tmpfs in a user/mount namespace on Linux
+or attaches a disposable 16 MiB HFS+ image on macOS. The fake records what it
+actually reads independently of the holder log. Gates between input, queued,
+tool result and exit keep recovery from racing an already-finished fake.
+
+Run only from a caller permitted to spawn on that host; never clear its boundary
+or switch hosts to evade it. The CLI keeps the caller envelope; only the
+launched Claude gets a clean environment. With permission to use the account, run: three paid Haiku
+spawns, no retries of the prompt. The holder-death case also prints daemon and
+holder RSS (and PSS on Linux). Select the release binaries to measure their
+footprint. The live Claude gets no Meridian or herdr session environment.
+
+```sh
+MATRIX_BIN="$CARGO_TARGET_DIR/release" MATRIX_LIVE=1 uv run --no-project python \
+  crates/meridian/tests/kill/matrix.py Matrix.test_live_queued Matrix.test_live_mid_turn \
+  Matrix.test_live_holder_death
+```

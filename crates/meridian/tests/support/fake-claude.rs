@@ -82,6 +82,14 @@ fn main() -> anyhow::Result<()> {
         row["command_uuid"] = uuid.clone();
         emit(row)?;
     }
+    if mode == "burst" {
+        std::fs::write("burst-started", b"")?;
+        let padding = "z".repeat(1024);
+        for seq in 0..2048 {
+            emit(json!({"type":"matrix_burst", "seq":seq, "padding":padding}))?;
+        }
+        std::fs::write("burst-finished", b"")?;
+    }
     if mode == "ask" {
         let ask = fixture
             .iter()
@@ -126,6 +134,9 @@ fn main() -> anyhow::Result<()> {
         .clone();
     completed["command_uuid"] = uuid.clone();
     emit(completed)?;
+    if mode == "exit_after_result" {
+        return Ok(());
+    }
     if let Some(line) = stdin.next() {
         panic!("unexpected extra input: {} bytes", line?.len());
     }
