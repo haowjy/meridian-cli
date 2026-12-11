@@ -1,0 +1,67 @@
+# meridian-harness
+
+Everything specific to one harness, behind one boundary (`src/lib.rs`). Design:
+`rust-rewrite/design/harness-adapters.md` in the docs repo (`work/`); the intent states
+come from `specs/intent.qnt` at the repo root.
+
+## The boundary
+
+- **Describe** (`claude::describe`): what the harness can do, as data.
+- **Plan a launch** (`claude::plan_launch`): a pure function from a `LaunchRequest` to a
+  `Recipe`. The recipe is stored in the thread's journal, so its env never holds secrets.
+  Nothing goes on argv that `pkill -f` users would trip on: no prompt, no settings content.
+- **The machine** (`StdioMachine::step`): `(state, input) -> (state, outputs)`, no I/O, no
+  clock. Inputs are the holder's log records, the daemon's intents and `Restarted`.
+  Outputs are harness events, holder actions and intent state changes. An intent only
+  ever produces a holder action; its state moves only when its line shows up in the log.
+
+## Intent IDs map to Claude's IDs by identity
+
+A turn's intent ID is sent as the user message's `uuid`, and an interrupt's as its
+`control_request` `request_id`. Claude echoes them in `command_lifecycle` (`queued` is the
+acknowledgement) and in the `control_response`, so replaying the log reconnects every
+line to its intent with nothing stored. Claude 2.1.345 accepts any string as the `uuid`;
+the daemon should still mint UUIDs in case a later Claude checks.
+
+An answer is named by its ask (`IntentRef::Answer(ask_id)`): Claude's `control_response`
+must carry the ask's `request_id`, and an ask takes one answer (Claude ignores a second,
+and gives no reply to any answer). It counts as accepted when the `tool_result` for the
+ask's `tool_use_id` arrives.
+
+## Restart
+
+A new daemon builds a fresh `Machine`, feeds it every record of the log from the start,
+then `Restarted { pending }` with the intents it journaled and has not seen settle. Feed
+`Restarted` only after the holder's writer handoff has completed: until then a frame the
+old daemon handed over may still be logged, and calling it not sent would be wrong.
+Replay produces the same events as the live run; the daemon drops the ones it already
+journaled.
+
+Claude never repeats a `can_use_tool` and `initialize` does not list open asks, so the
+log is the only place an ask survives a restart. An ask is open while its `can_use_tool`
+has no later `control_cancel_request` for its `request_id` and no `tool_result` for its
+`tool_use_id`; `Machine::open_asks` is that set. Claude waits on an ask forever: expiring
+one is Meridian's decision (a deny keeps the turn going, an interrupt ends it).
+
+## Never stored
+
+The `initialize` control response holds the account's email and organisation. The machine
+never sends `initialize` (asks arrive without it), and it reads only `request_id` from any
+control response, so neither reaches an event. The holder's log still has them if some
+writer sent `initialize`.
+
+## Cost
+
+`result.total_cost_usd` is cumulative over the native session and carries across
+`--resume`, so a run's cost is the sum of each result's `model_usage_since_last_result`
+costs instead. `result.usage` is per turn.
+
+## Known gaps
+
+- A `control_request` from Claude other than `can_use_tool` (hook callbacks, SDK MCP
+  messages) is counted as unknown and never answered; Claude only sends those after an
+  `initialize` that registers them.
+- `stream` events come one per content block, not as deltas: the launch does not pass
+  `--include-partial-messages`.
+- Stream and tool events from subagents (lines with `parent_tool_use_id`) are skipped;
+  their tool results still close asks.
