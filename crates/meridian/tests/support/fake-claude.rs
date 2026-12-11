@@ -1,0 +1,110 @@
+#[cfg(unix)]
+fn main() -> anyhow::Result<()> {
+    use serde_json::{Value, json};
+    use std::{
+        io::{self, BufRead, Write},
+        time::Duration,
+    };
+
+    let args: Vec<String> = std::env::args().collect();
+    let session = args
+        .windows(2)
+        .find(|pair| pair[0] == "--session-id")
+        .map(|pair| &pair[1])
+        .unwrap();
+    let fixture: Vec<Value> =
+        include_str!("../../../meridian-harness/tests/fixtures/claude/deny/log.txt")
+            .lines()
+            .filter_map(|line| line.strip_prefix("< "))
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+    let mut stdout = io::stdout().lock();
+    let mut emit = |mut row: Value| -> io::Result<()> {
+        row["session_id"] = json!(session);
+        serde_json::to_writer(&mut stdout, &row)?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()
+    };
+    let mut stdin = io::stdin().lock().lines();
+    if std::env::var("FAKE_CLAUDE_MODE").as_deref() == Ok("ignore_stdin") {
+        loop {
+            std::thread::park();
+        }
+    }
+    let Some(input) = stdin.next().transpose()? else {
+        return Ok(());
+    };
+    let input: Value = serde_json::from_str(&input)?;
+    let uuid = &input["uuid"];
+    assert!(uuid.is_string() && input["type"] == "user");
+    let mode = std::env::var("FAKE_CLAUDE_MODE").unwrap_or_else(|_| {
+        input["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    if mode == "exit_before_queued" {
+        return Ok(());
+    }
+    if mode == "slow" {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    for state in ["queued", "started"] {
+        let mut row = fixture
+            .iter()
+            .find(|r| r["type"] == "command_lifecycle" && r["state"] == state)
+            .unwrap()
+            .clone();
+        row["command_uuid"] = uuid.clone();
+        emit(row)?;
+    }
+    if mode == "ask" {
+        let ask = fixture
+            .iter()
+            .find(|r| r["type"] == "control_request")
+            .unwrap();
+        emit(ask.clone())?;
+        let Some(line) = stdin.next().transpose()? else {
+            return Ok(());
+        };
+        let answer: Value = serde_json::from_str(&line)?;
+        assert_eq!(answer["response"]["request_id"], ask["request_id"]);
+        let row = fixture.iter().find(|r| r["type"] == "user").unwrap();
+        emit(row.clone())?;
+    }
+    let mut text = fixture
+        .iter()
+        .find(|r| r["type"] == "assistant" && r["message"]["content"][0]["type"] == "text")
+        .unwrap()
+        .clone();
+    text["message"]["content"][0]["text"] = json!("pineapple");
+    emit(text)?;
+    if mode == "exit_mid_turn" {
+        std::process::exit(23);
+    }
+    if mode == "slow" {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let mut result = fixture
+        .iter()
+        .find(|r| r["type"] == "result")
+        .unwrap()
+        .clone();
+    result["result"] = json!("pineapple");
+    result["user_message_uuids"] = json!([uuid]);
+    emit(result)?;
+    let mut completed = fixture
+        .iter()
+        .find(|r| r["type"] == "command_lifecycle" && r["state"] == "completed")
+        .unwrap()
+        .clone();
+    completed["command_uuid"] = uuid.clone();
+    emit(completed)?;
+    if let Some(line) = stdin.next() {
+        panic!("unexpected extra input: {} bytes", line?.len());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn main() {}
