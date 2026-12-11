@@ -305,6 +305,7 @@ def _prior(spawn_id: str = "p999", work_id: str | None = None) -> SpawnContextRe
         harness="codex",
         report_text="prior context",
         work_id=work_id,
+        work_here=work_id is not None,
     )
 
 

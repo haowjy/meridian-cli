@@ -123,9 +123,8 @@ and tells you.
 `meridian message <primary chat or spawn ID> "text"` to a Claude primary goes through Claude
 Code's own cross-session peer lane, so Claude decides whether the message is delivered.
 Meridian can report only that the message was posted. Address a primary by chat ID or spawn
-ID; both survive `--continue`. Add `-C <root>` to reach a primary in another project. A message
-to a spawned `claude -p` session uses Meridian's own control socket and no Claude gate. See
-[messaging.md](messaging.md).
+ID; both survive `--continue`. A message to a spawned `claude -p` session uses Meridian's own
+control socket and no Claude gate. See [messaging.md](messaging.md).
 
 Claude's `crossSessionInbound` setting, in `~/.claude/settings.json` or under `/config`
 ("Messages from your other sessions"), picks the policy for messages that arrive from other

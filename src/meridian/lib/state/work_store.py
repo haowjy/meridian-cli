@@ -148,18 +148,28 @@ def item_checkout(item: WorkItem, project_root: Path) -> Path:
     return task_dir_here(item).path or project_root
 
 
-def get_work_item(runtime_root: Path, work_id: str) -> WorkItem | None:
-
+def get_work_item_with_dir(runtime_root: Path, work_id: str) -> tuple[WorkItem, Path] | None:
     paths = project_paths_for_work_store(runtime_root)
-    if paths.work_dir is None or paths.work_archive_dir is None:
+    if paths.work_dir is None:
         return None
     active_dir, archived_dir = locate_work_dirs(paths, work_id)
     warn_both_locations(work_id, active_dir, archived_dir)
     if active_dir is not None:
-        return load_work_item_from_dir(active_dir, archived=False, mark_unsupported=True)
+        return (
+            load_work_item_from_dir(active_dir, archived=False, mark_unsupported=True),
+            active_dir,
+        )
     if archived_dir is not None:
-        return load_work_item_from_dir(archived_dir, archived=True, mark_unsupported=True)
+        return (
+            load_work_item_from_dir(archived_dir, archived=True, mark_unsupported=True),
+            archived_dir,
+        )
     return None
+
+
+def get_work_item(runtime_root: Path, work_id: str) -> WorkItem | None:
+    found = get_work_item_with_dir(runtime_root, work_id)
+    return found[0] if found is not None else None
 
 
 def work_scratch_dir(runtime_root: Path, work_id: str) -> Path:

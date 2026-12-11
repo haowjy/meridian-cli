@@ -385,7 +385,13 @@ ends. A bare `meridian --continue` opens `meridian session browse` to pick one. 
 
 Pass `--from` more than once to start from several sessions at once, as in
 `meridian --from c12 --from c15`: each source gets its own reference block in the prompt, and
-the new session joins the first source's work item that exists here.
+the new session joins the first source's work item that belongs to this project. A source's
+work item attaches only in its own project; when you start in another project, the new session
+gets that item's folder by path instead:
+
+```bash
+cd /other/project && meridian -a AGENT --from cNNN
+```
 
 `--from` also tells the new spawn where the old one stopped: for a chat or primary it
 shows the session and the report of the spawn that ran it, or, with no report, the catch-up
@@ -433,10 +439,11 @@ $ head -20 c21569.md
 
 A running primary can't be continued while it runs, so its block offers `--fork` instead. For a
 spawn the commands are `meridian spawn --continue` and `--from`, and a running spawn's block
-says to message it. Each command is on one line, ready to paste; `-C` is added when you are not
-in the session's project. For a spawn, "What it was asked" quotes its brief: the launch facts
-and `--from` context Meridian put above the brief are left out. The asked and ended turns are
-cut at 15 lines; the full text follows in the transcript.
+says to message it. Each command is on one line, ready to paste; outside the session's project,
+`-C` is added so a new or forked session starts in that project. For a spawn, "What it was
+asked" quotes its brief: the launch facts and `--from` context Meridian put above the brief
+are left out. The asked and ended turns are cut at 15 lines; the full text follows in the
+transcript.
 
 ### Go back to the terminal a session ran in
 

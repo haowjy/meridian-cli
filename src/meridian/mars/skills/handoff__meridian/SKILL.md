@@ -23,32 +23,38 @@ state, decisions and why, open questions, and the artifact paths to read first.
 
 Choose the requested agent; if the choice is ambiguous, list agents with
 `meridian mars list --kind agents` and ask. Print a root primary launch, not
-`meridian spawn`, in this shape:
+`meridian spawn`, with no `-C`. In the same project, run from the project root:
 
 ```bash
-meridian -C /absolute/project -a AGENT \
-  --work WORK_ID \
-  --task-dir /absolute/task/directory \
+meridian -a AGENT \
   --prompt-file /absolute/work/directory/prompts/handoff.md \
   --from cNNN
 ```
 
-Write every reference as its concrete value because the user's new terminal does not
-inherit this session's shell variables. `-C` is the project's root directory, the
-`$MERIDIAN_PROJECT_DIR` in your capabilities block: the directory `meridian` runs in, never
-the one that holds the work directory. `--task-dir` is the task directory, where the work
-happens, when that is not the project root (a git worktree, for example).
-Pass your chat ID as `--from`: `$MERIDIAN_CHAT_ID`, which a restricted shell can't
-expand, so copy it from your capabilities block. The new lead's prompt then lists how
-to catch up on this session: its work item, the end of its log, search.
+In another project, `cd` to that project's root first:
 
-A chat or spawn ID issued since Meridian 0.28 names the same session from any project, so
-`--from cNNN` works under `meridian -C <other project>`: the new lead reads this session's
-report and log from its own project. Work items belong to one project, so for a lead in
-another project leave `--work` out. An ID issued before 0.28 counts per project and names
-nothing or a different chat there: leave `--from` out and have the brief name the origin with
-`meridian -C <origin project> session log cNNN --tail 20`.
+```bash
+cd /other/project && meridian -a AGENT \
+  --prompt-file /absolute/work/directory/prompts/handoff.md \
+  --from cNNN
+```
 
-`--from` in the same project attaches the new lead to this session's work item; `--work` names another
-existing item instead. A lead on separate work has no item yet: leave `--work` out, and
-have the brief tell it to start its own with `meridian work start`.
+Write every reference as its concrete value because the user's terminal does not inherit
+this session's shell variables. Copy your chat ID from your capabilities block for
+`--from`: the new lead's prompt then lists how to catch up on this session (its work item,
+the end of its log, search), in the same project or another.
+
+- **`--work WORK_ID`**: In the same project, `--from` attaches the new lead to this
+  session's work item; pass `--work` to attach to another item or create a new one
+  (`--work NEW_SLUG`). If the new lead will choose its own name for separate work, omit
+  `--work` and note in the brief that it starts on this session's item until it runs
+  `meridian work start`. In another project, omit `--work` unless attaching to or creating
+  an item there (`--from` still names this session's work directory by path).
+- **`--task-dir /absolute/task/directory`**: Pass when the new lead should work in a
+  directory other than the one it would otherwise get: a git worktree instead of the project
+  root, or the project root when an inherited work item points to a worktree. `--from` does
+  not copy this session's `--task-dir`; it only inherits a task directory recorded on the
+  attached work item.
+- **From your own shell**: `MERIDIAN_PROJECT_DIR` is set there and wins over `cd`, so a
+  command your shell runs in another project needs `-C /other/project`. A terminal the user
+  types into doesn't have it and needs no `-C`.
