@@ -357,9 +357,8 @@ def _validated_task_dir_path(path: str) -> Path:
 
 def _resolve_effective_task_dir_output() -> TaskDirOutput:
     authority = resolve_runtime_authority_for_read()
-    runtime_ctx = RuntimeContext.from_environment()
     resolved = ResolvedContext.from_environment(backend=IndexedContextBackend())
-    spawn_id = str(runtime_ctx.spawn_id) if runtime_ctx.spawn_id is not None else None
+    spawn_id = str(resolved.spawn_id) if resolved.spawn_id is not None else None
     effective = resolve_effective_task_dir(
         project_root=authority.project_root,
         project_state_dir=authority.project_state_dir,
