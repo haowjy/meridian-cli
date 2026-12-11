@@ -15,9 +15,10 @@ older, relaunch them after upgrading.
   path, and sandboxes no longer project `/tmp/meridian-<uid>/` unless `MERIDIAN_HOME` is long
   enough to trigger the 96-byte path-length fallback.
 - **Sessions from 0.35 or older.** `meridian message` from 0.37 cannot reach a session started by
-  0.35 or older (it fails with `no_route` because no socket exists under `~/.meridian/s/`), and
-  a 0.35 build cannot message a session started by 0.37. Relaunch any 0.35 session with
-  `--continue` (or `--from`) so it binds under `~/.meridian/s/`.
+  0.35 or older (it fails with `no_route` because no socket exists under `~/.meridian/s/`, and
+  `meridian live` shows it with `, no route`), and a 0.35 build cannot message a session started
+  by 0.37. End any 0.35 session and relaunch it with `--continue`, which keeps its ID and binds
+  under `~/.meridian/s/`.
 
 Rollback to 0.36 works: both versions use `~/.meridian/s/`, and no stored session files changed
 format. Rollback to 0.35 does not preserve live messaging for sessions started on 0.37. See
