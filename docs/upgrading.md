@@ -43,11 +43,11 @@ No action is needed unless your configuration enables `[history.archive]` or you
   normal spawn listings and history indexing, are reported as quarantined by `meridian doctor`,
   and are refused by continue/inspect commands. Delete those spawn directories once you no longer
   need them.
-- **History index.** Removing archive tables moves the SQLite history index to schema v17
-  (`history-v17-sessions-v1.sqlite3`). The first indexed command (such as `meridian spawn list`
-  or `meridian session browse`) rebuilds it automatically (about 6 seconds on a 2,500-spawn
-  project); the old v16 file stays for older builds and is cleaned up by `meridian doctor` once
-  no build has used that namespace for a week.
+- **History index.** Removing archive tables and adding `state_stamp` tracking moves the SQLite
+  history index to schema v18 (`history-v18-sessions-v1.sqlite3`). The first indexed command
+  (such as `meridian spawn list` or `meridian session browse`) rebuilds it automatically (about
+  6 seconds on a 2,500-spawn project); the old v16 file stays for older builds and is cleaned up
+  by `meridian doctor` once no build has used that namespace for a week.
 
 ### Launch policy snapshots move to `policies/<sha256>.json` (state v5)
 

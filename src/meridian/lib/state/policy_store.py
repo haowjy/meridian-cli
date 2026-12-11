@@ -144,7 +144,7 @@ def resolve_policy(
     resolved = read_policy(runtime_root, policy_hash)
     if resolved is not None:
         return resolved
-    if inline is not None:
+    if inline is not None and (not strict or policy_digest(inline) == policy_hash):
         return inline
     if strict:
         expected = RuntimePaths.from_root_dir(runtime_root).policies_dir / f"{policy_hash}.json"
@@ -216,33 +216,45 @@ def compact_inline_policies(runtime_root: Path) -> PolicyCompactionStats:
     )
 
 
-def _open_session_chats(sessions_path: Path) -> set[str]:
-    """Return chat IDs whose latest recognized session generation has not stopped."""
-    open_generations: dict[str, str] = {}
-    try:
-        with sessions_path.open("rb") as handle:
-            for raw_line in handle:
-                try:
-                    parsed = json_object(json.loads(raw_line))
-                except (UnicodeDecodeError, ValueError):
-                    continue
-                if parsed is None:
-                    continue
-                chat_id = parsed.get("chat_id")
-                if not isinstance(chat_id, str) or not chat_id:
-                    continue
-                event = parsed.get("event")
-                generation = parsed.get("session_instance_id")
-                gen_str = generation if isinstance(generation, str) else ""
-                if event == "start":
-                    open_generations[chat_id] = gen_str
-                elif event == "stop":
-                    current = open_generations.get(chat_id)
-                    if current is not None and (not current or not gen_str or current == gen_str):
-                        open_generations.pop(chat_id, None)
-    except OSError:
+def _open_session_chats(runtime_root: Path) -> set[str]:
+    """Return chat IDs with any open generation under the authoritative session fold."""
+    from meridian.lib.state import session_store
+
+    return {
+        record.chat_id
+        for record in session_store.list_session_generations(runtime_root)
+        if record.stopped_at is None
+    }
+
+
+def _active_or_busy_spawn_chats(runtime_root: Path) -> set[str]:
+    """Collect chat IDs owned by any active or launch-locked spawn, regardless of inline policy."""
+    from meridian.lib.state.launch_lock import try_exclusive
+    from meridian.lib.state.spawn.repository import scan_spawn_ids
+
+    spawns_dir = RuntimePaths.from_root_dir(runtime_root).spawns_dir
+    if not spawns_dir.is_dir():
         return set()
-    return set(open_generations)
+    protected: set[str] = set()
+    for spawn_id in scan_spawn_ids(spawns_dir):
+        state_path = spawns_dir / spawn_id / "state.json"
+        with try_exclusive(runtime_root, spawn_id) as locked:
+            if locked is False:
+                protected.update(_lenient_spawn_chats(state_path))
+                continue
+            try:
+                parsed = json_object(json.loads(state_path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+            if parsed is None:
+                continue
+            status = parsed.get("status")
+            if not isinstance(status, str) or status not in TERMINAL_SPAWN_STATUSES:
+                for field in ("chat_id", "current_chat_id", "owner_chat_id"):
+                    value = parsed.get(field)
+                    if isinstance(value, str) and value:
+                        protected.add(value)
+    return protected
 
 
 def _lenient_spawn_chats(state_path: Path) -> set[str]:
@@ -273,6 +285,10 @@ def _compact_sessions_journal(
     ):
         return 0, 0, 0
 
+    # Check active/busy spawn ownership outside ``session_writes()`` to keep lock order
+    # (launch.lock -> mutation_lock -> sessions_flock).
+    spawn_protected = set(protected_chats) | _active_or_busy_spawn_chats(runtime_root)
+
     with session_writes(runtime_root):
         for stale_tmp in iter_atomic_temp_paths(runtime_root, sessions_path.name):
             with suppress(OSError):
@@ -281,7 +297,7 @@ def _compact_sessions_journal(
             sessions_path, _INLINE_SNAPSHOT_NEEDLE
         ):
             return 0, 0, 0
-        protected = set(protected_chats) | _open_session_chats(sessions_path)
+        protected = spawn_protected | _open_session_chats(runtime_root)
         compacted = 0
         deferred = 0
         conflicting = 0
@@ -312,6 +328,7 @@ def _compact_sessions_journal(
                             not isinstance(version, int)
                             or isinstance(version, bool)
                             or version not in SUPPORTED_SESSION_EVENT_VERSIONS
+                            or not isinstance(event_kind, str)
                             or event_kind not in _POLICY_JOURNAL_EVENTS
                         ):
                             dst.write(raw_line)

@@ -41,7 +41,7 @@ from meridian.lib.state.native_identity import (
     NativeSessionUnavailable,
 )
 from meridian.lib.state.paths import RuntimePaths, normalize_path_for_write
-from meridian.lib.state.policy_store import resolve_policy, write_policy
+from meridian.lib.state.policy_store import read_policy, resolve_policy, write_policy
 from meridian.lib.state.session_fold import (
     ConversationModelSelection as ConversationModelSelection,
 )
@@ -1456,12 +1456,18 @@ def _get_or_create_observed_chat_locked(
     now = utc_now_iso()
     settings = source.model_dump(include=set(SessionSettings.model_fields))
     settings["launch_policy_snapshot"] = None
-    source_snapshot = get_session_launch_policy_snapshot(runtime_root, source)
-    policy_hash = (
-        write_policy(runtime_root, source_snapshot)
-        if source_snapshot is not None
-        else source.launch_policy_hash
-    )
+    if (
+        source.launch_policy_hash is not None
+        and read_policy(runtime_root, source.launch_policy_hash) is not None
+    ):
+        policy_hash: str | None = source.launch_policy_hash
+    else:
+        source_snapshot = get_session_launch_policy_snapshot(runtime_root, source)
+        policy_hash = (
+            write_policy(runtime_root, source_snapshot)
+            if source_snapshot is not None
+            else source.launch_policy_hash
+        )
     settings["launch_policy_hash"] = policy_hash
     start = SessionStartEvent(
         chat_id=ChatId(chat_id),
