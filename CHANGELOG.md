@@ -6,6 +6,28 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-11
+
+### Upgrade notes
+- The compatibility with 0.35 message sockets in `/tmp/meridian-<uid>/` is removed. 0.36 and 0.37 still message each other in both directions through `~/.meridian/s/`. A session started by 0.35 or older can't be messaged from 0.37 and shows `, no route` in `meridian live` (exit it and relaunch with `--continue`), and 0.35 can't reach sessions started by 0.37. See [control-socket compatibility removal](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#legacy-tmp-control-socket-compatibility-removed).
+- Built-in session archiving (`meridian session archive`, `session import`, `session restore`), `session browse --status archived`, `[history.archive]` config, and `native-transcript.jsonl` snapshot capture are removed (`meridian session export` is unchanged). Unknown `[history.archive]` config is ignored with a warning, and the SQLite history index moves to schema v18 (`history-v18-sessions-v1.sqlite3`). See [built-in session archiving and native transcript snapshots removed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#built-in-session-archiving-and-native-transcript-snapshots-removed).
+- Resolved launch policy snapshots now live in content-addressed `policies/<sha256>.json` files instead of inline in `sessions.jsonl` and `spawns/*/state.json` (spawn state bumped to `v5`). Run `meridian doctor` in active projects to compact existing state; rollback to 0.36.x is not supported once 0.37.0 writes a spawn or compacts a project. See [launch policy snapshots move to policies/<sha256>.json](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#launch-policy-snapshots-move-to-policiessha256json-state-v5).
+
+### Changed
+- The spawn guidance tells an agent to write a brief with a file tool or a quoted heredoc (`<<'EOF'`), since an unquoted heredoc runs the commands inside backticks.
+- Primary session exit no longer runs synchronous maintenance scans or transcript capture, and session-exit scope reclamation, model observation, `--continue` lookup, and Antigravity session lookup narrow candidates through `HistoryIndex` instead of scanning every `spawns/*/state.json` or `sessions.jsonl` row.
+- Read commands (`meridian spawn list`, `spawn children`, `standing`, `live`, `session browse`) and launch context resolution share one read-only `HistoryIndex` snapshot transaction per project and use indexed chat-generation lookups instead of replaying `sessions.jsonl` repeatedly. `--continue` resolves committed model intent and legacy seed in a single pass with a faster single-needle byte prefilter.
+- Launch policy snapshots (`agent_body`, inline skills, execution policy) are deduplicated under `<runtime_root>/policies/<sha256>.json` and referenced by `launch_policy_hash` in `sessions.jsonl` and `spawns/*/state.json` (`v5`). `meridian doctor` compacts legacy inline snapshots from stopped sessions and terminal, uncontended spawns once and skips already-compacted files on subsequent runs.
+- `HistoryIndex` drops the archive tables (`LOCATIONS`, `ARCHIVE_HEADS`), excludes inline `launch_policy_snapshot` payloads from SQLite `record_json`, tracks per-spawn `state_stamp` so unmarked older-build reopens are detected, and moves to schema v18 (`history-v18-sessions-v1.sqlite3`).
+
+### Removed
+- The one-minor compatibility layer for 0.35 control sockets: the per-session link in `/tmp/meridian-<uid>/`, the two-path lookup when sending, the old directory's projection into sandboxes, and the second directory in the stale-socket sweep. Sockets still fall back to `/tmp/meridian-<uid>/` when `MERIDIAN_HOME` would push the socket path past 96 bytes.
+- `meridian session archive`, `meridian session import`, `meridian session restore`, `meridian session browse --status archived` (and its TUI status filter), `[history.archive]` config keys (`MERIDIAN_HISTORY_ARCHIVE_*`), automatic startup archiving, `native-transcript.jsonl` snapshot capture, and historical archive spawn records (`record_mode = "historical"`). `meridian session export` stays as-is.
+
+### Fixed
+- Fresh chat ID allocations now verify under `session_writes()` that the allocated ID has no existing rows in `sessions.jsonl` instead of merging onto an occupied chat in a restored runtime root.
+- Ignored session events (such as a stop for an unstarted generation) no longer reserve a generation ordering slot ahead of later accepted starts in `fold_session_generations()`.
+
 ## [0.36.3] - 2026-12-11
 
 ### Fixed
