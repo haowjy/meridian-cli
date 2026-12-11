@@ -24,9 +24,9 @@ def resolve(environ: Mapping[str, str]) -> tuple[SpawnId, str, Path] | None:
         read_json,
     )
     from meridian.lib.state.caller import same_runtime_root
-    from meridian.lib.state.history_index import indexed_chat_record
     from meridian.lib.state.project_identity import is_same_project
     from meridian.lib.state.runtime_root import environment_runtime_root
+    from meridian.lib.state.session_store import chat_record
     from meridian.lib.state.spawn.repository import SpawnStateQuarantined
     from meridian.lib.state.spawn_status import read_derived
 
@@ -65,7 +65,7 @@ def resolve(environ: Mapping[str, str]) -> tuple[SpawnId, str, Path] | None:
                 and spawn.continue_chat_id == chat_id
                 and spawn.harness_session_id == conversation
             ):
-                chat = indexed_chat_record(runtime, chat_id)
+                chat = chat_record(runtime, chat_id)
                 if (
                     chat is not None
                     and chat.harness == "agy"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, is_active_spawn_status
@@ -10,12 +11,13 @@ from meridian.lib.state.spawn_status import overlay_derived
 from meridian.lib.state.spawn_store import SpawnScan
 
 
-def active_session_work_ids(runtime_root: Path) -> dict[str, str]:
-    """Map each active session's chat id to the work item it is attached to."""
+def active_session_work_ids(
+    runtime_root: Path,
+    read_records: Callable[[Path, set[str]], list[session_store.SessionRecord]],
+) -> dict[str, str]:
+    """Map each active chat to its work item using the caller's record source."""
     attached: dict[str, str] = {}
-    for record in indexed_session_records(
-        runtime_root, session_store.list_active_sessions(runtime_root)
-    ):
+    for record in read_records(runtime_root, set(session_store.list_active_sessions(runtime_root))):
         active_work_id = (record.active_work_id or "").strip()
         if active_work_id:
             attached[record.chat_id] = active_work_id
@@ -66,5 +68,5 @@ def work_spawns(runtime_root: Path, work_id: str) -> list[SpawnRecord]:
         (row.id, row) for row in index.spawns(kind="primary", status=set(ACTIVE_SPAWN_STATUSES))
     )
     rows = overlay_derived(runtime_root, SpawnScan.ordered(tuple(candidates.values()), ()).records)
-    active_work_ids = active_session_work_ids(runtime_root)
+    active_work_ids = active_session_work_ids(runtime_root, indexed_session_records)
     return [row for row in rows if spawn_work_id(row, active_work_ids) == work_id]
