@@ -142,6 +142,11 @@ impl Machine {
     fn on_restarted(&mut self, pending: Vec<IntentRef>, out: &mut Vec<Output>) {
         for key in pending {
             match self.intents.get(&key) {
+                None | Some(Progress::Requested) if matches!(key, IntentRef::Answer(_)) => {
+                    // No answer occupied this Claude request ID. A new daemon intent may use it.
+                    self.intents.remove(&key);
+                    report(out, key, IntentState::NotSent);
+                }
                 None | Some(Progress::Requested) => self.settle(key, IntentState::NotSent, out),
                 Some(Progress::Reported(state)) => report(out, key, *state),
             }

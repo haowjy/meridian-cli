@@ -65,3 +65,7 @@ costs instead. `result.usage` is per turn.
   `--include-partial-messages`.
 - Stream and tool events from subagents (lines with `parent_tool_use_id`) are skipped;
   their tool results still close asks.
+
+Recovery reports an unwritten answer as not sent to its daemon intent, **without
+reserving the ask ID**. A fresh caller intent can answer that same open ask.
+Once an answer appears in the holder log, its ask ID cannot be used again.

@@ -37,6 +37,9 @@ can safely republish the same content after any interrupted write.
   scopes deduplication to its caller; spawn input excludes the environment
   envelope from its identity. The internal `spawn.cancel` operation (not a CLI
   command) accepts `{key, handle}` for exercising cancellation during admission.
+  The internal `spawn.answer` accepts `{key, handle, ask, decision: "deny"}`.
+  Use an ID from `spawn show`'s `open_asks`. Retrying a key returns the same
+  intent; another key may answer only when no earlier answer was sent.
 - The Python caller envelope carries a floor, not Rust authentication. A Python
   caller cannot see owner reports; it can read its own Rust subtree. A token or
   Python floor is not a security boundary against someone able to run arbitrary

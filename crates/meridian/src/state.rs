@@ -83,6 +83,8 @@ impl From<meridian_harness::IntentState> for IntentState {
 
 #[derive(Serialize, Deserialize)]
 pub struct Intent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<(Option<String>, Uuid)>,
     pub id: Uuid,
     pub ask: Option<String>,
     pub state: IntentState,
@@ -259,6 +261,7 @@ impl Thread {
                         self.intents.insert(
                             id,
                             Intent {
+                                request: None,
                                 id,
                                 ask: None,
                                 state,

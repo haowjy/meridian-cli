@@ -92,6 +92,19 @@ pub struct Cancel {
     pub handle: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerDecision {
+    Deny,
+}
+#[derive(Deserialize)]
+pub struct Answer {
+    pub key: Uuid,
+    pub handle: String,
+    pub ask: String,
+    pub decision: AnswerDecision,
+}
+
 pub async fn read_line(
     reader: &mut (impl AsyncBufRead + Unpin),
     max: usize,

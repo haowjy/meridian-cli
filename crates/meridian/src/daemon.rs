@@ -418,7 +418,15 @@ impl Daemon {
                     return Ok(());
                 };
                 if self.accessible(caller.as_deref(), &target.handle) {
-                    send_ok(reply, id, show(&self.threads[&target.handle]));
+                    let mut value = show(&self.threads[&target.handle]);
+                    value["open_asks"] = json!(
+                        self.live
+                            .get(&target.handle)
+                            .into_iter()
+                            .flat_map(Run::open_asks)
+                            .collect::<Vec<_>>()
+                    );
+                    send_ok(reply, id, value);
                 } else {
                     send_error(reply, id, "not_found", "no accessible thread");
                 }
@@ -428,6 +436,12 @@ impl Daemon {
                     return Ok(());
                 };
                 self.wait(caller, request, id, reply);
+            }
+            "spawn.answer" => {
+                let Some((request, reply)) = decode::<wire::Answer>(input, reply, id) else {
+                    return Ok(());
+                };
+                self.answer(caller, request, id, reply).await?;
             }
             "spawn.cancel" => {
                 let Some((request, reply)) = decode::<Cancel>(input, reply, id) else {
@@ -677,8 +691,77 @@ impl Daemon {
         Ok(())
     }
 
+    fn answer_request(&self, key: &Key) -> Option<(&Thread, &state::Intent)> {
+        self.threads.values().find_map(|t| {
+            t.intents
+                .values()
+                .find(|i| i.request.as_ref() == Some(key))
+                .map(|i| (t, i))
+        })
+    }
+
+    async fn answer(
+        &mut self,
+        caller: Option<String>,
+        request: wire::Answer,
+        id: u64,
+        reply: Respond,
+    ) -> Result<()> {
+        let wire::Answer {
+            key,
+            handle,
+            ask,
+            decision: wire::AnswerDecision::Deny,
+        } = request;
+        if !self.accessible(caller.as_deref(), &handle) {
+            send_error(reply, id, "not_found", "no accessible thread");
+        } else if self.key_elsewhere(&caller, key, "answer") {
+            send_error(
+                reply,
+                id,
+                "request_key_conflict",
+                "key already used with another operation",
+            );
+        } else if let Some((thread, intent)) = self.answer_request(&(caller.clone(), key)) {
+            if thread.birth.handle == handle && intent.ask.as_deref() == Some(&ask) {
+                send_ok(
+                    reply,
+                    id,
+                    json!({"intent": intent.id, "state": intent.state}),
+                );
+            } else {
+                send_error(
+                    reply,
+                    id,
+                    "request_key_conflict",
+                    "key already used with different input",
+                );
+            }
+        } else {
+            let thread = self.threads.get_mut(&handle).unwrap();
+            let Some(run) = self
+                .live
+                .get_mut(&handle)
+                .filter(|r| r.answerable(thread, &ask))
+            else {
+                send_error(reply, id, "not_answerable", "ask is not open for an answer");
+                return Ok(());
+            };
+            let intent = run
+                .answer(thread, meridian_harness::AskId(ask), Some((caller, key)))
+                .await?;
+            send_ok(
+                reply,
+                id,
+                json!({"intent": intent, "state": thread.intents[&intent].state}),
+            );
+        }
+        Ok(())
+    }
+
     fn key_elsewhere(&self, caller: &Option<String>, key: Uuid, op: &str) -> bool {
-        (op != "create" && self.creates.contains_key(&(caller.clone(), key)))
+        (op != "answer" && self.answer_request(&(caller.clone(), key)).is_some())
+            || (op != "create" && self.creates.contains_key(&(caller.clone(), key)))
             || (op != "wait"
                 && caller
                     .as_ref()

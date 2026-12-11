@@ -50,6 +50,8 @@ Only a fresh journaled intent authorizes a frame. After restart `sent` stays
 unsettled while its holder is live. A result is separate from acceptance:
 an accepted prompt can still fail. A Claude tool answer is accepted on its
 matching tool result, not on receipt by the holder.
+An unwritten answer is final as `not_sent` for that intent, not for the ask.
+Replay leaves the ask open. Only a new caller request authorizes another answer.
 
 ```mermaid
 stateDiagram-v2

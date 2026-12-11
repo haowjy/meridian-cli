@@ -187,6 +187,7 @@ impl Run {
                 let text = self.prompt.take().expect("pending prompt");
                 let id = thread.birth.prompt_id;
                 thread.append(Entry::IntentJournaled(Intent {
+                    request: None,
                     id,
                     ask: None,
                     state: IntentState::Journaled,
@@ -203,29 +204,58 @@ impl Run {
                 .await?;
             }
             Action::DenyAsk(ask) => {
-                thread.append(Entry::IntentJournaled(Intent {
-                    id: Uuid::new_v4(),
-                    ask: Some(ask.0.clone()),
-                    state: IntentState::Journaled,
-                }))?;
-                crash("after_answer_journaled");
-                self.send_intent(thread, HarnessIntent::Answer {
-                    ask, decision: Decision::Deny {
-                        message: "This headless Meridian step does not grant interactive permissions.".into()
-                    }
-                }, "after_answer_written").await?;
+                self.answer(thread, ask, None).await?;
             }
         }
         Ok(())
     }
 
-    fn plan(&self, thread: &Thread, allow_answers: bool, now_ms: u64) -> Action {
-        if thread.cancelled
-            || thread
+    pub fn open_asks(&self) -> impl Iterator<Item = &str> {
+        self.machine.open_asks().map(|ask| ask.id.0.as_str())
+    }
+
+    pub fn answerable(&self, thread: &Thread, ask: &str) -> bool {
+        self.writer.is_some()
+            && !thread.cancelled
+            && !thread.status.done()
+            && self.open_asks().any(|id| id == ask)
+            && !thread
                 .intents
                 .values()
-                .any(|intent| intent.ask.is_some() && intent.state == IntentState::NotSent)
-        {
+                .any(|i| i.ask.as_deref() == Some(ask) && i.state != IntentState::NotSent)
+    }
+
+    pub async fn answer(
+        &mut self,
+        thread: &mut Thread,
+        ask: meridian_harness::AskId,
+        request: Option<(Option<String>, Uuid)>,
+    ) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        thread.append(Entry::IntentJournaled(Intent {
+            id,
+            request,
+            ask: Some(ask.0.clone()),
+            state: IntentState::Journaled,
+        }))?;
+        crash("after_answer_journaled");
+        self.send_intent(
+            thread,
+            HarnessIntent::Answer {
+                ask,
+                decision: Decision::Deny {
+                    message: "This headless Meridian step does not grant interactive permissions."
+                        .into(),
+                },
+            },
+            "after_answer_written",
+        )
+        .await?;
+        Ok(id)
+    }
+
+    fn plan(&self, thread: &Thread, allow_answers: bool, now_ms: u64) -> Action {
+        if thread.cancelled {
             return Action::Stop;
         }
         if self.prompt.is_some() {
@@ -495,7 +525,7 @@ impl Run {
                         IntentRef::Answer(ask) => thread
                             .intents
                             .values()
-                            .find(|i| i.ask.as_deref() == Some(&ask.0))
+                            .find(|i| i.ask.as_deref() == Some(&ask.0) && i.state.in_flight())
                             .map(|i| i.id),
                         IntentRef::Interrupt(_) => None,
                     };
