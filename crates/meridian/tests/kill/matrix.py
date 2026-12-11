@@ -185,6 +185,8 @@ class Matrix(unittest.TestCase):
 
     def records(self, kind):
         rows = []
+        if not self.log.exists():
+            return rows
         for line in self.log.read_bytes().split(b"\n"):
             if line.endswith(b"\t!"):
                 head, body = line[:-2].split(b"\t", 1)
