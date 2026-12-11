@@ -364,8 +364,24 @@ def _doctor_local(
     if is_root_side_effect_process():
         from meridian.lib.state.policy_store import compact_inline_policies
 
-        if compact_inline_policies(runtime_root).total > 0:
+        compaction = compact_inline_policies(runtime_root)
+        if compaction.total > 0:
             repaired.append("inline_policy_snapshots")
+        if compaction.conflicting_total > 0:
+            warnings.append(
+                DoctorWarning(
+                    code="conflicting_launch_policy",
+                    message=(
+                        f"{compaction.conflicting_total} record(s) carry both a "
+                        "launch_policy_hash and a disagreeing inline launch_policy_snapshot "
+                        "and were left untouched."
+                    ),
+                    payload={
+                        "session_rows": compaction.conflicting_session_rows,
+                        "spawn_files": compaction.conflicting_spawns,
+                    },
+                )
+            )
 
     spawn_scan = spawn_store.list_spawns(runtime_root)
     spawns = spawn_scan.records
@@ -376,6 +392,18 @@ def _doctor_local(
                 code="obsolete_spawn_rows",
                 message=f"{obsolete_count} obsolete spawn row(s); {OBSOLETE_SPAWN_REMEDY}.",
                 payload={"count": obsolete_count},
+            )
+        )
+    historical_count = sum(report.historical for report in spawn_scan.quarantines)
+    if historical_count:
+        warnings.append(
+            DoctorWarning(
+                code="historical_spawn_rows",
+                message=(
+                    f"{historical_count} retired historical archive spawn row(s) remain on disk "
+                    "and are quarantined; delete their spawn directories once no longer needed."
+                ),
+                payload={"count": historical_count},
             )
         )
     # Destructive pruning stays conservative: stored-active rows remain protected.

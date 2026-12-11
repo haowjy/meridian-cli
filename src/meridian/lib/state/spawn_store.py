@@ -834,10 +834,13 @@ def get_spawn(
 def get_spawn_launch_policy_snapshot(
     runtime_root: Path,
     row: SpawnRecord,
+    *,
+    strict: bool = False,
 ) -> LaunchPolicySnapshot | None:
     """Resolve a spawn's launch policy from ``policies/<sha256>.json`` or legacy inline state."""
     return resolve_policy(
         runtime_root,
         policy_hash=row.launch_policy_hash,
         inline=row.launch_policy_snapshot,
+        strict=strict,
     )

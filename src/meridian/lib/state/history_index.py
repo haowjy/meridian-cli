@@ -74,6 +74,7 @@ from meridian.lib.state.session_store import (
 from meridian.lib.state.session_store import parse_model_observation
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn.repository import (
+    SpawnStateHistorical,
     SpawnStateNewer,
     SpawnStateObsolete,
     SpawnStateQuarantined,
@@ -118,6 +119,7 @@ RECORDS = Table(
     Column("started", Text, nullable=False),
     Column("activity", Text, nullable=False),
     Column("active", Integer, nullable=False),
+    Column("state_stamp", Text, nullable=False, server_default=""),
     Column("record_json", Text, nullable=False),
 )
 Index("loose_alias", RECORDS.c.local_id, unique=True)
@@ -483,18 +485,27 @@ class HistoryIndex:
         return [(source_id, name, kind, history_id) for name, kind in names]
 
     @staticmethod
+    def _state_file_stamp(spawns_dir: Path, key: str) -> str:
+        try:
+            st = os.stat(spawns_dir / key / "state.json")
+        except OSError:
+            return ""
+        return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
+
+    @staticmethod
     def _insert_record(
         db: Connection,
         history_id: str,
         record: SpawnRecord,
         record_json: str,
         activity: str,
+        state_stamp: str,
     ) -> None:
         active = record.status not in TERMINAL_SPAWN_STATUSES
         db.exec_driver_sql(
             "INSERT INTO records (history_id, local_id, chat, owner, parent, work, status, "
-            "kind, started, activity, active, record_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "kind, started, activity, active, state_stamp, record_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 history_id,
                 record.id,
@@ -507,24 +518,27 @@ class HistoryIndex:
                 canonical_time(record.started_at or ""),
                 activity,
                 int(active),
+                state_stamp,
                 record_json,
             ),
         )
 
     def _spawn(self, db: Connection, key: str) -> bool:
         source_id = f"spawn:{key}"
+        spawns_dir = self.root / "spawns"
         old = db.exec_driver_sql(
-            "SELECT history_id, record_json FROM records WHERE local_id = ?", (key,)
+            "SELECT history_id, record_json, state_stamp FROM records WHERE local_id = ?", (key,)
         ).first()
+        stamp = self._state_file_stamp(spawns_dir, key)
         try:
-            record = read_state(self.root / "spawns", key, include_prompt=False)
-        except (SpawnStateNewer, SpawnStateObsolete) as exc:
-            # An unsupported row stays on disk but is absent from discovery.
+            record = read_state(spawns_dir, key, include_prompt=False)
+        except (SpawnStateNewer, SpawnStateObsolete, SpawnStateHistorical) as exc:
+            # An unsupported or retired row stays on disk but is absent from discovery.
             logger.warning("%s; skipped", exc)
             record = None
         active = record is not None and record.status not in TERMINAL_SPAWN_STATUSES
         record_json = record.index_json() if record is not None else ""
-        if record is not None and old and old[1] == record_json:
+        if record is not None and old and old[1] == record_json and old[2] == stamp:
             return active  # Unchanged: rewriting would only cost a FULL-sync commit.
         db.exec_driver_sql("DELETE FROM records WHERE local_id = ?", (key,))
         db.exec_driver_sql("DELETE FROM aliases WHERE source_id = ?", (source_id,))
@@ -546,7 +560,7 @@ class HistoryIndex:
             record.terminal.finished_at if record.terminal else record.started_at or "",
         )
         self._aliases(db, source_id, history_id, state=record)
-        self._insert_record(db, history_id, record, record_json, activity)
+        self._insert_record(db, history_id, record, record_json, activity, stamp)
         return active
 
     def _sessions(self, db: Connection) -> None:
@@ -815,30 +829,56 @@ class HistoryIndex:
         db.commit()
         return acknowledged, pending, active, busy
 
-    def _reread_unmarked(self, db: Connection, target: tuple[DirtySource, ...]) -> list[str]:
-        # Older runners can still write after upgrade without marking this schema's queue.
+    def _reread_unmarked(
+        self,
+        db: Connection,
+        target: tuple[DirtySource, ...],
+        deadline: float,
+    ) -> tuple[list[str], list[str]]:
+        # Older runners can still write or reopen terminal rows without marking this schema's queue.
         marked = {marker.source.name for marker in target}
-        sources = [
-            HistorySource(kind="spawn", key=key)
-            for (key,) in db.execute(select(RECORDS.c.local_id).where(RECORDS.c.active == 1))
-            if key
-        ]
-        sources.append(HistorySource(kind="sessions"))
-        active: list[str] = self._discover_new_spawns(db, marked)
-        for source in sources:
+        spawns_dir = self.root / "spawns"
+        active_sources: list[HistorySource] = []
+        stale_terminal_sources: list[HistorySource] = []
+        for local_id, is_active, stored_stamp in db.execute(
+            select(RECORDS.c.local_id, RECORDS.c.active, RECORDS.c.state_stamp).where(
+                RECORDS.c.local_id.is_not(None)
+            )
+        ):
+            if not local_id:
+                continue
+            source = HistorySource(kind="spawn", key=local_id)
             if source.name in marked:
                 continue
-            if source.kind == "sessions":
-                self._sessions(db)
-                continue
+            if is_active:
+                active_sources.append(source)
+            elif not stored_stamp or self._state_file_stamp(spawns_dir, local_id) != stored_stamp:
+                stale_terminal_sources.append(source)
+        active: list[str] = self._discover_new_spawns(db, marked)
+        pending: list[str] = []
+        sessions_source = HistorySource(kind="sessions")
+        if sessions_source.name not in marked:
+            self._sessions(db)
+        for source in active_sources:
             try:
                 with lock_file(source.lock_path(self.root), timeout=0):
                     if self._spawn(db, source.key):
                         active.append(source.key)
             except FileLockTimeout:
                 continue
+        for source in stale_terminal_sources:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                pending.append(_source_label(source))
+                continue
+            try:
+                with lock_file(source.lock_path(self.root), timeout=remaining):
+                    if self._spawn(db, source.key):
+                        active.append(source.key)
+            except FileLockTimeout:
+                pending.append(_source_label(source))
         db.commit()
-        return active
+        return active, pending
 
     def _discover_new_spawns(self, db: Connection, marked: set[str]) -> list[str]:
         # Spawns written by builds on another schema never mark this queue. Publishing a
@@ -1256,7 +1296,9 @@ class HistoryIndex:
                     raise self._busy_error(self._pending_source_names())
                 warnings = self._clear_initialization_failure()
                 acknowledged, pending, active, _ = self._drain(db, target, deadline)
-                active += self._reread_unmarked(db, target)
+                unmarked_active, unmarked_pending = self._reread_unmarked(db, target, deadline)
+                active += unmarked_active
+                pending += unmarked_pending
                 for marker in acknowledged:
                     changes.acknowledge(marker)
                 self._warn_unsupported_sessions(db)
@@ -1584,17 +1626,25 @@ class HistoryIndex:
         selected = sorted({chat_id.strip() for chat_id in chat_ids if chat_id.strip()})
         if not selected:
             return set()
-        # Only a known terminal row for another chat can be excluded. A writer on
-        # another schema may publish a loose ID without marking this index, or
-        # may still be binding the entry chat of an active row.
-        excluded = select(RECORDS.c.local_id).where(
+        # Only a known terminal row for another chat whose state.json stamp still matches
+        # what was projected can be excluded. A writer on another schema may publish a new
+        # loose ID, reopen a terminal row, or still be binding an active row's entry chat.
+        excluded = select(RECORDS.c.local_id, RECORDS.c.state_stamp).where(
             RECORDS.c.active == 0,
             or_(RECORDS.c.chat.is_(None), RECORDS.c.chat.not_in(selected)),
         )
+        spawns_dir = self.root / "spawns"
         with self.query(deadline=deadline) as db:
-            with os.scandir(self.root / "spawns") as entries:
+            with os.scandir(spawns_dir) as entries:
                 loose = {entry.name for entry in entries if entry.is_dir()}
-            loose.difference_update(db.scalars(excluded))
+            for local_id, stored_stamp in db.execute(excluded):
+                if (
+                    local_id
+                    and local_id in loose
+                    and stored_stamp
+                    and self._state_file_stamp(spawns_dir, local_id) == stored_stamp
+                ):
+                    loose.discard(local_id)
             return loose
 
     def lineage_edges(self, chat_id: str) -> list[tuple[str, str, str]]:
