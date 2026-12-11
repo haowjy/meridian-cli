@@ -225,7 +225,7 @@ def _standing_roots(
 
 
 def standing_sync(ref: str | None = None) -> StandingOutput:
-    from meridian.lib.context.resolved import ResolvedContext
+    from meridian.lib.context.resolved import IndexedContextBackend, ResolvedContext
     from meridian.lib.core.caller_boundary import launcher_boundary
     from meridian.lib.ops.runtime import ResolvedRoots
     from meridian.lib.state import spawn_store
@@ -272,6 +272,7 @@ def standing_sync(ref: str | None = None) -> StandingOutput:
             explicit_chat_id=chat_id,
             explicit_project_root=project_root,
             explicit_runtime_root=runtime_root,
+            backend=IndexedContextBackend(),
             environ={} if subject.named else None,
         )
         chat_id = resolved.chat_id.strip() or None

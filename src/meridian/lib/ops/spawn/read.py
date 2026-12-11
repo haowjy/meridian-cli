@@ -8,6 +8,7 @@ from meridian.lib.bootstrap.services import (
 )
 from meridian.lib.catalog.agent import DEFAULT_BUILTIN_SUBAGENTS
 from meridian.lib.config.loader import load_config
+from meridian.lib.context.resolved import IndexedContextBackend
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.caller_boundary import launcher_may_spawn
 from meridian.lib.core.domain import (
@@ -32,9 +33,9 @@ from meridian.lib.ops.spawn.idle import spawn_idle
 from meridian.lib.ops.work_attachment import resolve_current_work_alias
 from meridian.lib.ops.work_membership import work_spawns
 from meridian.lib.platform.locking import try_lock_file
-from meridian.lib.state import history_index, session_store
+from meridian.lib.state import history_index
 from meridian.lib.state.caller import caller_in, same_runtime_root
-from meridian.lib.state.history_index import HistoryIndex, indexed_spawn_scan
+from meridian.lib.state.history_index import HistoryIndex, indexed_chat_record, indexed_spawn_scan
 from meridian.lib.state.machine_identity import machine_identity_or_none
 from meridian.lib.state.machine_ids import recent_claim_roots
 from meridian.lib.state.paths import LaunchPaths
@@ -364,6 +365,7 @@ def spawn_list_sync(
         usage="meridian spawn list --work <work-id>",
         project_root=project_root,
         runtime_root=runtime_root,
+        backend=IndexedContextBackend(),
     )
     if work_id is not None:
         spawns = list(reversed(work_spawns(runtime_root, work_id)))
@@ -638,10 +640,8 @@ def spawn_show_sync(
         _surface_primary_activity(row.status, activity) if kind == "primary" else None
     )
     # The chat's current item, which `work start`/`switch` may have changed since launch.
-    chat_id = row.entry_chat_id
-    current_work = (
-        session_store.get_session_active_work_id(runtime_root, chat_id) if chat_id else None
-    )
+    chat_record = indexed_chat_record(runtime_root, row.entry_chat_id)
+    current_work = chat_record.active_work_id if chat_record else None
     result = detail.model_copy(
         update={
             "work_id": current_work,

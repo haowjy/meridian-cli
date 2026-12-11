@@ -9,7 +9,6 @@ from meridian.lib.core.context_ref import ContextRef, resolved_context_ref_value
 from meridian.lib.core.logging import warn_once
 from meridian.lib.launch.cwd import LaunchDirectoryContext, TaskCwdResolution, resolve_task_cwd
 from meridian.lib.launch.reference import reference_context_roots, resolve_reference_source
-from meridian.lib.state import work_store
 from meridian.lib.state.paths import resolve_kb_dir
 
 logger = structlog.get_logger(__name__)
@@ -126,7 +125,7 @@ def resolve_launch_inputs(
                     context_work_id = joined
                     break
                 continue
-            if work_store.work_item_exists(project_state_dir, candidate):
+            if ref.work_here:
                 context_work_id = candidate
                 break
             source = resolved_context_ref_value(ref)

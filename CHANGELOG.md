@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.36.3] - 2026-12-11
+
+### Fixed
+- Read commands (`spawn show`, `spawn status`, `work show`, `work sessions`, `standing`, `task-dir`, `work current`, and `session log <spawn-id>`) are faster on large projects without changing command output or on-disk state: they now look up session records through `HistoryIndex` instead of scanning `sessions.jsonl` in full, and avoid importing unused CLI handlers on startup.
+
+## [0.36.2] - 2026-12-11
+
+### Fixed
+- `--from` a session in another project no longer attaches a work item of the same name in the new project. The new session gets the source's work item folder by absolute path to read, instead of a `meridian work show` that ran in the wrong project. When the source's recorded project folder now holds a different project, its work details are left out.
+- The `handoff__meridian` and `messaging__meridian` skills and the docs no longer tell agents to write `meridian -C`. A handoff command is `meridian -a AGENT --prompt-file ... --from cNNN` from the project root, or `cd /other/project && meridian ...` for another project; any chat or spawn ID works from any project.
+
 ## [0.36.1] - 2026-12-10
 
 ### Changed

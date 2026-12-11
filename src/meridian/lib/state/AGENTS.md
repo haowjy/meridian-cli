@@ -70,10 +70,16 @@ from a durable report, cancellation from a cancel intent, or failure otherwise. 
 
 ## History index
 
-Use `history_index.py` for filtered discovery; keep lifecycle/control decisions on direct
-authoritative reads. Indexed writers publish dirty intent before mutating files; SQLite is
-never a writer dependency. Never migrate an index in place: a new `SCHEMA_VERSION` or
-session event version builds a new file from authority. Read
+Use `history_index.py` for filtered discovery. For read-only session lookups, use
+`indexed_chat_record` (one chat -> `SessionRecord | None`) or `indexed_session_records`
+(chat IDs -> `list[SessionRecord]`); both fall back to `session_store` on index or catch-up
+validation errors (`INDEX_READ_ERRORS`, `ValueError`). Never call `HistoryIndex` inside
+`session_writes()` or the history mutation gate (`locks/history-mutation.lock`): catch-up
+takes `catchup_lock` outside the gate, so calling it inside inverts lock order. Keep
+lifecycle, cancellation, caller-identity, archive/restore, and mutating decisions on direct
+authoritative `session_store` reads. Indexed writers mark the source before mutating files;
+SQLite is never a writer dependency. Never migrate an index in place: a new `SCHEMA_VERSION`
+or session event version builds a new file from `sessions.jsonl` and spawn files. Read
 [.context/history.md](.context/history.md) before changing locks, projection, transcript
 retry, ZIP retention, or restore.
 

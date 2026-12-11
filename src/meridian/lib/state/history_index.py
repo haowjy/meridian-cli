@@ -6,7 +6,7 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -67,6 +67,9 @@ from meridian.lib.state.session_fold import (
     parse_event,
     project_session_generation,
     supported_session_event_version,
+)
+from meridian.lib.state.session_store import (
+    get_session_records as _authoritative_session_records,
 )
 from meridian.lib.state.session_store import parse_model_observation
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -1618,6 +1621,17 @@ class HistoryIndex:
                 if row[0]
             }
 
+    def active_work_chat_ids(self, work_id: str, *, deadline: float | None = None) -> set[str]:
+        # work_chats records attachment updates, not a work ID carried by a start.
+        row = SESSION_CHATS.c.record_json
+        stmt = select(SESSION_CHATS.c.chat).where(
+            func.json_extract(row, "$.stopped_at").is_(None),
+            func.json_extract(row, "$.record_mode") == "live",
+            func.json_extract(row, "$.active_work_id") == work_id,
+        )
+        with self.query(deadline=deadline) as db:
+            return set(db.scalars(stmt))
+
     def recent_sessions(
         self,
         *,
@@ -1773,7 +1787,11 @@ class HistoryIndex:
             ]
 
     def sessions(
-        self, *, limit: int | None = None, chat_ids: set[str] | None = None
+        self,
+        *,
+        limit: int | None = None,
+        chat_ids: set[str] | None = None,
+        deadline: float | None = None,
     ) -> list[SessionRecord]:
         if chat_ids is not None and not chat_ids:
             return []
@@ -1785,7 +1803,7 @@ class HistoryIndex:
             if limit <= 0:
                 raise ValueError("Session limit must be positive")
             stmt = stmt.limit(limit)
-        with self.query() as db:
+        with self.query(deadline=deadline) as db:
             return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
 
     def native_bindings(
@@ -1848,3 +1866,43 @@ def indexed_spawn_scan(
         deadline=deadline,
     )
     return SpawnScan.ordered(records, ())
+
+
+def indexed_session_records(
+    runtime_root: Path,
+    chat_ids: Collection[str],
+    *,
+    deadline: float | None = None,
+) -> list[SessionRecord]:
+    """Read-only session lookup through the history index, falling back to ``sessions.jsonl``.
+
+    Never call while holding ``session_writes`` or ``mutation_lock``: index catch-up takes
+    ``catchup_lock`` outside the mutation gate.
+    """
+    selected = {chat_id.strip() for chat_id in chat_ids if chat_id.strip()}
+    if not selected:
+        return []
+    try:
+        if not (runtime_root / "sessions.jsonl").exists():
+            return []
+        return HistoryIndex(runtime_root).sessions(chat_ids=selected, deadline=deadline)
+    except (*INDEX_READ_ERRORS, ValueError):
+        # Catch-up folds the whole project; a malformed unrelated record must not
+        # block a keyed read. The authority still reports failures in the selected chats.
+        return _authoritative_session_records(runtime_root, selected)
+
+
+def indexed_chat_record(
+    runtime_root: Path,
+    chat_id: str | None,
+    *,
+    deadline: float | None = None,
+) -> SessionRecord | None:
+    """Read-only single-chat lookup through the history index, falling back to ``sessions.jsonl``.
+
+    Never call while holding ``session_writes`` or ``mutation_lock``.
+    """
+    if chat_id is None:
+        return None
+    records = indexed_session_records(runtime_root, (chat_id,), deadline=deadline)
+    return records[0] if records else None

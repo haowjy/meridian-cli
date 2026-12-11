@@ -25,15 +25,11 @@ def work_session_chat_ids(
     if not normalized_work_id:
         return set()
 
-    chat_ids: set[str] = set()
+    index = HistoryIndex(runtime_root)
     if include_all:
-        return HistoryIndex(runtime_root).work_chat_ids(normalized_work_id, deadline=deadline)
+        return index.work_chat_ids(normalized_work_id, deadline=deadline)
 
-    for record in HistoryIndex(runtime_root).sessions():
-        if record.stopped_at is not None or record.record_mode == "historical":
-            continue
-        if record.active_work_id == normalized_work_id:
-            chat_ids.add(record.chat_id)
+    chat_ids = index.active_work_chat_ids(normalized_work_id, deadline=deadline)
     for spawn in overlay_derived(
         runtime_root,
         indexed_spawn_scan(runtime_root, work_id=normalized_work_id).records,

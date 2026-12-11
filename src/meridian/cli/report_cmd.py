@@ -15,12 +15,6 @@ from meridian.cli.utils import (
 )
 from meridian.lib.extensions.registry import get_command_registry
 from meridian.lib.machines.caller import require_own_session
-from meridian.lib.ops.report import (
-    ReportSearchInput,
-    ReportShowInput,
-    report_search_sync,
-    report_show_sync,
-)
 
 
 def _report_show(
@@ -38,6 +32,8 @@ def _report_show(
         ),
     ] = True,
 ) -> None:
+    from meridian.lib.ops.report import ReportShowInput, report_show_sync
+
     if spawn is None:
         require_own_session("`spawn report show`")
     project_root = resolve_cli_project_root()
@@ -76,6 +72,8 @@ def _report_search(
         Parameter(name="--limit", help="Maximum number of matching reports to return."),
     ] = 20,
 ) -> None:
+    from meridian.lib.ops.report import ReportSearchInput, report_search_sync
+
     emit(
         report_search_sync(
             ReportSearchInput(

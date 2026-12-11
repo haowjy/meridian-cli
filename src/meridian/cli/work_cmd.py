@@ -10,46 +10,6 @@ from meridian.cli.ext_registration import register_extension_cli_group
 from meridian.cli.invocation import Emitter, current_output_sink, emit, get_global_options
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.extensions.registry import get_command_registry
-from meridian.lib.ops.context import (
-    WorkCurrentInput,
-    WorkPathInput,
-    WorkRootInput,
-    work_current_sync,
-    work_path_sync,
-    work_root_sync,
-)
-from meridian.lib.ops.work_dashboard import (
-    NO_WORK_ITEM_TEXT,
-    WorkDashboardInput,
-    WorkListInput,
-    WorkSessionsInput,
-    WorkShowInput,
-    work_dashboard_sync,
-    work_list_sync,
-    work_sessions_sync,
-    work_show_sync,
-)
-from meridian.lib.ops.work_lifecycle import (
-    WorkClearInput,
-    WorkDeleteInput,
-    WorkDeleteOutput,
-    WorkDoneInput,
-    WorkRenameInput,
-    WorkReopenInput,
-    WorkStartInput,
-    WorkSwitchInput,
-    WorkTaskDirInput,
-    WorkUpdateInput,
-    work_clear_sync,
-    work_delete_sync,
-    work_done_sync,
-    work_rename_sync,
-    work_reopen_sync,
-    work_start_sync,
-    work_switch_sync,
-    work_task_dir_sync,
-    work_update_sync,
-)
 
 _CURRENT_ITEM_HELP = (
     "Work item id. Defaults to the active work item attached to this session; "
@@ -62,6 +22,8 @@ def _runtime_chat_id() -> str:
 
 
 def _work_dashboard(emit: Emitter) -> None:
+    from meridian.lib.ops.work_dashboard import WorkDashboardInput, work_dashboard_sync
+
     emit(work_dashboard_sync(WorkDashboardInput()))
 
 
@@ -90,6 +52,8 @@ def _work_start(
         ),
     ] = None,
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkStartInput, work_start_sync
+
     output = work_start_sync(
         WorkStartInput(
             label=label,
@@ -122,6 +86,8 @@ def _work_list(
         Parameter(name="--all", help="Show all archived items with --done."),
     ] = False,
 ) -> None:
+    from meridian.lib.ops.work_dashboard import WorkListInput, work_list_sync
+
     emit(
         work_list_sync(
             WorkListInput(
@@ -142,6 +108,8 @@ def _work_show(
         ),
     ] = "",
 ) -> None:
+    from meridian.lib.ops.work_dashboard import NO_WORK_ITEM_TEXT, WorkShowInput, work_show_sync
+
     output = work_show_sync(WorkShowInput(work_id=work_id)).root
     if output is None:
         emit(None if get_global_options().output.format == "json" else NO_WORK_ITEM_TEXT)
@@ -166,6 +134,8 @@ def _work_sessions(
         Parameter(name="--primary", help="Show only the primary handoff chain."),
     ] = False,
 ) -> None:
+    from meridian.lib.ops.work_dashboard import WorkSessionsInput, work_sessions_sync
+
     emit(work_sessions_sync(WorkSessionsInput(work_id=work_id, all=all, primary=primary)))
 
 
@@ -188,6 +158,8 @@ def _work_update(
         Parameter(name="--goal", help="Updated work item goal."),
     ] = None,
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkUpdateInput, work_update_sync
+
     emit(
         work_update_sync(
             WorkUpdateInput(
@@ -207,6 +179,8 @@ def _work_done(
         Parameter(help=_CURRENT_ITEM_HELP),
     ] = "",
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkDoneInput, work_done_sync
+
     emit(work_done_sync(WorkDoneInput(work_id=work_id)))
 
 
@@ -221,6 +195,8 @@ def _work_delete(
         Parameter(name="--force", help="Delete even if work item has artifacts."),
     ] = False,
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkDeleteInput, WorkDeleteOutput, work_delete_sync
+
     output: WorkDeleteOutput = work_delete_sync(WorkDeleteInput(work_id=work_id, force=force))
     emit(output)
 
@@ -232,6 +208,8 @@ def _work_switch(
         Parameter(help=_CURRENT_ITEM_HELP),
     ],
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkSwitchInput, work_switch_sync
+
     output = work_switch_sync(WorkSwitchInput(work_id=work_id, chat_id=_runtime_chat_id()))
     if output.warning:
         current_output_sink().warning(output.warning)
@@ -245,6 +223,8 @@ def _work_reopen(
         Parameter(help=_CURRENT_ITEM_HELP),
     ],
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkReopenInput, work_reopen_sync
+
     emit(work_reopen_sync(WorkReopenInput(work_id=work_id)))
 
 
@@ -264,6 +244,8 @@ def _work_rename(
         Parameter(help="New name (slug) for the work item when the first names the item."),
     ] = "",
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkRenameInput, work_rename_sync
+
     # One argument renames the session's current item, the way `git branch -m <new>`
     # renames the checked-out branch; two name the item first.
     work_id, new_name = (work_id, new_name) if new_name else ("", work_id)
@@ -278,6 +260,8 @@ def _work_rename(
 
 
 def _work_clear(emit: Emitter) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkClearInput, work_clear_sync
+
     emit(work_clear_sync(WorkClearInput(chat_id=_runtime_chat_id())))
 
 
@@ -295,6 +279,8 @@ def _work_task_dir(
         ),
     ] = False,
 ) -> None:
+    from meridian.lib.ops.work_lifecycle import WorkTaskDirInput, work_task_dir_sync
+
     output = work_task_dir_sync(
         WorkTaskDirInput(
             task_dir=task_dir,
@@ -308,10 +294,14 @@ def _work_task_dir(
 
 
 def _work_current(emit: Emitter) -> None:
+    from meridian.lib.ops.context import WorkCurrentInput, work_current_sync
+
     emit(work_current_sync(WorkCurrentInput()))
 
 
 def _work_root(emit: Emitter) -> None:
+    from meridian.lib.ops.context import WorkRootInput, work_root_sync
+
     emit(work_root_sync(WorkRootInput()))
 
 
@@ -322,6 +312,8 @@ def _work_path(
         Parameter(help="Relative path under the active work scope."),
     ],
 ) -> None:
+    from meridian.lib.ops.context import WorkPathInput, work_path_sync
+
     emit(work_path_sync(WorkPathInput(relpath=relpath)))
 
 

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from meridian.lib.autosync.clones import require_outside_clone
 from meridian.lib.catalog.mars_cli import MarsRoot
 from meridian.lib.config.context_config import ContextConfig
-from meridian.lib.context.resolved import ResolvedContext
+from meridian.lib.context.resolved import ContextBackend, IndexedContextBackend, ResolvedContext
 from meridian.lib.context.resolver import (
     ResolvedContext as ResolvedContextEntry,
 )
@@ -296,30 +296,19 @@ class WorkPathOutput(BaseModel):
         return self.path
 
 
-def _resolve_runtime_context(
-    project_root: Path,
-    runtime_root: Path,
-    *,
-    chat_id: str | None = None,
-) -> ResolvedContext:
-
-    normalized_chat_id = (chat_id or "").strip()
-    return ResolvedContext.from_environment(
-        explicit_project_root=project_root,
-        explicit_runtime_root=runtime_root,
-        explicit_chat_id=normalized_chat_id or None,
-    )
-
-
 def resolve_active_work_scope(
     project_root: Path,
     runtime_root: Path,
     *,
     chat_id: str | None = None,
+    backend: ContextBackend | None = None,
 ) -> WorkScope | None:
-
-    resolved = _resolve_runtime_context(project_root, runtime_root, chat_id=chat_id)
-    return resolved.work_scope
+    return ResolvedContext.from_environment(
+        explicit_project_root=project_root,
+        explicit_runtime_root=runtime_root,
+        explicit_chat_id=(chat_id or "").strip() or None,
+        backend=backend,
+    ).work_scope
 
 
 def _join_scope_path(scope_dir: Path, relpath: str) -> Path:
@@ -368,9 +357,8 @@ def _validated_task_dir_path(path: str) -> Path:
 
 def _resolve_effective_task_dir_output() -> TaskDirOutput:
     authority = resolve_runtime_authority_for_read()
-    runtime_ctx = RuntimeContext.from_environment()
-    resolved = ResolvedContext.from_environment()
-    spawn_id = str(runtime_ctx.spawn_id) if runtime_ctx.spawn_id is not None else None
+    resolved = ResolvedContext.from_environment(backend=IndexedContextBackend())
+    spawn_id = str(resolved.spawn_id) if resolved.spawn_id is not None else None
     effective = resolve_effective_task_dir(
         project_root=authority.project_root,
         project_state_dir=authority.project_state_dir,
@@ -439,7 +427,11 @@ def context_sync(input: ContextInput) -> ContextOutput:
     authority = resolve_runtime_authority_for_read()
     runtime_root = authority.runtime_root
     resolved_runtime_context = (
-        _resolve_runtime_context(authority.project_root, runtime_root)
+        ResolvedContext.from_environment(
+            explicit_project_root=authority.project_root,
+            explicit_runtime_root=runtime_root,
+            backend=IndexedContextBackend(),
+        )
         if runtime_root is not None
         else None
     )
@@ -499,6 +491,7 @@ def context_dir_sync(name: str) -> str:
     resolved = ResolvedContext.from_environment(
         explicit_project_root=authority.project_root,
         explicit_runtime_root=authority.runtime_root,
+        backend=IndexedContextBackend(),
     )
     path = resolved.context_dir(name)
     return path.as_posix() if path is not None else ""
@@ -511,7 +504,9 @@ def work_current_sync(input: WorkCurrentInput) -> WorkCurrentOutput:
     runtime_root = authority.runtime_root
     if runtime_root is None:
         return WorkCurrentOutput(work_dir=None)
-    scope = resolve_active_work_scope(authority.project_root, runtime_root)
+    scope = resolve_active_work_scope(
+        authority.project_root, runtime_root, backend=IndexedContextBackend()
+    )
 
     return WorkCurrentOutput(work_dir=scope.root.as_posix() if scope is not None else None)
 
