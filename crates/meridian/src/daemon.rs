@@ -13,6 +13,7 @@ use tokio::{
     io::BufReader,
     net::{UnixListener, UnixStream},
     sync::{mpsc, oneshot},
+    task::{JoinHandle, JoinSet},
 };
 use uuid::Uuid;
 
@@ -26,7 +27,7 @@ use crate::{
 };
 
 type Key = (Option<String>, Uuid);
-type Respond = oneshot::Sender<Reply>;
+type Respond = oneshot::Sender<Vec<u8>>;
 
 struct Call {
     token: Option<String>,
@@ -42,6 +43,28 @@ struct PendingWait {
     id: u64,
     reply: Respond,
     until: Instant,
+    delivery: Option<JoinHandle<Result<WaitDelivery>>>,
+}
+
+struct WaitDelivery {
+    reply: Vec<u8>,
+    owed: BTreeSet<Uuid>,
+    timed_out: bool,
+}
+
+struct Creating {
+    token: Option<String>,
+    caller: Option<String>,
+    request: Create,
+    request_hash: String,
+    native: Uuid,
+    id: u64,
+    reply: Respond,
+}
+
+struct Resolved {
+    request: Creating,
+    prepared: Result<launch::Prepared>,
 }
 
 struct Daemon {
@@ -52,6 +75,8 @@ struct Daemon {
     next: u64,
     creates: BTreeMap<Key, String>,
     threads: BTreeMap<String, Thread>,
+    unavailable: BTreeMap<String, String>,
+    preparing: JoinSet<Resolved>,
     live: BTreeMap<String, Run>,
     waits: Vec<PendingWait>,
 }
@@ -75,7 +100,11 @@ pub async fn serve(home: PathBuf, image: PathBuf) -> Result<()> {
     let stamp = platform::image_stamp(std::path::Path::new("/proc/self/exe"))?;
     #[cfg(not(target_os = "linux"))]
     let stamp = platform::image_stamp(&std::env::current_exe()?)?;
-    let threads = state::load_threads(&home)?;
+    let state::Loaded {
+        threads,
+        unavailable,
+        high_handle,
+    } = state::load_threads(&home)?;
     let key_path = run_dir.join("key");
     let key = match fs::symlink_metadata(&key_path) {
         Ok(_) => {
@@ -103,24 +132,8 @@ pub async fn serve(home: PathBuf, image: PathBuf) -> Result<()> {
     ensure!(key.len() == 48, "invalid daemon key");
     let real_image = std::env::current_exe()?;
     let holder = real_image.with_file_name("meridian-hold-v1");
-    let holder = if holder.is_file() {
-        holder
-    } else {
-        real_image.with_file_name("meridian-hold")
-    };
     let shim = launch::shim(&home, &image)?;
-    let next = threads
-        .keys()
-        .map(|p| {
-            p.strip_prefix('p')
-                .context("invalid handle")?
-                .parse::<u64>()
-                .map_err(Into::into)
-        })
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .max()
-        .unwrap_or(0)
+    let next = high_handle
         .checked_add(1)
         .context("handle space exhausted")?;
     let creates = threads
@@ -140,67 +153,70 @@ pub async fn serve(home: PathBuf, image: PathBuf) -> Result<()> {
         next,
         creates,
         threads,
+        unavailable,
+        preparing: JoinSet::new(),
         live: BTreeMap::new(),
         waits: Vec::new(),
     };
     let socket = platform::socket_path(&daemon.home.join("run/daemon"))?;
     platform::remove_socket(&socket)?;
-    daemon.recover().await?;
-    let mut listener = Some(UnixListener::bind(&socket)?);
+    daemon.recover()?;
+    let listener = UnixListener::bind(&socket)?;
     let (tx, mut rx) = mpsc::channel(32);
+    let mut acceptor = tokio::spawn(connections(listener, tx.clone()));
     let mut ticks = tokio::time::interval(Duration::from_millis(25));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut image_check = Instant::now();
-    let mut upgrading = false;
-    let connections = std::sync::Arc::new(tokio::sync::Semaphore::new(128));
     loop {
         tokio::select! {
-            accepted = accept(listener.as_ref()) => {
-                let stream = accepted?;
-                if let Ok(permit) = connections.clone().try_acquire_owned() {
-                    let tx = tx.clone();
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        let _ = connection(stream, tx).await;
-                    });
+            stopped = &mut acceptor => return stopped?,
+            Some(call) = rx.recv() => daemon.call(call)?,
+            Some(resolved) = daemon.preparing.join_next() => {
+                match resolved {
+                    Ok(resolved) => daemon.commit_create(resolved)?,
+                    Err(err) => eprintln!("launch worker failed: {err}"),
                 }
             }
-            Some(call) = rx.recv(), if !upgrading => daemon.call(call).await?,
             _ = ticks.tick() => {
                 if image_check.elapsed() >= Duration::from_secs(1) {
                     image_check = Instant::now();
-                    if !upgrading && platform::image_stamp(&image).ok() != Some(stamp) {
-                        upgrading = true;
-                        listener.take();
+                    if platform::image_stamp(&image).ok() != Some(stamp) {
+                        acceptor.abort();
+                        let _ = acceptor.await;
                         platform::remove_socket(&socket)?;
-                        daemon.waits.clear();
-                    } else if !upgrading && !socket.try_exists()? {
-                        listener = Some(UnixListener::bind(&socket)?);
+                        daemon.preparing.abort_all();
+                        daemon.drain().await?;
+                        break;
+                    } else if !socket.try_exists()? {
+                        let listener = UnixListener::bind(&socket)?;
+                        acceptor.abort();
+                        acceptor = tokio::spawn(connections(listener, tx.clone()));
                     }
                 }
-                daemon.tick(!upgrading).await?;
-                daemon.finish_waits()?;
-                if upgrading && !daemon.live.iter().any(|(h, run)| {
-                    let thread = &daemon.threads[h];
-                    thread.intents.values().any(|i| i.state.in_flight())
-                        || run.has_prompt_pending()
-                }) {
-                    break;
-                }
+                daemon.tick().await?;
+                daemon.finish_waits().await?;
             }
         }
     }
     Ok(())
 }
 
-async fn accept(listener: Option<&UnixListener>) -> std::io::Result<UnixStream> {
-    match listener {
-        Some(listener) => listener.accept().await.map(|(socket, _)| socket),
-        None => std::future::pending().await,
+async fn connections(listener: UnixListener, tx: mpsc::Sender<Call>) -> Result<()> {
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(128));
+    loop {
+        let (stream, _) = listener.accept().await?;
+        if let Ok(permit) = permits.clone().try_acquire_owned() {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = connection(stream, tx).await;
+            });
+        }
     }
 }
 
 async fn connection(mut stream: UnixStream, tx: mpsc::Sender<Call>) -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
     let (read, mut write) = stream.split();
     let mut read = BufReader::new(read);
     let hello: Hello = tokio::time::timeout(Duration::from_secs(3), wire::read(&mut read))
@@ -221,22 +237,28 @@ async fn connection(mut stream: UnixStream, tx: mpsc::Sender<Call>) -> Result<()
     .await
     .map_err(|_| anyhow::anyhow!("daemon stopped"))?;
     tokio::select! {
-        reply = receive => wire::write(&mut write, &reply?).await?,
+        reply = receive => write.write_all(&reply?).await?,
         _ = wire::read_line(&mut read, 1) => (),
     }
     Ok(())
 }
 
 impl Daemon {
-    async fn recover(&mut self) -> Result<()> {
+    fn recover(&mut self) -> Result<()> {
         self.reconcile_cancellations()?;
         let handles: Vec<_> = self.threads.keys().cloned().collect();
         for handle in handles {
             let thread = self.threads.get_mut(&handle).unwrap();
+            if thread.fault.is_some() {
+                continue;
+            }
             match &thread.process {
-                Some(p) if p.end.is_none() => {
-                    self.live.insert(handle, Run::new(thread, None, None)?);
-                }
+                Some(p) if p.end.is_none() => match Run::new(thread, None) {
+                    Ok(run) => {
+                        self.live.insert(handle, run);
+                    }
+                    Err(err) => Self::fault(thread, err)?,
+                },
                 None if !thread.status.done() => {
                     let mut effects: Vec<_> =
                         thread.unsent_unjournaled_prompt().into_iter().collect();
@@ -251,22 +273,7 @@ impl Daemon {
                 _ => {}
             }
         }
-        let start = Instant::now();
-        loop {
-            self.tick(true).await?;
-            if self
-                .live
-                .iter()
-                .all(|(handle, run)| run.settled(&self.threads[handle]))
-            {
-                return Ok(());
-            }
-            ensure!(
-                start.elapsed() < Duration::from_secs(15),
-                "holder did not admit recovery writer"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        Ok(())
     }
 
     fn reconcile_cancellations(&mut self) -> Result<()> {
@@ -289,6 +296,32 @@ impl Daemon {
         Ok(())
     }
 
+    fn fault(thread: &mut Thread, err: anyhow::Error) -> Result<()> {
+        if err.is::<state::JournalWrite>() {
+            return Err(err);
+        }
+        let reason = format!("{err:#}");
+        eprintln!("{} faulted: {reason}", thread.birth.handle);
+        thread.append(Entry::Fault { reason })
+    }
+
+    async fn drain(&mut self) -> Result<()> {
+        // Socket writes already handed to a worker are finished or closed; a vendor
+        // acknowledgement is not our write. The successor follows the input log.
+        while self.live.values().any(Run::has_writes) {
+            for (handle, run) in &mut self.live {
+                if run.has_writes() {
+                    let thread = self.threads.get_mut(handle).unwrap();
+                    if let Err(err) = run.finish_io(thread).await {
+                        Self::fault(thread, err)?;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(())
+    }
+
     fn ancestor_cancelled(&self, handle: &str) -> bool {
         let mut current = Some(handle);
         while let Some(handle) = current {
@@ -303,17 +336,24 @@ impl Daemon {
         false
     }
 
-    async fn tick(&mut self, accept_new: bool) -> Result<()> {
+    async fn tick(&mut self) -> Result<()> {
         let mut done = Vec::new();
         let mut idle = Vec::new();
         for (handle, run) in &mut self.live {
             let thread = self.threads.get_mut(handle).unwrap();
-            run.tick(thread, accept_new)
-                .await
-                .with_context(|| format!("following holder for {handle}"))?;
+            if let Err(err) = run.tick(thread).await {
+                Self::fault(thread, err)?;
+                done.push(handle.clone());
+                continue;
+            }
             if thread.process.as_ref().unwrap().end.is_some() {
-                if run.reap()? {
-                    done.push(handle.clone());
+                match run.reap() {
+                    Ok(false) => (),
+                    Ok(true) => done.push(handle.clone()),
+                    Err(err) => {
+                        Self::fault(thread, err)?;
+                        done.push(handle.clone());
+                    }
                 }
             } else if let Some(o) = &thread.outcome
                 && o.status == Status::Ok
@@ -329,7 +369,7 @@ impl Daemon {
         idle.sort_unstable();
         let excess = idle.len().saturating_sub(4);
         for (_, handle) in idle.into_iter().take(excess) {
-            self.live.get_mut(&handle).unwrap().stop(false).await;
+            self.live.get_mut(&handle).unwrap().stop(false, false);
         }
         Ok(())
     }
@@ -350,7 +390,7 @@ impl Daemon {
         )
     }
 
-    fn authenticate(&self, token: Option<String>) -> Result<Option<String>> {
+    fn authenticate(&self, token: Option<&str>) -> Result<Option<String>> {
         let Some(token) = token else {
             return Ok(None);
         };
@@ -374,6 +414,8 @@ impl Daemon {
         ensure!(
             process.number == number
                 && process.end.is_none()
+                && thread.fault.is_none()
+                && self.live.get(handle).is_some_and(|r| !r.recovering())
                 && matches!(holder::lock_status(&thread.log())?, Lock::Held),
             "invalid or ended thread token"
         );
@@ -397,14 +439,14 @@ impl Daemon {
         false
     }
 
-    async fn call(&mut self, call: Call) -> Result<()> {
+    fn call(&mut self, call: Call) -> Result<()> {
         let Call {
             token,
             python,
             request: Request { id, input, op },
             reply,
         } = call;
-        let caller = match (token, &python) {
+        let caller = match (token.as_deref(), &python) {
             (Some(_), Some(_)) => {
                 send_error(
                     reply,
@@ -428,7 +470,18 @@ impl Daemon {
                 let Some((request, reply)) = decode::<Create>(input, reply, id) else {
                     return Ok(());
                 };
-                self.create(caller, python, request, id, reply).await?;
+                self.create(
+                    Creating {
+                        token,
+                        caller,
+                        request,
+                        request_hash: String::new(),
+                        native: Uuid::new_v4(),
+                        id,
+                        reply,
+                    },
+                    python,
+                )?;
             }
             "spawn.show" => {
                 let Some((target, reply)) = decode::<Target>(input, reply, id) else {
@@ -436,6 +489,11 @@ impl Daemon {
                 };
                 if self.accessible(caller.as_deref(), &target.handle) {
                     let mut value = show(&self.threads[&target.handle]);
+                    let recovering = self.live.get(&target.handle).is_some_and(Run::recovering);
+                    if recovering {
+                        send_error(reply, id, "recovering", "thread is recovering");
+                        return Ok(());
+                    }
                     value["open_asks"] = json!(
                         self.live
                             .get(&target.handle)
@@ -444,6 +502,10 @@ impl Daemon {
                             .collect::<Vec<_>>()
                     );
                     send_ok(reply, id, value);
+                } else if caller.is_none()
+                    && let Some(reason) = self.unavailable.get(&target.handle)
+                {
+                    send_error(reply, id, "journal_unavailable", reason);
                 } else {
                     send_error(reply, id, "not_found", "no accessible thread");
                 }
@@ -458,7 +520,7 @@ impl Daemon {
                 let Some((request, reply)) = decode::<wire::Answer>(input, reply, id) else {
                     return Ok(());
                 };
-                self.answer(caller, request, id, reply).await?;
+                self.answer(caller, request, id, reply)?;
             }
             "spawn.cancel" => {
                 let Some((request, reply)) = decode::<Cancel>(input, reply, id) else {
@@ -471,48 +533,28 @@ impl Daemon {
         Ok(())
     }
 
-    async fn create(
-        &mut self,
-        caller: Option<String>,
-        python: Option<PythonCaller>,
-        mut request: Create,
-        id: u64,
-        reply: Respond,
-    ) -> Result<()> {
-        let request_hash = state::hash(&serde_json::to_vec(&(
+    fn create(&mut self, mut creating: Creating, python: Option<PythonCaller>) -> Result<()> {
+        let request = &creating.request;
+        creating.request_hash = state::hash(&serde_json::to_vec(&(
             &request.cwd,
             &request.agent,
             &request.prompt,
             &request.model,
             &request.desc,
         ))?);
-        if self.key_elsewhere(&caller, request.key, "create") {
-            send_error(
-                reply,
-                id,
-                "request_key_conflict",
-                "key already used with another operation",
-            );
+        if let Some(prior) = self.check_create_key(&creating) {
+            send_reply(creating.reply, prior);
             return Ok(());
         }
-        let key = (caller.clone(), request.key);
-        if let Some(handle) = self.creates.get(&key) {
-            let thread = &self.threads[handle];
-            if thread.birth.request_hash != request_hash {
-                send_error(
-                    reply,
-                    id,
-                    "request_key_conflict",
-                    "key already used with different input",
-                );
-            } else {
-                send_ok(reply, id, show(thread));
-            }
-            return Ok(());
-        }
+        let Creating {
+            ref caller,
+            ref mut request,
+            id,
+            ..
+        } = creating;
         if request.env.contains_key(wire::PYTHON_BOUNDARY) || request.prompt.len() > 1024 * 1024 {
             send_error(
-                reply,
+                creating.reply,
                 id,
                 "invalid_input",
                 "Python caller or oversized prompt",
@@ -520,19 +562,99 @@ impl Daemon {
             return Ok(());
         }
         let env = launch::filtered(std::mem::take(&mut request.env));
-        let native = Uuid::new_v4();
+        let home = self.home.clone();
         let parent = caller
             .as_ref()
-            .and_then(|key| self.threads.get(key))
+            .and_then(|name| self.threads.get(name))
             .map(|thread| thread.process.as_ref().unwrap().recipe.limits.clone());
-        if caller
-            .as_deref()
-            .is_some_and(|handle| self.ancestor_cancelled(handle))
-        {
-            send_error(reply, id, "launch_refused", "caller has been cancelled");
+        self.preparing.spawn(async move {
+            let prepared = launch::resolve(
+                &home,
+                &creating.request,
+                python,
+                parent,
+                env,
+                creating.native,
+            )
+            .await;
+            Resolved {
+                request: creating,
+                prepared,
+            }
+        });
+        Ok(())
+    }
+
+    fn check_create_key(&self, creating: &Creating) -> Option<Reply> {
+        let Creating {
+            caller,
+            request,
+            request_hash,
+            id,
+            ..
+        } = creating;
+        let id = *id;
+        if self.key_elsewhere(caller, request.key, "create") {
+            return Some(error(
+                id,
+                "request_key_conflict",
+                "key already used with another operation",
+            ));
+        }
+        let key = (caller.clone(), request.key);
+        if let Some(handle) = self.creates.get(&key) {
+            let thread = &self.threads[handle];
+            if thread.birth.request_hash != *request_hash {
+                return Some(error(
+                    id,
+                    "request_key_conflict",
+                    "key already used with different input",
+                ));
+            }
+            return Some(Reply::Ok {
+                id,
+                ok: show(thread),
+            });
+        }
+        None
+    }
+
+    fn commit_create(&mut self, resolved: Resolved) -> Result<()> {
+        let Resolved {
+            request: creating,
+            prepared,
+        } = resolved;
+        if creating.reply.is_closed() {
             return Ok(());
         }
-        let prepared = launch::resolve(&self.home, &request, python, parent, env, native).await;
+        if let Some(prior) = self.check_create_key(&creating) {
+            send_reply(creating.reply, prior);
+            return Ok(());
+        }
+        let Creating {
+            request,
+            caller,
+            token,
+            native,
+            request_hash,
+            id,
+            reply,
+        } = creating;
+        if let Some(token) = token.as_deref() {
+            if self.authenticate(Some(token)).is_err() {
+                send_error(
+                    reply,
+                    id,
+                    "invalid_token",
+                    "thread ended during launch resolution",
+                );
+                return Ok(());
+            }
+            if self.ancestor_cancelled(caller.as_deref().unwrap()) {
+                send_error(reply, id, "launch_refused", "caller has been cancelled");
+                return Ok(());
+            }
+        }
         let launch::Prepared {
             project_id,
             recipe,
@@ -545,19 +667,18 @@ impl Daemon {
                 return Ok(());
             }
         };
-        if let Some(thread) = caller.as_ref().and_then(|p| self.threads.get(p))
-            && !matches!(holder::lock_status(&thread.log())?, Lock::Held)
-        {
+        let key = (caller.clone(), request.key);
+        let handle = format!("p{}", self.next);
+        let Some(next) = self.next.checked_add(1) else {
             send_error(
                 reply,
                 id,
-                "invalid_token",
-                "thread ended during launch resolution",
+                "handle_space_exhausted",
+                "thread handle space exhausted",
             );
             return Ok(());
-        }
-        let handle = format!("p{}", self.next);
-        self.next = self.next.checked_add(1).context("handle space exhausted")?;
+        };
+        self.next = next;
         let dir = self
             .home
             .join("state/projects")
@@ -576,36 +697,41 @@ impl Daemon {
             request_key: request.key,
             request_hash,
         };
-        let mut thread = state::create_thread(dir, birth)?;
-        let runs = thread.dir.join("runs");
-        fs::create_dir_all(&runs)?;
-        let mut number = 1;
-        while runs.join(format!("{number}.log")).try_exists()? {
-            number += 1;
-        }
-        let token = self.token(&handle, number);
-        let env = launch::child_env(env, &self.home, &self.shim, token)?;
+        let mut thread = match state::create_thread(dir, birth) {
+            Ok(thread) => thread,
+            Err(err) if err.is::<state::JournalWrite>() => return Err(err),
+            Err(err) => {
+                send_error(reply, id, "launch_refused", format!("{err:#}"));
+                return Ok(());
+            }
+        };
+        let number = 1;
         thread.append(Entry::Start { number, recipe })?;
         crash("after_journal_start");
-        let log = thread.log();
-        let process = thread.process.as_ref().unwrap();
-        let socket = platform::socket_path(&log)?;
-        for file in files {
-            state::atomic(&file.path, file.contents.as_bytes())?;
+        let run = (|| {
+            let mut run = Run::new(&thread, Some(request.prompt))?;
+            let cwd = thread.process.as_ref().unwrap().recipe.cwd.clone();
+            let argv = thread.process.as_ref().unwrap().recipe.argv.clone();
+            let log = thread.log();
+            let socket = platform::socket_path(&log)?;
+            let holder = self.holder.clone();
+            let token = self.token(&handle, number);
+            let env = launch::child_env(env, &self.home, &self.shim, token)?;
+            run.launch(tokio::task::spawn_blocking(move || {
+                for file in files {
+                    state::atomic(&file.path, file.contents.as_bytes())?;
+                }
+                fs::create_dir_all(log.parent().unwrap())?;
+                holder::start(&holder, &log, &socket, &cwd, &argv, env)
+            }));
+            Ok(run)
+        })();
+        match run {
+            Ok(run) => {
+                self.live.insert(handle.clone(), run);
+            }
+            Err(err) => Self::fault(&mut thread, err)?,
         }
-        let launched = holder::start(
-            &self.holder,
-            &log,
-            &socket,
-            &process.recipe.cwd,
-            &process.recipe.argv,
-            env,
-        );
-        let run = match launched {
-            Ok(launched) => Run::new(&thread, Some(launched), Some(request.prompt))?,
-            Err(_) => Run::new(&thread, None, None)?,
-        };
-        self.live.insert(handle.clone(), run);
         let value = show(&thread);
         self.threads.insert(handle.clone(), thread);
         self.creates.insert(key, handle);
@@ -661,7 +787,7 @@ impl Daemon {
         })
     }
 
-    async fn answer(
+    fn answer(
         &mut self,
         caller: Option<String>,
         request: wire::Answer,
@@ -708,9 +834,17 @@ impl Daemon {
                 send_error(reply, id, "not_answerable", "ask is not open for an answer");
                 return Ok(());
             };
-            let intent = run
-                .answer(thread, meridian_harness::AskId(ask), Some((caller, key)))
-                .await?;
+            let intent = match run.answer(thread, meridian_harness::AskId(ask), Some((caller, key)))
+            {
+                Ok(intent) => intent,
+                Err(err) => {
+                    let reason = format!("{err:#}");
+                    Self::fault(thread, err)?;
+                    self.live.remove(&handle);
+                    send_error(reply, id, "thread_faulted", reason);
+                    return Ok(());
+                }
+            };
             send_ok(
                 reply,
                 id,
@@ -748,9 +882,22 @@ impl Daemon {
         let existing = caller
             .as_ref()
             .and_then(|c| self.threads.get(c))
-            .and_then(|t| t.waits.get(&request.key));
+            .and_then(|t| t.waits.get(&request.key))
+            .map(|(input, timeout, handles)| (input, *timeout, handles))
+            .or_else(|| {
+                self.waits
+                    .iter()
+                    .find(|wait| wait.caller == caller && wait.request.key == request.key)
+                    .map(|wait| {
+                        (
+                            &wait.request.handles,
+                            wait.request.timeout_ms,
+                            &wait.handles,
+                        )
+                    })
+            });
         let handles = if let Some((original, timeout_ms, handles)) = existing {
-            if *original != request.handles || *timeout_ms != request.timeout_ms {
+            if *original != request.handles || timeout_ms != request.timeout_ms {
                 send_error(
                     reply,
                     id,
@@ -764,7 +911,8 @@ impl Daemon {
             self.threads
                 .values()
                 .filter(|t| {
-                    t.birth.parent.as_ref() == caller.as_ref()
+                    !t.status.done()
+                        && t.birth.parent.as_ref() == caller.as_ref()
                         && Some(&t.birth.handle) != caller.as_ref()
                 })
                 .map(|t| t.birth.handle.clone())
@@ -788,13 +936,35 @@ impl Daemon {
             id,
             reply,
             until,
+            delivery: None,
         });
     }
 
-    fn finish_waits(&mut self) -> Result<()> {
+    async fn finish_waits(&mut self) -> Result<()> {
         let mut open = Vec::new();
-        for wait in std::mem::take(&mut self.waits) {
+        for mut wait in std::mem::take(&mut self.waits) {
             if wait.reply.is_closed() {
+                continue;
+            }
+            if let Some(job) = wait.delivery.take() {
+                if !job.is_finished() {
+                    wait.delivery = Some(job);
+                    open.push(wait);
+                    continue;
+                }
+                match job
+                    .await
+                    .context("preparing wait reply")
+                    .and_then(|result| result)
+                {
+                    Ok(delivery) => self.deliver_wait(wait, delivery)?,
+                    Err(err) => send_error(
+                        wait.reply,
+                        wait.id,
+                        "wait_delivery_failed",
+                        format!("{err:#}"),
+                    ),
+                }
                 continue;
             }
             let timed_out = wait.handles.iter().any(|h| !self.threads[h].status.done());
@@ -802,22 +972,13 @@ impl Daemon {
                 open.push(wait);
                 continue;
             }
-            if self.key_elsewhere(&wait.caller, wait.request.key, "wait") {
-                send_error(
-                    wait.reply,
-                    wait.id,
-                    "request_key_conflict",
-                    "key already used with another operation",
-                );
-                continue;
-            }
             let mut rows = Vec::new();
             let mut owed = BTreeSet::new();
+            let mut reports = Vec::new();
             for handle in &wait.handles {
                 let thread = &self.threads[handle];
-                let mut value = show(thread);
                 if thread.status == Status::Ok {
-                    value["report"] = Value::String(fs::read_to_string(thread.report())?);
+                    reports.push(thread.report());
                 }
                 if thread.status.done()
                     && wait.caller.is_some()
@@ -825,41 +986,75 @@ impl Daemon {
                 {
                     owed.insert(thread.birth.prompt_id);
                 }
-                rows.push(value);
+                rows.push(show(thread));
             }
-            if let Some(parent) = wait.caller.as_ref().and_then(|c| self.threads.get_mut(c)) {
-                owed.retain(|id| !parent.consumed.contains(id));
-                if let Some((original, timeout_ms, handles)) = parent.waits.get(&wait.request.key)
-                    && (*original != wait.request.handles
-                        || *timeout_ms != wait.request.timeout_ms
-                        || *handles != wait.handles)
-                {
-                    send_error(
-                        wait.reply,
-                        wait.id,
-                        "request_key_conflict",
-                        "key already used with different input",
+            let id = wait.id;
+            wait.delivery = Some(tokio::task::spawn_blocking(move || {
+                for path in reports {
+                    let file = fs::File::open(&path)
+                        .with_context(|| format!("cannot open report {}", path.display()))?;
+                    ensure!(
+                        file.metadata()?.is_file(),
+                        "not a report file: {}",
+                        path.display()
                     );
-                    continue;
                 }
-                // A timeout is a checkpoint, never a partial consumption.
-                if !timed_out && !owed.is_empty() && !parent.waits.contains_key(&wait.request.key) {
-                    parent.append(Entry::Consumed {
-                        key: wait.request.key,
-                        input: wait.request.handles,
-                        timeout_ms: wait.request.timeout_ms,
-                        handles: wait.handles,
-                        prompts: owed.into_iter().collect(),
-                    })?;
-                }
-            }
-            send_ok(
-                wait.reply,
-                wait.id,
-                json!({ "threads": rows, "timed_out": timed_out }),
-            );
+                let ok = json!({ "threads": rows, "timed_out": timed_out });
+                let reply = wire::encode(&Reply::Ok { id, ok })?;
+                Ok(WaitDelivery {
+                    reply,
+                    owed,
+                    timed_out,
+                })
+            }));
+            open.push(wait);
         }
         self.waits = open;
+        Ok(())
+    }
+
+    fn deliver_wait(&mut self, wait: PendingWait, delivery: WaitDelivery) -> Result<()> {
+        if self.key_elsewhere(&wait.caller, wait.request.key, "wait") {
+            send_error(
+                wait.reply,
+                wait.id,
+                "request_key_conflict",
+                "key already used with another operation",
+            );
+            return Ok(());
+        }
+        let WaitDelivery {
+            reply,
+            mut owed,
+            timed_out,
+        } = delivery;
+        if let Some(parent) = wait.caller.as_ref().and_then(|c| self.threads.get_mut(c)) {
+            owed.retain(|id| !parent.consumed.contains(id));
+            if let Some((original, timeout_ms, handles)) = parent.waits.get(&wait.request.key)
+                && (*original != wait.request.handles
+                    || *timeout_ms != wait.request.timeout_ms
+                    || *handles != wait.handles)
+            {
+                send_error(
+                    wait.reply,
+                    wait.id,
+                    "request_key_conflict",
+                    "key already used with different input",
+                );
+                return Ok(());
+            }
+            // A timeout is a checkpoint, never a partial consumption.
+            if !timed_out && !owed.is_empty() && !parent.waits.contains_key(&wait.request.key) {
+                parent.append(Entry::Consumed {
+                    key: wait.request.key,
+                    input: wait.request.handles,
+                    timeout_ms: wait.request.timeout_ms,
+                    handles: wait.handles,
+                    prompts: owed.into_iter().collect(),
+                })?;
+            }
+        }
+        let _ = wait.reply.send(reply);
         Ok(())
     }
 }
@@ -873,26 +1068,47 @@ fn show(t: &Thread) -> Value {
         "model": p.and_then(|p| p.recipe.model.as_ref()),
         "native_session_id": t.native_bound.then_some(t.birth.native_id), "intents": t.intents.values().collect::<Vec<_>>(),
         "process_numbers": p.map(|p| vec![p.number]).unwrap_or_default(),
-        "process": if exit.is_some() { "dormant" } else if p.is_some() { "open" } else { "not_started" },
+        "process": if t.fault.is_some() { "faulted" } else if exit.is_some() { "dormant" } else if p.is_some() { "open" } else { "not_started" },
         "exit": exit,
         "cost_usd": t.outcome.as_ref().and_then(|o| o.cost_usd),
-        "reason": t.outcome.as_ref().and_then(|o| o.reason.as_ref()),
+        "reason": t.fault.as_ref().or_else(|| t.outcome.as_ref().and_then(|o| o.reason.as_ref())),
         "report_path": (t.status == Status::Ok).then(|| t.report()),
     })
 }
 
-fn send_error(reply: Respond, id: u64, code: &str, message: impl Into<String>) {
-    let _ = reply.send(Reply::Error {
+fn error(id: u64, code: &str, message: impl Into<String>) -> Reply {
+    Reply::Error {
         id,
         error: Error {
             code: code.into(),
             message: message.into(),
         },
-    });
+    }
 }
+
+fn send_error(reply: Respond, id: u64, code: &str, message: impl Into<String>) {
+    send_reply(reply, error(id, code, message));
+}
+
 fn send_ok(reply: Respond, id: u64, ok: Value) {
-    let _ = reply.send(Reply::Ok { id, ok });
+    send_reply(reply, Reply::Ok { id, ok });
 }
+
+fn send_reply(reply: Respond, value: Reply) {
+    let id = match &value {
+        Reply::Ok { id, .. } | Reply::Error { id, .. } => *id,
+    };
+    let bytes = wire::encode(&value).unwrap_or_else(|_| {
+        wire::encode(&error(
+            id,
+            "reply_too_large",
+            "daemon reply exceeds the wire limit",
+        ))
+        .expect("fixed fallback fits the protocol")
+    });
+    let _ = reply.send(bytes);
+}
+
 fn decode<T: serde::de::DeserializeOwned>(
     input: Value,
     reply: Respond,

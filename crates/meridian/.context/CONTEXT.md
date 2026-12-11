@@ -16,20 +16,31 @@ in Python's store. Restrict the workspace by real path before choosing that root
 
 | Rule | Check |
 |---|---|
-| Never send a prompt twice: authorize on one journaled UUID, then use only logged evidence after a crash; never call the adapter's send path on a retry. | [intent model](../../../specs/intent.qnt), [daemon restart test](../tests/restart.rs); matrix: `test_before_send`, `test_holder_accepted`, `test_queued`, `test_mid_turn`, `test_answer_written`, `test_answer_journaled` |
-| Curtail a surviving harness only after proving the holder's lock is free. On Linux pin the target with pidfd before checking the recorded birth and signal through that same fd. A committed exit records leader status separately from cleanup. On holder loss certify cleanup only if the group is verified empty (never signal it); on macOS leave the leader unsignalled and report incomplete. | [holder model](../../../specs/holder.qnt), [holder tests](../../meridian-hold/tests/kill.rs); matrix: `test_holder_death`, `test_delayed_start`, `test_cancel_during_start` |
-| One writer per file, one journal append for all effects of one source log line. A torn journal tail is truncated by the next writer. | [replay model](../../../specs/replay.qnt), [holder writer fence](../../meridian-hold/.context/CONTEXT.md), matrix: `test_log_enospc`, `test_journal_enospc`, `test_successful_exit_while_down`, `test_failed_exit_while_down`, `test_image_replacement` |
+| Never send a prompt twice: authorize on one journaled UUID, then use only logged evidence after a crash; never call the adapter's send path on a retry. | [intent model](../../../specs/intent.qnt), matrix: `test_before_send`, `test_holder_accepted`, `test_queued`, `test_mid_turn`, `test_answer_written`, `test_answer_journaled`, `test_late_answer_on_replay` |
+| Curtail a surviving harness only after proving the holder's lock is free. On Linux pin the target with pidfd before checking the recorded birth and signal through that same fd. A committed exit records leader status separately from cleanup. On holder loss certify cleanup only if the group is verified empty (never signal it); on macOS leave the leader unsignalled and report incomplete. | [holder model](../../../specs/holder.qnt), [holder tests](../../meridian-hold/tests/kill.rs); matrix: `test_holder_death`, `test_group_survives_holder_loss`, `test_delayed_start`, `test_cancel_during_start` |
+| One writer per file, one journal append for all effects of one source log line. A torn journal tail is truncated by the next writer. | [replay model](../../../specs/replay.qnt), [holder writer fence](../../meridian-hold/.context/CONTEXT.md), matrix: `test_log_enospc`, `test_journal_enospc`, `test_successful_exit_while_down`, `test_failed_exit_while_down`, `test_image_replacement`, `test_replace_while_sent` |
 | A durable cancel on an ancestor stops all open descendant processes, even when their prompts already succeeded. Published successful reports remain readable. | matrix: `test_cancel_during_start`, `test_cancel_cascade_after_crash` |
 | No environment in a journal, input file, report mechanism, or command arguments. Filter the request's environment, not the daemon's. The launch token is passed only through the child environment; the POSIX local client forwards it in the socket hello. | [environment projection](../src/launch.rs), [token and recipe](../src/daemon.rs); `test_mid_turn` checks the client marker reaches only the harness, not the persisted thread |
 | The native session is Claude's: launch with a preassigned native UUID without disabling session persistence. | [adapter launch tests](../../meridian-harness/tests/claude/launch.rs); matrix: `test_live_queued`, `test_live_mid_turn` require a result bound to the reserved ID. Bare-Claude resume is a separate acceptance check. |
 
 Pass 1 folds the journals into memory. Its append-sized replay callback carries
 the journal byte offset for a future index transaction. Pass 2 admits a new log
-writer or proves the log lock is free. The Claude adapter must replay the entire
+writer or proves the log lock is free. A journal that cannot be replayed is
+preserved in place and excluded from service; `spawn show` reports the reason
+to the owner without reusing its handle. Recovery runs independently for each
+open run. Show refuses that run while the writer and log are being recovered
+(the CLI retries); callers can operate on unrelated runs. A run-level failure
+is recorded as `thread.faulted` in its own journal. A fault is not evidence that
+its process exited. The Claude adapter must replay the entire
 open log to reconstruct transient correlation state; suppress journal effects
 through the recorded cursor. Never classify a missing input before handoff.
 Publish the final result file before journaling its successful outcome, so replay
-can safely republish the same content after any interrupted write.
+can safely republish the same content after any interrupted write. The actor owns
+journal commits; launch resolution, holder admission, bounded log reads, report
+publication, frame writes and holder-loss cleanup run as separate jobs. An
+upgrade stops accepting and drains daemon-owned launch, report and frame writes,
+not acknowledgements from Claude. The successor follows a logged input without
+resending it.
 
 ## Limits of the proof
 
@@ -47,7 +58,10 @@ can safely republish the same content after any interrupted write.
   unsandboxed code as the same user. Full native sandbox projection is outside
   the proof: the Claude launch does not supply native tools or MCP access.
 - Only an owed Rust parent's wait records consumption, and only on completion;
-  Python floor callers and owners read. Push delivery, continued prompts,
+  Python floor callers and owners read. Wait replies carry local report paths
+  instead of report bodies; the daemon checks readability and the wire size
+  before consuming, and the CLI reads the bodies for text and JSON output. With
+  no handles, wait selects only unfinished direct children. Push delivery, continued prompts,
   session hand-off and SQLite are not in this build.
 - Warm idle retention is five minutes and capped at **four** as a placeholder.
   Evict the oldest idle process first. Close stdin rather than send a signal on
@@ -73,7 +87,9 @@ test modes are inferred from the prompt when the mode variable is absent;
 ## Run the kill matrix
 
 From the workspace root, build both profiles so [the matrix](../tests/kill/matrix.py)
-can replace a running debug installation with a different release build. Use a
+can replace a running debug installation with a different release build. To
+test with release as the original, explicitly set `MATRIX_REPLACEMENT_BIN` to
+the debug build (or another different build). Use a
 private target directory when other processes might build without crash points.
 
 ```sh

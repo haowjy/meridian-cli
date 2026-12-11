@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs::{File, OpenOptions},
-    io::{self, BufRead as _, BufReader},
+    io::{self, BufRead as _, BufReader, Read as _},
     os::{
         fd::AsRawFd,
         unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -56,7 +56,13 @@ pub fn start(
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(log.with_extension("holder.stderr"))?,
+        );
     unsafe {
         command.pre_exec(move || {
             // Never make the daemon's own descriptor inheritable.
@@ -67,7 +73,9 @@ pub fn start(
             }
         });
     }
-    let child = command.spawn()?;
+    let child = command
+        .spawn()
+        .with_context(|| format!("starting {}", holder.display()))?;
     super::crash("before_holder_answer");
     Ok(Launch { child, _lock: file })
 }
@@ -230,7 +238,11 @@ impl Reader {
         })
     }
     pub fn next(&mut self) -> Result<Option<Record>> {
-        self.reader.read_until(b'\n', &mut self.buf)?;
+        let max = CAP + 64;
+        (&mut self.reader)
+            .take(max.saturating_sub(self.buf.len()) as u64)
+            .read_until(b'\n', &mut self.buf)?;
+        ensure!(self.buf.len() < max, "oversized holder log record");
         if self.buf.last() != Some(&b'\n') {
             return Ok(None);
         }

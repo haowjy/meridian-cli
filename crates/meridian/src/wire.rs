@@ -9,7 +9,7 @@ use uuid::Uuid;
 pub const TOKEN: &str = "MERIDIAN_NEXT_TOKEN";
 pub const HOME: &str = "MERIDIAN_NEXT_HOME";
 pub const PYTHON_BOUNDARY: &str = "_MERIDIAN_CALLER_BOUNDARY";
-const LIMIT: usize = 4 * 1024 * 1024;
+pub const LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
@@ -141,8 +141,13 @@ pub async fn read<T: serde::de::DeserializeOwned>(
         .transpose()
 }
 pub async fn write(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -> Result<()> {
+    writer.write_all(&encode(value)?).await?;
+    Ok(())
+}
+
+pub fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(value)?;
     bytes.push(b'\n');
-    writer.write_all(&bytes).await?;
-    Ok(())
+    ensure!(bytes.len() <= LIMIT, "protocol line too large");
+    Ok(bytes)
 }

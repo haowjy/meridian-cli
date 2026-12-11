@@ -76,7 +76,7 @@ pub async fn main(command: Command) -> Result<()> {
             } else {
                 image
             };
-            let value = request(
+            let mut value = request(
                 &home,
                 &image,
                 Request {
@@ -86,6 +86,21 @@ pub async fn main(command: Command) -> Result<()> {
                 },
             )
             .await?;
+            if op == "spawn.wait" {
+                for row in value["threads"]
+                    .as_array_mut()
+                    .context("missing threads in daemon reply")?
+                {
+                    if row.get("report").is_none()
+                        && let Some(path) = row["report_path"].as_str()
+                    {
+                        row["report"] = Value::String(
+                            fs::read_to_string(path)
+                                .with_context(|| format!("cannot read report {path}"))?,
+                        );
+                    }
+                }
+            }
             if as_json {
                 println!("{}", serde_json::to_string(&value)?);
             } else if op == "spawn.create" {
@@ -203,6 +218,14 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
                 .await;
                 match exchanged {
                     Ok(Some(Reply::Ok { id, ok })) if id == request.id => return Ok(ok),
+                    Ok(Some(Reply::Error { id, error }))
+                        if id == request.id
+                            && error.code == "recovering"
+                            && start.elapsed() < Duration::from_secs(18) =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
                     Ok(Some(Reply::Error { id, error })) if id == request.id => {
                         bail!("{}: {}", error.code, error.message)
                     }

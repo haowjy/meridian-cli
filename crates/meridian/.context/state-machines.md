@@ -5,18 +5,17 @@
 ```mermaid
 stateDiagram-v2
     [*] --> replayJournals
-    replayJournals --> reconcileOpenLogs
-    reconcileOpenLogs --> reconcileOpenLogs: BUSY / wait for handoff
-    reconcileOpenLogs --> serving: every open log settled or admitted
+    replayJournals --> serving: set aside unreadable journals
     serving --> draining: executable identity changed
-    draining --> [*]: sends settled
+    draining --> [*]: daemon-owned writes settled
 ```
 
 ```mermaid
 stateDiagram-v2
     [*] --> journaledStart: journal process recipe
     journaledStart --> held: create and lock log / launch holder
-    held --> admitted: writer answer / replay
+    held --> held: BUSY / retry independently
+    held --> admitted: writer answer / fenced replay
     held --> sweeping: holder died and lock free
     journaledStart --> sweeping: missing log in recovery
     admitted --> held: writer lost
@@ -26,11 +25,17 @@ stateDiagram-v2
     admitted --> dormant: complete exit record
     closing --> dormant: complete exit record
     sweeping --> dormant: record cleanup and failed prompt
+    held --> faulted: admission timeout or invalid log
+    admitted --> faulted: per-run I/O or replay failure
 ```
 
 Cancel is a durable requested outcome even in `held`. The daemon does not
 advance to dormant because it sent a control frame; loss of the writer alone
-proves neither an exit nor a missing input.
+proves neither an exit nor a missing input. Reconcile a durable cancel against
+all open descendant processes, not just active prompts. Cancel writes an in-band
+interrupt for an active turn and closes stdin. If it is still open after two
+seconds (Python's default kill grace), the holder gets a stop with that same
+two-second TERM-to-KILL grace.
 
 ## Intent and explicit wait
 
@@ -51,14 +56,17 @@ unsettled while its holder is live. A result is separate from acceptance:
 an accepted prompt can still fail. A Claude tool answer is accepted on its
 matching tool result, not on receipt by the holder.
 An unwritten answer is final as `not_sent` for that intent, not for the ask.
-Replay leaves the ask open. Only a new caller request authorizes another answer.
+Replay leaves the ask open. A new intent, including an automatic deny, can
+answer it. A complete input logged after withdrawal is unknown, not not-sent.
 
 ```mermaid
 stateDiagram-v2
     [*] --> waiting
     waiting --> checkpoint: timeout / keep pending
-    waiting --> read: owner or non-parent
-    waiting --> consumed: owed parent / append receipt
+    waiting --> deliverable: report paths verified and reply encoded
+    waiting --> refused: unreadable report or oversized reply
+    deliverable --> read: owner or non-parent
+    deliverable --> consumed: owed parent / append receipt
     consumed --> replied
     read --> replied
     checkpoint --> replied

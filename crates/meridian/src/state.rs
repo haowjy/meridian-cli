@@ -12,6 +12,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+#[derive(Debug)]
+pub struct JournalWrite(anyhow::Error);
+
+impl std::fmt::Display for JournalWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "journal commit failed: {:#}", self.0)
+    }
+}
+
+impl std::error::Error for JournalWrite {}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Limits {
     pub sandbox: Sandbox,
@@ -155,6 +166,8 @@ pub enum Entry {
     Reconciled { effects: Vec<Effect> },
     #[serde(rename = "prompt.cancel_requested")]
     Cancel { key: Option<(Option<String>, Uuid)> },
+    #[serde(rename = "thread.faulted")]
+    Fault { reason: String },
     #[serde(rename = "wait.consumed")]
     Consumed {
         key: Uuid,
@@ -181,6 +194,7 @@ pub struct Thread {
     pub native_bound: bool,
     pub outcome: Option<Outcome>,
     pub cancelled: bool,
+    pub fault: Option<String>,
     pub waits: BTreeMap<Uuid, (Vec<String>, u64, Vec<String>)>,
     pub cancel_keys: BTreeSet<(Option<String>, Uuid)>,
     pub consumed: BTreeSet<Uuid>,
@@ -197,6 +211,7 @@ impl Thread {
             native_bound: false,
             outcome: None,
             cancelled: false,
+            fault: None,
             waits: BTreeMap::new(),
             cancel_keys: BTreeSet::new(),
             consumed: BTreeSet::new(),
@@ -232,6 +247,16 @@ impl Thread {
             Entry::Cancel { key } => {
                 self.cancelled = true;
                 self.cancel_keys.extend(key);
+            }
+            Entry::Fault { reason } => {
+                self.fault = Some(reason);
+                if !self.status.done() {
+                    self.status = if self.cancelled {
+                        Status::Cancelled
+                    } else {
+                        Status::Failed
+                    };
+                }
             }
             Entry::Consumed {
                 key,
@@ -284,8 +309,9 @@ impl Thread {
     }
 
     pub fn append(&mut self, entry: Entry) -> Result<()> {
-        append(&self.dir.join("journal.jsonl"), &entry)?;
-        self.apply(entry)
+        append(&self.dir.join("journal.jsonl"), &entry)
+            .and_then(|()| self.apply(entry))
+            .map_err(|e| JournalWrite(e.context(self.dir.display().to_string())).into())
     }
 
     pub fn unsent_unjournaled_prompt(&self) -> Option<Effect> {
@@ -313,42 +339,106 @@ pub fn create_thread(dir: PathBuf, birth: Birth) -> Result<Thread> {
     let entry = Entry::Born(birth);
     let mut bytes = serde_json::to_vec(&entry)?;
     bytes.push(b'\n');
-    atomic(&dir.join("journal.jsonl"), &bytes)?;
+    atomic(&dir.join("journal.jsonl"), &bytes).map_err(JournalWrite)?;
     let Entry::Born(birth) = entry else {
         unreachable!()
     };
     Ok(Thread::new(dir, birth))
 }
 
-pub fn load_threads(home: &Path) -> Result<BTreeMap<String, Thread>> {
+pub struct Loaded {
+    pub threads: BTreeMap<String, Thread>,
+    pub unavailable: BTreeMap<String, String>,
+    pub high_handle: u64,
+}
+
+pub fn load_threads(home: &Path) -> Result<Loaded> {
     let projects = home.join("state/projects");
     fs::create_dir_all(&projects)?;
-    let mut threads = BTreeMap::new();
+    let mut loaded = Loaded {
+        threads: BTreeMap::new(),
+        unavailable: BTreeMap::new(),
+        high_handle: 0,
+    };
     for project in fs::read_dir(projects)? {
         let project = project?;
         let dirs = match fs::read_dir(project.path().join("threads")) {
             Ok(dirs) => dirs,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                eprintln!("skipping journals in {}: {e}", project.path().display());
+                continue;
+            }
         };
         for dir in dirs {
             let dir = dir?;
-            if let Some(thread) = load_thread(dir.path())? {
-                ensure!(
-                    dir.file_name() == thread.birth.handle.as_str()
-                        && project.file_name() == thread.birth.project.as_str(),
-                    "journal identity disagrees with its path"
-                );
-                ensure!(
-                    threads
-                        .insert(thread.birth.handle.clone(), thread)
-                        .is_none(),
-                    "duplicate handle"
-                );
+            let file_name = dir.file_name();
+            let Some(handle) = file_name.to_str() else {
+                continue;
+            };
+            let Some(number) = handle
+                .strip_prefix('p')
+                .and_then(|id| id.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if number == 0 || number == u64::MAX || handle != format!("p{number}") {
+                eprintln!("invalid thread handle in {}", dir.path().display());
+                continue;
+            }
+            loaded.high_handle = loaded.high_handle.max(number);
+            let read = load_thread(dir.path()).and_then(|thread| {
+                if let Some(thread) = &thread {
+                    ensure!(
+                        handle == thread.birth.handle
+                            && project.file_name() == thread.birth.project.as_str(),
+                        "journal identity disagrees with its path"
+                    );
+                    ensure!(
+                        !loaded.threads.contains_key(handle)
+                            && !loaded.unavailable.contains_key(handle),
+                        "duplicate handle"
+                    );
+                }
+                Ok(thread)
+            });
+            match read {
+                Ok(Some(thread)) => {
+                    loaded.threads.insert(handle.to_owned(), thread);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let reason = format!("{}: {err:#}", dir.path().display());
+                    eprintln!("unavailable journal {reason}");
+                    loaded.threads.remove(handle);
+                    loaded.unavailable.insert(handle.to_owned(), reason);
+                }
             }
         }
     }
-    Ok(threads)
+    // A malformed ancestry must not introduce a cycle into access or cancellation.
+    let bad: Vec<_> = loaded
+        .threads
+        .iter()
+        .filter_map(|(handle, thread)| {
+            let parent = thread
+                .birth
+                .parent
+                .as_deref()?
+                .strip_prefix('p')?
+                .parse::<u64>()
+                .ok()?;
+            let number: u64 = handle[1..].parse().expect("validated handle");
+            (parent >= number).then(|| handle.clone())
+        })
+        .collect();
+    for handle in bad {
+        let thread = loaded.threads.remove(&handle).unwrap();
+        let reason = format!("{}: invalid journal ancestry", thread.dir.display());
+        eprintln!("unavailable journal {reason}");
+        loaded.unavailable.insert(handle, reason);
+    }
+    Ok(loaded)
 }
 
 // Keep offsets at the replay boundary so an index can commit a row and its cursor together.

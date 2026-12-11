@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     process::Child,
     time::{Duration, Instant},
@@ -9,30 +10,47 @@ use meridian_harness::{
     Control, Decision, Exit, HarnessEvent, HolderAction, Input, Intent as HarnessIntent, IntentId,
     IntentRef, LogRecord, Output, StdioMachine, TurnOutcome, claude,
 };
-use tokio::net::UnixStream;
+use tokio::{net::UnixStream, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
     crash,
-    holder::{self, Body, Identity, Launch, Lock, Reader},
+    holder::{self, Admission, Body, Identity, Launch, Lock, Reader, Record},
     launch, platform,
     state::{self, Effect, End, Entry, Intent, IntentState, Outcome, Status, Thread},
 };
 
 pub struct Run {
     socket: PathBuf,
+    work: Option<Work>,
+    admission: Option<Admission>,
+    start_failure: Option<String>,
     launched: Option<Launch>,
     child: Option<Child>,
     reader: Option<Reader>,
+    batch: Option<(VecDeque<Record>, bool)>,
     machine: claude::Machine,
     identity: Option<Identity>,
     writer: Option<UnixStream>,
     prompt: Option<String>,
     delay_until: Instant,
     admit_by: Instant,
+    admitted: bool,
     last_admission: Option<Instant>,
     ending: Ending,
+    cancel_fallback_at: Option<Instant>,
     saw_stream: bool,
+}
+
+type Batch = (Option<Reader>, VecDeque<Record>, bool);
+
+enum Work {
+    Launch(JoinHandle<Result<Launch>>),
+    Admit(JoinHandle<Result<Option<Admission>>>),
+    Frame(JoinHandle<Result<UnixStream>>, Option<Ending>),
+    Sweep(JoinHandle<Result<bool>>),
+    Read(JoinHandle<Result<Batch>>),
+    Report(JoinHandle<Result<()>>, Box<Entry>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,31 +70,102 @@ enum Action {
 }
 
 impl Run {
-    pub fn new(thread: &Thread, launched: Option<Launch>, prompt: Option<String>) -> Result<Self> {
-        let delay = if launched.is_some() {
+    pub fn new(thread: &Thread, prompt: Option<String>) -> Result<Self> {
+        let delay = if prompt.is_some() {
             launch::test_number("MERIDIAN_NEXT_TEST_HOLDER_DELAY_MS").unwrap_or(0)
         } else {
             0
         };
         Ok(Self {
             socket: platform::socket_path(&thread.log())?,
-            launched,
+            launched: None,
+            work: None,
+            admission: None,
+            start_failure: None,
             child: None,
             reader: None,
+            batch: None,
             machine: claude::Machine::default(),
             identity: None,
             writer: None,
             prompt,
             delay_until: Instant::now() + Duration::from_millis(delay),
             admit_by: Instant::now() + Duration::from_millis(delay) + Duration::from_secs(15),
+            admitted: false,
             last_admission: None,
             ending: Ending::Open,
+            cancel_fallback_at: None,
             saw_stream: false,
         })
     }
 
-    pub fn settled(&self, thread: &Thread) -> bool {
-        self.writer.is_some() || thread.process.as_ref().is_some_and(|p| p.end.is_some())
+    pub fn launch(&mut self, task: JoinHandle<Result<Launch>>) {
+        self.work = Some(Work::Launch(task));
+    }
+
+    pub fn recovering(&self) -> bool {
+        !self.admitted
+    }
+
+    pub fn has_writes(&self) -> bool {
+        matches!(
+            self.work,
+            Some(Work::Launch(_) | Work::Frame(..) | Work::Report(..))
+        )
+    }
+
+    // Work that affects another owner never waits inside the daemon's state writer.
+    pub async fn finish_io(&mut self, thread: &mut Thread) -> Result<bool> {
+        let Some(work) = &self.work else {
+            return Ok(true);
+        };
+        let ready = match work {
+            Work::Launch(job) => job.is_finished(),
+            Work::Admit(job) => job.is_finished(),
+            Work::Frame(job, _) => job.is_finished(),
+            Work::Sweep(job) => job.is_finished(),
+            Work::Read(job) => job.is_finished(),
+            Work::Report(job, _) => job.is_finished(),
+        };
+        if !ready {
+            return Ok(false);
+        }
+        match self.work.take().unwrap() {
+            Work::Launch(job) => match job.await? {
+                Ok(launch) => self.launched = Some(launch),
+                Err(err) => {
+                    self.start_failure = Some(format!("holder launch failed: {err:#}"));
+                    self.prompt = None;
+                }
+            },
+            Work::Admit(job) => self.admission = job.await??,
+            Work::Frame(job, ending) => match job.await? {
+                Ok(writer) => {
+                    self.writer = Some(writer);
+                    if let Some(ending) = ending {
+                        self.ending = ending;
+                    }
+                }
+                Err(_) => {
+                    self.admitted = false;
+                    self.admit_by = Instant::now() + Duration::from_secs(15);
+                }
+            },
+            Work::Sweep(job) => {
+                self.end_lost(thread, job.await??)?;
+                platform::remove_socket(&self.socket)?;
+            }
+            Work::Read(job) => {
+                let (reader, records, complete) = job.await??;
+                self.reader = reader;
+                self.batch = Some((records, complete));
+            }
+            Work::Report(job, entry) => {
+                job.await??;
+                thread.append(*entry)?;
+            }
+        }
+        Ok(true)
     }
 
     pub fn reap(&mut self) -> Result<bool> {
@@ -89,99 +178,108 @@ impl Run {
         Ok(true)
     }
 
-    pub async fn tick(&mut self, thread: &mut Thread, accept_new: bool) -> Result<()> {
+    pub async fn tick(&mut self, thread: &mut Thread) -> Result<()> {
         self.reap()?;
-        if thread
-            .process
-            .as_ref()
-            .context("missing process")?
-            .end
-            .is_some()
-        {
+        if !self.finish_io(thread).await? || thread.process.as_ref().unwrap().end.is_some() {
             return Ok(());
         }
         if let Some(launch) = &mut self.launched
-            && launch.child.try_wait()?.is_some()
+            && let Some(status) = launch.child.try_wait()?
         {
+            self.start_failure = Some(format!(
+                "holder exited during admission: {status}; see holder stderr"
+            ));
             self.launched = None;
         }
         if self.writer.is_none() {
-            match holder::lock_status(&thread.log())? {
-                Lock::Held => {
-                    if Instant::now() < self.delay_until {
-                        return Ok(());
-                    }
-                    if self
-                        .last_admission
-                        .is_some_and(|t| t.elapsed() < Duration::from_millis(40))
-                    {
-                        return Ok(());
-                    }
-                    self.last_admission = Some(Instant::now());
-                    let Some(admission) = holder::admit(&self.socket).await? else {
-                        if Instant::now() >= self.admit_by
-                            && let Some(mut launch) = self.launched.take()
+            if let Some(admission) = self.admission.take() {
+                if !self.read(thread, Some(admission.seq))? {
+                    self.admission = Some(admission);
+                    return Ok(());
+                }
+                let reader = self.reader.as_ref().context("admission without a log")?;
+                ensure!(
+                    reader.seq == admission.seq
+                        && reader.end == admission.end
+                        && self.identity.as_ref() == Some(&admission.identity),
+                    "admission does not match log"
+                );
+                if let Some(Launch { child, .. }) = self.launched.take() {
+                    self.child = Some(child);
+                }
+                self.writer = Some(admission.socket);
+                self.admitted = true;
+                self.restart_intents(thread)?;
+            } else {
+                match holder::lock_status(&thread.log())? {
+                    Lock::Held => {
+                        let now = Instant::now();
+                        if now < self.delay_until {
+                            return Ok(());
+                        }
+                        ensure!(now < self.admit_by, "holder did not admit a writer");
+                        if self
+                            .last_admission
+                            .is_none_or(|t| t.elapsed() >= Duration::from_millis(40))
                         {
-                            let mut log = Reader::open(thread.log())?;
-                            ensure!(
-                                log.next()?.is_none(),
-                                "holder has a log but did not admit its launcher"
-                            );
-                            launch.child.kill()?;
-                            launch.child.wait()?;
+                            self.last_admission = Some(now);
+                            let socket = self.socket.clone();
+                            self.work = Some(Work::Admit(tokio::spawn(async move {
+                                holder::admit(&socket).await
+                            })));
                         }
                         return Ok(());
-                    };
-                    if let Some(Launch { child, .. }) = self.launched.take() {
-                        self.child = Some(child);
                     }
-                    self.read(thread, Some(admission.seq))?;
-                    let reader = self.reader.as_ref().context("admission without a log")?;
-                    ensure!(
-                        reader.seq == admission.seq
-                            && reader.end == admission.end
-                            && self.identity.as_ref() == Some(&admission.identity),
-                        "admission does not match log"
-                    );
-                    self.writer = Some(admission.socket);
-                    self.restart_intents(thread)?;
-                }
-                Lock::Missing | Lock::Free => {
-                    self.read(thread, None)?;
-                    if thread.process.as_ref().unwrap().end.is_none() {
-                        let complete = self
-                            .identity
-                            .as_ref()
-                            .map(Identity::sweep)
-                            .transpose()?
-                            .unwrap_or(true);
-                        self.end_lost(thread, complete)?;
-                        platform::remove_socket(&self.socket)?;
+                    Lock::Missing | Lock::Free => {
+                        if self.read(thread, None)?
+                            && thread.process.as_ref().unwrap().end.is_none()
+                        {
+                            if let Some(identity) = self.identity.take() {
+                                self.work =
+                                    Some(Work::Sweep(tokio::task::spawn_blocking(move || {
+                                        identity.sweep()
+                                    })));
+                            } else {
+                                self.end_lost(thread, true)?;
+                            }
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
             }
         }
-        self.read(thread, None)?;
+        let caught_up = self.read(thread, None)?;
+        if !caught_up && (!thread.cancelled || self.work.is_some()) {
+            return Ok(());
+        }
         if thread.process.as_ref().unwrap().end.is_some() {
             self.writer = None;
             return Ok(());
         }
-        // An EOF between the read and lock check is fenced by a second read on the next tick.
+        // If the holder exited during the read, re-read behind the free lock next tick.
         if !matches!(holder::lock_status(&thread.log())?, Lock::Held) {
             self.writer = None;
+            self.admitted = false;
+            self.admit_by = Instant::now() + Duration::from_secs(15);
             return Ok(());
         }
-        match self.plan(thread, accept_new, state::now_ms()) {
+        match self.plan(thread, state::now_ms()) {
             Action::None => {}
             Action::Stop => {
                 self.prompt.take();
-                self.stop(true).await;
+                let interrupt = !thread.status.done()
+                    && thread
+                        .intents
+                        .get(&thread.birth.prompt_id)
+                        .is_some_and(|intent| {
+                            matches!(intent.state, IntentState::Sent | IntentState::Accepted)
+                        });
+                self.stop(true, interrupt);
             }
-            Action::Close => self.stop(false).await,
+            Action::Close => self.stop(false, false),
             Action::FailUnstarted => {
                 self.end_unstarted(thread)?;
-                self.stop(false).await;
+                self.stop(false, false);
             }
             Action::SendPrompt => {
                 let text = self.prompt.take().expect("pending prompt");
@@ -200,11 +298,10 @@ impl Run {
                         text,
                     },
                     "after_frame_written",
-                )
-                .await?;
+                )?;
             }
             Action::DenyAsk(ask) => {
-                self.answer(thread, ask, None).await?;
+                self.answer(thread, ask, None)?;
             }
         }
         Ok(())
@@ -216,6 +313,7 @@ impl Run {
 
     pub fn answerable(&self, thread: &Thread, ask: &str) -> bool {
         self.writer.is_some()
+            && self.work.is_none()
             && !thread.cancelled
             && !thread.status.done()
             && self.open_asks().any(|id| id == ask)
@@ -225,7 +323,7 @@ impl Run {
                 .any(|i| i.ask.as_deref() == Some(ask) && i.state != IntentState::NotSent)
     }
 
-    pub async fn answer(
+    pub fn answer(
         &mut self,
         thread: &mut Thread,
         ask: meridian_harness::AskId,
@@ -249,12 +347,11 @@ impl Run {
                 },
             },
             "after_answer_written",
-        )
-        .await?;
+        )?;
         Ok(id)
     }
 
-    fn plan(&self, thread: &Thread, allow_answers: bool, now_ms: u64) -> Action {
+    fn plan(&self, thread: &Thread, now_ms: u64) -> Action {
         if thread.cancelled {
             return Action::Stop;
         }
@@ -265,13 +362,10 @@ impl Run {
             if !thread.intents.contains_key(&thread.birth.prompt_id) {
                 return Action::FailUnstarted;
             }
-            if allow_answers
-                && let Some(ask) = self.machine.open_asks().find(|ask| {
-                    !thread.intents.values().any(|intent| {
-                        intent.ask.as_deref() == Some(&ask.id.0)
-                            && intent.state != IntentState::NotSent
-                    })
-                })
+            if let Some(ask) = self
+                .machine
+                .open_asks()
+                .find(|ask| self.answerable(thread, &ask.id.0))
             {
                 return Action::DenyAsk(ask.id.clone());
             }
@@ -308,26 +402,21 @@ impl Run {
             signal: None,
             incomplete_cleanup: !complete,
         })));
-        let mut effects = self.effects(thread, outputs, false)?;
-        effects.extend(thread.unsent_unjournaled_prompt());
-        for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
-            if !effects
-                .iter()
-                .any(|e| matches!(e, Effect::IntentState { id, .. } if *id == intent.id))
-            {
-                effects.push(Effect::IntentState {
-                    id: intent.id,
-                    state: if intent.state == IntentState::Sent {
-                        IntentState::Unknown
-                    } else {
-                        IntentState::NotSent
-                    },
-                });
-            }
-        }
+        let (mut effects, _) = self.effects(thread, outputs, false);
+        end_intents(thread, &mut effects);
         for effect in &mut effects {
-            if let Effect::ProcessEnded(end) = effect {
-                end.reason = Some("holder failed; exit status unknown".into());
+            match effect {
+                Effect::ProcessEnded(end) => {
+                    end.reason = Some(
+                        self.start_failure
+                            .clone()
+                            .unwrap_or_else(|| "holder failed; exit status unknown".into()),
+                    );
+                }
+                Effect::PromptEnded(outcome) if self.start_failure.is_some() => {
+                    outcome.reason = self.start_failure.clone();
+                }
+                _ => {}
             }
         }
         thread.append(Entry::Reconciled { effects })
@@ -337,27 +426,62 @@ impl Run {
         self.ending == Ending::Open
     }
 
-    pub fn has_prompt_pending(&self) -> bool {
-        self.prompt.is_some()
-    }
-    pub async fn stop(&mut self, terminate: bool) {
-        let (target, control) = if terminate {
-            (Ending::Stopping, Control::Stop)
-        } else {
-            (Ending::Closing, Control::CloseStdin)
-        };
-        if self.ending >= target {
+    pub fn stop(&mut self, terminate: bool, interrupt: bool) {
+        if self.ending == Ending::Stopping || self.work.is_some() || self.writer.is_none() {
             return;
         }
-        if let Some(writer) = &mut self.writer {
-            if holder::frame(writer, HolderAction::Control(control))
-                .await
-                .is_ok()
-            {
-                self.ending = target;
-            } else {
-                self.writer = None;
+        if self.ending == Ending::Open {
+            let mut actions = Vec::new();
+            if interrupt {
+                actions.extend(
+                    self.step(Input::Intent(HarnessIntent::Interrupt {
+                        id: IntentId(Uuid::new_v4().to_string()),
+                    }))
+                    .into_iter()
+                    .filter_map(|output| match output {
+                        Output::Holder(action) => Some(action),
+                        _ => None,
+                    }),
+                );
             }
+            actions.push(HolderAction::Control(Control::CloseStdin));
+            self.frames(actions, None, Some(Ending::Closing));
+        } else if terminate {
+            // Give the in-band interrupt and EOF a chance to flush the native transcript.
+            let fallback_at = self
+                .cancel_fallback_at
+                .get_or_insert_with(|| Instant::now() + holder::KILL_GRACE);
+            if Instant::now() >= *fallback_at {
+                self.frames(
+                    vec![HolderAction::Control(Control::Stop)],
+                    None,
+                    Some(Ending::Stopping),
+                );
+            }
+        }
+    }
+
+    fn frames(
+        &mut self,
+        actions: Vec<HolderAction>,
+        point: Option<&'static str>,
+        ending: Option<Ending>,
+    ) {
+        if !actions.is_empty()
+            && let Some(mut writer) = self.writer.take()
+        {
+            self.work = Some(Work::Frame(
+                tokio::spawn(async move {
+                    for action in actions {
+                        holder::frame(&mut writer, action).await?;
+                        if let Some(point) = point {
+                            crash(point);
+                        }
+                    }
+                    Ok(writer)
+                }),
+                ending,
+            ));
         }
     }
 
@@ -367,27 +491,24 @@ impl Run {
         outputs
     }
 
-    async fn send_intent(
+    fn send_intent(
         &mut self,
         thread: &mut Thread,
         intent: HarnessIntent,
-        point: &str,
+        point: &'static str,
     ) -> Result<()> {
         let outputs = self.step(Input::Intent(intent));
         let mut facts = Vec::new();
+        let mut actions = Vec::new();
         for output in outputs {
             if let Output::Holder(action) = output {
-                if let Some(writer) = &mut self.writer {
-                    match holder::frame(writer, action).await {
-                        Ok(()) => crash(point),
-                        Err(_) => self.writer = None,
-                    }
-                }
+                actions.push(action);
             } else {
                 facts.push(output);
             }
         }
-        let effects = self.effects(thread, facts, false)?;
+        self.frames(actions, Some(point), None);
+        let (effects, _) = self.effects(thread, facts, false);
         if !effects.is_empty() {
             thread.append(Entry::Reconciled { effects })?;
         }
@@ -405,7 +526,7 @@ impl Run {
             })
             .collect();
         let outputs = self.step(Input::Restarted { pending });
-        let effects = self.effects(thread, outputs, false)?;
+        let (effects, _) = self.effects(thread, outputs, false);
         let not_sent = effects.iter().any(|e| matches!(e, Effect::IntentState { id, state: IntentState::NotSent } if *id == thread.birth.prompt_id));
         let mut effects = effects;
         if not_sent && !thread.status.done() {
@@ -422,28 +543,17 @@ impl Run {
         Ok(())
     }
 
-    fn read(&mut self, thread: &mut Thread, through: Option<u64>) -> Result<()> {
-        if self.reader.is_none() {
-            match Reader::open(thread.log()) {
-                Ok(reader) => self.reader = Some(reader),
-                Err(e)
-                    if e.downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    return Ok(());
-                }
-                Err(e) => return Err(e),
-            }
-        }
+    fn read(&mut self, thread: &mut Thread, through: Option<u64>) -> Result<bool> {
+        let Some((mut records, complete)) = self.batch.take() else {
+            let reader = self.reader.take();
+            let path = thread.log();
+            self.work = Some(Work::Read(tokio::task::spawn_blocking(move || {
+                read_batch(path, reader, through)
+            })));
+            return Ok(false);
+        };
         let cursor = thread.process.as_ref().unwrap().cursor.0;
-        loop {
-            let reader = self.reader.as_mut().unwrap();
-            if through.is_some_and(|seq| reader.seq >= seq) {
-                break;
-            }
-            let Some(record) = reader.next()? else {
-                break;
-            };
+        while let Some(record) = records.pop_front() {
             let Body::Log(log) = record.body else {
                 let Body::Start(identity) = record.body else {
                     unreachable!()
@@ -469,38 +579,42 @@ impl Run {
             if exiting {
                 crash("after_exit_seen");
             }
-            let mut effects = self.effects(thread, outputs, true)?;
+            let (mut effects, report) = self.effects(thread, outputs, true);
             if exiting {
-                effects.extend(thread.unsent_unjournaled_prompt());
-                for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
-                    if !effects
-                        .iter()
-                        .any(|e| matches!(e, Effect::IntentState { id, .. } if *id == intent.id))
-                    {
-                        effects.push(Effect::IntentState {
-                            id: intent.id,
-                            state: if intent.state == IntentState::Sent {
-                                IntentState::Unknown
-                            } else {
-                                IntentState::NotSent
-                            },
-                        });
-                    }
-                }
+                end_intents(thread, &mut effects);
             }
             if !effects.is_empty() {
-                thread.append(Entry::Log {
+                let entry = Entry::Log {
                     seq: record.seq,
                     end: record.end,
                     effects,
-                })?;
+                };
+                if let Some(report) = report {
+                    crash("before_report_written");
+                    let path = thread.report();
+                    self.work = Some(Work::Report(
+                        tokio::task::spawn_blocking(move || {
+                            state::atomic(&path, report.as_bytes())
+                        }),
+                        Box::new(entry),
+                    ));
+                    self.batch = Some((records, complete));
+                    return Ok(false);
+                }
+                thread.append(entry)?;
             }
         }
-        Ok(())
+        Ok(complete)
     }
 
-    fn effects(&mut self, thread: &Thread, outputs: Vec<Output>, log: bool) -> Result<Vec<Effect>> {
+    fn effects(
+        &mut self,
+        thread: &Thread,
+        outputs: Vec<Output>,
+        log: bool,
+    ) -> (Vec<Effect>, Option<String>) {
         let mut effects = Vec::new();
+        let mut report = None;
         for output in outputs {
             match output {
                 Output::Intent { intent, state } => {
@@ -565,8 +679,7 @@ impl Run {
                             outcome.reason =
                                 Some("harness did not bind the reserved native session ID".into());
                         } else if let Some(text) = final_text {
-                            crash("before_report_written");
-                            state::atomic(&thread.report(), text.as_bytes())?;
+                            report = Some(text);
                         } else {
                             outcome.status = Status::Failed;
                             outcome.reason = Some("harness result contained no final text".into());
@@ -595,8 +708,56 @@ impl Run {
                 _ => {}
             }
         }
-        Ok(effects)
+        (effects, report)
     }
+}
+
+fn end_intents(thread: &Thread, effects: &mut Vec<Effect>) {
+    effects.extend(thread.unsent_unjournaled_prompt());
+    for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
+        if !effects
+            .iter()
+            .any(|e| matches!(e, Effect::IntentState { id, .. } if *id == intent.id))
+        {
+            effects.push(Effect::IntentState {
+                id: intent.id,
+                state: if intent.state == IntentState::Sent {
+                    IntentState::Unknown
+                } else {
+                    IntentState::NotSent
+                },
+            });
+        }
+    }
+}
+
+fn read_batch(path: PathBuf, reader: Option<Reader>, through: Option<u64>) -> Result<Batch> {
+    let mut reader = match reader {
+        Some(reader) => reader,
+        None => match Reader::open(path) {
+            Ok(reader) => reader,
+            Err(err)
+                if err
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok((None, VecDeque::new(), true));
+            }
+            Err(err) => return Err(err),
+        },
+    };
+    let mut records = VecDeque::new();
+    let start = reader.end;
+    while records.len() < 64 && reader.end - start < 1024 * 1024 {
+        if through.is_some_and(|seq| reader.seq == seq) {
+            return Ok((Some(reader), records, true));
+        }
+        let Some(record) = reader.next()? else {
+            return Ok((Some(reader), records, true));
+        };
+        records.push_back(record);
+    }
+    Ok((Some(reader), records, false))
 }
 
 pub fn outcome(

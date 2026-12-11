@@ -119,7 +119,7 @@ module intent_model {
   }
   action beginUpgrade = all { s.daemon == "ready", s' = { ...s, daemon: "upgrading" } }
   action finishUpgrade = all {
-    s.daemon == "upgrading", s.status == "absent" or finalStatus,
+    s.daemon == "upgrading",
     s' = { ...s, daemon: "down", maySend: false,
       writer: if (s.writer == "open") "old" else s.writer }
   }
