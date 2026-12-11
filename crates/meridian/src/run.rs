@@ -267,10 +267,10 @@ impl Run {
             }
             if allow_answers
                 && let Some(ask) = self.machine.open_asks().find(|ask| {
-                    !thread
-                        .intents
-                        .values()
-                        .any(|intent| intent.ask.as_deref() == Some(&ask.id.0))
+                    !thread.intents.values().any(|intent| {
+                        intent.ask.as_deref() == Some(&ask.id.0)
+                            && intent.state != IntentState::NotSent
+                    })
                 })
             {
                 return Action::DenyAsk(ask.id.clone());

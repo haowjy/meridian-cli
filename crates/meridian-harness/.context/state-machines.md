@@ -49,6 +49,8 @@ stateDiagram-v2
 ```
 
 An answer intent for an ask that is not open, or already has an answer, is not sent.
+A logged answer to an already withdrawn ask is unknown: the log proves it was
+sent but Claude no longer accepts it.
 
 ## An intent
 

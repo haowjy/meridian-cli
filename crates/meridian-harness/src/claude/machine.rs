@@ -184,17 +184,13 @@ impl Machine {
             }
             _ => return,
         };
-        if let IntentRef::Answer(ask) = &key
-            && !self.asks.contains_key(ask)
-        {
-            // Claude drops an answer to an ask it no longer holds.
-            if self.intents.get(&key) == Some(&Progress::Requested) {
-                self.settle(key, IntentState::Unknown, out);
-            }
-            return;
-        }
         if matches!(self.intents.get(&key), None | Some(Progress::Requested)) {
-            self.settle(key, IntentState::Sent, out);
+            let state = if matches!(&key, IntentRef::Answer(ask) if !self.asks.contains_key(ask)) {
+                IntentState::Unknown
+            } else {
+                IntentState::Sent
+            };
+            self.settle(key, state, out);
         }
     }
 

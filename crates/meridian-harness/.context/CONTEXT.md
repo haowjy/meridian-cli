@@ -69,3 +69,5 @@ costs instead. `result.usage` is per turn.
 Recovery reports an unwritten answer as not sent to its daemon intent, **without
 reserving the ask ID**. A fresh caller intent can answer that same open ask.
 Once an answer appears in the holder log, its ask ID cannot be used again.
+If the answer was logged after the ask closed, it is unknown on replay as well
+as live; the complete input proves it was not lost before send.
