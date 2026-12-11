@@ -137,7 +137,7 @@ impl Run {
         self.lock.take();
         let (sock, msg) = result?;
         let words: Vec<_> = msg.split_whitespace().collect();
-        assert_eq!(&words[..2], &["OK", "1"]);
+        assert_eq!(&words[..2], &["OK", "2"]);
         assert_eq!(words[4..].join(" "), self.records()[0].2);
         Ok((sock, words[2].parse().unwrap(), words[3].parse().unwrap()))
     }

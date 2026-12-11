@@ -4,7 +4,8 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, BufRead as _, BufReader, Read as _},
     os::{
-        fd::AsRawFd,
+        fd::{AsFd, AsRawFd},
+        unix::net::UnixStream as StdStream,
         unix::{fs::OpenOptionsExt, process::CommandExt},
     },
     path::{Path, PathBuf},
@@ -100,7 +101,7 @@ pub fn lock_status(log: &Path) -> Result<Lock> {
 }
 
 pub struct Admission {
-    pub socket: UnixStream,
+    pub writer: Writer,
     pub seq: u64,
     pub end: u64,
     pub identity: Identity,
@@ -142,10 +143,12 @@ async fn admission(path: &Path) -> Result<Option<Admission>> {
         return Ok(None);
     }
     let mut fields = line.split_whitespace();
-    ensure!(
-        fields.next() == Some("OK") && fields.next() == Some("1"),
-        "unsupported holder admission"
-    );
+    ensure!(fields.next() == Some("OK"), "unsupported holder admission");
+    let version = match fields.next() {
+        Some("1") => Version::V1,
+        Some("2") => Version::V2,
+        _ => bail!("unsupported holder admission"),
+    };
     let seq = fields.next().context("missing sequence")?.parse()?;
     let end = fields.next().context("missing byte offset")?.parse()?;
     let identity = Identity::parse(fields)?;
@@ -155,36 +158,76 @@ async fn admission(path: &Path) -> Result<Option<Admission>> {
         "admission does not match holder socket peer"
     );
     Ok(Some(Admission {
-        socket: reader.into_inner(),
+        writer: Writer {
+            socket: reader.into_inner(),
+            version,
+        },
         seq,
         end,
         identity,
     }))
 }
 
-pub async fn frame(socket: &mut UnixStream, action: HolderAction) -> Result<()> {
-    let body = match action {
-        HolderAction::WriteLine(line) => {
-            ensure!(
-                !line.contains('\n') && line.len() < CAP,
-                "invalid stdin frame"
-            );
-            let mut body = Vec::with_capacity(line.len() + 1);
-            body.push(b'I');
-            body.extend(line.into_bytes());
-            body
+#[derive(Clone, Copy)]
+enum Version {
+    V1,
+    V2,
+}
+
+pub struct Writer {
+    socket: UnixStream,
+    version: Version,
+}
+
+impl Writer {
+    pub fn warm_socket(&self) -> Result<Option<UnixStream>> {
+        match self.version {
+            Version::V1 => Ok(None),
+            Version::V2 => Ok(Some(UnixStream::from_std(StdStream::from(
+                self.socket.as_fd().try_clone_to_owned()?,
+            ))?)),
         }
-        HolderAction::Control(Control::CloseStdin) => vec![b'C'],
-        HolderAction::Control(Control::Stop) => [
-            b"T".as_slice(),
-            &(KILL_GRACE.as_millis() as u32).to_be_bytes(),
-        ]
-        .concat(),
-        HolderAction::Control(Control::Signal { signal }) => vec![b'S', u8::try_from(signal)?],
-    };
+    }
+
+    pub async fn frame(&mut self, action: HolderAction) -> Result<()> {
+        let body = match action {
+            HolderAction::WriteLine(line) => {
+                ensure!(
+                    !line.contains('\n') && line.len() < CAP,
+                    "invalid stdin frame"
+                );
+                let mut body = Vec::with_capacity(line.len() + 1);
+                body.push(b'I');
+                body.extend(line.into_bytes());
+                body
+            }
+            HolderAction::Control(Control::CloseStdin) => vec![b'C'],
+            HolderAction::Control(Control::Stop) => [
+                b"T".as_slice(),
+                &(KILL_GRACE.as_millis() as u32).to_be_bytes(),
+            ]
+            .concat(),
+            HolderAction::Control(Control::Signal { signal }) => vec![b'S', u8::try_from(signal)?],
+        };
+        write_frame(&mut self.socket, &body).await
+    }
+}
+
+pub async fn warm_deadline(socket: &mut UnixStream, deadline_ms: u64) -> Result<()> {
+    let mut body = [b'D'; 9];
+    body[1..].copy_from_slice(&deadline_ms.to_be_bytes());
+    if let Err(err) = write_frame(socket, &body).await {
+        // A timed-out write may have left a partial frame on the shared connection.
+        let _ = socket.shutdown().await;
+        return Err(err);
+    }
+    Ok(())
+}
+
+async fn write_frame(socket: &mut UnixStream, body: &[u8]) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(2), async {
         socket.write_all(&(body.len() as u32).to_be_bytes()).await?;
-        socket.write_all(&body).await
+        socket.write_all(body).await
     })
     .await??;
     Ok(())

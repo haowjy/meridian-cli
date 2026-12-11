@@ -30,12 +30,15 @@ every open run for recovery. A journal that cannot be replayed is preserved
 in place and excluded from service; `spawn show` reports the reason to the
 owner without reusing its handle. Admission and fenced replay, or proof that
 the log lock is free, then proceed independently for each open run. A lost
-writer or admission timeout keeps its run recovering with capped backoff.
+writer or admission timeout retries admission with capped backoff. A run
+that already completed fenced admission is settling, not restarting recovery.
 A defect such as an invalid log is recorded as `thread.faulted` in its own
 journal. Faulted
 runs with open processes still recover for cleanup, including on restart: stop
 through the lock and peer-verified holder socket, then record the exit or sweep
-behind the free lock without treating damaged records as proof of exit.
+behind the free lock without treating damaged records as proof of exit or
+missing input. The exit settles in-flight intents as unknown, and recurring
+cleanup errors are logged at most once every five seconds per run.
 The Claude adapter must replay the entire
 open log to reconstruct transient correlation state; suppress journal effects
 through the recorded cursor. Never classify a missing input before handoff.
@@ -49,8 +52,10 @@ publication, frame writes and holder-loss cleanup run as separate jobs.
 A stalled holder must not block the whole daemon. A valid Rust token for a
 recovering caller gets the retryable `recovering` error until its own run is
 admitted. Show, wait, answers and create retries that would expose a recovering
-run's state also return that error; wait checks all selected runs, including
-before delivery. New creates from an admitted or external caller can proceed
+run's state also return that error at request time. The client's retry budget
+starts on the first such reply. An accepted wait remains open until its
+selected runs settle or its own timeout expires. New creates from an admitted
+or external caller can proceed
 without waiting on unrelated runs; the initial create reply is the receipt
 for the journaled launch, not proof of admission. Cancellation by an
 authorized caller can target a recovering run because it records desired state, not a claim that
@@ -101,8 +106,10 @@ The deadline is safe at the same boundaries as a crash:
   no handles, wait selects only unfinished direct children. Push delivery, continued prompts,
   session hand-off and SQLite are not in this build.
 - Warm idle retention is five minutes and capped at **four** as a placeholder.
-  Evict the oldest idle process first. Close stdin rather than send a signal on
-  normal eviction.
+  Evict the oldest idle process first. Before publishing a successful result,
+  give a v2 holder the cache deadline so it closes stdin even if the daemon
+  stays down. A v1 holder still relies on the daemon. Normal eviction closes
+  stdin rather than sending a signal.
 - Prefer the user service manager on Linux, with main-process-only stopping so
   that replacing the daemon does not stop its holders. A Linux holder is a
   subreaper; a daemon double-forked from inside such a holder without the user

@@ -18,11 +18,15 @@ stateDiagram-v2
     held --> admitted: writer answer / fenced replay
     held --> sweeping: holder died and lock free
     journaledStart --> sweeping: missing log in recovery
-    admitted --> held: writer lost
-    closing --> held: writer lost
+    admitted --> settling: writer lost
+    warm --> settling: writer lost
+    closing --> settling: writer lost
+    settling --> admitted: writer answer / fenced replay
+    settling --> sweeping: holder died and lock free
+    settling --> dormant: read complete exit record
     admitted --> warm: result published and journaled
     admitted --> closing: cancel requested / stop
-    warm --> closing: deadline or capacity / close stdin
+    warm --> closing: holder deadline or daemon eviction / close stdin
     admitted --> dormant: complete exit record
     closing --> dormant: complete exit record
     sweeping --> dormant: record cleanup and failed prompt
@@ -35,9 +39,10 @@ stateDiagram-v2
 The client start lock serializes successors; the old daemon releases its own
 lock only on exit. Unfinished writes take the crash recovery path. While
 serving, a run awaiting admission and replay is independently recovering.
-Requests presenting its token or observing its unsettled state retry, including
-wait and repeated create. Unrelated creates proceed. Faults are visible even
-while cleanup is pending.
+Requests presenting its token or observing its recovering state retry, including
+wait and repeated create. Unrelated creates proceed. A writer loss after admission
+settles without revoking accepted waits. Faults are visible even while cleanup is
+pending.
 
 Cancel is a durable requested outcome even in `held`. The daemon does not
 advance to dormant because it sent a control frame; loss of the writer alone
@@ -56,6 +61,7 @@ stateDiagram-v2
     [*] --> journaled: assign UUID and append
     journaled --> sent: input log commits
     journaled --> notSent: fenced log has no matching input
+    journaled --> unknown: process ends with untrustworthy log
     sent --> accepted: Claude acknowledges
     sent --> unknown: harness ends without acknowledgement
     notSent --> [*]
@@ -74,7 +80,8 @@ answer it. A complete input logged after withdrawal is unknown, not not-sent.
 ```mermaid
 stateDiagram-v2
     [*] --> waiting
-    waiting --> checkpoint: timeout / keep pending
+    waiting --> waiting: selected run is settling
+    waiting --> checkpoint: timeout / no consumption
     waiting --> deliverable: report paths verified and reply encoded
     waiting --> refused: unreadable report or oversized reply
     deliverable --> read: owner or non-parent

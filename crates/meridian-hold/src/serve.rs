@@ -7,7 +7,7 @@ use std::os::{
     fd::AsRawFd,
     unix::net::{UnixListener, UnixStream},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 struct Lines {
@@ -124,7 +124,7 @@ fn accept(
         let _ = sock.write(b"BUSY\n");
         return Ok(None);
     }
-    let msg = format!("OK 1 {} {} {facts}\n", log.seq, log.end);
+    let msg = format!("OK 2 {} {} {facts}\n", log.seq, log.end);
     if sock.write(msg.as_bytes()).ok() != Some(msg.len()) {
         return Ok(None);
     }
@@ -135,6 +135,14 @@ fn accept(
         body: Vec::new(),
         pos: 0,
     }))
+}
+
+fn close_stdin(input: &mut Input, log: &mut Log) -> io::Result<()> {
+    if input.open() {
+        log.event("close", b"")?;
+        input.close();
+    }
+    Ok(())
 }
 
 pub fn run(
@@ -153,6 +161,7 @@ pub fn run(
     } = child;
     let mut input = Input::new(input);
     let mut kill_at = None;
+    let mut cache_deadline_ms: Option<u64> = None;
     let mut check_path = Instant::now();
     loop {
         if let Some(status) = group.exited()? {
@@ -181,8 +190,20 @@ pub fn run(
             }
             kill_at = None;
         }
+        if cache_deadline_ms.is_some_and(|deadline| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                >= u128::from(deadline)
+        }) {
+            cache_deadline_ms = None;
+            close_stdin(&mut input, log)?;
+        }
         if Instant::now() >= check_path {
-            socket.refresh()?;
+            if let Err(err) = socket.refresh() {
+                eprintln!("refresh holder socket: {err}");
+            }
             check_path = Instant::now() + Duration::from_secs(1);
         }
         let mut fds = [
@@ -228,8 +249,14 @@ pub fn run(
                             None
                         }
                         b'C' if data.is_empty() => {
-                            log.event("close", b"")?;
-                            input.close();
+                            cache_deadline_ms = None;
+                            close_stdin(&mut input, log)?;
+                            None
+                        }
+                        b'D' if let Ok(bytes) = data.try_into() => {
+                            let deadline = u64::from_be_bytes(bytes);
+                            cache_deadline_ms =
+                                Some(cache_deadline_ms.map_or(deadline, |old| old.min(deadline)));
                             None
                         }
                         b'S' if data.len() == 1 && data[0] > 0 => {

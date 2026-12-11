@@ -310,12 +310,12 @@ impl Daemon {
         if err.is::<state::JournalWrite>() {
             return Err(err);
         }
-        if thread.fault.is_some() {
-            return Ok(());
-        }
         let reason = format!("{err:#}");
-        eprintln!("{} faulted: {reason}", thread.birth.handle);
-        thread.append(Entry::Fault { reason })
+        if thread.fault.is_none() {
+            eprintln!("{} faulted: {reason}", thread.birth.handle);
+            thread.append(Entry::Fault { reason })?;
+        }
+        Ok(())
     }
 
     async fn drain(&self) {
@@ -347,6 +347,9 @@ impl Daemon {
         for (handle, run) in &mut self.live {
             let thread = self.threads.get_mut(handle).unwrap();
             if let Err(err) = run.tick(thread).await {
+                if thread.fault.is_some() && run.fault_log_due() {
+                    eprintln!("{handle} fault cleanup: {err:#}");
+                }
                 Self::fault(thread, err)?;
                 run.enter_fault();
             }
@@ -397,6 +400,16 @@ impl Daemon {
 
     fn recovering(&self, handle: &str) -> bool {
         self.live.get(handle).is_some_and(Run::recovering) && self.threads[handle].fault.is_none()
+    }
+
+    fn unsettled(&self, handle: &str) -> bool {
+        let thread = &self.threads[handle];
+        thread.fault.is_none()
+            && thread.process.as_ref().is_some_and(|p| p.end.is_none())
+            && self
+                .live
+                .get(handle)
+                .is_some_and(|run| run.recovering() || run.settling())
     }
 
     fn authenticate(&self, token: Option<&str>) -> std::result::Result<Option<String>, Error> {
@@ -980,10 +993,10 @@ impl Daemon {
             if wait.reply.is_closed() {
                 continue;
             }
-            if wait.caller.as_deref().is_some_and(|h| self.recovering(h))
-                || wait.handles.iter().any(|h| self.recovering(h))
-            {
-                send_reply(wait.reply, recovering(wait.id));
+            let unsettled = wait.caller.as_deref().is_some_and(|h| self.unsettled(h))
+                || wait.handles.iter().any(|h| self.unsettled(h));
+            if unsettled && Instant::now() < wait.until {
+                open.push(wait);
                 continue;
             }
             if let Some(job) = wait.delivery.take() {
@@ -1007,7 +1020,8 @@ impl Daemon {
                 }
                 continue;
             }
-            let timed_out = wait.handles.iter().any(|h| !self.threads[h].status.done());
+            let timed_out =
+                unsettled || wait.handles.iter().any(|h| !self.threads[h].status.done());
             if timed_out && Instant::now() < wait.until {
                 open.push(wait);
                 continue;
@@ -1119,7 +1133,7 @@ fn show(t: &Thread) -> Value {
 fn recovery_error() -> Error {
     Error {
         code: "recovering".into(),
-        message: "thread is recovering".into(),
+        message: "thread is recovering; check run/daemon.stderr and the thread's holder.stderr if the holder has not answered".into(),
     }
 }
 

@@ -96,6 +96,7 @@ class Matrix(unittest.TestCase):
         self.err = self.root / "diagnostics"
         self.cli = self.root / "meridian-next"
         self.holder = self.root / "meridian-hold-v1"
+        self.delayed_holder = self.root / "delayed-meridian-hold"
         self.binaries = ((self.cli, "meridian-next"), (self.holder, "meridian-hold"))
         for exe, name in self.binaries:
             shutil.copy2(BIN / name, exe)
@@ -126,10 +127,14 @@ class Matrix(unittest.TestCase):
         for volume in self.volumes:
             volume.cleanup()
 
+    @staticmethod
+    def socket_for(path):
+        digest = hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
+        return Path(f"/tmp/meridian-next-{os.getuid()}/{digest}.sock")
+
     @property
     def sock(self):
-        digest = hashlib.sha256(os.fsencode(self.home / "run/daemon")).hexdigest()[:32]
-        return Path(f"/tmp/meridian-next-{os.getuid()}/{digest}.sock")
+        return self.socket_for(self.home / "run/daemon")
 
     def cleanup_run(self):
         self.gate.unlink(missing_ok=True)
@@ -139,20 +144,40 @@ class Matrix(unittest.TestCase):
                 proc.kill()
             proc.communicate()
         # Retire even a daemon detached by a retrying CLI.
-        self.cli.unlink()
+        self.cli.unlink(missing_ok=True)
         if self.daemon and self.daemon.poll() is None:
             try:
                 self.daemon.wait(3)
             except subprocess.TimeoutExpired:
                 self.daemon.kill()
                 self.daemon.wait()
-        if self.sock.exists():
-            try:
-                until(lambda: not self.sock.exists(), 3)
-            except AssertionError:
-                with socket.socket(socket.AF_UNIX) as peer:
-                    self.assertNotEqual(peer.connect_ex(str(self.sock)), 0)
-                self.sock.unlink(missing_ok=True)
+        # A detached successor can drain after closing its listener.
+        lock = self.home / "run/daemon.lock"
+        if lock.exists():
+            with lock.open("rb") as fd:
+
+                def daemon_stopped():
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return False
+                    return True
+
+                until(daemon_stopped, 5)
+        self.sock.unlink(missing_ok=True)
+
+        # The per-case executable path identifies even a holder that never logged start.
+        rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True)
+        processes = [line.split(None, 2) for line in rows.splitlines()]
+        holder_argv = (f"{self.holder} ", f"/bin/sh {self.holder} ", f"{self.delayed_holder} ")
+        holders = {int(pid) for pid, _, argv in processes if argv.startswith(holder_argv)}
+        for pid, parent, _ in processes:
+            if int(parent) in holders and int(pid) not in holders:
+                cleanup_pid(int(pid))
+        for pid in holders:
+            cleanup_pid(pid)
+        for log in self.home.glob("state/projects/*/threads/*/runs/*.log"):
+            self.socket_for(log).unlink(missing_ok=True)
 
     def start(self, point="", delay=0):
         env = dict(
@@ -371,9 +396,10 @@ exec """
         script(
             self.holder,
             "while [ -e start-gate ]; do sleep .02; done\nexec "
-            + shlex.quote(str(BIN / "meridian-hold"))
+            + shlex.quote(str(self.delayed_holder))
             + ' "$@"',
         )
+        shutil.copy2(BIN / "meridian-hold", self.delayed_holder)
         self.start()
         self.spawn("slow")
         until(self.log.exists)
@@ -450,8 +476,6 @@ exec """
         self.spawn("silent")
         until(lambda: self.show()["intents"] and self.show()["intents"][0]["state"] == "sent")
         original = self.holder_pids()
-        for pid in original:
-            self.addCleanup(cleanup_pid, pid)
         self.replace_binaries()
         self.assertEqual(self.daemon.wait(5), 0)
         self.assertTrue(all(map(alive, original)))
@@ -546,15 +570,14 @@ exec """
             )
         ).encode()
         # A fenced writer supplies the exact complete input the old writer could have logged.
-        digest = hashlib.sha256(os.fsencode(self.log)).hexdigest()[:32]
-        socket_path = self.sock.with_name(f"{digest}.sock")
+        socket_path = self.socket_for(self.log)
 
         def log_answer():
             with socket.socket(socket.AF_UNIX) as peer:
                 peer.settimeout(5)
                 peer.connect(str(socket_path))
                 with peer.makefile("rb") as stream:
-                    if not stream.readline().startswith(b"OK 1 "):
+                    if not stream.readline().startswith((b"OK 1 ", b"OK 2 ")):
                         return False
                     frame = b"I" + answer
                     peer.sendall(len(frame).to_bytes(4, "big") + frame)

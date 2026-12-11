@@ -186,6 +186,7 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
         .transpose()?;
     let hello = Hello::new(token, python_caller()?);
     let mut start = Instant::now();
+    let mut recovery_started = None;
     let mut warned = false;
     loop {
         match connect(home, image, &path, start + STARTUP_LIMIT).await? {
@@ -228,8 +229,10 @@ async fn request(home: &Path, image: &Path, request: Request) -> Result<Value> {
                     Ok(Some(Reply::Error { id, error }))
                         if id == request.id
                             && error.code == "recovering"
-                            && start.elapsed() < Duration::from_secs(18) =>
+                            && recovery_started.get_or_insert_with(Instant::now).elapsed()
+                                < Duration::from_secs(18) =>
                     {
+                        start = Instant::now();
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     }

@@ -1,4 +1,4 @@
-# Run log and local writer, version 1
+# Run log and local writer
 
 Launch `meridian-hold LOG_FD SOCKET -- PROGRAM [ARG...]`. The launcher supplies
 the working directory, environment, normal stdio descriptors and the path
@@ -23,7 +23,9 @@ EOF, never permission to exec. All harness stdio is piped. Exec failure is
 exit 127. No socket admission occurs before release. If the socket path is
 removed, the holder recreates and verifies the directory and rebinds without
 losing the current writer. A replaced socket inode is removed only if a
-nonblocking connection probe is refused.
+nonblocking connection probe is refused. A foreign inode or a failed rebind
+is logged; the holder retains its listener and writer and retries the path
+check instead of abandoning the harness.
 
 ## Reading from a byte offset
 
@@ -63,8 +65,9 @@ holder closes the log.
 ## Writing
 
 Connect a Unix stream. Read one ASCII line: `BUSY\n` (disconnect; retry) or
-`OK 1 SEQ END HOLDER_PID HOLDER_BIRTH HARNESS_PID HARNESS_BIRTH PGID\n`.
-END is the byte just past the last committed record, SEQ its sequence. After
+`OK VERSION SEQ END HOLDER_PID HOLDER_BIRTH HARNESS_PID HARNESS_BIRTH PGID\n`.
+VERSION is 2 for holders that accept a cache deadline. Version 1 has the same
+greeting fields and run log, but does not accept that frame. END is the byte just past the last committed record, SEQ its sequence. After
 admission, read through END to classify old inputs. Reading on socket EOF or
 on connection *before* admission is too early.
 
@@ -75,6 +78,7 @@ that many bytes. First byte is the opcode:
 |---|---|---|
 | I | Any bytes except LF | Append in; write the payload plus LF to stdin in FIFO order. |
 | C | None | Refuse further inputs and close stdin after queued lines. |
+| D (v2) | Eight-byte big-endian Unix timestamp in milliseconds (u64) | Schedule the same close at the prompt cache deadline. An earlier deadline wins; writer EOF or reconnect does not reset the timer. |
 | S | One nonzero unsigned byte | Signal the harness group immediately. |
 | T | Four-byte big-endian grace in milliseconds (u32) | TERM the group, escalate to KILL after the grace if the leader is still running. Disconnect does not cancel or extend the deadline. |
 
@@ -89,7 +93,10 @@ opcodes/kinds, never reinterpret an existing one; an incompatible exchange
 requires a new protocol version. A daemon must handle the advertised version,
 not infer it from its own build. It must keep speaking v1 for as long as a
 v1 holder can be alive, and must not sweep a live holder whose greeting it
-does not parse.
+does not parse. The daemon sends D before publishing a successful result,
+so a holder can retire a reported idle harness even if no daemon returns.
+An old v1 holder still needs the daemon to enforce the deadline. D does not
+time-limit a turn that has not produced a successful result.
 
 **Handoff fence.** Receive one frame at a time; log it before reading another.
 On EOF only the partial frame is discarded. No worker can append an old

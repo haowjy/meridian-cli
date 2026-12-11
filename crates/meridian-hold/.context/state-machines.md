@@ -9,6 +9,9 @@ stateDiagram-v2
     held --> named: writeFirstLine
     named --> running: letHarnessExec
     running --> running: rebind lost socket / keep current writer
+    running --> running: path obstructed / log and retry
+    running --> closing: close frame or cache deadline / drain queued stdin
+    closing --> exited: harnessExits
     running --> exited: harnessExits
     exited --> cleaned: drain output and attempt group cleanup
     cleaned --> recorded: append status and cleanup result

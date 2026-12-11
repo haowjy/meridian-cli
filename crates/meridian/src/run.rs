@@ -10,12 +10,12 @@ use meridian_harness::{
     Control, Decision, Exit, HarnessEvent, HolderAction, Input, Intent as HarnessIntent, IntentId,
     IntentRef, LogRecord, Output, StdioMachine, TurnOutcome, claude,
 };
-use tokio::{net::UnixStream, task::JoinHandle};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::{
     crash,
-    holder::{self, Admission, Body, Identity, Launch, Lock, Reader, Record},
+    holder::{self, Admission, Body, Identity, Launch, Lock, Reader, Record, Writer},
     launch, platform,
     state::{self, Effect, End, Entry, Intent, IntentState, Outcome, Status, Thread},
 };
@@ -31,10 +31,11 @@ pub struct Run {
     batch: Option<(VecDeque<Record>, bool)>,
     machine: claude::Machine,
     identity: Option<Identity>,
-    writer: Option<UnixStream>,
+    writer: Option<Writer>,
     prompt: Option<String>,
     delay_until: Instant,
-    admitted: bool,
+    following: Following,
+    next_fault_log: Option<Instant>,
     retry_at: Instant,
     retry_delay: Duration,
     ending: Ending,
@@ -47,11 +48,11 @@ type Batch = (Option<Reader>, VecDeque<Record>, bool);
 enum Work {
     Launch(JoinHandle<Result<Launch>>),
     Admit(JoinHandle<Result<Option<Admission>>>),
-    Frame(JoinHandle<Result<UnixStream>>, Option<Ending>),
+    Frame(JoinHandle<Result<Writer>>, Option<Ending>),
     Sweep(JoinHandle<Result<bool>>),
     FaultExit(JoinHandle<Result<End>>),
     Read(JoinHandle<Result<Batch>>),
-    Report(JoinHandle<Result<()>>, Box<Entry>),
+    Report(JoinHandle<Result<Entry>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +60,13 @@ enum Ending {
     Open,
     Closing,
     Stopping,
+}
+
+#[derive(PartialEq, Eq)]
+enum Following {
+    Recovering,
+    Admitted,
+    Settling,
 }
 
 enum Action {
@@ -91,7 +99,8 @@ impl Run {
             writer: None,
             prompt,
             delay_until: Instant::now() + Duration::from_millis(delay),
-            admitted: false,
+            following: Following::Recovering,
+            next_fault_log: None,
             retry_at: Instant::now(),
             retry_delay: Duration::from_millis(40),
             ending: Ending::Open,
@@ -105,14 +114,34 @@ impl Run {
     }
 
     pub fn recovering(&self) -> bool {
-        !self.admitted
+        self.following == Following::Recovering
+    }
+
+    pub fn settling(&self) -> bool {
+        self.following == Following::Settling
+    }
+
+    fn lose_writer(&mut self) {
+        self.writer = None;
+        if self.following == Following::Admitted {
+            self.following = Following::Settling;
+        }
+    }
+
+    pub fn fault_log_due(&mut self) -> bool {
+        let now = Instant::now();
+        if self.next_fault_log.is_some_and(|next| next > now) {
+            return false;
+        }
+        self.next_fault_log = Some(now + Duration::from_secs(5));
+        true
     }
 
     pub fn writes_pending(&self) -> bool {
         match &self.work {
             Some(Work::Launch(job)) => !job.is_finished(),
             Some(Work::Frame(job, _)) => !job.is_finished(),
-            Some(Work::Report(job, _)) => !job.is_finished(),
+            Some(Work::Report(job)) => !job.is_finished(),
             _ => false,
         }
     }
@@ -129,7 +158,7 @@ impl Run {
             Work::Sweep(job) => job.is_finished(),
             Work::FaultExit(job) => job.is_finished(),
             Work::Read(job) => job.is_finished(),
-            Work::Report(job, _) => job.is_finished(),
+            Work::Report(job) => job.is_finished(),
         };
         if !ready {
             return Ok(false);
@@ -151,9 +180,7 @@ impl Run {
                         self.ending = ending;
                     }
                 }
-                Err(_) => {
-                    self.admitted = false;
-                }
+                Err(_) => self.lose_writer(),
             },
             Work::Sweep(job) => {
                 self.end_lost(thread, job.await??)?;
@@ -161,9 +188,9 @@ impl Run {
             }
             Work::FaultExit(job) => {
                 let end = job.await??;
-                thread.append(Entry::Reconciled {
-                    effects: vec![Effect::ProcessEnded(end)],
-                })?;
+                let mut effects = vec![Effect::ProcessEnded(end)];
+                end_intents(thread, &mut effects, IntentState::Unknown);
+                thread.append(Entry::Reconciled { effects })?;
                 platform::remove_socket(&self.socket)?;
             }
             Work::Read(job) => {
@@ -171,10 +198,7 @@ impl Run {
                 self.reader = reader;
                 self.batch = Some((records, complete));
             }
-            Work::Report(job, entry) => {
-                job.await??;
-                thread.append(*entry)?;
-            }
+            Work::Report(job) => thread.append(job.await??)?,
         }
         Ok(true)
     }
@@ -206,11 +230,11 @@ impl Run {
             return self.follow_fault(thread);
         }
         if self.writer.is_none() {
-            if let Some(admission) = self.admission.take() {
-                if !self.read(thread, Some(admission.seq))? {
-                    self.admission = Some(admission);
+            if let Some(seq) = self.admission.as_ref().map(|admission| admission.seq) {
+                if !self.read(thread, Some(seq))? {
                     return Ok(());
                 }
+                let admission = self.admission.take().unwrap();
                 let reader = self.reader.as_ref().context("admission without a log")?;
                 ensure!(
                     reader.seq == admission.seq
@@ -221,9 +245,9 @@ impl Run {
                 if let Some(Launch { child, .. }) = self.launched.take() {
                     self.child = Some(child);
                 }
-                self.writer = Some(admission.socket);
+                self.writer = Some(admission.writer);
                 self.retry_delay = Duration::from_millis(40);
-                self.admitted = true;
+                self.following = Following::Admitted;
                 self.restart_intents(thread)?;
             } else {
                 match holder::lock_status(&thread.log())? {
@@ -264,8 +288,7 @@ impl Run {
         }
         // If the holder exited during the read, re-read behind the free lock next tick.
         if !matches!(holder::lock_status(&thread.log())?, Lock::Held) {
-            self.writer = None;
-            self.admitted = false;
+            self.lose_writer();
             return Ok(());
         }
         match self.plan(thread, state::now_ms()) {
@@ -356,7 +379,7 @@ impl Run {
                         "admission does not match the previously verified holder"
                     );
                     self.identity = Some(admission.identity);
-                    self.writer = Some(admission.socket);
+                    self.writer = Some(admission.writer);
                 }
                 if self.writer.is_some() {
                     self.stop(true, false);
@@ -472,7 +495,7 @@ impl Run {
             incomplete_cleanup: !complete,
         })));
         let (mut effects, _) = self.effects(thread, outputs, false);
-        end_intents(thread, &mut effects);
+        end_intents(thread, &mut effects, IntentState::NotSent);
         for effect in &mut effects {
             match effect {
                 Effect::ProcessEnded(end) => {
@@ -542,7 +565,7 @@ impl Run {
             self.work = Some(Work::Frame(
                 tokio::spawn(async move {
                     for action in actions {
-                        holder::frame(&mut writer, action).await?;
+                        writer.frame(action).await?;
                         if let Some(point) = point {
                             crash(point);
                         }
@@ -650,27 +673,50 @@ impl Run {
             }
             let (mut effects, report) = self.effects(thread, outputs, true);
             if exiting {
-                end_intents(thread, &mut effects);
+                end_intents(thread, &mut effects, IntentState::NotSent);
             }
             if !effects.is_empty() {
-                let entry = Entry::Log {
-                    seq: record.seq,
-                    end: record.end,
-                    effects,
-                };
+                let (seq, end) = (record.seq, record.end);
                 if let Some(report) = report {
-                    crash("before_report_written");
+                    let writer = if let Some(admission) = &self.admission {
+                        // A result may be replayed before the full fence is read.
+                        // Verify the socket peer against the start record before arming it.
+                        ensure!(
+                            self.identity.as_ref() == Some(&admission.identity),
+                            "admission does not match log identity"
+                        );
+                        Some(&admission.writer)
+                    } else {
+                        self.writer.as_ref()
+                    };
+                    let mut lease_socket = writer.map(Writer::warm_socket).transpose()?.flatten();
                     let path = thread.report();
-                    self.work = Some(Work::Report(
+                    let handle = thread.birth.handle.clone();
+                    self.work = Some(Work::Report(tokio::spawn(async move {
+                        // Arm before making success visible; an EOF after this write
+                        // does not revoke the holder's deadline.
+                        if let Some(socket) = &mut lease_socket
+                            && let Some(outcome) = effects.iter_mut().find_map(|e| match e {
+                                Effect::PromptEnded(outcome) => Some(outcome),
+                                _ => None,
+                            })
+                            && let Err(err) =
+                                holder::warm_deadline(socket, outcome.cache_deadline_ms).await
+                        {
+                            eprintln!("{handle} setting holder cache deadline: {err:#}");
+                            outcome.cache_deadline_ms = 0;
+                        }
+                        crash("before_report_written");
                         tokio::task::spawn_blocking(move || {
                             state::atomic(&path, report.as_bytes())
-                        }),
-                        Box::new(entry),
-                    ));
+                        })
+                        .await??;
+                        Ok(Entry::Log { seq, end, effects })
+                    })));
                     self.batch = Some((records, complete));
                     return Ok(false);
                 }
-                thread.append(entry)?;
+                thread.append(Entry::Log { seq, end, effects })?;
             }
         }
         Ok(complete)
@@ -781,7 +827,7 @@ impl Run {
     }
 }
 
-fn end_intents(thread: &Thread, effects: &mut Vec<Effect>) {
+fn end_intents(thread: &Thread, effects: &mut Vec<Effect>, missing_input: IntentState) {
     effects.extend(thread.unsent_unjournaled_prompt());
     for intent in thread.intents.values().filter(|i| i.state.in_flight()) {
         if !effects
@@ -793,7 +839,7 @@ fn end_intents(thread: &Thread, effects: &mut Vec<Effect>) {
                 state: if intent.state == IntentState::Sent {
                     IntentState::Unknown
                 } else {
-                    IntentState::NotSent
+                    missing_input
                 },
             });
         }
