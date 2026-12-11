@@ -6,7 +6,7 @@ use std::os::{
     unix::{fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
 };
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -113,20 +113,23 @@ impl Run {
         Some((sock, msg))
     }
     fn writer(&mut self) -> (UnixStream, u64, usize) {
-        let (sock, msg) = until(|| {
+        self.admission().unwrap()
+    }
+    fn admission(&mut self) -> Result<(UnixStream, u64, usize), ExitStatus> {
+        let result = until(|| {
             if let Some(s) = self.holder.try_wait().unwrap() {
-                self.lock.take();
-                panic!("holder exited before answering: {s}")
+                return Some(Err(s));
             }
-            self.connect().filter(|(_, m)| m.starts_with("OK "))
+            self.connect().filter(|(_, m)| m.starts_with("OK ")).map(Ok)
         });
         // Handoff: keep our copy until admission OR observed child death. Never unlock
         // the shared description explicitly: closing just our copy preserves its lock.
         self.lock.take();
+        let (sock, msg) = result?;
         let words: Vec<_> = msg.split_whitespace().collect();
         assert_eq!(&words[..2], &["OK", "1"]);
         assert_eq!(words[4..].join(" "), self.records()[0].2);
-        (sock, words[2].parse().unwrap(), words[3].parse().unwrap())
+        Ok((sock, words[2].parse().unwrap(), words[3].parse().unwrap()))
     }
     fn bytes(&self) -> Vec<u8> {
         fs::read(self.dir.join("log")).unwrap()
@@ -176,8 +179,7 @@ impl Run {
     }
     fn killed(&mut self) {
         self.holder.kill().unwrap();
-        self.holder.wait().unwrap();
-        self.lock.take();
+        assert!(self.admission().is_err());
         self.unlocked();
     }
 }
@@ -298,11 +300,27 @@ fn killed_during_start_never_execs() {
 fn exit_without_writer() {
     let mut r = Run::launch("");
     let (mut s, _, _) = r.writer();
+    send(&mut s, b"residual");
+    let pid = until(|| {
+        fs::read_to_string(r.dir.join("residual"))
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()
+    });
     send(&mut s, b"sleep");
     s.write_all(&frame(b'C', b"")).unwrap();
     drop(s);
     r.finished("code 0");
     assert!(r.dir.join("saw-eof").exists());
+    until(|| {
+        let ps = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "stat="])
+            .output()
+            .unwrap();
+        let state = str::from_utf8(&ps.stdout).unwrap().trim();
+        (state.is_empty() || state.starts_with('Z')).then_some(())
+    });
 }
 #[test]
 fn stalled_reader_cannot_block_output() {
@@ -341,6 +359,14 @@ fn full_disk_retries_short_append() {
             .map(|n| format!("{n:06}:{:0250}", 0))
             .collect::<Vec<_>>()
     );
+    let mut r = Run::launch("exit-full");
+    let (mut s, _, _) = r.writer();
+    send(&mut s, b"quit");
+    drop(s);
+    until(|| r.bytes().ends_with(b"exit 7\tco").then_some(()));
+    assert!(File::open(r.dir.join("log")).unwrap().try_lock().is_err());
+    fs::remove_file(r.dir.join("fault")).unwrap();
+    r.finished("code 23");
 }
 #[cfg(target_os = "linux")]
 #[test]

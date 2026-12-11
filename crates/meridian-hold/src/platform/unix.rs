@@ -25,6 +25,8 @@ unsafe extern "C" {
     #[cfg(target_os = "linux")]
     fn prctl(option: c_int, ...) -> c_int;
     #[cfg(target_os = "macos")]
+    fn proc_listpids(kind: u32, group: u32, out: *mut c_void, size: c_int) -> c_int;
+    #[cfg(target_os = "macos")]
     fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, out: *mut c_void, size: c_int) -> c_int;
 }
 #[cfg(target_os = "macos")]
@@ -113,35 +115,50 @@ fn birth(pid: i32) -> io::Result<String> {
     Ok(format!("{}:{:06}", info.sec, info.usec))
 }
 
-pub struct Harness {
+pub struct Group {
     pub pid: i32,
-    pub input: Option<PipeWriter>,
+}
+pub struct Harness {
+    pub group: Group,
+    pub input: PipeWriter,
     pub out: PipeReader,
     pub err: PipeReader,
 }
 // waitid(WNOWAIT) keeps the group leader's PID reserved until the last group signal.
-impl Harness {
+impl Group {
     pub fn exited(&self) -> io::Result<Option<String>> {
         #[cfg(target_os = "linux")]
-        let (nowait, code, status) = (0x1000000, 2, if size_of::<usize>() == 8 { 6 } else { 5 });
+        const WNOWAIT: i32 = 0x1000000;
         #[cfg(target_os = "macos")]
-        let (nowait, code, status) = (0x20, 2, 5);
+        const WNOWAIT: i32 = 0x20;
+        const WEXITED: i32 = 4;
+        const WNOHANG: i32 = 1;
         #[repr(C, align(16))]
-        struct Info([i32; 32]);
-        let mut info = Info([0; 32]);
+        struct SigInfo {
+            signo: i32,
+            errno: i32,
+            code: i32,
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            union_alignment: i32,
+            pid: i32,
+            uid: u32,
+            status: i32,
+            rest: [u8; 128],
+        }
+        let mut info: SigInfo = unsafe { std::mem::zeroed() };
         checked(unsafe {
             waitid(
                 1,
                 self.pid as u32,
-                info.0.as_mut_ptr().cast(),
-                nowait | 4 | 1,
+                (&raw mut info).cast(),
+                WNOWAIT | WEXITED | WNOHANG,
             )
         })?;
-        Ok((info.0[0] != 0).then(|| {
+        Ok((info.signo != 0).then(|| {
             format!(
                 "{} {}",
-                if info.0[code] == 1 { "code" } else { "signal" },
-                info.0[status]
+                if info.code == 1 { "code" } else { "signal" },
+                info.status
             )
         }))
     }
@@ -149,9 +166,33 @@ impl Harness {
         checked(unsafe { kill(-self.pid, i32::from(sig)) }).map(|_| ())
     }
     pub fn finish(self) -> io::Result<()> {
-        self.signal(15)?;
-        std::thread::sleep(Duration::from_millis(200));
-        self.signal(9)?;
+        let remaining = |sig| match self.signal(sig) {
+            #[cfg(target_os = "macos")]
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                // Darwin killpg reports EPERM even for the sole zombie leader.
+                // Don't suppress a genuine denial for another group member.
+                let mut members = [0i32; 2];
+                let n = unsafe {
+                    proc_listpids(
+                        2,
+                        self.pid as u32,
+                        members.as_mut_ptr().cast(),
+                        size_of_val(&members) as i32,
+                    )
+                };
+                if n == size_of::<i32>() as i32 && members[0] == self.pid {
+                    Ok(false)
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) if e.raw_os_error() == Some(3) => Ok(false),
+            result => result.map(|_| true),
+        };
+        if remaining(15)? {
+            std::thread::sleep(Duration::from_millis(200));
+            remaining(9)?;
+        }
         reap(self.pid)?;
         #[cfg(target_os = "linux")]
         loop {
@@ -218,8 +259,8 @@ fn fork_held(args: Vec<OsString>, log_fd: RawFd) -> io::Result<(Harness, PipeWri
     checked(unsafe { setpgid(pid, pid) })?;
     Ok((
         Harness {
-            pid,
-            input: Some(input),
+            group: Group { pid },
+            input,
             out,
             err,
         },
@@ -284,18 +325,18 @@ pub fn run() -> io::Result<()> {
     let facts = format!(
         "{pid} {} {} {} {}",
         birth(pid)?,
-        child.pid,
-        birth(child.pid)?,
-        child.pid
+        child.group.pid,
+        birth(child.group.pid)?,
+        child.group.pid
     );
     log.event("start", facts.as_bytes());
     release.write_all(&[1])?;
     drop(release);
-    serve::run(listener, &path.0, child, &facts, &mut log)?;
+    let result = serve::run(listener, &path.0, child, &facts, &mut log);
     log.sync();
     drop(log);
     drop(path);
-    Ok(())
+    result
 }
 
 pub fn queued(fd: RawFd) -> io::Result<usize> {

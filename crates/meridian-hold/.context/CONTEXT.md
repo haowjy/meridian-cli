@@ -112,9 +112,9 @@ If the holder dies before logging exit, status cannot be recovered.
 | Only one writer; unknown requests refused; stop escalates | concurrent_writer_refused |
 | Lock does not leak across exec; recorded group is the harness group; loss of holder gives stdin EOF | killed_holder_releases_lock_and_stdin |
 | Neither torn identity nor complete identity before release can run user code after holder death | killed_during_start_never_execs |
-| Exit is final even with no client | exit_without_writer |
+| Exit is final even with no client; a surviving group member cannot keep the output pipe open forever | exit_without_writer |
 | Stalled reader cannot block output; long records keep a bounded prefix | stalled_reader_cannot_block_output |
-| Short write followed by ENOSPC propagates backpressure; recovery loses/duplicates no lines | full_disk_retries_short_append |
+| Short write followed by ENOSPC propagates backpressure; recovery loses/duplicates no lines and a stalled exit append retains the lock | full_disk_retries_short_append |
 | Detached Linux descendants do not survive or remain zombies | adopted_detached_grandchild_ended_and_reaped |
 
 Windows compiles a refusal, not a weaker protocol: suspended creation and

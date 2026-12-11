@@ -23,7 +23,14 @@ ssize_t fault_write(int fd, const void *buf, size_t n) {
     if (!value || fd != atoi(value) || !flag || access(flag,F_OK))
         return REAL_WRITE(fd,buf,n);
     const char *mode = getenv("HOLD_TEST_FAULT");
-    if (!strcmp(mode,"full")) {
+    if (!strcmp(mode,"exit-full")) {
+        static int blocked;
+        if (blocked) {errno=ENOSPC; return -1;}
+        if (n==7 && !memcmp(buf,"code 23",7)) {
+            blocked=1;
+            return REAL_WRITE(fd,buf,2);
+        }
+    } else if (!strcmp(mode,"full")) {
         off_t left = 4096 - lseek(fd,0,SEEK_CUR);
         if (left <= 0) { errno = ENOSPC; return -1; }
         if ((size_t)left < n) n = (size_t)left;

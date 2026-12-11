@@ -139,24 +139,30 @@ fn accept(
 pub fn run(
     mut listener: UnixListener,
     path: &Path,
-    mut child: Harness,
+    child: Harness,
     facts: &str,
     log: &mut Log,
 ) -> io::Result<()> {
     let (mut out, mut err) = (Lines::default(), Lines::default());
     let mut writer: Option<Writer> = None;
-    let mut input = Input::new(child.input.take().unwrap());
+    let Harness {
+        group,
+        input,
+        out: mut stdout,
+        err: mut stderr,
+    } = child;
+    let mut input = Input::new(input);
     let mut kill_at = None;
     let mut check_path = Instant::now();
     loop {
-        if let Some(status) = child.exited()? {
-            out.drain_harness(&mut child.out, "out", log)?;
-            err.drain_harness(&mut child.err, "err", log)?;
+        if let Some(status) = group.exited()? {
+            out.drain_harness(&mut stdout, "out", log)?;
+            err.drain_harness(&mut stderr, "err", log)?;
             log.event("exit", status.as_bytes());
-            return child.finish();
+            return group.finish();
         }
         if kill_at.is_some_and(|deadline| Instant::now() >= deadline) {
-            child.signal(9)?;
+            group.signal(9)?;
             kill_at = None;
         }
         if Instant::now() >= check_path {
@@ -167,8 +173,8 @@ pub fn run(
         }
         let mut fds = [
             PollFd::read(listener.as_raw_fd()),
-            PollFd::read(if out.eof { -1 } else { child.out.as_raw_fd() }),
-            PollFd::read(if err.eof { -1 } else { child.err.as_raw_fd() }),
+            PollFd::read(if out.eof { -1 } else { stdout.as_raw_fd() }),
+            PollFd::read(if err.eof { -1 } else { stderr.as_raw_fd() }),
             PollFd::read(writer.as_ref().map_or(-1, |w| w.sock.as_raw_fd())),
             PollFd::write(input.pending_fd()),
         ];
@@ -190,10 +196,10 @@ pub fn run(
             }
         }
         if fds[1].ready() {
-            out.read(&mut child.out, usize::MAX, "out", log)?;
+            out.read(&mut stdout, usize::MAX, "out", log)?;
         }
         if fds[2].ready() {
-            err.read(&mut child.err, usize::MAX, "err", log)?;
+            err.read(&mut stderr, usize::MAX, "err", log)?;
         }
         if fds[3].ready() {
             let w = writer.as_mut().unwrap();
@@ -214,14 +220,14 @@ pub fn run(
                         }
                         b'S' if data.len() == 1 && data[0] > 0 => {
                             log.event("signal", data[0].to_string().as_bytes());
-                            child
+                            group
                                 .signal(data[0])
                                 .err()
                                 .map(|_| b"ERR signal\n".as_slice())
                         }
                         b'T' if data.is_empty() => {
                             log.event("stop", b"");
-                            child.signal(15)?;
+                            group.signal(15)?;
                             kill_at
                                 .get_or_insert_with(|| Instant::now() + Duration::from_millis(200));
                             None
