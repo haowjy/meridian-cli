@@ -136,6 +136,7 @@ impl Run {
                 Err(err) => {
                     self.start_failure = Some(format!("holder launch failed: {err:#}"));
                     self.prompt = None;
+                    self.end_lost(thread, true)?;
                 }
             },
             Work::Admit(job) => self.admission = job.await??,
@@ -240,7 +241,8 @@ impl Run {
                                         identity.sweep()
                                     })));
                             } else {
-                                self.end_lost(thread, true)?;
+                                // A missing identity rules out signalling, not a surviving group.
+                                self.end_lost(thread, false)?;
                             }
                         }
                         return Ok(());
