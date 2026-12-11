@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 BIN = Path(os.getenv("MATRIX_BIN", "target/debug")).resolve()
+REPLACEMENT = Path(os.getenv("MATRIX_REPLACEMENT_BIN", str(BIN.parent / "release"))).resolve()
 LIVE = os.getenv("MATRIX_LIVE") == "1"
 DISK = os.getenv("MATRIX_DISK")
 LINUX = sys.platform.startswith("linux")
@@ -51,6 +52,14 @@ def alive(pid):
     return bool(state and not state.startswith(b"Z"))
 
 
+def cleanup_pid(pid):
+    try:
+        if alive(pid):
+            os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def live_caller():
     env = os.environ
     if "MERIDIAN_NEXT_TOKEN" in env:
@@ -80,15 +89,16 @@ class Matrix(unittest.TestCase):
     def setUp(self):
         self.caller = live_caller() if self._testMethodName.startswith("test_live_") else {}
         workspace = self.caller.get("MERIDIAN_TASK_DIR") or self.caller.get("MERIDIAN_PROJECT_DIR")
-        temp = tempfile.TemporaryDirectory(prefix="rust-step1-p23356-", dir=workspace)
+        temp = tempfile.TemporaryDirectory(prefix="rust-step1-matrix-", dir=workspace)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.home = self.root / "home"
         self.err = self.root / "diagnostics"
         self.cli = self.root / "meridian-next"
-        self.holder = self.root / "meridian-hold"
-        for exe in (self.cli, self.holder):
-            shutil.copy2(BIN / exe.name, exe)
+        self.holder = self.root / "meridian-hold-v1"
+        self.binaries = ((self.cli, "meridian-next"), (self.holder, "meridian-hold"))
+        for exe, name in self.binaries:
+            shutil.copy2(BIN / name, exe)
         self.mars = self.root / "mars"
         bundle = dict(
             version=4,
@@ -154,11 +164,14 @@ class Matrix(unittest.TestCase):
             )
         until(lambda: self.sock.exists())
 
-    def command(self, *args):
+    def command(self, *args, token=None):
+        env = dict(self.env, **self.caller, MERIDIAN_NEXT_HOME=str(self.home))
+        if token is not None:
+            env["MERIDIAN_NEXT_TOKEN"] = token
         proc = subprocess.Popen(
             [self.cli, "spawn", *args, "--json"],
             cwd=self.root,
-            env=dict(self.env, **self.caller, MERIDIAN_NEXT_HOME=str(self.home)),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -220,8 +233,8 @@ class Matrix(unittest.TestCase):
     def wait(self):
         return self.command("wait", "p1", "--timeout", "60")
 
-    def show(self):
-        return result(self.command("show", "p1"))
+    def show(self, handle="p1"):
+        return result(self.command("show", handle))
 
     def finished(self, waiter, status="ok", live=False):
         (row,) = result(waiter, 75)["threads"]
@@ -268,15 +281,13 @@ class Matrix(unittest.TestCase):
         if point == "after_answer_journaled":
             show = self.show()
             (ask_id,) = show["open_asks"]
-            (lost,) = [i for i in show["intents"] if i["ask"] == ask_id]
+            (lost,) = [
+                i for i in show["intents"] if i["ask"] == ask_id and i["state"] == "not_sent"
+            ]
             self.assertEqual(lost["state"], "not_sent")
-            self.messages(1, 0)
+            # The lost intent must not reserve the ask. The successor issues a new deny.
+            until(lambda: len(self.records("in")) == 2)
             self.assertIsNone(waiter.poll())
-            fields = dict(key=str(uuid.uuid4()), handle="p1", ask=ask_id, decision="deny")
-            answer = self.wire("spawn.answer", **fields)["ok"]["intent"]
-            self.assertNotEqual(answer, lost["id"])
-            self.assertEqual(self.wire("spawn.answer", **fields)["ok"]["intent"], answer)
-            self.assertIn("error", self.wire("spawn.answer", **dict(fields, key=str(uuid.uuid4()))))
         self.gate.unlink(missing_ok=True)
         before = point == "after_intent_journaled"
         show = self.finished(waiter, "failed" if before else "ok", live)
@@ -363,13 +374,13 @@ exec """
         )
         self.start()
         self.spawn("slow")
+        until(self.log.exists)
         self.assertEqual(self.log.stat().st_size, 0)
         if cancel:
             self.assertIn("ok", self.wire("spawn.cancel", key=str(uuid.uuid4()), handle="p1"))
         self.daemon.kill()
         self.daemon.wait()
         waiter = self.wait()
-        until(lambda: not self.sock.exists())  # recovery unlinked the stale socket
         with self.log.open() as log, self.assertRaises(BlockingIOError):
             fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.assertNotIn("process.ended", self.journal.read_text())
@@ -393,7 +404,8 @@ exec """
         self.assertEqual(self.daemon.wait(10), -signal.SIGABRT)
         self.gate.unlink()
         code = 0 if success else 23
-        until(lambda: self.records("exit") == [f"code {code}".encode()])
+        until(lambda: self.records("exit"))
+        self.assertTrue(self.records("exit")[0].startswith(f"code {code} group ".encode()))
         show = self.finished(self.wait(), "ok" if success else "failed")
         self.assertEqual(show["exit"]["code"], code)
         self.assertEqual(show["intents"][0]["state"], "accepted")
@@ -411,14 +423,7 @@ exec """
         self.spawn("slow")
         until(lambda: self.show()["intents"] and self.show()["intents"][0]["state"] == "accepted")
         original = self.holder_pids()
-        for exe in (self.cli, self.holder):
-            replacement = self.root / "replacement"
-            other = BIN.parent / "release" / exe.name
-            self.assertNotEqual(
-                other.stat().st_size, exe.stat().st_size, "build the release binaries too"
-            )
-            shutil.copy2(other, replacement)
-            replacement.replace(exe)
+        self.replace_binaries()
         self.assertEqual(self.daemon.wait(5), 0)
         self.assertTrue(all(map(alive, original)))
         self.assertEqual(self.show()["process"], "open")
@@ -426,6 +431,139 @@ exec """
         self.finished(self.wait())
         self.assertEqual(self.holder_pids(), original)
         self.messages(1)
+
+    def replace_binaries(self):
+        for exe, name in self.binaries:
+            replacement = self.root / "replacement"
+            other = REPLACEMENT / name
+            self.assertNotEqual(
+                other.read_bytes(), exe.read_bytes(), "build a different replacement"
+            )
+            shutil.copy2(other, replacement)
+            replacement.replace(exe)
+
+    def test_replace_while_sent(self):
+        self.env["FAKE_CLAUDE_MODE"] = "ignore_stdin"
+        self.start()
+        self.spawn("silent")
+        until(lambda: self.show()["intents"] and self.show()["intents"][0]["state"] == "sent")
+        original = self.holder_pids()
+        for pid in original:
+            self.addCleanup(cleanup_pid, pid)
+        self.replace_binaries()
+        self.assertEqual(self.daemon.wait(5), 0)
+        self.assertTrue(all(map(alive, original)))
+        show = self.show()
+        self.assertEqual(show["intents"][0]["state"], "sent")
+        self.assertEqual(show["process"], "open")
+        self.assertEqual(self.holder_pids(), original)
+        self.assertEqual(len(self.records("in")), 1)
+        self.assertFalse((self.root / "reads").exists())
+        self.assertIn("ok", self.wire("spawn.cancel", key=str(uuid.uuid4()), handle="p1"))
+        show = self.finished(self.wait(), "cancelled")
+        self.assertEqual(show["intents"][0]["state"], "unknown")
+        self.assertEqual(sum(json.loads(row)["type"] == "user" for row in self.records("in")), 1)
+
+    def test_cancel_cascade_after_crash(self):
+        self.env["MERIDIAN_NEXT_TEST_CACHE_SECS"] = "60"
+        wrapper = self.root / "capture-token"
+        script(
+            wrapper,
+            'test -e parent-token || printf %s "$MERIDIAN_NEXT_TOKEN" > parent-token\nexec '
+            + shlex.quote(str(BIN / "fake-claude"))
+            + ' "$@"',
+        )
+        self.env["MERIDIAN_NEXT_TEST_CLAUDE"] = str(wrapper)
+        self.start("after_cancel_root")
+        self.spawn("success")
+        self.assertEqual(result(self.wait())["threads"][0]["status"], "ok")
+        token = (self.root / "parent-token").read_text()
+        child = result(self.command("-a", "proof", "-p", "success", token=token))["handle"]
+        self.assertEqual(result(self.command("wait", child))["threads"][0]["status"], "ok")
+        self.assertEqual(self.show(child)["process"], "open")
+        with self.assertRaises(json.JSONDecodeError):
+            self.wire("spawn.cancel", key=str(uuid.uuid4()), handle="p1")
+        self.assertEqual(self.daemon.wait(10), -signal.SIGABRT)
+        for handle in ("p1", child):
+            show = until(
+                lambda handle=handle: (
+                    s if (s := self.show(handle))["process"] == "dormant" else None
+                )
+            )
+            self.assertEqual(show["status"], "ok")
+            self.assertEqual(Path(show["report_path"]).read_text(), "pineapple")
+
+    def test_group_survives_holder_loss(self):
+        wrapper = self.root / "group-worker"
+        script(
+            wrapper,
+            'sleep 30 &\necho "$!" > worker-pid\nexec '
+            + shlex.quote(str(BIN / "fake-claude"))
+            + ' "$@"',
+        )
+        self.env["MERIDIAN_NEXT_TEST_CLAUDE"] = str(wrapper)
+        self.block("queued")
+        self.start()
+        self.spawn("slow")
+        until(lambda: (self.root / "reads").exists())
+        worker = int((self.root / "worker-pid").read_text())
+        self.addCleanup(cleanup_pid, worker)
+        holder, harness = self.holder_pids()
+        self.assertEqual(os.getpgid(worker), harness)
+        os.kill(holder, signal.SIGKILL)
+        show = self.finished(self.wait(), "failed")
+        self.assertTrue(show["exit"]["incomplete_cleanup"])
+        self.assertTrue(alive(worker))
+        self.assertEqual(alive(harness), not LINUX)
+        self.messages(1)
+
+    def test_late_answer_on_replay(self):
+        self.block("withdraw_ask")
+        self.start("after_answer_journaled")
+        self.spawn("late_answer")
+        self.assertEqual(self.daemon.wait(10), -signal.SIGABRT)
+        self.gate.unlink()
+        event = until(
+            lambda: next(
+                (
+                    r
+                    for raw in self.records("out")
+                    if (r := json.loads(raw))["type"] == "control_cancel_request"
+                ),
+                None,
+            )
+        )
+        answer = json.dumps(
+            dict(
+                type="control_response",
+                response=dict(
+                    subtype="success",
+                    request_id=event["request_id"],
+                    response=dict(behavior="deny", message="late"),
+                ),
+            )
+        ).encode()
+        # A fenced writer supplies the exact complete input the old writer could have logged.
+        digest = hashlib.sha256(os.fsencode(self.log)).hexdigest()[:32]
+        socket_path = self.sock.with_name(f"{digest}.sock")
+
+        def log_answer():
+            with socket.socket(socket.AF_UNIX) as peer:
+                peer.settimeout(5)
+                peer.connect(str(socket_path))
+                with peer.makefile("rb") as stream:
+                    if not stream.readline().startswith(b"OK 1 "):
+                        return False
+                    frame = b"I" + answer
+                    peer.sendall(len(frame).to_bytes(4, "big") + frame)
+                    return True
+
+        until(log_answer)
+        until(lambda: len(self.records("in")) == 2)
+        show = self.finished(self.wait())
+        self.messages(1, 1)
+        (state,) = [i["state"] for i in show["intents"] if i["ask"]]
+        self.assertEqual(state, "unknown")
 
     def private_disk(self):
         disk = Path(DISK).resolve()

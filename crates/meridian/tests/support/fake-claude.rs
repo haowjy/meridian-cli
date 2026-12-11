@@ -90,12 +90,16 @@ fn main() -> anyhow::Result<()> {
         }
         std::fs::write("burst-finished", b"")?;
     }
-    if mode == "ask" {
+    if matches!(mode.as_str(), "ask" | "late_answer") {
         let ask = fixture
             .iter()
             .find(|r| r["type"] == "control_request")
             .unwrap();
         emit(ask.clone())?;
+        if mode == "late_answer" {
+            gate("withdraw_ask");
+            emit(json!({"type": "control_cancel_request", "request_id": ask["request_id"]}))?;
+        }
         let Some(line) = stdin.next().transpose()? else {
             return Ok(());
         };
@@ -138,7 +142,8 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if let Some(line) = stdin.next() {
-        panic!("unexpected extra input: {} bytes", line?.len());
+        let extra: Value = serde_json::from_str(&line?)?;
+        assert_eq!(extra["request"]["subtype"], "interrupt");
     }
     Ok(())
 }
