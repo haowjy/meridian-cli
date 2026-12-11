@@ -396,6 +396,7 @@ fn a_harness_that_dies_mid_turn_leaves_its_unacknowledged_intents_unknown() {
     daemon.record(LogRecord::Exit(Exit {
         code: None,
         signal: Some(9),
+        incomplete_cleanup: false,
     }));
     assert_eq!(
         shown(&daemon.outputs[start..]),

@@ -36,6 +36,7 @@ pub fn fixture(name: &str) -> Vec<Step> {
                 Step::Record(LogRecord::Exit(Exit {
                     code: Some(code.parse().unwrap()),
                     signal: None,
+                    incomplete_cleanup: false,
                 }))
             } else if let Some(signal) = line.strip_prefix("!signal ") {
                 Step::Record(LogRecord::Control(Control::Signal {

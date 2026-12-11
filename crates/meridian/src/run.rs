@@ -306,6 +306,7 @@ impl Run {
         let outputs = self.step(Input::Log(LogRecord::Exit(Exit {
             code: None,
             signal: None,
+            incomplete_cleanup: !complete,
         })));
         let mut effects = self.effects(thread, outputs, None, false)?;
         effects.extend(thread.unsent_unjournaled_prompt());
@@ -326,7 +327,6 @@ impl Run {
         }
         for effect in &mut effects {
             if let Effect::ProcessEnded(end) = effect {
-                end.incomplete_cleanup = !complete;
                 end.reason = Some("holder failed; exit status unknown".into());
             }
         }
@@ -600,7 +600,7 @@ impl Run {
                     effects.push(Effect::ProcessEnded(End {
                         code: exit.code,
                         signal: exit.signal,
-                        incomplete_cleanup: false,
+                        incomplete_cleanup: exit.incomplete_cleanup,
                         reason: None,
                     }));
                 }

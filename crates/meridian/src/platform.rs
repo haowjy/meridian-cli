@@ -2,7 +2,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     os::unix::{
-        fs::{DirBuilderExt, MetadataExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -185,7 +185,13 @@ pub fn detach(image: &Path, home: &Path) -> Result<()> {
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(crate::state::lock_file(&diagnostics)?);
+        .stderr(
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(&diagnostics)?,
+        );
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
@@ -205,53 +211,69 @@ pub fn detach(image: &Path, home: &Path) -> Result<()> {
 pub fn sweep(pid: i32, birth: &str) -> Result<bool> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        ensure!(pid > 0, "invalid harness PID");
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        if fd < 0 {
-            return match io::Error::last_os_error().raw_os_error() {
-                Some(libc::ESRCH) => Ok(true),
-                Some(libc::ENOSYS | libc::EPERM) => Ok(false),
-                _ => Err(io::Error::last_os_error().into()),
-            };
+        if !sweep_leader(pid, birth)? {
+            return Ok(false);
         }
-        let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-        let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-            Err(e) => return Err(e.into()),
-        };
-        let ticks = stat
-            .rsplit_once(')')
-            .and_then(|(_, fields)| fields.split_whitespace().nth(19))
-            .context("invalid process stat")?;
-        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-        if birth != format!("{}:{ticks}", boot.trim()) {
-            return Ok(true);
+        // Signal 0 checks for members without signalling any process. EPERM is not proof of absence.
+        // pidfd readiness precedes adoption/reaping of a zombie leader.
+        for _ in 0..20 {
+            if unsafe { libc::kill(-pid, 0) } < 0 {
+                return Ok(io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                fd.as_raw_fd(),
-                libc::SIGKILL,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        if result < 0 {
-            let error = io::Error::last_os_error();
-            return Ok(error.raw_os_error() == Some(libc::ESRCH));
-        }
-        let mut poll = libc::pollfd {
-            fd: fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        Ok(unsafe { libc::poll(&mut poll, 1, 1000) } > 0)
+        Ok(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (pid, birth);
         Ok(false)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn sweep_leader(pid: i32, birth: &str) -> Result<bool> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    ensure!(pid > 0, "invalid harness PID");
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return match io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => Ok(true),
+            Some(libc::ENOSYS | libc::EPERM) => Ok(false),
+            _ => Err(io::Error::last_os_error().into()),
+        };
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e.into()),
+    };
+    let ticks = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        .context("invalid process stat")?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    if birth != format!("{}:{ticks}", boot.trim()) {
+        return Ok(true);
+    }
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        return Ok(error.raw_os_error() == Some(libc::ESRCH));
+    }
+    let mut poll = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    Ok(unsafe { libc::poll(&mut poll, 1, 1000) } > 0)
 }

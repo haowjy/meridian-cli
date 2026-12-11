@@ -130,6 +130,7 @@ pub enum Control {
 pub struct Exit {
     pub code: Option<i32>,
     pub signal: Option<i32>,
+    pub incomplete_cleanup: bool,
 }
 
 /// What the daemon wants carried out.

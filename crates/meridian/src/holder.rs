@@ -17,6 +17,9 @@ use tokio::{io::AsyncWriteExt, net::UnixStream};
 
 use crate::{platform, wire};
 
+// Matches Python's default timeouts.kill_grace_minutes.
+pub const KILL_GRACE: Duration = Duration::from_secs(2);
+
 const CAP: usize = 16 * 1024 * 1024;
 
 pub struct Launch {
@@ -152,7 +155,11 @@ pub async fn frame(socket: &mut UnixStream, action: HolderAction) -> Result<()> 
             body
         }
         HolderAction::Control(Control::CloseStdin) => vec![b'C'],
-        HolderAction::Control(Control::Stop) => vec![b'T'],
+        HolderAction::Control(Control::Stop) => [
+            b"T".as_slice(),
+            &(KILL_GRACE.as_millis() as u32).to_be_bytes(),
+        ]
+        .concat(),
         HolderAction::Control(Control::Signal { signal }) => vec![b'S', u8::try_from(signal)?],
     };
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -283,19 +290,24 @@ fn parse(line: &[u8]) -> Result<(u64, Body)> {
             signal: text().parse()?,
         }),
         "exit" => {
-            let value = std::str::from_utf8(bytes)?;
-            let (kind, n) = value.split_once(' ').context("invalid exit")?;
-            let n = n.parse()?;
-            LogRecord::Exit(match kind {
-                "code" => Exit {
-                    code: Some(n),
-                    signal: None,
-                },
-                "signal" => Exit {
-                    code: None,
-                    signal: Some(n),
-                },
+            let mut fields = std::str::from_utf8(bytes)?.split_whitespace();
+            let kind = fields.next().context("invalid exit")?;
+            let n = fields.next().context("missing exit status")?.parse()?;
+            let incomplete_cleanup = match (fields.next(), fields.next(), fields.next()) {
+                (Some("group"), Some("clean"), None) => false,
+                // An old exit record proves the leader status, not group cleanup.
+                (Some("group"), Some("left"), None) | (None, None, None) => true,
+                _ => bail!("invalid group cleanup status"),
+            };
+            let (code, signal) = match kind {
+                "code" => (Some(n), None),
+                "signal" => (None, Some(n)),
                 _ => bail!("invalid exit kind"),
+            };
+            LogRecord::Exit(Exit {
+                code,
+                signal,
+                incomplete_cleanup,
             })
         }
         _ => bail!("unsupported holder record {kind}"),
