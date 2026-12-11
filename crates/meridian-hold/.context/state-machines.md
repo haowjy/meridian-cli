@@ -9,8 +9,10 @@ stateDiagram-v2
     held --> named: writeFirstLine
     named --> running: letHarnessExec
     running --> exited: harnessExits
-    exited --> recorded: drain queued output and appendExitLine
-    recorded --> synced: end group then reap and syncLog
+    exited --> cleaned: drain output and attempt group cleanup
+    cleaned --> recorded: append status and cleanup result
+    cleaned --> [*]: holderDies / status unknown
+    recorded --> synced: syncLog
     synced --> unlocked: releaseLock
     unlocked --> [*]: remove socket
     held --> [*]: holderDies / gate EOF

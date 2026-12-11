@@ -158,8 +158,16 @@ pub fn run(
         if let Some(status) = group.exited()? {
             out.drain_harness(&mut stdout, "out", log)?;
             err.drain_harness(&mut stderr, "err", log)?;
-            log.event("exit", status.as_bytes());
-            return group.finish();
+            let outcome = match group.finish() {
+                Ok(true) => "clean",
+                Ok(false) => "left",
+                Err(e) => {
+                    eprintln!("group cleanup: {e}");
+                    "left"
+                }
+            };
+            log.event("exit", format!("{status} group {outcome}").as_bytes());
+            return Ok(());
         }
         if kill_at.is_some_and(|deadline| Instant::now() >= deadline) {
             group.signal(9)?;

@@ -49,7 +49,7 @@ invalidate it: merely adding LF could complete a record that never committed.
 | out, err | Harness stdout or stderr. Cross-stream order is handling order, not a reconstructed emission time. |
 | close, stop | Empty. |
 | signal | Requested signal number in ASCII decimal. |
-| exit | `code N` or `signal N`; last record. |
+| exit | `code N group RESULT` or `signal N group RESULT`; last record. RESULT is `clean` only for a verified empty group, otherwise `left`. |
 
 Appends reach the kernel before acting; short writes resume at the unwritten
 suffix. No per-line fsync or machine power-loss guarantee. ENOSPC stalls all
@@ -94,7 +94,8 @@ reply to a different writer. Harness acknowledgement belongs in its output.
 
 **Exit fence.** Observe the leader's exit without reaping it. Drain the bytes
 already queued on each output pipe; do not wait for a descendant to close its
-copy. Record exit, TERM/grace/KILL the group, then reap the reserved leader.
+copy. TERM/grace/KILL the group, reap the reserved leader, then probe for an empty
+group before recording exit.
 A numeric group ID is never signalled after reaping its leader. On Linux,
 reap exited adoptees without signalling or waiting for workers outside the group; no other thread reaps and releases their PIDs. macOS has no equivalent
 for detached descendants. A killed holder closes stdin, but a running harness

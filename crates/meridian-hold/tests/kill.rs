@@ -224,7 +224,7 @@ fn killed_writer_fences_complete_and_partial_frames() {
     assert!(bytes[..end].windows(10).any(|b| b == b"in 3\t119\t!"));
     send(&mut new, b"quit");
     fs::write(r.dir.join("release-stdin"), []).unwrap();
-    r.finished("code 23");
+    r.finished("code 23 group clean");
     let rec = r.records();
     assert!(rec.iter().any(|v| v.1 == "out" && v.2 == "padded:1100000"));
     for (kind, prefix) in [("in", ""), ("out", "ack:"), ("err", "err:")] {
@@ -256,7 +256,7 @@ fn concurrent_writer_refused() {
     until(|| r.dir.join("ignoring").exists().then_some(()));
     s.write_all(&frame(b'S', &[15])).unwrap();
     s.write_all(&frame(b'T', b"")).unwrap();
-    r.finished("signal 9");
+    r.finished("signal 9 group clean");
 }
 #[test]
 fn killed_holder_releases_lock_and_stdin() {
@@ -311,7 +311,7 @@ fn exit_without_writer() {
     send(&mut s, b"sleep");
     s.write_all(&frame(b'C', b"")).unwrap();
     drop(s);
-    r.finished("code 0");
+    r.finished("code 0 group clean");
     assert!(r.dir.join("saw-eof").exists());
     until(|| {
         let ps = Command::new("ps")
@@ -330,7 +330,7 @@ fn stalled_reader_cannot_block_output() {
     send(&mut s, b"long");
     send(&mut s, b"burst");
     send(&mut s, b"quit");
-    r.finished("code 23");
+    r.finished("code 23 group clean");
     let records = r.records();
     assert!(records.iter().any(|v| v.1 == "out" && v.2.len() == 1 << 20));
     assert_eq!(records.iter().filter(|v| v.1 == "out").count(), 4097);
@@ -346,7 +346,7 @@ fn full_disk_retries_short_append() {
     assert!(!r.dir.join("burst-done").exists());
     assert_eq!(r.bytes().len(), 4096);
     fs::remove_file(r.dir.join("fault")).unwrap();
-    r.finished("code 23");
+    r.finished("code 23 group clean");
     let rec = r.records();
     let got: Vec<_> = rec
         .iter()
@@ -363,10 +363,10 @@ fn full_disk_retries_short_append() {
     let (mut s, _, _) = r.writer();
     send(&mut s, b"quit");
     drop(s);
-    until(|| r.bytes().ends_with(b"exit 7\tco").then_some(()));
+    until(|| r.bytes().ends_with(b"exit 19\tco").then_some(()));
     assert!(File::open(r.dir.join("log")).unwrap().try_lock().is_err());
     fs::remove_file(r.dir.join("fault")).unwrap();
-    r.finished("code 23");
+    r.finished("code 23 group clean");
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -383,7 +383,7 @@ fn adopted_detached_worker_survives() {
     send(&mut s, b"detached");
     until(|| r.dir.join("detached").exists().then_some(()));
     send(&mut s, b"quit");
-    r.finished("code 23");
+    r.finished("code 23 group clean");
     let writer = OpenOptions::new()
         .write(true)
         .custom_flags(0o4000)

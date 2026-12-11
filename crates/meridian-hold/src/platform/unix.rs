@@ -5,7 +5,7 @@ use std::io::{self, PipeReader, PipeWriter, Write, pipe};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::{ffi::OsStrExt, net::UnixListener};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn setsid() -> c_int;
@@ -165,7 +165,7 @@ impl Group {
     pub fn signal(&self, sig: u8) -> io::Result<()> {
         checked(unsafe { kill(-self.pid, i32::from(sig)) }).map(|_| ())
     }
-    pub fn finish(self) -> io::Result<()> {
+    pub fn finish(self) -> io::Result<bool> {
         let remaining = |sig| match self.signal(sig) {
             #[cfg(target_os = "macos")]
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -189,13 +189,24 @@ impl Group {
             Err(e) if e.raw_os_error() == Some(3) => Ok(false),
             result => result.map(|_| true),
         };
-        if remaining(15)? {
+        if remaining(15).unwrap_or(true) {
             std::thread::sleep(Duration::from_millis(200));
-            remaining(9)?;
+            let _ = remaining(9);
         }
         reap(self.pid)?;
-        reap_exited()?;
-        Ok(())
+        let deadline = Instant::now() + Duration::from_millis(200);
+        loop {
+            reap_exited()?;
+            // After reap the ID may be reused. Only probe it; reuse can yield
+            // a conservative "left", never permission to send another signal.
+            if self.signal(0).is_err_and(|e| e.raw_os_error() == Some(3)) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 fn reap_exited() -> io::Result<()> {

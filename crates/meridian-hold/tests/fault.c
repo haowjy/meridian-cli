@@ -26,7 +26,7 @@ ssize_t fault_write(int fd, const void *buf, size_t n) {
     if (!strcmp(mode,"exit-full")) {
         static int blocked;
         if (blocked) {errno=ENOSPC; return -1;}
-        if (n==7 && !memcmp(buf,"code 23",7)) {
+        if (n==19 && !memcmp(buf,"code 23 group clean",19)) {
             blocked=1;
             return REAL_WRITE(fd,buf,2);
         }
