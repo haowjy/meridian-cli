@@ -229,13 +229,10 @@ async fn connection(mut stream: UnixStream, tx: mpsc::Sender<Call>) -> Result<()
 
 impl Daemon {
     async fn recover(&mut self) -> Result<()> {
+        self.reconcile_cancellations()?;
         let handles: Vec<_> = self.threads.keys().cloned().collect();
         for handle in handles {
-            let cancelled = self.ancestor_cancelled(&handle);
             let thread = self.threads.get_mut(&handle).unwrap();
-            if cancelled && !thread.cancelled && !thread.status.done() {
-                thread.append(Entry::Cancel { key: None })?;
-            }
             match &thread.process {
                 Some(p) if p.end.is_none() => {
                     self.live.insert(handle, Run::new(thread, None, None)?);
@@ -270,6 +267,26 @@ impl Daemon {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    fn reconcile_cancellations(&mut self) -> Result<()> {
+        let children: Vec<_> = self
+            .threads
+            .iter()
+            .filter(|(handle, thread)| {
+                thread.process.as_ref().is_some_and(|p| p.end.is_none())
+                    && !thread.cancelled
+                    && self.ancestor_cancelled(handle)
+            })
+            .map(|(handle, _)| handle.clone())
+            .collect();
+        for child in children {
+            self.threads
+                .get_mut(&child)
+                .unwrap()
+                .append(Entry::Cancel { key: None })?;
+        }
+        Ok(())
     }
 
     fn ancestor_cancelled(&self, handle: &str) -> bool {
@@ -625,18 +642,8 @@ impl Daemon {
         if !thread.cancel_keys.contains(&key) {
             thread.append(Entry::Cancel { key: Some(key) })?;
         }
-        let descendants: Vec<_> = self
-            .live
-            .keys()
-            .filter(|h| self.accessible(Some(&request.handle), h))
-            .cloned()
-            .collect();
-        for handle in descendants {
-            let child = self.threads.get_mut(&handle).unwrap();
-            if !child.cancelled {
-                child.append(Entry::Cancel { key: None })?;
-            }
-        }
+        crash("after_cancel_root");
+        self.reconcile_cancellations()?;
         send_ok(
             reply,
             id,
