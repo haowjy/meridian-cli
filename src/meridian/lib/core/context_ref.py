@@ -34,6 +34,7 @@ class SpawnContextRef(BaseModel):
     history_id: UUID | None = None
     work_id: str | None = None
     work_goal: str | None = None
+    work_dir: str | None = None
     task_cwd: str | None = None
     machine: str | None = None
     kind: str | None = None
@@ -62,6 +63,7 @@ class SessionContextRef(BaseModel):
     harness_session_id: str | None = None
     work_id: str | None = None
     work_goal: str | None = None
+    work_dir: str | None = None
     task_cwd: str | None = None
     machine: str | None = None
     kind: str | None = None
@@ -109,17 +111,32 @@ def _one_line(text: str) -> str:
     return _unclosing(" ".join(text.split()))
 
 
+def _safe_path(text: str) -> str:
+    """Render a local path on one line without collapsing repeated spaces."""
+
+    return _unclosing(text.replace("\r", " ").replace("\n", " ").replace("\t", " "))
+
+
 def _work_lines(ref: ContextRef) -> list[str]:
     if not ref.work_id:
         return []
-    where = "" if not ref.machine or ref.work_here else f", an item on {ref.machine}"
+    if ref.work_here:
+        where = ""
+    elif ref.machine:
+        where = f", an item on {ref.machine}"
+    elif ref.work_dir:
+        where = f", in another project (`{_safe_path(ref.work_dir)}`)"
+    else:
+        where = ""
     lines = [f"**Work item:** {_one_line(ref.work_id)}{where}"]
     if ref.work_goal:
         lines.append(f"**Work goal:** {_one_line(ref.work_goal)}")
     return lines
 
 
-def _catch_up_steps(chat_id: str | None, work_id: str | None) -> list[str]:
+def _catch_up_steps(
+    chat_id: str | None, work_id: str | None, work_dir: str | None = None
+) -> list[str]:
     """Numbered steps, cheapest first; commands only, never transcript text."""
 
     steps: list[str] = []
@@ -127,6 +144,11 @@ def _catch_up_steps(chat_id: str | None, work_id: str | None) -> list[str]:
         steps.append(
             f"Recorded state first: `meridian work show {work_id}` names the work "
             "item's directory; read its `AGENTS.md`, plan and status there."
+        )
+    elif work_dir:
+        steps.append(
+            f"Recorded state first: read `{_safe_path(work_dir)}` "
+            "(`AGENTS.md`, plan and status there)."
         )
     if chat_id:
         steps.append(
@@ -181,9 +203,11 @@ def _render_context_ref(ref: ContextRef) -> str:
     else:
         if status not in ACTIVE_SPAWN_STATUSES:
             lines.extend(["", "## Report", "No report available."])
-        # `work show` runs here, where an item only the source machine has is not found.
+        # `work show` runs here, where another project's or machine's item is not found.
         commands = _catch_up_steps(
-            chat_id, ref.work_id if not ref.machine or ref.work_here else None
+            chat_id,
+            ref.work_id if ref.work_here else None,
+            ref.work_dir if (not ref.work_here and not ref.machine) else None,
         )
     if spawn_id:
         commands.append(f"- Details: `meridian spawn show {spawn_id}`")

@@ -20,14 +20,20 @@ from meridian.lib.inbox.fields import visible
 from meridian.lib.machines.ask import ask_machine
 from meridian.lib.machines.caller import WorkEntry, machine_call_caller, machine_label
 from meridian.lib.machines.resolve import MachineError, other_machine
-from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
+from meridian.lib.ops.locate import Located, SpawnHit, Untracked, chat_spawn, locate
+from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.ops.work_attachment import resolve_active_work_id
-from meridian.lib.state import session_store, spawn_store, work_store
+from meridian.lib.state import session_store, spawn_store
+from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
 from meridian.lib.state.project_identity import resolve_project_identity, state_id
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
-from meridian.lib.state.work_state import is_work_slug
+from meridian.lib.state.work_state import (
+    is_work_slug,
+    load_work_item_from_dir,
+    locate_work_dirs,
+)
 from meridian.plugin_api.types import SpawnKind
 
 from .query import read_report, read_spawn_row
@@ -125,33 +131,35 @@ def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") 
     if isinstance(located, Untracked):
         raise RefNotFound(located.native_id, "native")
     root = located.runtime_root
-    # The source's own project holds its work items; the new session launches in
-    # ``project_root``.
-    project_root = located.project_root or project_root
+    same_project, source_checkout = _resolve_source_checkout(project_root, located)
     if isinstance(located, SpawnHit):
         row = read_spawn_row(project_root, located.spawn.id, runtime_root=root)
         if row is None:
             raise RefNotFound(located.spawn.id, "spawn")
         if row.kind != "primary" or not row.continue_chat_id:
-            return _spawn_context_ref(row, project_root, root)
+            return _spawn_context_ref(row, source_checkout, root, same_project=same_project)
         # A primary's spawn is its conversation: show the session form, built from the
         # row the caller named so its status, report and ID stay theirs.
         chat_hit = locate(project_root, row.continue_chat_id, runtime_root=root)
         if isinstance(chat_hit, SpawnHit | Untracked):
-            return _spawn_context_ref(row, project_root, root)
-        return _session_context_ref(row, chat_hit.chat, project_root, root)
+            return _spawn_context_ref(row, source_checkout, root, same_project=same_project)
+        return _session_context_ref(
+            row, chat_hit.chat, source_checkout, root, same_project=same_project
+        )
 
     chat = located.chat
     owner = chat_spawn(located)
     owner_row = spawn_store.get_spawn(root, owner) if owner is not None else None
     if owner_row is not None:
-        return _session_context_ref(owner_row, chat, project_root, root)
+        return _session_context_ref(
+            owner_row, chat, source_checkout, root, same_project=same_project
+        )
     if not (chat.harness_session_id or "").strip():
         raise ValueError(
             f"Session '{chat.chat_id}' exists but no transcript is available yet "
             "(no harness session id recorded)."
         )
-    return _session_context_ref_from_record(chat, project_root)
+    return _session_context_ref_from_record(chat, source_checkout, same_project=same_project)
 
 
 def _remote_context_ref(
@@ -218,23 +226,45 @@ def _remote_context_ref(
             },
             "machine": machine.name,
             "work_here": False,
+            "work_dir": None,
         }
     )
+
+
+def _resolve_source_checkout(project_root: Path, located: Located) -> tuple[bool, Path | None]:
+    launching_runtime_root = resolve_runtime_root_for_read(project_root)
+    same_project = launching_runtime_root is not None and same_runtime_root(
+        located.runtime_root, launching_runtime_root
+    )
+    source_checkout = (
+        located.project_root
+        if located.project_root is not None
+        else (project_root if same_project else None)
+    )
+    return same_project, source_checkout
+
+
+def _source_project_id(source_checkout: Path | None) -> str | None:
+    if source_checkout is None or not source_checkout.is_dir():
+        return None
+    return state_id(resolve_project_identity(source_checkout))
 
 
 def context_for_machine(project_root: Path, ref: str) -> ContextRef:
     """Add the work proof only to the answer another machine reads."""
     from meridian.lib.ops.work_join import work_entry
 
-    found = resolve_context_ref(project_root, ref)
+    found = resolve_context_ref(project_root, ref).model_copy(update={"work_dir": None})
     if found.work_id is None:
         return found
     # A claimed ID can belong to a different project than the handler's cwd.
     located = locate(project_root, ref)
     if isinstance(located, Untracked):
         raise RefNotFound(located.native_id, "native")
-    source_root = located.project_root or project_root
-    entry, synced = work_entry(source_root, found.work_id)
+    _, source_checkout = _resolve_source_checkout(project_root, located)
+    if source_checkout is None or not source_checkout.is_dir():
+        return found
+    entry, synced = work_entry(source_checkout, found.work_id)
     return found.model_copy(
         update={
             "work_root": entry.root,
@@ -245,21 +275,44 @@ def context_for_machine(project_root: Path, ref: str) -> ContextRef:
     )
 
 
-def _work_goal(project_root: Path, work_id: str | None) -> str | None:
-    if work_id is None:
-        return None
-    item = work_store.get_work_item(resolve_project_paths(project_root).root_dir, work_id)
-    if item is None:
-        return None
-    return (item.goal or item.description or "").strip() or None
+def _resolve_source_work(
+    source_checkout: Path | None, work_id: str | None
+) -> tuple[str | None, str | None]:
+    if source_checkout is None or work_id is None or not source_checkout.is_dir():
+        return None, None
+    paths = resolve_project_paths(source_checkout)
+    if paths.work_dir is None:
+        return None, None
+    active_dir, archived_dir = locate_work_dirs(paths, work_id)
+    existing_dir = active_dir or archived_dir
+    if existing_dir is None:
+        return None, None
+    item = load_work_item_from_dir(existing_dir, archived=active_dir is None, mark_unsupported=True)
+    goal = (item.goal or item.description or "").strip() or None
+    return goal, existing_dir.as_posix()
 
 
-def _spawn_context_ref(row: SpawnRecord, project_root: Path, runtime_root: Path) -> SpawnContextRef:
+def _spawn_context_ref(
+    row: SpawnRecord,
+    source_checkout: Path | None,
+    runtime_root: Path,
+    *,
+    same_project: bool,
+) -> SpawnContextRef:
     work_id = (row.work_id or "").strip() or None
     if work_id is None and row.continue_chat_id:
-        work_id = resolve_active_work_id(project_root, runtime_root, chat_id=row.continue_chat_id)
+        if source_checkout is not None:
+            work_id = resolve_active_work_id(
+                source_checkout, runtime_root, chat_id=row.continue_chat_id
+            )
+        else:
+            chat_rec = session_store.chat_record(runtime_root, row.continue_chat_id)
+            work_id = (
+                (chat_rec.active_work_id or "").strip() or None if chat_rec is not None else None
+            )
+    work_goal, work_dir = _resolve_source_work(source_checkout, work_id)
     return SpawnContextRef(
-        project_id=state_id(resolve_project_identity(project_root)),
+        project_id=_source_project_id(source_checkout),
         kind=row.kind,
         spawn_id=row.id,
         status=row.status,
@@ -272,7 +325,9 @@ def _spawn_context_ref(row: SpawnRecord, project_root: Path, runtime_root: Path)
         chat_id=row.continue_chat_id,
         history_id=row.history_id,
         work_id=work_id,
-        work_goal=_work_goal(project_root, work_id),
+        work_goal=work_goal,
+        work_dir=work_dir,
+        work_here=bool(same_project and work_dir is not None),
         task_cwd=(row.task_cwd or "").strip() or None,
     )
 
@@ -280,14 +335,20 @@ def _spawn_context_ref(row: SpawnRecord, project_root: Path, runtime_root: Path)
 def _session_context_ref(
     primary_row: SpawnRecord,
     record: session_store.SessionRecord,
-    project_root: Path,
+    source_checkout: Path | None,
     runtime_root: Path,
+    *,
+    same_project: bool,
 ) -> SessionContextRef:
     """Name the session ``record`` as its owner ran it: a chat ID names its own session."""
 
-    work_id = resolve_active_work_id(project_root, runtime_root, chat_id=record.chat_id)
+    if source_checkout is not None:
+        work_id = resolve_active_work_id(source_checkout, runtime_root, chat_id=record.chat_id)
+    else:
+        work_id = (record.active_work_id or primary_row.work_id or "").strip() or None
+    work_goal, work_dir = _resolve_source_work(source_checkout, work_id)
     return SessionContextRef(
-        project_id=state_id(resolve_project_identity(project_root)),
+        project_id=_source_project_id(source_checkout),
         kind=primary_row.kind,
         chat_id=record.chat_id,
         primary_spawn_id=primary_row.id,
@@ -299,18 +360,23 @@ def _session_context_ref(
         report_text=_load_report_text(runtime_root, primary_row),
         harness_session_id=(record.harness_session_id or "").strip() or None,
         work_id=work_id,
-        work_goal=_work_goal(project_root, work_id),
+        work_goal=work_goal,
+        work_dir=work_dir,
+        work_here=bool(same_project and work_dir is not None),
         task_cwd=(primary_row.task_cwd or "").strip() or None,
     )
 
 
 def _session_context_ref_from_record(
     session: session_store.SessionRecord,
-    project_root: Path,
+    source_checkout: Path | None,
+    *,
+    same_project: bool,
 ) -> SessionContextRef:
     work_id = (session.active_work_id or "").strip() or None
+    work_goal, work_dir = _resolve_source_work(source_checkout, work_id)
     return SessionContextRef(
-        project_id=state_id(resolve_project_identity(project_root)),
+        project_id=_source_project_id(source_checkout),
         chat_id=session.chat_id,
         history_id=session.history_id,
         status="stopped" if session.stopped_at is not None else "running",
@@ -319,7 +385,9 @@ def _session_context_ref_from_record(
         harness=session.harness,
         harness_session_id=(session.harness_session_id or "").strip() or None,
         work_id=work_id,
-        work_goal=_work_goal(project_root, work_id),
+        work_goal=work_goal,
+        work_dir=work_dir,
+        work_here=bool(same_project and work_dir is not None),
         task_cwd=(session.task_cwd or session.execution_cwd or "").strip() or None,
     )
 
