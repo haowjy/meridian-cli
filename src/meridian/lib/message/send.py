@@ -73,7 +73,6 @@ from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import read_derived
 from meridian.lib.streaming.control_socket import (
     MAX_REQUEST_BYTES,
-    candidate_socket_paths,
     control_socket_path,
 )
 from meridian.lib.utils.json_shapes import json_object
@@ -290,28 +289,18 @@ async def _send_to_session(
     discovery_started = time.monotonic()
     discovery_deadline = discovery_started + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
     wait_notified = False
-    reader: asyncio.StreamReader | None = None
-    writer: asyncio.StreamWriter | None = None
     last_errno: int | None = None
     while True:
-        new_denied = False
-        for candidate in candidate_socket_paths(runtime_root, spawn_id):
-            try:
-                reader, writer = await asyncio.open_unix_connection(str(candidate))
-                break
-            except PermissionError:
-                if candidate == socket_path:
-                    new_denied = True
-            except OSError as exc:
-                if exc.errno not in _CONNECT_RETRY_ERRNOS:
-                    raise
-                if candidate == socket_path or last_errno in (None, errno.ENOENT):
-                    last_errno = exc.errno
-        if reader is not None and writer is not None:
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(socket_path))
             break
-
-        if new_denied:
+        except PermissionError:
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
+        except OSError as exc:
+            if exc.errno not in _CONNECT_RETRY_ERRNOS:
+                raise
+            last_errno = exc.errno
+
         if sandbox is True and not _socket_dir_visible(socket_path.parent):
             # The sandbox hides the socket directory itself; waiting would end in no_route.
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)

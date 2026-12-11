@@ -31,8 +31,7 @@ from meridian.lib.state.machine_ids import allocate, claim_root
 from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
-    legacy_control_socket_path,
-    legacy_socket_directory,
+    fallback_socket_directory,
     prepare_socket_directory,
 )
 from tests.conftest import posix_only
@@ -59,7 +58,7 @@ async def test_claude_primary_message_reaches_published_inbox(
         worker_pid=os.getpid(),
     )
     # Claude binds its inbox under a short directory; pytest's macOS tmp_path is too long.
-    inbox = legacy_socket_directory().parent / "claude-inbox.sock"
+    inbox = fallback_socket_directory().parent / "claude-inbox.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(inbox))
     server.listen()
@@ -251,60 +250,7 @@ def test_reply_address_names_dash_c_after_the_address_for_a_legacy_sender_only(
 
 @posix_only
 @pytest.mark.asyncio
-async def test_send_polls_new_socket_when_legacy_dir_is_unreadable(
-    running_session: Path,
-) -> None:
-    legacy_dir = legacy_socket_directory()
-    legacy_dir.mkdir(mode=0o700, exist_ok=True)
-    legacy_dir.chmod(0o000)
-
-    async def deliver(_text: str, _sender: object) -> DeliveryKind:
-        return DeliveryKind.POSTED
-
-    server = ControlSocketServer(running_session, MessageRoute(deliver=deliver))
-
-    async def start_later() -> None:
-        await asyncio.sleep(0.2)
-        await server.start()
-
-    starter = asyncio.create_task(start_later())
-    try:
-        result = await message_cli.send_message("p1", "hello")
-        await starter
-    finally:
-        legacy_dir.chmod(0o700)
-        await server.stop()
-
-    assert isinstance(result, Delivered)
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_send_falls_back_to_legacy_socket_when_new_dir_is_unreadable(
-    tmp_path: Path,
-    running_session: Path,
-) -> None:
-    legacy_path = legacy_control_socket_path(tmp_path, "p1")
-    assert legacy_path != running_session
-
-    async def deliver(_text: str, _sender: object) -> DeliveryKind:
-        return DeliveryKind.POSTED
-
-    server = ControlSocketServer(legacy_path, MessageRoute(deliver=deliver))
-    await server.start()
-    running_session.parent.chmod(0o000)
-    try:
-        result = await message_cli.send_message("p1", "hello")
-    finally:
-        running_session.parent.chmod(0o700)
-        await server.stop()
-
-    assert isinstance(result, Delivered)
-
-
-@posix_only
-@pytest.mark.asyncio
-async def test_send_returns_sandboxed_immediately_when_new_dir_denied_and_no_legacy(
+async def test_send_returns_sandboxed_immediately_when_socket_dir_denied(
     running_session: Path,
 ) -> None:
     running_session.parent.chmod(0o000)
