@@ -57,3 +57,4 @@ plan/
 
 # macOS
 .DS_Store
+/target/

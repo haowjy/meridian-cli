@@ -144,7 +144,7 @@ On push to `main`, `.github/workflows/release-on-merge.yml`:
   build and every rebuild, so a cancelled queued run cannot lose its PR's bump
 - Writes the version to every location in `meridian.dev.versions.LOCATIONS`
   (`src/meridian/__init__.py`, the `meridian-sync` pin in `pyproject.toml`, and the
-  crate's `Cargo.toml` and `Cargo.lock`, where a release candidate is spelled `-rc.N`);
+  crate's `Cargo.toml` and the workspace's root `Cargo.lock`, where a release candidate is spelled `-rc.N`);
   the `meridian.dev.lints` run in preflight fails when they disagree
 - Renders those sections together into `CHANGELOG.md` as `## [X.Y.Z] - YYYY-MM-DD` or `## [X.Y.Z-rc.N] - YYYY-MM-DD`
 - Creates commit `release: vX.Y.Z` or `release: vX.Y.Z-rc.N`

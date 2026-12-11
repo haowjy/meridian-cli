@@ -3,12 +3,16 @@
 A Rust binary shipped as its own wheel, released at meridian-cli's version and pinned
 exactly by it. Design: the context-autosync design's "Packaging and release".
 
-- Gate (CI runs it): `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`,
-  `cargo test --locked`.
+- A member of the Cargo workspace at the repo root, which holds `Cargo.lock` and the profiles.
+  Gate (CI runs it from the root for the whole workspace): `cargo fmt --all --check`,
+  `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`.
 - The version lives in four files, listed once in `src/meridian/dev/versions.py`; never edit
   one by hand. `uv run python -m meridian.dev.lints` fails when they disagree.
-- `[tool.uv] cache-keys` in `pyproject.toml` must name every file the build reads, or
-  `uv sync` ignores an edit to it.
+- `[tool.uv] cache-keys` in `pyproject.toml` must name every file the build reads, the root
+  `Cargo.toml` and `Cargo.lock` included (as `../../`), or `uv sync` ignores an edit to it. A
+  path dependency on another workspace crate adds that crate's sources there too.
+- The sdist ships the root `Cargo.toml` and `Cargo.lock` and only this crate's sources; release
+  builds both wheel and sdist from this directory.
 
 ## Engine (`src/lib.rs`)
 

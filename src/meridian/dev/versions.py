@@ -1,9 +1,9 @@
 """The places a release version is written, and the check that they agree.
 
 `__init__.py` is read by hatch, the `meridian-sync` pin by installers, and `Cargo.toml` by
-maturin; `Cargo.lock` repeats the crate's version. The release step writes through
-`LOCATIONS` and the `versions` lint reads through it, so a location added here is both
-written and checked.
+maturin; the workspace's root `Cargo.lock` repeats the crate's version. The release step
+writes through `LOCATIONS` and the `versions` lint reads through it, so a location added
+here is both written and checked.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ LOCATIONS: tuple[Location, ...] = (
         cargo_spelling=True,
     ),
     Location(
-        "crates/meridian-sync/Cargo.lock",
+        "Cargo.lock",
         re.compile(r'^name = "meridian-sync"\nversion = "([^"]+)"$', re.M),
         cargo_spelling=True,
     ),
