@@ -36,8 +36,9 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
     subagents = "meridian spawn subagents --all" if offer == "all" else "meridian spawn subagents"
     delegate = (
         "- Delegate with `meridian spawn --bg`: write the brief under the work directory's "
-        "`prompts/` with `meridian work path` and pass its absolute path to `--prompt-file`, "
-        "or use `-p` for a short inline brief. Attach "
+        "`prompts/` with `meridian work path`, using a file tool or a quoted heredoc "
+        "(`<<'EOF'`; an unquoted one runs commands in backticks), and pass its absolute "
+        "path to `--prompt-file`, or use `-p` for a short inline brief. Attach "
         "skills with `--skills`, pass files or a folder with `-f`, carry a prior run with "
         "`--from`, choose its task directory with `--task-dir`, or override its model with `-m` "
         f"(each agent's models: `{subagents}`). Omit `-a` for a general bounded task."
