@@ -127,6 +127,7 @@ SANDBOX_MODE_WEAKNESS: dict[SandboxMode, int] = {
 _SANDBOX_MODES: frozenset[SandboxMode] = frozenset(
     {"default", "read-only", "workspace-write", "danger-full-access"}
 )
+KNOWN_SANDBOX_VALUES: frozenset[str] = frozenset(_SANDBOX_MODES)
 CONSTRAINED_SANDBOX_MODES: frozenset[SandboxMode] = frozenset({"read-only", "workspace-write"})
 _APPROVAL_MODES: frozenset[ApprovalMode] = frozenset(
     {"default", "auto", "never", "yolo", "confirm"}
@@ -620,6 +621,7 @@ def build_permission_policy(
 
 __all__ = [
     "CONSTRAINED_SANDBOX_MODES",
+    "KNOWN_SANDBOX_VALUES",
     "SANDBOX_MODE_WEAKNESS",
     "UNENFORCED_NETWORK",
     "UNENFORCED_POLICY",

@@ -4,17 +4,27 @@ from pathlib import Path
 
 import pytest
 
-from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
+from meridian.lib.catalog.catalog_session import CatalogSession
+from meridian.lib.catalog.mars_cli import mars_location
+from meridian.lib.config.models import MeridianConfig, PrimaryConfig
 from meridian.lib.core.context_ref import render_context_refs
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
+from meridian.lib.core.overrides import RuntimeOverrides
+from meridian.lib.core.types import HarnessId
+from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.launch import bundle_adapter
 from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
+from meridian.lib.launch.launch_types import ProvenanceLevel
+from meridian.lib.launch.policies import SurfacePolicyInput, resolve_launch_policy
+from meridian.lib.launch.request import LaunchCompositionSurface
 from meridian.lib.launch.resolution import resolve_launch_inputs
 from meridian.lib.ops.reference import resolve_session_reference
 from meridian.lib.ops.spawn.context_ref import context_for_machine, resolve_context_ref
 from meridian.lib.state import session_store, spawn_store, work_repository
 from meridian.lib.state.paths import resolve_project_paths
 from meridian.lib.state.project_identity import ensure_project_identity
+from tests.support.launch import stub_bundle_request_and_resolve
 from tests.support.runtime_corpus import runtime_root_for
 
 
@@ -260,15 +270,6 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     ).chat_id
     spawn_store.update_spawn(root_a, spawn_id, chat_id=chat_id)
 
-    def _fake_resolve(project_root: Path, name: str) -> Path:
-        if name in ("explorer", "coder", "codex-only"):
-            return project_root / ".mars" / "agents" / f"{name}.md"
-        raise MarsAgentNotFoundError(
-            "agent_not_found", f"agent `{name}` not found", project=project_root
-        )
-
-    monkeypatch.setattr("meridian.lib.launch.inherit.mars_resolve_agent", _fake_resolve)
-
     source = resolve_session_reference(proj_a, chat_id, launching="from")
 
     # 1. Primary --from: inherits requested settings only (drops profile-default sandbox/harness
@@ -287,12 +288,12 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.effort == "high"
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
-    assert inherited.overrides.skills == ()
-    assert inherited.overrides.below_profile.model is None
-    assert inherited.overrides.below_profile.effort is None
-    assert inherited.overrides.below_profile.approval is None
-    assert inherited.overrides.source_label == chat_id
-    assert inherited.overrides.task_dir == wt.resolve().as_posix()
+    assert inherited.fork_harness is None
+    assert inherited.meta.source_label == chat_id
+    assert inherited.meta.source_agent == "explorer"
+    assert inherited.meta.source_path == "from"
+    assert inherited.meta.fork_skills == ()
+    assert inherited.meta.note_task_dir == wt.resolve().as_posix()
     assert inherited.task_dir == wt.resolve().as_posix()
     assert inherited.warnings == ()
 
@@ -308,11 +309,12 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert child.overrides.agent == "explorer"
     assert child.overrides.model == "sonnet"
-    assert child.overrides.source_label == spawn_id
-    assert child.overrides.task_dir is None
+    assert child.meta.source_label == spawn_id
+    assert child.meta.note_task_dir is None
     assert child.task_dir is None
 
-    # 2b. Both primary and spawn forks keep the source's checkout as task_dir.
+    # 2b. Both primary and spawn forks keep the source's checkout, pin fork_harness (never in
+    #     overrides.harness), and record fork_skills in meta.
     forked_child = inherit_launch(
         source,
         LaunchFlags(),
@@ -323,6 +325,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert forked_child.task_dir is not None
     assert Path(forked_child.task_dir).resolve() == wt.resolve()
+    assert forked_child.fork_harness == "claude"
+    assert forked_child.overrides.harness is None
 
     forked_primary = inherit_launch(
         source,
@@ -334,10 +338,11 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert forked_primary.task_dir is not None
     assert Path(forked_primary.task_dir).resolve() == wt.resolve()
-    assert forked_primary.overrides.skills == ("code", "testing")
+    assert forked_primary.fork_harness == "claude"
+    assert forked_primary.overrides.harness is None
+    assert forked_primary.meta.fork_skills == ("code", "testing")
 
-    # 3. Explicit -a naming a different agent sends inherited fields to Mars's below-profile
-    #    defaults layer so Mars ranks the new agent's profile and [agents.NAME] overlay above them.
+    # 3. Explicit -a naming a different agent leaves overrides intact (policies.py sets rank).
     overridden_agent = inherit_launch(
         source,
         LaunchFlags(agent="coder"),
@@ -347,32 +352,14 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         surface="primary",
     )
     assert overridden_agent.overrides.agent is None
-    assert overridden_agent.overrides.model is None
-    assert overridden_agent.overrides.effort is None
-    assert overridden_agent.overrides.approval is None
-    assert overridden_agent.overrides.skills == ()
-    assert overridden_agent.overrides.below_profile.model == "sonnet"
-    assert overridden_agent.overrides.below_profile.effort == "high"
-    assert overridden_agent.overrides.below_profile.approval == "never"
-    assert overridden_agent.overrides.below_profile.sandbox is None
+    assert overridden_agent.overrides.model == "sonnet"
+    assert overridden_agent.overrides.effort == "high"
+    assert overridden_agent.overrides.approval == "never"
+    assert overridden_agent.overrides.sandbox is None
+    assert overridden_agent.meta.fork_skills == ()
     assert overridden_agent.task_dir == wt.resolve().as_posix()
 
-    # 3b. Cross-harness -a on --from hands the inherited model to Mars's below-profile defaults;
-    #     on --fork-fresh the fork stays pinned to the source harness at command-line rank.
-    cross_from = inherit_launch(
-        source,
-        LaunchFlags(agent="codex-only"),
-        "from",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
-    assert cross_from.overrides.model is None
-    assert cross_from.overrides.harness is None
-    assert cross_from.overrides.below_profile.model == "sonnet"
-    assert cross_from.overrides.below_profile.harness is None
-    assert cross_from.warnings == ()
-
+    # 3b. Cross-harness -a on --fork-fresh pins fork_harness while overrides.harness stays None.
     cross_fork = inherit_launch(
         source,
         LaunchFlags(agent="codex-only"),
@@ -381,14 +368,12 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         source_ref=chat_id,
         surface="primary",
     )
-    assert cross_fork.overrides.harness == "claude"
-    assert cross_fork.overrides.model is None
-    assert cross_fork.overrides.below_profile.model == "sonnet"
-    assert cross_fork.overrides.below_profile.harness is None
-    assert cross_fork.overrides.skills == ()
+    assert cross_fork.fork_harness == "claude"
+    assert cross_fork.overrides.harness is None
+    assert cross_fork.overrides.model == "sonnet"
     assert cross_fork.warnings == ()
 
-    # 4. --fork-fresh with the same agent keeps the source's full resolved skill list.
+    # 4. --fork-fresh records fork_skills in meta; policies.py gates them on same_agent.
     fork_fresh = inherit_launch(
         source,
         LaunchFlags(),
@@ -399,11 +384,12 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert fork_fresh.overrides.agent == "explorer"
     assert fork_fresh.overrides.model == "sonnet"
-    assert fork_fresh.overrides.harness == "claude"
+    assert fork_fresh.fork_harness == "claude"
+    assert fork_fresh.overrides.harness is None
     assert fork_fresh.overrides.effort == "high"
     assert fork_fresh.overrides.approval == "never"
     assert fork_fresh.overrides.sandbox is None
-    assert fork_fresh.overrides.skills == ("code", "testing")
+    assert fork_fresh.meta.fork_skills == ("code", "testing")
     assert fork_fresh.task_dir == wt.resolve().as_posix()
 
     # 5. Missing provenance (older snapshot / agy plugin row): carries agent and model only.
@@ -430,14 +416,47 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert legacy.overrides.harness is None
     assert legacy.overrides.effort is None
     assert legacy.overrides.approval is None
-    assert legacy.overrides.skills == ()
+    assert legacy.meta.fork_skills == ()
 
-    # 6. Missing profile warns and falls back; cross-project skips task_dir; gone task_dir warns.
-    cross_source = replace(
-        resolve_session_reference(proj_b, chat_id, launching="from"),
-        source_agent="deleted-agent",
+    # 6. Unknown inherited values in snapshots are dropped with warnings; yolo normalizes to never.
+    unknown_snap = LaunchPolicySnapshot(
+        model="claude-sonnet-5-5",
+        harness="future-harness",
+        agent="explorer",
+        execution_policy=ResolvedExecutionPolicy(
+            effort="ultra",
+            approval="yolo",
+            sandbox="galactic",
+        ),
+        field_provenance={
+            "harness_source": "cli",
+            "effort_source": "cli",
+            "approval_source": "cli",
+            "sandbox_source": "cli",
+        },
     )
-    fallback = inherit_launch(
+    unknown_source = replace(
+        source, source_launch_policy_snapshot=unknown_snap, harness="future-harness"
+    )
+    sanitized = inherit_launch(
+        unknown_source,
+        LaunchFlags(),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert sanitized.overrides.harness is None
+    assert sanitized.overrides.effort is None
+    assert sanitized.overrides.approval == "never"
+    assert sanitized.overrides.sandbox is None
+    assert any("future-harness" in w and chat_id in w for w in sanitized.warnings)
+    assert any("ultra" in w and chat_id in w for w in sanitized.warnings)
+    assert any("galactic" in w and chat_id in w for w in sanitized.warnings)
+
+    # 7. Cross-project skips task_dir; gone task_dir warns on --from and preserves path on --fork.
+    cross_source = resolve_session_reference(proj_b, chat_id, launching="from")
+    cross_from = inherit_launch(
         cross_source,
         LaunchFlags(),
         "from",
@@ -445,10 +464,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         source_ref=chat_id,
         surface="primary",
     )
-    assert fallback.overrides.agent is None
-    assert fallback.overrides.skills == ()
-    assert fallback.task_dir is None
-    assert any("deleted-agent" in w and "falling back" in w for w in fallback.warnings)
+    assert cross_from.task_dir is None
 
     gone_dir = tmp_path / "gone-wt"
     gone_source = replace(source, source_execution_cwd=gone_dir.as_posix())
@@ -473,3 +489,353 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert gone_fork.task_dir == gone_dir.as_posix()
     assert gone_fork.warnings == ()
+
+
+def _write_agent(project_root: Path, name: str) -> None:
+    agent_dir = project_root / ".mars" / "agents"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / f"{name}.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+
+
+def _mars_args(request: bundle_adapter.BundleRequest) -> list[str]:
+    return bundle_adapter._build_bundle_command(request, mars_location(request.project_root))
+
+
+def test_policy_delegates_inherited_ranking_to_mars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mars is the single ranker for inherited model/harness/effort/approval/sandbox."""
+    monkeypatch.setenv("MERIDIAN_HOME", (tmp_path / "home").as_posix())
+    proj, root = _project(tmp_path, "proj-rank")
+    for agent_name in ("alpha", "reviewer", "default-agent", "inbox-router"):
+        _write_agent(proj, agent_name)
+
+    snap = LaunchPolicySnapshot(
+        model="claude-sonnet-5-5",
+        harness="claude",
+        agent="alpha",
+        skills=("code", "testing"),
+        execution_policy=ResolvedExecutionPolicy(
+            effort="high",
+            approval="never",
+            sandbox="danger-full-access",
+        ),
+        model_selection_requested_token="sonnet",
+        field_provenance={
+            "model_source": "cli",
+            "harness_source": "cli",
+            "effort_source": "cli",
+            "approval_source": "cli",
+            "sandbox_source": "cli",
+        },
+    )
+    spawn_id = str(
+        spawn_store.start_spawn(
+            root,
+            chat_id="c-rank-init",
+            model="claude-sonnet-5-5",
+            agent="alpha",
+            harness="claude",
+            skills=("code", "testing"),
+            prompt="lead",
+            kind="primary",
+            control_root=proj.as_posix(),
+            task_cwd=proj.as_posix(),
+            launch_policy_snapshot=snap,
+        ).spawn_id
+    )
+    chat_id = session_store.start_session(
+        root,
+        "claude",
+        "native-rank-1",
+        "claude-sonnet-5-5",
+        agent="alpha",
+        skills=("code", "testing"),
+        kind="primary",
+        spawn_id=spawn_id,
+        control_root=proj.as_posix(),
+        task_cwd=proj.as_posix(),
+    ).chat_id
+    spawn_store.update_spawn(root, spawn_id, chat_id=chat_id)
+    source = resolve_session_reference(proj, chat_id, launching="from")
+    registry = get_default_harness_registry()
+    catalog = CatalogSession(proj)
+
+    # 1. New -a reviewer: Mars receives below-profile rank, and Mars's profile sandbox/approval
+    #    are NOT overwritten by inherited danger-full-access/never.
+    inh_new = inherit_launch(
+        source,
+        LaunchFlags(agent="reviewer"),
+        "from",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="claude-opus-5",
+        model_token="opus",
+        harness=HarnessId.CLAUDE,
+        execution_policy=ResolvedExecutionPolicy(
+            effort="low", approval="confirm", sandbox="read-only"
+        ),
+        provenance={
+            "model_source": "profile-default",
+            "harness_source": "provider",
+            "effort_source": "profile-default",
+            "approval_source": "profile-default",
+            "sandbox_source": "profile-default",
+        },
+    )
+    resolved = resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.PRIMARY,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(agent="reviewer"), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_new.overrides,
+            inheritance_meta=inh_new.meta,
+        )
+    )
+    assert resolved.execution_policy.sandbox == "read-only"
+    assert resolved.execution_policy.approval == "confirm"
+    assert resolved.field_provenance.sandbox_source == ProvenanceLevel.PROFILE_DEFAULT
+    assert resolved.field_provenance.approval_source == ProvenanceLevel.PROFILE_DEFAULT
+    args = _mars_args(reqs[-1])
+    assert "--inherited-rank" in args
+    assert args[args.index("--inherited-rank") + 1] == "below-profile"
+    assert "--inherited-sandbox" in args
+    assert "--sandbox" not in args
+    assert "--approval" not in args
+    assert "--model" not in args
+
+    # 2. Same-agent --from: Mars receives above-profile rank and inherited provenance flows through.
+    inh_same = inherit_launch(
+        source,
+        LaunchFlags(),
+        "from",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="claude-sonnet-5-5",
+        model_token="sonnet",
+        harness=HarnessId.CLAUDE,
+        execution_policy=ResolvedExecutionPolicy(
+            effort="high", approval="never", sandbox="danger-full-access"
+        ),
+        provenance={
+            "model_source": "inherited",
+            "harness_source": "inherited",
+            "effort_source": "inherited",
+            "approval_source": "inherited",
+            "sandbox_source": "inherited",
+        },
+    )
+    resolved_same = resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.PRIMARY,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_same.overrides,
+            inheritance_meta=inh_same.meta,
+        )
+    )
+    assert resolved_same.field_provenance.model_source == ProvenanceLevel.INHERITED
+    assert resolved_same.field_provenance.sandbox_source == ProvenanceLevel.INHERITED
+    args = _mars_args(reqs[-1])
+    assert args[args.index("--inherited-rank") + 1] == "above-profile"
+    assert "--inherited-model" in args
+    assert "--model" not in args
+    assert any(
+        w.code == "inherited_launch_settings" and "model sonnet" in w.message
+        for w in resolved_same.warnings
+    )
+
+    # 3. Missing source agent: --from warns and retries with configured default at below-profile;
+    #    --fork fails with the --fork-fresh hint.
+    from dataclasses import replace
+
+    missing_source = replace(source, source_agent="gone-agent")
+    inh_missing_from = inherit_launch(
+        missing_source,
+        LaunchFlags(),
+        "from",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="claude-opus-5",
+        harness=HarnessId.CLAUDE,
+        provenance={"model_source": "profile-default", "harness_source": "provider"},
+    )
+    resolved_fallback = resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.PRIMARY,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(agent="default-agent"),
+            config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
+            harness_registry=registry,
+            inherited_overrides=inh_missing_from.overrides,
+            inheritance_meta=inh_missing_from.meta,
+        )
+    )
+    assert len(reqs) == 2
+    assert reqs[0].agent == "gone-agent"
+    assert reqs[1].agent == "default-agent"
+    assert reqs[1].inherited_rank == "below-profile"
+    assert reqs[1].extra_skills == ()
+    assert any(
+        "gone-agent" in w.message and "falling back" in w.message
+        for w in resolved_fallback.warnings
+    )
+
+    inh_missing_fork = inherit_launch(
+        missing_source,
+        LaunchFlags(),
+        "fork",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    with pytest.raises(FileNotFoundError, match=r"--fork-fresh .* -a <agent>"):
+        resolve_launch_policy(
+            SurfacePolicyInput(
+                surface=LaunchCompositionSurface.PRIMARY,
+                catalog=catalog,
+                mars_agents=None,
+                layers=(
+                    RuntimeOverrides(harness=inh_missing_fork.fork_harness),
+                    RuntimeOverrides(),
+                ),
+                config_overrides=RuntimeOverrides(agent="default-agent"),
+                config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
+                harness_registry=registry,
+                inherited_overrides=inh_missing_fork.overrides,
+                inheritance_meta=inh_missing_fork.meta,
+            )
+        )
+
+    # 4. #1351: spawn --from <agy> excludes agy via --exclude-harness so Mars skips it.
+    agy_snap = snap.model_copy(update={"harness": "agy"})
+    agy_source = replace(source, source_launch_policy_snapshot=agy_snap, harness="agy")
+    inh_agy = inherit_launch(
+        agy_source,
+        LaunchFlags(),
+        "from",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="claude-sonnet-5-5",
+        harness=HarnessId.CLAUDE,
+        provenance={"model_source": "profile-default", "harness_source": "provider"},
+    )
+    resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.SPAWN_PREPARE,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_agy.overrides,
+            inheritance_meta=inh_agy.meta,
+        )
+    )
+    args = _mars_args(reqs[-1])
+    assert "--exclude-harness" in args
+    assert args[args.index("--exclude-harness") + 1] == "agy"
+    assert "--inherited-harness" in args
+    assert args[args.index("--inherited-harness") + 1] == "agy"
+
+    # 5. inbox-router: under above-profile (same agent), inherited suppresses [inbox.router];
+    #    under below-profile (-a inbox-router), [inbox.router] beats inherited.
+    monkeypatch.setattr(
+        "meridian.lib.launch.policies.configured_agent_routing",
+        lambda agent: (
+            RuntimeOverrides(model="gpt-5", harness="codex", effort="low")
+            if agent == "inbox-router"
+            else RuntimeOverrides()
+        ),
+    )
+    router_source = replace(source, source_agent="inbox-router")
+    inh_router_same = inherit_launch(
+        router_source,
+        LaunchFlags(),
+        "from",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="claude-sonnet-5-5",
+        harness=HarnessId.CLAUDE,
+        provenance={"model_source": "inherited", "harness_source": "inherited"},
+    )
+    resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.SPAWN_PREPARE,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_router_same.overrides,
+            inheritance_meta=inh_router_same.meta,
+        )
+    )
+    assert reqs[-1].inherited_rank == "above-profile"
+    assert reqs[-1].model_override is None
+    assert reqs[-1].harness_override is None
+    assert reqs[-1].effort_override is None
+
+    inh_router_switch = inherit_launch(
+        source,
+        LaunchFlags(agent="inbox-router"),
+        "from",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="gpt-5",
+        harness=HarnessId.CODEX,
+        provenance={"model_source": "cli", "harness_source": "cli"},
+    )
+    resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.SPAWN_PREPARE,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(agent="inbox-router"), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_router_switch.overrides,
+            inheritance_meta=inh_router_switch.meta,
+        )
+    )
+    assert reqs[-1].inherited_rank == "below-profile"
+    assert reqs[-1].model_override == "gpt-5"
+    assert reqs[-1].harness_override == "codex"
+    assert reqs[-1].effort_override == "low"

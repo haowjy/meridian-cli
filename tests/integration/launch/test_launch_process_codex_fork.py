@@ -63,7 +63,6 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         source_chat_id="c-source",
         source_model="gpt-5.4",
         source_agent=None,
-        source_skills=(),
         source_work_id=None,
         tracked=True,
         source_native_store=str(store),

@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
-from meridian.lib.core.overrides import RuntimeOverrides
-from meridian.lib.harness.plugin_hosted import is_plugin_hosted
-from meridian.lib.launch.fork import require_replayed_agent
-from meridian.lib.launch.request import InheritedOverrides, present
-from meridian.lib.ops.mars import mars_resolve_agent
+from meridian.lib.core.overrides import KNOWN_APPROVAL_VALUES, KNOWN_EFFORT_VALUES
+from meridian.lib.core.permission_policy import KNOWN_SANDBOX_VALUES
+from meridian.lib.core.types import HarnessId
+from meridian.lib.launch.request import (
+    InheritanceMeta,
+    InheritedOverrides,
+    InheritPath,
+    present,
+)
 
 if TYPE_CHECKING:
     from meridian.lib.ops.reference import ResolvedSessionReference
 
-InheritPath = Literal["fork", "fork-fresh", "from"]
 InheritSurface = Literal["primary", "spawn"]
 
 # Provenance levels that represent an explicit request (not a profile or config default).
@@ -36,12 +37,80 @@ class LaunchFlags:
 
 
 @dataclass(frozen=True)
+class SanitizedInheritedFields:
+    """Validated inherited fields safe to pass into ``InheritedOverrides`` and Mars."""
+
+    harness: str | None = None
+    effort: str | None = None
+    approval: str | None = None
+    sandbox: str | None = None
+    warnings: tuple[str, ...] = ()
+
+
+def sanitize_inherited_fields(
+    *,
+    source_label: str,
+    harness: str | None = None,
+    effort: str | None = None,
+    approval: str | None = None,
+    sandbox: str | None = None,
+) -> SanitizedInheritedFields:
+    """Drop unknown inherited values with a warning before they reach Mars or ``RuntimeOverrides``.
+
+    Used for both local snapshots (older/newer builds) and remote ``ContextRef`` settings.
+    """
+    warnings: list[str] = []
+
+    clean_harness = present(harness)
+    if clean_harness is not None:
+        try:
+            clean_harness = HarnessId(clean_harness).value
+        except ValueError:
+            warnings.append(
+                f"Ignored unknown inherited harness '{clean_harness}' from {source_label}."
+            )
+            clean_harness = None
+
+    clean_effort = present(effort)
+    if clean_effort is not None and clean_effort not in KNOWN_EFFORT_VALUES:
+        warnings.append(f"Ignored unknown inherited effort '{clean_effort}' from {source_label}.")
+        clean_effort = None
+
+    clean_approval = present(approval)
+    if clean_approval is not None:
+        if clean_approval not in KNOWN_APPROVAL_VALUES:
+            warnings.append(
+                f"Ignored unknown inherited approval '{clean_approval}' from {source_label}."
+            )
+            clean_approval = None
+        elif clean_approval == "yolo":
+            clean_approval = "never"
+        elif clean_approval == "default":
+            clean_approval = None
+
+    clean_sandbox = present(sandbox)
+    if clean_sandbox is not None and clean_sandbox not in KNOWN_SANDBOX_VALUES:
+        warnings.append(f"Ignored unknown inherited sandbox '{clean_sandbox}' from {source_label}.")
+        clean_sandbox = None
+
+    return SanitizedInheritedFields(
+        harness=clean_harness,
+        effort=clean_effort,
+        approval=clean_approval,
+        sandbox=clean_sandbox,
+        warnings=tuple(warnings),
+    )
+
+
+@dataclass(frozen=True)
 class InheritedLaunch:
     """Resolved inherited defaults to feed into the normal launch policy resolver."""
 
     overrides: InheritedOverrides
-    task_dir: str | None
-    work_id: str | None
+    meta: InheritanceMeta = field(default_factory=InheritanceMeta)
+    fork_harness: str | None = None
+    task_dir: str | None = None
+    work_id: str | None = None
     warnings: tuple[str, ...] = ()
 
 
@@ -53,17 +122,16 @@ def inherit_launch(
     project_root: Path,
     source_ref: str,
     surface: InheritSurface,
-    deny_headless_harnesses: Sequence[str] = (),
 ) -> InheritedLaunch:
-    """Resolve inherited launch defaults from *source* under *flags* for *path*.
+    """Extract inherited launch defaults from *source* under *flags* for *path*.
 
     Defaults are what *source* explicitly requested (agent, requested model token,
     and effort/approval/sandbox where ``field_provenance`` marks them as flag/env/inherited;
     with no per-field record, agent and model only, plus fork's fixed harness and checkout).
-    ``--from`` does not carry skills; ``--fork`` and ``--fork-fresh`` with the same agent
-    keep the source's full resolved skill list from its launch snapshot so the forked
-    transcript's system prompt stays intact. Policy resolution ranks typed flags above the
-    returned ``overrides`` and builds the ``Inherited from ...`` note from final provenance.
+    ``--from`` does not carry skills; ``--fork`` and ``--fork-fresh`` carry the source's
+    resolved skill list in ``meta.fork_skills`` and ``policies.py`` applies it only when
+    the resolved agent matches ``meta.source_agent``. Mars ranks ``overrides`` once via
+    ``--inherited-*`` and ``--inherited-rank``.
     """
 
     norm_agent = present(flags.agent)
@@ -84,37 +152,15 @@ def inherit_launch(
     has_provenance = bool(provenance)
 
     agent_overridden = norm_agent is not None or flags.agent_opt_out
-    new_agent = norm_agent is not None and (
-        source_agent is None or norm_agent.casefold() != source_agent.casefold()
-    )
     warnings: list[str] = []
 
-    # 1. Agent
-    inherited_agent: str | None = None
-    agent_fell_back = False
-    if not agent_overridden and source_agent is not None:
-        if path == "fork":
-            require_replayed_agent(
-                project_root=project_root,
-                agent=source_agent,
-                source_ref=source_ref,
-                command="meridian" if surface == "primary" else "meridian spawn",
-            )
-            inherited_agent = source_agent
-        else:
-            try:
-                mars_resolve_agent(project_root, source_agent)
-            except MarsAgentNotFoundError:
-                warnings.append(
-                    f"--{path} {source_label}: agent profile '{source_agent}' is not available "
-                    "here; falling back to default agent."
-                )
-                agent_fell_back = True
-            else:
-                inherited_agent = source_agent
+    # 1. Agent (existence and missing-agent fallback/error happen once in policies.py)
+    inherited_agent = source_agent if (not agent_overridden and source_agent is not None) else None
 
-    # 2. Harness (fork/fork-fresh pin the source harness; --from carries explicit harness)
-    inherited_harness: str | None = None
+    # 2. Harness: forks pin the source harness in fork_harness (never in overrides.harness);
+    #    --from carries explicit harness and Mars excludes unrunnable/headless harnesses.
+    fork_harness: str | None = None
+    raw_inherited_harness: str | None = None
     if path in ("fork", "fork-fresh"):
         if (
             norm_harness is not None
@@ -126,18 +172,13 @@ def inherit_launch(
                 f"source is '{source_harness}', target is '{norm_harness}'."
             )
         if norm_harness is None and source_harness is not None:
-            inherited_harness = source_harness
+            fork_harness = source_harness
     elif (
         has_provenance
         and provenance.get("harness_source") in _EXPLICIT_PROVENANCE
         and source_harness is not None
     ):
-        denied_headless = set(deny_headless_harnesses)
-        if not (
-            surface == "spawn"
-            and (is_plugin_hosted(source_harness) or source_harness in denied_headless)
-        ):
-            inherited_harness = source_harness
+        raw_inherited_harness = source_harness
 
     # 3. Model
     source_model = (
@@ -162,43 +203,33 @@ def inherit_launch(
         if should_inherit_model:
             inherited_model = source_model
 
-    # 4. Skills: --from never carries skills; forks with the same agent keep the source's full
-    #    resolved skill list from its launch snapshot (the conversation was built with them).
-    same_agent = not agent_fell_back and (
-        not agent_overridden
-        or (
-            not flags.agent_opt_out
-            and norm_agent is not None
-            and source_agent is not None
-            and norm_agent.casefold() == source_agent.casefold()
-        )
-    )
-    inherited_skills: tuple[str, ...] = ()
-    if path in ("fork", "fork-fresh") and same_agent and snapshot is not None and snapshot.skills:
-        inherited_skills = tuple(skill.strip() for skill in snapshot.skills if skill.strip())
+    # 4. Skills: --from never carries skills; forks record the source's full resolved skill list
+    #    and policies.py gates it on the resolved agent matching source_agent.
+    fork_skills: tuple[str, ...] = ()
+    if path in ("fork", "fork-fresh") and snapshot is not None and snapshot.skills:
+        fork_skills = tuple(skill.strip() for skill in snapshot.skills if skill.strip())
 
     # 5. Effort, approval, sandbox (only when explicitly requested on source)
-    inherited_effort: str | None = None
-    inherited_approval: str | None = None
-    inherited_sandbox: str | None = None
+    raw_effort: str | None = None
+    raw_approval: str | None = None
+    raw_sandbox: str | None = None
     if has_provenance and snapshot is not None:
         policy = snapshot.execution_policy
-        if (
-            provenance.get("effort_source") in _EXPLICIT_PROVENANCE
-            and (src_effort := present(policy.effort)) is not None
-        ):
-            inherited_effort = src_effort
-        if (
-            provenance.get("approval_source") in _EXPLICIT_PROVENANCE
-            and (src_approval := present(policy.approval)) is not None
-            and src_approval != "default"
-        ):
-            inherited_approval = src_approval
-        if (
-            provenance.get("sandbox_source") in _EXPLICIT_PROVENANCE
-            and (src_sandbox := present(policy.sandbox)) is not None
-        ):
-            inherited_sandbox = src_sandbox
+        if provenance.get("effort_source") in _EXPLICIT_PROVENANCE:
+            raw_effort = present(policy.effort)
+        if provenance.get("approval_source") in _EXPLICIT_PROVENANCE:
+            raw_approval = present(policy.approval)
+        if provenance.get("sandbox_source") in _EXPLICIT_PROVENANCE:
+            raw_sandbox = present(policy.sandbox)
+
+    sanitized = sanitize_inherited_fields(
+        source_label=source_label,
+        harness=raw_inherited_harness,
+        effort=raw_effort,
+        approval=raw_approval,
+        sandbox=raw_sandbox,
+    )
+    warnings.extend(sanitized.warnings)
 
     # 6. Task dir. Forks (primary and spawn) keep the source's checkout: their transcript is
     # full of that checkout's paths, and callers refuse a gone one with the relocate hint.
@@ -238,39 +269,26 @@ def inherit_launch(
     if path in ("fork", "fork-fresh") and work_id is None:
         work_id = present(source.source_work_id)
 
-    if new_agent or agent_fell_back:
-        # A different agent's profile and [agents.NAME] overlay (a new -a, or the default agent
-        # when the source's is not installed here) outrank inherited settings, so
-        # Mars ranks them (--inherited-*); a fork's harness stays pinned to its transcript.
-        overrides = InheritedOverrides(
-            harness=inherited_harness if path != "from" else None,
-            below_profile=RuntimeOverrides(
-                harness=inherited_harness if path == "from" else None,
-                model=inherited_model,
-                effort=inherited_effort,
-                approval=inherited_approval,
-                sandbox=inherited_sandbox,
-            ),
-            agent=inherited_agent,
-            skills=inherited_skills,
-            source_label=source_label,
-            task_dir=note_task_dir,
-        )
-    else:
-        overrides = InheritedOverrides(
-            agent=inherited_agent,
-            harness=inherited_harness,
-            model=inherited_model,
-            effort=inherited_effort,
-            approval=inherited_approval,
-            sandbox=inherited_sandbox,
-            skills=inherited_skills,
-            source_label=source_label,
-            task_dir=note_task_dir,
-        )
+    overrides = InheritedOverrides(
+        agent=inherited_agent,
+        harness=sanitized.harness,
+        model=inherited_model,
+        effort=sanitized.effort,
+        approval=sanitized.approval,
+        sandbox=sanitized.sandbox,
+    )
+    meta = InheritanceMeta(
+        source_label=source_label,
+        source_agent=source_agent,
+        source_path=path,
+        fork_skills=fork_skills,
+        note_task_dir=note_task_dir,
+    )
 
     return InheritedLaunch(
         overrides=overrides,
+        meta=meta,
+        fork_harness=fork_harness,
         task_dir=inherited_task_dir,
         work_id=work_id,
         warnings=tuple(warnings),
@@ -282,5 +300,7 @@ __all__ = [
     "InheritSurface",
     "InheritedLaunch",
     "LaunchFlags",
+    "SanitizedInheritedFields",
     "inherit_launch",
+    "sanitize_inherited_fields",
 ]

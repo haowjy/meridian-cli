@@ -16,6 +16,7 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
+from meridian.lib.launch.fork import resolve_fork_fresh
 from meridian.lib.launch.inherit import InheritedLaunch, LaunchFlags, inherit_launch
 from meridian.lib.launch.request import SessionRequest, cross_harness_continue_error
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
@@ -220,6 +221,7 @@ def _build_fork_create_input(
         caller_cwd=payload.caller_cwd,
         goal=requested_goal,
         inherited_overrides=inherited.overrides,
+        inheritance_meta=inherited.meta,
         session=SessionRequest(
             requested_harness_session_id=resolved_reference.authoritative_harness_session_id,
             continue_harness=resolved_reference.harness,
@@ -280,12 +282,12 @@ def spawn_fork_sync(
     requested_goal = payload.goal if payload.goal is not None else resolved_reference.source_goal
     requested_harness = (payload.harness or "").strip() or None
 
-    fork_is_fresh = (
-        payload.fork_fresh
-        or requested_agent is not None
-        or payload.agent_opt_out
-        or bool(requested_model)
-        or bool(payload.skills)
+    fork_is_fresh, fork_fresh_note = resolve_fork_fresh(
+        fork_fresh=payload.fork_fresh,
+        agent=requested_agent,
+        agent_opt_out=payload.agent_opt_out,
+        model=requested_model,
+        skills=payload.skills,
     )
     fork_flags = LaunchFlags(
         agent=requested_agent,
@@ -294,32 +296,14 @@ def spawn_fork_sync(
         task_dir=requested_task_dir,
         work=requested_work or None,
     )
-    try:
-        inherited = inherit_launch(
-            resolved_reference,
-            fork_flags,
-            "fork-fresh" if fork_is_fresh else "fork",
-            project_root=project_root,
-            source_ref=normalized_source_ref,
-            surface="spawn",
-        )
-    except FileNotFoundError as exc:
-        failure_input = SpawnCreateInput(
-            prompt=payload.prompt,
-            model=requested_model,
-            files=payload.files,
-            template_vars=payload.template_vars,
-            agent=requested_agent,
-            agent_opt_out=payload.agent_opt_out,
-            skills=payload.skills,
-            desc=payload.desc,
-            work=requested_work,
-            task_dir=requested_task_dir,
-            caller_cwd=payload.caller_cwd,
-            goal=requested_goal,
-            **payload.launch_option_updates(),
-        ).model_copy(update={"project_root": project_root.as_posix()})
-        return pre_init_failed_output(payload=failure_input, exc=exc)
+    inherited = inherit_launch(
+        resolved_reference,
+        fork_flags,
+        "fork-fresh" if fork_is_fresh else "fork",
+        project_root=project_root,
+        source_ref=normalized_source_ref,
+        surface="spawn",
+    )
 
     unresolved_create_input = _build_fork_create_input(
         payload=payload,
@@ -332,7 +316,7 @@ def spawn_fork_sync(
         requested_goal=requested_goal,
         # The transcript lives in the source's harness: a fork names it the way `-m`
         # would, so a new model can't route the fork to another harness.
-        harness=requested_harness or inherited.overrides.harness,
+        harness=requested_harness or inherited.fork_harness,
     )
     create_input = unresolved_create_input.model_copy(
         update={"project_root": project_root.as_posix()},
@@ -360,12 +344,13 @@ def spawn_fork_sync(
     artifacts = preparation.artifacts
     if artifacts is None:
         raise RuntimeError("Fork preparation did not produce launch artifacts.")
-    if inherited.warnings:
+    extra_warnings = tuple(warning for warning in (fork_fresh_note, *inherited.warnings) if warning)
+    if extra_warnings:
         artifacts = replace(
             artifacts,
             request=artifacts.request.model_copy(
                 update={
-                    "warning": merge_warnings(artifacts.request.warning, *inherited.warnings),
+                    "warning": merge_warnings(artifacts.request.warning, *extra_warnings),
                 }
             ),
         )

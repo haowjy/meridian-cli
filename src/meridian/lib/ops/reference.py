@@ -32,7 +32,6 @@ class ResolvedSessionReference:
     source_chat_id: str | None
     source_model: str | None
     source_agent: str | None
-    source_skills: tuple[str, ...]
     source_work_id: str | None
     tracked: bool
     source_goal: str | None = None
@@ -96,7 +95,6 @@ def _resolve_untracked_reference(
         source_chat_id=None,
         source_model=None,
         source_agent=None,
-        source_skills=(),
         source_work_id=None,
         tracked=False,
         warning=(
@@ -112,7 +110,6 @@ def _build_tracked_reference(
     source_chat_id: str | None,
     source_model: str | None,
     source_agent: str | None,
-    source_skills: tuple[str, ...],
     source_work_id: str | None,
     source_history_id: UUID | None = None,
     source_spawn_id: str | None = None,
@@ -129,7 +126,6 @@ def _build_tracked_reference(
         source_chat_id=source_chat_id,
         source_model=source_model,
         source_agent=source_agent,
-        source_skills=source_skills,
         source_work_id=source_work_id,
         source_history_id=source_history_id,
         source_spawn_id=source_spawn_id,
@@ -197,7 +193,6 @@ def _resolve_spawn_reference(
         source_chat_id=_normalize_optional(row.entry_chat_id),
         source_model=_normalize_optional(row.model),
         source_agent=_normalize_optional(row.agent),
-        source_skills=row.skills,
         source_work_id=_normalize_optional(row.work_id),
         source_history_id=row.history_id,
         source_spawn_id=row.id,
@@ -240,7 +235,6 @@ def _reference_from_session(
         source_spawn_id=_normalize_optional(spawn_id),
         source_model=_normalize_optional(session.model),
         source_agent=_normalize_optional(session.agent),
-        source_skills=session.skills,
         source_work_id=_normalize_optional(session.active_work_id),
         source_control_root=(
             _normalize_optional(getattr(session, "control_root", None)) or project_root.as_posix()

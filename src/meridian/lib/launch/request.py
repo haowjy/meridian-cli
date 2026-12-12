@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from meridian.lib.core.context_ref import ContextRef
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-from meridian.lib.core.overrides import RuntimeOverrides
+from meridian.lib.core.overrides import ApprovalValue, EffortValue, RuntimeOverrides
 from meridian.lib.core.permission_policy import EnforcementReport
 from meridian.lib.core.tools import ToolRule
 from meridian.lib.launch.composition import PromptDocument
@@ -46,18 +46,36 @@ def present(value: str | None) -> str | None:
     return normalized or None
 
 
-class InheritedOverrides(RuntimeOverrides):
-    """Launch settings defaulted from another session, not current user input.
+InheritPath = Literal["fork", "fork-fresh", "from"]
 
-    The inherited fields rank above the agent's profile, just below typed flags.
-    ``below_profile`` holds the ones Mars ranks below a new ``-a`` agent's profile and
-    ``[agents.NAME]`` overlay, above config defaults (``--inherited-*``).
+
+class InheritedOverrides(BaseModel):
+    """Ranked launch settings defaulted from another session, not current user input.
+
+    Mars ranks these once via ``--inherited-*`` and ``--inherited-rank`` (``above-profile``
+    for the same agent or no agent, ``below-profile`` for a different agent).
     """
 
-    below_profile: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
-    skills: tuple[str, ...] = ()
+    model_config = ConfigDict(frozen=True)
+
+    agent: str | None = None
+    model: str | None = None
+    harness: str | None = None
+    effort: EffortValue = None
+    approval: ApprovalValue = None
+    sandbox: str | None = None
+
+
+class InheritanceMeta(BaseModel):
+    """Non-ranked metadata carried from a ``--fork`` / ``--fork-fresh`` / ``--from`` source."""
+
+    model_config = ConfigDict(frozen=True)
+
     source_label: str | None = None
-    task_dir: str | None = None
+    source_agent: str | None = None
+    source_path: InheritPath | None = None
+    fork_skills: tuple[str, ...] = ()
+    note_task_dir: str | None = None
 
 
 class NetworkOverrides(BaseModel):
@@ -150,6 +168,7 @@ class SpawnRequest(BaseModel):
     execution_policy: ResolvedExecutionPolicy = Field(default_factory=ResolvedExecutionPolicy)
     # Launch defaults inherited from a --fork / --fork-fresh / --from source (own provenance tier).
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
+    inheritance_meta: InheritanceMeta = Field(default_factory=InheritanceMeta)
 
     session: SessionRequest = Field(default_factory=SessionRequest)
 
@@ -262,6 +281,9 @@ class LaunchRuntime(BaseModel):
 
 
 __all__ = [
+    "InheritPath",
+    "InheritanceMeta",
+    "InheritedOverrides",
     "LaunchArgvIntent",
     "LaunchCompositionSurface",
     "LaunchPolicySnapshot",

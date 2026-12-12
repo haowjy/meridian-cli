@@ -36,11 +36,18 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
+from meridian.lib.launch.fork import resolve_fork_fresh
 from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
-from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
+from meridian.lib.launch.request import (
+    InheritanceMeta,
+    InheritedOverrides,
+    InheritPath,
+    NetworkOverrides,
+    SessionRequest,
+)
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
@@ -309,7 +316,6 @@ def run_primary_launch(
         fork_fresh_from=fork_fresh_target_requested,
         continue_from=resume_target,
         context_from=context_from_requested,
-        changes_identity=agent is not None or model is not None or skills is not None,
     )
     model = model or ""
     fork_target = fork_resolution.fork_ref
@@ -344,6 +350,7 @@ def run_primary_launch(
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
     inherited_overrides = InheritedOverrides()
+    inheritance_meta = InheritanceMeta()
     inherited_task_dir: str | None = None
     explicit_approval = approval if approval is not None else ("never" if yolo else None)
     launch_flags = LaunchFlags(
@@ -469,7 +476,14 @@ def run_primary_launch(
         if resolved_fork.missing_harness_session_id:
             raise NativeSessionUnavailable(selected_fork_target, "unbound")
 
-        fork_path = "fork-fresh" if fork_resolution.is_fresh else "fork"
+        fork_is_fresh, fork_fresh_note = resolve_fork_fresh(
+            fork_fresh=fork_resolution.is_fresh,
+            agent=requested_agent,
+            agent_opt_out=agent_opt_out,
+            model=requested_model,
+            skills=requested_skills,
+        )
+        fork_path: InheritPath = "fork-fresh" if fork_is_fresh else "fork"
         inherited = inherit_launch(
             resolved_fork,
             launch_flags,
@@ -479,7 +493,7 @@ def run_primary_launch(
             surface="primary",
         )
         continue_harness_session_id = resolved_fork.authoritative_harness_session_id
-        continue_harness = explicit_harness or inherited.overrides.harness
+        continue_harness = explicit_harness or inherited.fork_harness
         if continue_harness is None:
             missing_session_ref = (
                 resolved_fork.authoritative_harness_session_id or selected_fork_target
@@ -490,7 +504,7 @@ def run_primary_launch(
                 "Use --harness to specify which harness owns this session."
             )
         continue_warning = _merge_warnings(
-            fork_resolution.note, resolved_fork.warning, *inherited.warnings
+            fork_fresh_note, resolved_fork.warning, *inherited.warnings
         )
         continue_fork = True
         forked_from_chat_id = resolved_fork.source_chat_id
@@ -504,6 +518,7 @@ def run_primary_launch(
         session_mode = SessionMode.FORK
 
         inherited_overrides = inherited.overrides
+        inheritance_meta = inherited.meta
         if launch_task_dir is None:
             launch_task_dir = inherited.task_dir
         if not launch_anyway and normalized_task_dir is None:
@@ -547,6 +562,7 @@ def run_primary_launch(
             surface="primary",
         )
         inherited_overrides = inherited.overrides
+        inheritance_meta = inherited.meta
         inherited_task_dir = inherited.task_dir
         continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
     # A fork names its source's harness the way `--harness` would: the transcript lives
@@ -589,6 +605,7 @@ def run_primary_launch(
                 task_dir=launch_task_dir,
                 inherited_task_dir=inherited_task_dir,
                 inherited_overrides=inherited_overrides,
+                inheritance_meta=inheritance_meta,
                 passthrough_args=(
                     continue_passthrough_args if resume_target is not None else passthrough
                 ),
