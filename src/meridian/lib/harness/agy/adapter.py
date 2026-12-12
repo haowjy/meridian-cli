@@ -34,9 +34,9 @@ from meridian.lib.harness.agy.idle import detect_ttl
 from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_permissions
 from meridian.lib.harness.agy.process_identity import agy_rows_dir
 from meridian.lib.harness.agy.state import (
+    ADOPT_ENV,
     AGENT_ENV,
     APPROVAL_ENV,
-    CONTINUE_ENV,
     PROJECT_ENV,
     RUNNER_ENV,
     native_store,
@@ -435,12 +435,8 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
     refused_passthrough={
         "--append-system-prompt": "agy has no system-prompt flag to carry it",
     },
-    workspace_note=(
-        "--work and --task-dir do not move the session: it starts in the project directory "
-        "and is not attached to the work item."
-    ),
     resume_chats=_resume_chats,
-    continue_row_env=CONTINUE_ENV,
+    adopt_row_env=ADOPT_ENV,
 )
 
 register_harness(

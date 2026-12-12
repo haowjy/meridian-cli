@@ -1,10 +1,12 @@
 """The primary rows one ``agy`` process's MCP server holds, one thread per conversation.
 
 A conversation becomes a Meridian primary row (harness ``agy``, the conversation ID as its
-native session) when the server adopts it. The row has no runner PID: its launch lock, held
-by this server for as long as the conversation's ``agy`` process lives, is its only
-liveness, so a cancel or a recovery pass can never signal the person's TUI. The row ends
-when the server closes its hold, or reads as crashed and is finished by recovery.
+native session) when the server adopts it. The row has no runner PID: its launch lock is
+its only liveness, so a cancel or a recovery pass can never signal the person's TUI. For
+plain ``agy`` this server creates the row and holds the lock while the process lives; for
+``meridian agy`` the launcher created the row, holds the lock and ends the row, and this
+server only binds the first conversation to it. A row whose holder is killed reads as
+crashed and is finished by recovery.
 
 Each hold runs on its own thread because ``primary_hold`` blocks, and serves the row's
 control socket on that thread's own event loop.
@@ -308,6 +310,119 @@ def _peer_row(
     return (held, n) if _is_live(held, conversation, n) else None
 
 
+def _attach_launched_row(
+    hold: _Hold,
+    adoption: ExitStack,
+    proc_dir: Path,
+    project_root: Path,
+    runtime_root: Path,
+    cwd: Path,
+    conversation: str,
+    adopt_spawn_id: str,
+    agent: str,
+    may_spawn: bool,
+) -> bool:
+    """Bind ``conversation`` to the live primary row the ``meridian agy`` launcher holds.
+
+    The launcher already created the row with all resolved launch settings (work item,
+    task dir, prompt, lineage, policy) and holds its launch lock and session scope until
+    ``agy`` exits. This server binds the native conversation ID, publishes the row, and
+    serves its control socket, idle sidecar and child-result watcher.
+    """
+    from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
+    from meridian.lib.state import session_store, spawn_store
+    from meridian.lib.state.native_binding import Conflict
+    from meridian.lib.state.native_identity import NativeKeyFields
+    from meridian.lib.state.paths import LaunchPaths
+    from meridian.lib.state.spawn_status import read_derived
+
+    # Derived, not stored: a launcher killed before this conversation's first message leaves
+    # a stored ``running`` row whose launch lock nobody holds.
+    target = read_derived(runtime_root, adopt_spawn_id)
+    if (
+        target is None
+        or target.status != "running"
+        or target.harness != "agy"
+        or target.kind != "primary"
+        or target.runner_pid is not None
+        or target.launch is None
+    ):
+        return False
+    chat_id = (target.continue_chat_id or target.entry_chat_id or "").strip()
+    if not chat_id:
+        return False
+    # A conversation another chat already owns (``-- --conversation``, or a nested ``agy``
+    # that inherited the handle) is reopened through its own row, never bound twice.
+    if session_store.native_chats(runtime_root, conversation) not in ((), (chat_id,)):
+        return False
+    # Bind under the launcher's session generation and startup attempt, so the model
+    # selection it recorded belongs to this conversation and a continue replays it.
+    rows = session_store.chat_rows(runtime_root, chat_id)
+    generation = next(
+        (
+            event.session_instance_id
+            for event in reversed(rows)
+            if isinstance(event, session_store.SessionStartEvent)
+        ),
+        None,
+    )
+    attempt = next(
+        (
+            event.startup_attempt_id
+            for event in reversed(rows)
+            if isinstance(
+                event, (session_store.SessionUpdateEvent, session_store.SessionModelSelectionEvent)
+            )
+            and event.session_instance_id == generation
+            and event.startup_attempt_id is not None
+        ),
+        None,
+    )
+    if generation is None or attempt is None:
+        return False
+
+    outcome = session_store.update_session_harness_id(
+        runtime_root,
+        chat_id,
+        NativeKeyFields("agy", session_id=conversation),
+        source="observed",
+        session_instance_id=generation,
+        startup_attempt_id=attempt,
+    )
+    if isinstance(outcome, Conflict):
+        return False
+    spawn_store.update_spawn(runtime_root, adopt_spawn_id, harness_session_id=conversation)
+    service = build_spawn_application_service_from_roots(project_root, runtime_root)
+    service.lifecycle.bootstrap_from_disk(adopt_spawn_id)
+
+    launch = LaunchPaths.for_row(runtime_root, target)
+    held = HeldRow(
+        adopt_spawn_id,
+        chat_id,
+        project_root,
+        runtime_root,
+        cwd,
+        may_spawn=may_spawn,
+    )
+    write_private_json(
+        row_path(proc_dir, conversation),
+        {
+            "spawn_id": held.spawn_id,
+            "chat_id": held.chat_id,
+            "agent": agent or target.agent or "",
+            "project_root": project_root.as_posix(),
+            "runtime_root": runtime_root.as_posix(),
+            "launch_number": launch.n,
+            "may_spawn": may_spawn,
+        },
+    )
+    hold.row = held
+    hold.ready.set()
+    adoption.close()
+    _run_loop(_serve(launch, held, conversation, proc_dir, hold.stop, hold.readopted))
+    return True
+
+
 def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     # Imported here: the hook shares this package and must not load the launch stack.
     from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
@@ -349,6 +464,24 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
             hold.row = borrowed
             return
         may_spawn = _may_spawn(project_root, agent)
+        adopt_spawn_id = request.get("adopt_spawn_id")
+        if (
+            isinstance(adopt_spawn_id, str)
+            and is_safe_id(adopt_spawn_id)
+            and _attach_launched_row(
+                hold,
+                adoption,
+                proc_dir,
+                project_root,
+                runtime_root,
+                cwd,
+                conversation,
+                adopt_spawn_id,
+                agent,
+                may_spawn,
+            )
+        ):
+            return
         service = build_spawn_application_service_from_roots(project_root, runtime_root)
         resumed = _reopen(
             project_root,

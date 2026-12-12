@@ -367,9 +367,11 @@ meridian mars sync                      # installs the plugin and Meridian's ski
 meridian agy -a reviewer                # starts agy in your terminal
 ```
 
-Meridian starts `agy` in your terminal and waits for it to exit. The project's agy
-plugin registers the session, and the Meridian MCP server holds it; no Meridian
-runner owns it. The launch requires a terminal on stdin and stdout (`--dry-run`
+Meridian creates the session row, starts `agy` in your terminal and waits for it to
+exit. The project's agy plugin binds agy's first conversation to that row, and the
+Meridian MCP server serves its messages and idle notices; no Meridian runner sits
+between you and `agy`. A conversation you start with `/clear`, or with plain `agy`,
+gets its own row. The launch requires a terminal on stdin and stdout (`--dry-run`
 works anywhere). `meridian mars link agy` needs a project Mars root. In a fresh
 project, `meridian init --link .agy` initializes the project and links the target.
 
@@ -393,7 +395,9 @@ What Meridian maps for you:
 - **Model and effort** are one choice. Mars folds `--effort` into the model slug (`gemini-3.8-flash`
   plus `high` is `gemini-3.8-flash-high`). A continue always passes `--model`; `agy` resumes on
   your default model otherwise.
-- **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`,
+- **Directories and work items.** The command starts in the project. `--work`, `--from`,
+  `--task-dir` and `-p` attach to the session row and its `work`/`task` links the same as
+  for other harnesses. Workspace and context roots, `--task-dir`,
   `--work`'s directory and this project's Meridian runtime root (for ambient work directories)
   become `--add-dir`, except roots that would load another plugin, skills or agents. A pointer
   to an absent plugin does not exclude a worktree. Skipped roots stay reachable by absolute path

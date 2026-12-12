@@ -21,10 +21,8 @@ from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.refs import parse_ref
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.bundle import get_launch_ports
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
 from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.launch import LaunchRequest, SessionMode, launch_primary
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.continue_launch import (
@@ -39,11 +37,6 @@ from meridian.lib.launch.continue_replay import (
     reject_continue_policy_overrides,
 )
 from meridian.lib.launch.fork import require_replayed_agent
-from meridian.lib.launch.plugin_primary import (
-    refuse_unreachable_options,
-    require_terminal,
-    run_plugin_primary,
-)
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
@@ -614,73 +607,6 @@ def run_primary_launch(
             ),
             harness_registry=harness_registry,
         )
-
-    if launch_result.plugin_hosted_harness is not None:
-        plugin_ports = get_launch_ports(launch_result.plugin_hosted_harness).plugin_primary
-        assert plugin_ports is not None
-        refuse_unreachable_options(
-            str(launch_result.plugin_hosted_harness),
-            {
-                "--fork": fork_ref is not None,
-                "--fork-fresh": fork_fresh_ref is not None,
-                "-f": bool(reference_files),
-                "--skills": bool(skills),
-                "--goal": goal is not None,
-                "--network": network is not None,
-                "--network-allow": bool(network_allow),
-                "--network-deny": bool(network_deny),
-                "--autocompact": autocompact is not None,
-                "--autocompact-pct": autocompact_pct is not None,
-                "--timeout": timeout is not None,
-                "--approval confirm": resolved_approval == "confirm",
-            },
-            passthrough,
-            plugin_ports,
-        )
-
-        if not dry_run:
-            assert launch_result.command_cwd is not None
-            require_terminal(str(launch_result.plugin_hosted_harness))
-            note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
-            prepared_warnings = (launch_result.warning or "").splitlines()
-            warnings = dict.fromkeys(
-                warning
-                for warning in (
-                    continue_warning,
-                    *prepared_warnings,
-                    note,
-                    *ensure_user_settings(launch_result.user_settings),
-                )
-                if warning
-            )
-            env = dict(launch_result.command_env)
-            if continue_source is not None and parse_ref(normalized_continue_ref).kind in {
-                "spawn",
-                "selector",
-            }:
-                env[plugin_ports.continue_row_env] = continue_source.id
-            for warning in warnings:
-                print(f"warning: {warning}", file=sys.stderr)
-            exit_code, chats = run_plugin_primary(
-                launch_result.plugin_hosted_harness,
-                launch_result.command,
-                cwd=Path(launch_result.command_cwd),
-                overlay=env,
-                resume_chats=plugin_ports.resume_chats,
-            )
-            launch_result = launch_result.model_copy(
-                update={
-                    "exit_code": exit_code,
-                    "continue_chat_id": chats[0] if len(chats) == 1 else None,
-                    "warning": (
-                        "The plugin recorded several conversations; there is no single "
-                        "Meridian resume target."
-                        if len(chats) > 1
-                        else None
-                    ),
-                }
-            )
-            continue_warning = None
 
     continue_chat_id = launch_result.continue_chat_id
     row = None

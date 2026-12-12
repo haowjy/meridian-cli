@@ -31,6 +31,7 @@ APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
 RUNNER_ENV = "_MERIDIAN_AGY_RUNNER"
 CONTINUE_ENV = "_MERIDIAN_AGY_CONTINUE"
+ADOPT_ENV = "_MERIDIAN_AGY_ADOPT"
 # The approvals the launch command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
 PLUGIN_APPROVALS = frozenset({"auto", "never", "yolo"})
@@ -333,6 +334,7 @@ def is_safe_id(value: object) -> bool:
 
 
 __all__ = [
+    "ADOPT_ENV",
     "AGENT_ENV",
     "APPROVAL_ENV",
     "CONTINUE_ENV",

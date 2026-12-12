@@ -27,6 +27,7 @@ from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.commands import HOOK_EVENTS
 from meridian.lib.harness.agy.context import Segment, read_segment, scan_since
 from meridian.lib.harness.agy.state import (
+    ADOPT_ENV,
     AGENT_ENV,
     APPROVAL_ENV,
     CONTINUE_ENV,
@@ -296,6 +297,14 @@ def _guidance(
     return texts
 
 
+def _has_primary_request(proc_dir: Path) -> bool:
+    for path in (proc_dir / "requests").glob("*.json"):
+        existing = read_json(path)
+        if existing is not None and existing.get("role") == "primary":
+            return True
+    return False
+
+
 def _register(
     proc_dir: Path, conversation: str, payload: dict[str, Any], segment: Segment
 ) -> dict[str, Any]:
@@ -305,9 +314,15 @@ def _register(
     if approval is not None and approval not in PLUGIN_APPROVALS:
         _log_error(f"ignored {APPROVAL_ENV}={approval!r}: not an approval Meridian can set")
         approval = None
+    role = "subagent" if _is_subagent(proc_dir, conversation, payload) else "primary"
+    adopt_spawn_id = (
+        (os.environ.get(ADOPT_ENV) or None)
+        if role == "primary" and not _has_primary_request(proc_dir)
+        else None
+    )
     request: dict[str, Any] = {
         "conversation_id": conversation,
-        "role": "subagent" if _is_subagent(proc_dir, conversation, payload) else "primary",
+        "role": role,
         # The project: the profile and the row are resolved from it. agy's ``cwd`` is the
         # first of its sorted workspace paths, usually an ``--add-dir`` context root, so it is
         # not used. The launch command's handle names the launch directory; without it (a
@@ -322,6 +337,8 @@ def _register(
         "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "registered_at": time.time(),
     }
+    if adopt_spawn_id is not None:
+        request["adopt_spawn_id"] = adopt_spawn_id
     # The request file keeps these keys: an upgraded hook writes it for a sensor still
     # running the previous build.
     term = current_mux_terminal(os.environ)

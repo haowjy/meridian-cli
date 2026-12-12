@@ -133,12 +133,11 @@ class PluginPrimaryPorts:
     # the person's passthrough flags (``refused_passthrough``).
     refused_options: Mapping[str, str]
     refused_passthrough: Mapping[str, str]
-    # Said when ``--work`` or ``--task-dir`` only adds directories to the session.
-    workspace_note: str
     # Read the candidate chats while the exited harness PID still belongs to this launch.
     resume_chats: Callable[[int], tuple[str, ...]]
-    # Explicitly named row the plugin may move when reopening a conversation.
-    continue_row_env: str
+    # Primary spawn ID created and held by the launcher for the plugin to bind its first
+    # conversation to.
+    adopt_row_env: str
 
 
 @dataclass(frozen=True)

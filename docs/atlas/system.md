@@ -127,9 +127,10 @@ to resolve to a runtime root before a message can be sent.
 ## harness
 
 The harness process: Claude Code, Codex, OpenCode, Pi or agy. For interactive agy,
-Meridian starts the process in the foreground terminal job and waits for it. The plugin
-calls `meridian harness-hook agy` to register the conversation. The user-wide
-MCP server holds its row, which Meridian reads on exit for the resume command.
+Meridian creates and holds the row, starts the process in the foreground terminal job
+and waits for it. The plugin calls `meridian harness-hook agy` to register the
+conversation, and the user-wide MCP server binds the first one to that row and serves it;
+Meridian reads the server's published rows on exit for the resume command.
 agy spawns instead have a Meridian runner, which owns their row and exchanges stream-json
 messages with `agy -p`. They skip the project hooks and use the runner's identity for MCP calls.
 

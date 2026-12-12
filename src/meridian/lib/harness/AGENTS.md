@@ -84,24 +84,32 @@ agy spawns have ordinary runner-owned rows and process ports. Row readers ask
 identify a plugin-held row. Repair skips plugin-held rows; legacy import still skips agy.
 
 Every primary follows the same startup preparation, including autosync, repairs and
-telemetry. Execution checks the resolved harness after routing. `launch_primary` returns
-the prepared command without starting a runner or reserving a row; `run_primary_launch`
-validates options and runs the TUI in its directory with the adapter's environment
-overlay, as a child in the shell's foreground job; the launcher waits for it and stays
-its parent (`launch/plugin_primary.py`).
-The plugin registers the conversation, including new conversations from `/clear`.
+telemetry. Execution checks the resolved harness after routing. For a live `meridian agy`
+launch, `launch_primary` validates unreachable options and terminal availability, then enters
+the same `run_harness_process` row-creation and `primary_hold` path as runner-owned primaries
+(with `runner_pid=None`), so work attachment, task-dir pins, chat links, prompt, `--from`
+lineage, and policy snapshot are recorded once by the launcher. The launcher runs the TUI in
+its directory with the adapter's environment overlay and `_MERIDIAN_AGY_ADOPT=<spawn_id>` as a
+child in the shell's foreground job, waits for it to exit (`launch/plugin_primary.py`), and
+completes the row on exit.
+The plugin's hook copies `_MERIDIAN_AGY_ADOPT` onto the process's initial primary conversation
+request, and `holds._attach_launched_row` binds agy's conversation ID to that live row and
+serves its control socket, idle sidecar and child-result watcher. Plain `agy` runs without a
+Meridian launcher, and later conversations from `/clear`, carry no adopt handle and still
+create and hold their own rows in `holds.py`.
 The MCP memory watcher uses only rows this server owns, never rows borrowed from
 a peer. It reads the held rows without taking `ConversationHolds._lock`, so it can
 report a thread stuck while holding that lock. At the 8 GiB ceiling, the server
 tries ordinary shutdown so `holds.close()` can end its rows before forced exit.
 See [telemetry](../telemetry/.context/CONTEXT.md).
 
-`meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
-workspace note and the explicit continue-row environment handle.
+`meridian agy` requires a terminal; `--dry-run` previews the command without creating a row.
+`PluginPrimaryPorts` owns unsupported options, exit chat attribution and the adopt-row
+environment handle (`_MERIDIAN_AGY_ADOPT`).
 `project_launch_env` carries the project, agent, profile-delivery and approval handles.
-An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
-copies it to the request and `holds._reopen` checks `resolve_continue_target` before
-acquiring a hold. Without that exact row handle a chat may not change kind or caller.
+When plain `agy` reopens an existing conversation, `holds._reopen` checks
+`resolve_continue_target` before acquiring a hold; without an explicit `_MERIDIAN_AGY_CONTINUE`
+handle a chat may not change kind or caller.
 
 A root is not added when its pointer resolves to an existing plugin or `.agents/`
 holds skills, agents or loose plugin files. A dangling pointer alone loads nothing. The hook copies the overlay into the request

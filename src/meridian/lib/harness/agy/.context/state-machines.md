@@ -9,7 +9,7 @@ Only agy wakes the model, in response to the exit of a command the model started
 The watcher uses `IsDaemon true`: a non-daemon watcher makes agy 1.5.19+ resume
 every 30 minutes, so each extra turn resets the cache-warning clock.
 
-For `meridian agy`, the parent does not own the hold or the watcher. The project
+For `meridian agy`, the parent holds the row's launch lock but not the watcher. The project
 hook and the user-wide MCP server share the same process key: agy's PID and birth token. Before reaping agy, Meridian reads the MCP
 server's published rows in that process directory. It prints a resume command only
 if they identify one chat; no first prompt means no row, and multiple chats after a

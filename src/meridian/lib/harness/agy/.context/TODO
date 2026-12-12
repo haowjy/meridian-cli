@@ -1,0 +1,3 @@
+- Delete the `_MERIDIAN_AGY_CONTINUE` read (`CONTINUE_ENV` in `state.py`, `continue_spawn_id` in the hook's request and
+  `holds.py`) one minor release after the launcher started adopting rows through `_MERIDIAN_AGY_ADOPT`. No current
+  launcher sets it. It stays only so an older `meridian agy` launcher still resumes against a newer plugin.
