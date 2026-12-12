@@ -171,7 +171,6 @@ def inherit_launch(
             inherited_harness = source_harness
     elif (
         norm_harness is None
-        and not agent_changed
         and norm_model is None
         and has_provenance
         and provenance.get("harness_source") in _EXPLICIT_PROVENANCE
@@ -185,7 +184,7 @@ def inherit_launch(
             inherited_harness = source_harness
             inherited_items.append(f"harness {inherited_harness}")
 
-    # 3. Model (requested token; a new -a lets the new agent's profile pick its model)
+    # 3. Model (requested token; with a new -a, below_profile ranks it under the new profile)
     source_model = (
         _present(snapshot.model_selection_requested_token)
         or _present(snapshot.model_selection_selected_token)
@@ -194,7 +193,7 @@ def inherit_launch(
         else _present(source.source_model)
     )
     inherited_model: str | None = None
-    if norm_model is None and not agent_changed and source_model is not None:
+    if norm_model is None and source_model is not None:
         harness_conflict = (
             norm_harness is not None
             and source_harness is not None

@@ -438,6 +438,21 @@ def _resolve_bundle_execution_policy(
     return resolved, provenance_overrides
 
 
+# Provenance values Mars reports when neither the agent profile nor a higher tier named a value.
+_BELOW_INHERITED_PROVENANCE: frozenset[str] = frozenset(
+    {
+        "",
+        "unset",
+        "config",
+        "project",
+        "config-default",
+        "config-order",
+        "provider",
+        "alias-default",
+    }
+)
+
+
 def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
     project_root = surface.catalog.project_root
     pre_profile_resolved = resolve(*surface.layers, surface.config_overrides)
@@ -469,14 +484,11 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         _BundleRouting,
         dict[str, AliasEntry],
         bundle_adapter.BundleResult,
-        CompositionWarning | None,
+        tuple[CompositionWarning, ...],
     ]:
         routing = _resolve_bundle_routing(
             surface=surface, agent_routing=configured_agent_routing(agent)
         )
-        alias_catalog: dict[str, AliasEntry] = {}
-        if routing.model:
-            alias_catalog = surface.catalog.alias_map(no_refresh_models=surface.models_readonly)
         below_profile = surface.inherited_overrides.below_profile
         inherited_effort_below = (
             surface.inherited_overrides.effort if below_profile and routing.effort is None else None
@@ -509,6 +521,73 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             bundle_request,
             harness_registry=surface.harness_registry,
         )
+        warnings: list[CompositionWarning] = []
+        if below_profile:
+            profile_has_model = (
+                routing.model is not None
+                or bundle.provenance.get("model_source", "") not in _BELOW_INHERITED_PROVENANCE
+            )
+            profile_has_harness = (
+                routing.harness is not None
+                or bundle.provenance.get("harness_source", "") not in _BELOW_INHERITED_PROVENANCE
+            )
+            fallback_model = surface.inherited_overrides.model if not profile_has_model else None
+            fallback_harness = (
+                surface.inherited_overrides.harness
+                if not profile_has_model and not profile_has_harness
+                else None
+            )
+            if fallback_model is not None or fallback_harness is not None:
+                # Keep a higher-tier harness (CLI/env/agent-config/profile) pinned so a
+                # lower-tier inherited model cannot silently route it to another harness.
+                pinned_harness = (
+                    routing.harness or bundle.harness.value
+                    if profile_has_harness
+                    else fallback_harness
+                )
+                prior_harness_source = bundle.provenance.get("harness_source", "")
+                fallback_request = replace(
+                    bundle_request,
+                    model_override=fallback_model or bundle_request.model_override,
+                    harness_override=pinned_harness,
+                )
+                try:
+                    bundle = bundle_adapter.request_and_resolve(
+                        fallback_request,
+                        harness_registry=surface.harness_registry,
+                    )
+                except bundle_adapter.MarsSelectionError:
+                    if fallback_model is not None:
+                        warnings.append(
+                            CompositionWarning(
+                                code="inherited_model_dropped",
+                                message=(
+                                    f"Skipped inherited model '{fallback_model}': "
+                                    f"not available on harness '{bundle.harness.value}'."
+                                    if profile_has_harness
+                                    else f"Skipped inherited model '{fallback_model}': "
+                                    "no permitted harness offers it here."
+                                ),
+                            )
+                        )
+                else:
+                    bundle_request = fallback_request
+                    updated_provenance = dict(routing.provenance_overrides)
+                    if fallback_model is not None:
+                        updated_provenance["model_source"] = ProvenanceLevel.INHERITED.value
+                    if fallback_harness is not None:
+                        updated_provenance["harness_source"] = ProvenanceLevel.INHERITED.value
+                    elif profile_has_harness and routing.harness is None and prior_harness_source:
+                        updated_provenance["harness_source"] = prior_harness_source
+                    routing = replace(
+                        routing,
+                        model=fallback_model or routing.model,
+                        harness=fallback_harness or routing.harness,
+                        provenance_overrides=updated_provenance,
+                    )
+        alias_catalog: dict[str, AliasEntry] = {}
+        if routing.model:
+            alias_catalog = surface.catalog.alias_map(no_refresh_models=surface.models_readonly)
         if inherited_effort_below is not None and bundle.provenance.get("effort_source") in {
             "config",
             "config-default",
@@ -521,7 +600,6 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                     "effort_source": ProvenanceLevel.INHERITED.value,
                 },
             )
-        warning: CompositionWarning | None = None
         if inherited_skills and surface.surface == LaunchCompositionSurface.PRIMARY:
             ports = get_launch_ports(bundle.harness).plugin_primary
             reason = ports.refused_options.get("--skills") if ports is not None else None
@@ -532,19 +610,21 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                     replace(bundle_request, extra_skills=()),
                     harness_registry=surface.harness_registry,
                 )
-                warning = CompositionWarning(
-                    code="inherited_skills_dropped",
-                    message=(
-                        f"Skipped inherited --skills ({', '.join(inherited_skills)}): {reason}."
-                    ),
+                warnings.append(
+                    CompositionWarning(
+                        code="inherited_skills_dropped",
+                        message=(
+                            f"Skipped inherited --skills ({', '.join(inherited_skills)}): {reason}."
+                        ),
+                    )
                 )
-        return routing, alias_catalog, bundle, warning
+        return routing, alias_catalog, bundle, tuple(warnings)
 
     # Mars resolves the agent by name and the profile read here is the file it chose, so the
     # two never disagree about which profile runs.
     profile_warning: str | None = None
     try:
-        routing, alias_catalog, bundle_result, skill_warning = ask_for_bundle(agent)
+        routing, alias_catalog, bundle_result, bundle_warnings = ask_for_bundle(agent)
     except MarsAgentNotFoundError:
         if configured_default_agent is None:
             raise
@@ -552,7 +632,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             f"Configured agent profile '{agent}' is unavailable; running without an agent profile."
         )
         agent = None
-        routing, alias_catalog, bundle_result, skill_warning = ask_for_bundle(agent)
+        routing, alias_catalog, bundle_result, bundle_warnings = ask_for_bundle(agent)
     profile = (
         parse_agent_profile(Path(bundle_result.agent_source_path).expanduser())
         if bundle_result.agent_source_path is not None
@@ -651,8 +731,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             model_warning=bundle_model_warning,
         )
     )
-    if skill_warning is not None:
-        policy_warnings.append(skill_warning)
+    policy_warnings.extend(bundle_warnings)
     if inherited:
         policy_warnings.append(
             CompositionWarning(
