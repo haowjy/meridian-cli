@@ -45,6 +45,7 @@ from meridian.lib.state.native_identity import NativeIdentityError
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.session_store import update_session_spawn_id
 from meridian.lib.state.spawn.model import FOREGROUND_LAUNCH_MODE, SpawnRecord
+from meridian.lib.state.spawn_aggregate import delete_published_spawn
 from meridian.lib.streaming.control_socket import control_socket_path
 
 if TYPE_CHECKING:
@@ -226,6 +227,22 @@ class PrimaryHold:
             launch=self.launch,
             harness_id=harness_id,
             policy=policy,
+        )
+
+    def discard_unadopted(self) -> bool:
+        """Delete a freshly created row that nothing ever bound a native session to.
+
+        Used by plugin-hosted primaries when the TUI exits without adopting the
+        launcher's pre-created row. Reopened ``--continue`` rows and rows with a
+        bound ``harness_session_id`` are never deleted.
+        """
+        if self.reopened is not None or self.launch is None:
+            return False
+        return delete_published_spawn(
+            self.attempt.runtime_root,
+            self.launch.spawn_id,
+            can_delete=lambda row: row is None or not (row.harness_session_id or "").strip(),
+            held=self._slot.held,
         )
 
     def complete(

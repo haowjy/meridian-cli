@@ -232,7 +232,8 @@ def launch_primary(
         refuse_unreachable_options(
             str(preview_context.harness.id),
             {
-                "--fork": request.session_mode == SessionMode.FORK,
+                "--fork": request.session_mode == SessionMode.FORK and not request.fork_fresh,
+                "--fork-fresh": request.session_mode == SessionMode.FORK and request.fork_fresh,
                 "-f": bool(request.reference_files),
                 "--skills": bool(request.skills),
                 "--goal": request.goal is not None,

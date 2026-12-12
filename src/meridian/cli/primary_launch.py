@@ -608,6 +608,7 @@ def run_primary_launch(
                     continue_passthrough_args if resume_target is not None else passthrough
                 ),
                 session_mode=session_mode,
+                fork_fresh=fork_resolution.is_fresh,
                 pinned_context="",
                 supplemental_prompt_documents=supplemental_prompt_documents,
                 include_bootstrap_documents=include_bootstrap_documents,

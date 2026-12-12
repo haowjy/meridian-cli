@@ -91,7 +91,8 @@ the same `run_harness_process` row-creation and `primary_hold` path as runner-ow
 lineage, and policy snapshot are recorded once by the launcher. The launcher runs the TUI in
 its directory with the adapter's environment overlay and
 `_MERIDIAN_AGY_ADOPT=<spawn_id>:<pid>:<birth>` as a child in the shell's foreground job, waits
-for it to exit (`launch/plugin_primary.py`), and completes the row on exit.
+for it to exit (`launch/plugin_primary.py`), and completes the row on exit (or removes a freshly
+created row under its launch lock if nothing ever bound a conversation to it).
 The plugin's hook copies the spawn ID onto the process's initial primary conversation
 request only when `agy`'s parent process matches the launcher's PID and birth token (so a
 nested `agy` that inherits the variable cannot claim the parent's row), and
