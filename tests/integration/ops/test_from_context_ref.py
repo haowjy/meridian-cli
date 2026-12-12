@@ -260,8 +260,6 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     ).chat_id
     spawn_store.update_spawn(root_a, spawn_id, chat_id=chat_id)
 
-    from meridian.lib.ops.mars import MarsAgentLaunchDefaults
-
     def _fake_resolve(project_root: Path, name: str) -> Path:
         if name in ("explorer", "coder", "codex-only"):
             return project_root / ".mars" / "agents" / f"{name}.md"
@@ -269,24 +267,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
             "agent_not_found", f"agent `{name}` not found", project=project_root
         )
 
-    def _fake_defaults(
-        project_root: Path,
-        name: str,
-        exclude_harnesses: tuple[str, ...] = (),
-    ) -> MarsAgentLaunchDefaults:
-        del exclude_harnesses
-        if name == "coder":
-            return MarsAgentLaunchDefaults(has_model=True, has_effort=True)
-        if name == "codex-only":
-            return MarsAgentLaunchDefaults(harness="codex")
-        if name == "explorer":
-            return MarsAgentLaunchDefaults()
-        raise MarsAgentNotFoundError(
-            "agent_not_found", f"agent `{name}` not found", project=project_root
-        )
-
     monkeypatch.setattr("meridian.lib.launch.inherit.mars_resolve_agent", _fake_resolve)
-    monkeypatch.setattr("meridian.lib.launch.inherit.mars_agent_launch_defaults", _fake_defaults)
 
     source = resolve_session_reference(proj_a, chat_id, launching="from")
 
@@ -307,6 +288,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
     assert inherited.overrides.skills == ()
+    assert inherited.defaults.model is None
+    assert inherited.defaults.effort is None
+    assert inherited.defaults.approval is None
     assert inherited.overrides.source_label == chat_id
     assert inherited.overrides.task_dir == wt.resolve().as_posix()
     assert inherited.task_dir == wt.resolve().as_posix()
@@ -352,8 +336,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert Path(forked_primary.task_dir).resolve() == wt.resolve()
     assert forked_primary.overrides.skills == ("code", "testing")
 
-    # 3. Explicit -a naming a different agent drops fields declared by the new agent's profile
-    #    (coder sets model and effort) while keeping unset ones (approval), and carries no skills.
+    # 3. Explicit -a naming a different agent sends inherited fields to Mars's below-profile
+    #    defaults layer so Mars ranks the new agent's profile and [agents.NAME] overlay above them.
     overridden_agent = inherit_launch(
         source,
         LaunchFlags(agent="coder"),
@@ -365,12 +349,16 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert overridden_agent.overrides.agent is None
     assert overridden_agent.overrides.model is None
     assert overridden_agent.overrides.effort is None
-    assert overridden_agent.overrides.approval == "never"
+    assert overridden_agent.overrides.approval is None
     assert overridden_agent.overrides.skills == ()
+    assert overridden_agent.defaults.model == "sonnet"
+    assert overridden_agent.defaults.effort == "high"
+    assert overridden_agent.defaults.approval == "never"
+    assert overridden_agent.defaults.sandbox is None
     assert overridden_agent.task_dir == wt.resolve().as_posix()
 
-    # 3b. Cross-harness -a on --from skips the source model with a warning; on --fork-fresh the
-    #     fork stays pinned to the source harness, so the source model still carries cleanly.
+    # 3b. Cross-harness -a on --from hands the inherited model to Mars's below-profile defaults;
+    #     on --fork-fresh the fork stays pinned to the source harness at command-line rank.
     cross_from = inherit_launch(
         source,
         LaunchFlags(agent="codex-only"),
@@ -381,7 +369,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert cross_from.overrides.model is None
     assert cross_from.overrides.harness is None
-    assert any("skipped inherited model" in w for w in cross_from.warnings)
+    assert cross_from.defaults.model == "sonnet"
+    assert cross_from.defaults.harness is None
+    assert cross_from.warnings == ()
 
     cross_fork = inherit_launch(
         source,
@@ -392,7 +382,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         surface="primary",
     )
     assert cross_fork.overrides.harness == "claude"
-    assert cross_fork.overrides.model == "sonnet"
+    assert cross_fork.overrides.model is None
+    assert cross_fork.defaults.model == "sonnet"
+    assert cross_fork.defaults.harness is None
     assert cross_fork.overrides.skills == ()
     assert cross_fork.warnings == ()
 

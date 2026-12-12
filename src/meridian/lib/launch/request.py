@@ -144,6 +144,8 @@ class SpawnRequest(BaseModel):
     execution_policy: ResolvedExecutionPolicy = Field(default_factory=ResolvedExecutionPolicy)
     # Launch defaults inherited from a --fork / --fork-fresh / --from source (own provenance tier).
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
+    # Inherited defaults ranked below a new -a agent's profile (passed to Mars --inherited-*).
+    inherited_defaults: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
 
     session: SessionRequest = Field(default_factory=SessionRequest)
 

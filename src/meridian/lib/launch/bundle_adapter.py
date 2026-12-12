@@ -33,6 +33,7 @@ from meridian.lib.catalog.mars_cli import (
     mars_unknown_flag,
 )
 from meridian.lib.core.domain import AvailableSkillEntry, SkillDeliveryMode
+from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import (
     Allow,
     Hosts,
@@ -85,6 +86,8 @@ class BundleRequest:
     config_effort: str | None = None
     approval_override: str | None = None
     sandbox_override: str | None = None
+    # Inherited defaults below a new -a agent's profile, above config defaults.
+    inherited_defaults: RuntimeOverrides = field(default_factory=RuntimeOverrides)
     network_overrides: NetworkOverrides = field(default_factory=NetworkOverrides)
     extra_skills: tuple[str, ...] = ()
     no_refresh_models: bool = False
@@ -396,6 +399,16 @@ def _build_bundle_command(request: BundleRequest, location: MarsLocation) -> lis
         command.extend(["--approval", request.approval_override])
     if request.sandbox_override:
         command.extend(["--sandbox", request.sandbox_override])
+    if request.inherited_defaults.model:
+        command.extend(["--inherited-model", request.inherited_defaults.model])
+    if request.inherited_defaults.harness:
+        command.extend(["--inherited-harness", request.inherited_defaults.harness])
+    if request.inherited_defaults.effort:
+        command.extend(["--inherited-effort", request.inherited_defaults.effort])
+    if request.inherited_defaults.approval:
+        command.extend(["--inherited-approval", request.inherited_defaults.approval])
+    if request.inherited_defaults.sandbox:
+        command.extend(["--inherited-sandbox", request.inherited_defaults.sandbox])
     if request.network_overrides.mode is not None:
         command.extend(["--network", request.network_overrides.mode])
     for host in request.network_overrides.allow:

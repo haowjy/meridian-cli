@@ -25,7 +25,9 @@ binds (`spawn`, its background worker, `streaming serve`), so this is the one pl
 the floor is enforced. The CLI checks the catalog's spawn-capability tier after it
 parses the arguments. A dry run keeps the floor check but does not need spawn capability. User-config detection contributes warnings,
 not the child guardrail or permission report. Projected roots are not part of that
-guardrail. Mars owns model and harness selection and policy precedence; its route
+guardrail. Mars owns model and harness selection and policy precedence (including ranking `--from` /
+`--fork-fresh` inherited defaults below a new `-a` agent's profile and `[agents.NAME]` overlay
+via `--inherited-*`); its route
 trace is diagnostic, not a retry queue. The network default is resolved after final
 sandbox precedence, retaining denies; old durable snapshots may use scalar policy.
 

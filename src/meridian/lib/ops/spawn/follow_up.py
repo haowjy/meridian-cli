@@ -220,6 +220,7 @@ def _build_fork_create_input(
         caller_cwd=payload.caller_cwd,
         goal=requested_goal,
         inherited_overrides=inherited.overrides,
+        inherited_defaults=inherited.defaults,
         session=SessionRequest(
             requested_harness_session_id=resolved_reference.authoritative_harness_session_id,
             continue_harness=resolved_reference.harness,
