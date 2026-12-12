@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-12
+
+### Added
+- Statusline `work` segment showing the session's active work item slug after `meridian_id` by default, updated on `work switch` and omitted when no work item is attached.
+
 ## [0.37.1] - 2026-12-12
 
 ### Changed
