@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-12
+
+### Upgrade notes
+- `--from`, `--fork` and `--fork-fresh` now default every launch setting you leave unset (agent, model, `--skills`, effort, approval, sandbox) to what the source session chose explicitly; pass the flag, or a different `-a`, to override. See [--from and forks inherit the source's launch settings](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#--from-and-forks-inherit-the-sources-launch-settings).
+
+### Changed
+- Consolidated idle prompt policy (state reminders, keepwarm pings, `compact-now`, `stop-waiting`, and prompt-cycle endings) into Meridian core (`~/.meridian/idle/keepwarm/`) so both Claude and `agy` share one state machine, prompt renderer, and reply parser; `/keepwarm` overrides now survive restarts and resumes.
+- With keepwarm off, `agy` now stays listening after the cache-warning state reminder instead of sending an end notice and going quiet; the end notice and quiet marker happen only when Meridian stops keepwarm pings that were running or relays a `compact-now` outcome.
+- On both Claude and `agy`, a non-return wake (such as a peer message or finished spawn) after a warning that acted now opens a fresh warning cycle (push, cache warning, state reminder, `compact-now` when context meets `compact_min_tokens`, and a fresh keepwarm budget, even after `stop-waiting`); skipped and failed warnings do not.
+- Automatic compaction on `agy` now stops remaining keepwarm pings, matching Claude.
+- `meridian --from REF`, `meridian spawn --from REF`, `--fork`, and `--fork-fresh` (including MCP `spawn.continue` with `fork: true`) now share one launch-setting inheritance rule (`inherit_launch`), defaulting unset flags to what the first local source explicitly requested (agent, explicit model token, requested `--skills`, and explicit effort/approval/sandbox from `field_provenance`; with no per-field record, agent and model only). Inherited values carry an `inherited` provenance tier so profile defaults still resolve fresh, typed flags always win in the policy resolver (including `--approval default` on primaries), and passing `-a` for a different agent ranks the new agent's profile (including Mars `[agents.NAME]` overlays and per-model settings) above inherited defaults for every field (skipping a cross-harness source model on `--from` with a warning, and adding requested `--skills` to the new agent's skills). Both primary and spawn forks keep the source's checkout and refuse a gone directory with a relocate hint; `meridian --from` takes the source's same-project task dir (warning if gone), `spawn --from` keeps its parent's task dir unless `--task-dir` is passed, and remote `<machine>/<id>` sources carry no launch settings. Inherited `--skills` are skipped with a note on plugin-held primaries that refuse `--skills` (while explicit `--skills` still fails), and Meridian prints an `Inherited from <ref>:` note built from final per-field provenance on every path.
+
 ## [0.37.3] - 2026-12-12
 
 ### Fixed
