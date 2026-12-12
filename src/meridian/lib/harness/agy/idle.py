@@ -871,6 +871,9 @@ class AgyIdleSensor:
                 if not restart_if_shrunk:
                     return None
                 offset = after_last_complete_turn(self._transcript)
+                # Rebase now: a read that reports nothing must not see the shrink again and
+                # skip the journal past the next turn's records.
+                self._offset = offset
                 self._fast_forward_injections()
             with self._transcript.open("rb") as handle:
                 handle.seek(offset)

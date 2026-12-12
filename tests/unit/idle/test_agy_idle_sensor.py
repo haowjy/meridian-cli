@@ -258,3 +258,12 @@ def test_agy_after_last_complete_turn_and_shrink_recovery(
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "fresh"})
     # after_last_complete_turn lands at EOF after "fresh", so nothing stale is replayed.
     assert sensor._turn_end(idle_peek=True) is None
+
+    # The rebase sticks: the next turn's typed return and journal record are not skipped.
+    typed = _append_step(
+        transcript, {"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 2}
+    )
+    _write_injection(proc_dir, conv, {"offset": typed, "kind": "wake"})
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "back"})
+    event = sensor._turn_end()
+    assert event is not None and event.implies_return and event.turn_id == "2"
