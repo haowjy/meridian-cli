@@ -6,7 +6,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from threading import Lock
 from typing import Annotated, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
@@ -59,31 +58,6 @@ from meridian.plugin_api.types import HookEventName, Notification
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
-
-
-class _MemoryKeepwarmStore:
-    """In-memory keepwarm store paired with non-disk ``IdleStoreReader`` instances in tests."""
-
-    def __init__(self, *, now_ms: Callable[[], int]) -> None:
-        self._states: dict[tuple[str, str], KeepwarmState] = {}
-        self._lock = Lock()
-        self._now_ms = now_ms
-
-    def read(self, harness: str, session: str) -> KeepwarmState | None:
-        return self._states.get((harness, session))
-
-    def mutate(
-        self,
-        harness: str,
-        session: str,
-        mutation: Callable[[KeepwarmState | None], tuple[KeepwarmState | None, _T]],
-    ) -> _T:
-        with self._lock:
-            key = (harness, session)
-            next_state, result = mutation(self._states.get(key))
-            if next_state is not None:
-                self._states[key] = next_state.model_copy(update={"updated_at_ms": self._now_ms()})
-            return result
 
 
 class NotifySender(Protocol):
@@ -367,12 +341,9 @@ class IdleService:
         self.config = config if config is not None else load_config(self.project_root)
         self._now_ms = now_ms
         self.store = store if store is not None else IdleStore(now_ms=now_ms)
-        if keepwarm_store is not None:
-            self.keepwarm_store: KeepwarmStoreReader = keepwarm_store
-        elif isinstance(self.store, IdleStore):
-            self.keepwarm_store = KeepwarmStore(root=self.store.root, now_ms=now_ms)
-        else:
-            self.keepwarm_store = _MemoryKeepwarmStore(now_ms=now_ms)
+        self.keepwarm_store: KeepwarmStoreReader = (
+            keepwarm_store if keepwarm_store is not None else KeepwarmStore(now_ms=now_ms)
+        )
         self._notify_sender = notify_sender or self._emit
         self._detect_ttl = detect_ttl
         self._native_idle_hook = native_idle_hook
