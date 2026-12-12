@@ -7,16 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
-from meridian.lib.catalog.agent import (
-    ProfileLaunchDefaults,
-    profile_launch_defaults,
-    profile_load_skills,
-)
+from meridian.lib.catalog.agent import profile_load_skills
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.launch.fork import require_replayed_agent
 from meridian.lib.launch.request import InheritedOverrides
-from meridian.lib.ops.mars import mars_resolve_agent
+from meridian.lib.ops.mars import (
+    MarsAgentLaunchDefaults,
+    mars_agent_launch_defaults,
+    mars_resolve_agent,
+)
 
 if TYPE_CHECKING:
     from meridian.lib.ops.reference import ResolvedSessionReference
@@ -132,12 +132,18 @@ def inherit_launch(
     warnings: list[str] = []
     inherited_items: list[str] = []
 
-    # When -a names a different agent, its profile sits above --from defaults: drop any
-    # field that profile declares so the normal resolver applies the new profile cleanly.
-    new_profile: ProfileLaunchDefaults | None = None
-    if norm_agent is not None and norm_agent != source_agent:
+    # When -a names a different agent, its profile (including Mars [agents.NAME] overlays) sits
+    # above --from defaults: drop any field Mars declares for it so the normal resolver applies it.
+    new_profile: MarsAgentLaunchDefaults | None = None
+    if norm_agent is not None and (
+        source_agent is None or norm_agent.casefold() != source_agent.casefold()
+    ):
         try:
-            new_profile = profile_launch_defaults(mars_resolve_agent(project_root, norm_agent))
+            new_profile = mars_agent_launch_defaults(
+                project_root,
+                norm_agent,
+                exclude_harnesses=deny_headless_harnesses if surface == "spawn" else (),
+            )
         except (MarsAgentNotFoundError, ValueError, OSError):
             new_profile = None
     profile_has_model = new_profile is not None and new_profile.has_model
@@ -222,7 +228,8 @@ def inherit_launch(
         )
         if should_inherit_model:
             if (
-                profile_harness is not None
+                path == "from"
+                and profile_harness is not None
                 and source_harness is not None
                 and profile_harness != source_harness
             ):

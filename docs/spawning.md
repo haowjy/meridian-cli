@@ -391,13 +391,14 @@ source's work item that belongs to this project.
 Any flag you pass with `--from` (or `--fork-fresh`) overrides that setting. Effort, approval
 and sandbox carry only when the source set them explicitly, so profile defaults still resolve
 from the current profile. When you keep the same agent, inherited settings sit above the
-profile; when you pass `-a AGENT` naming a different agent (or `-a ""`), the new agent's
-profile sits above `--from` for every field — its model, harness, effort, approval and sandbox
-win when set, and any setting the new profile leaves unset falls back to the source's explicit
-value (an inherited model that does not run on the new profile's harness is skipped with a
-warning rather than failing). The source's requested `--skills` add to the new agent's skills
-unless `--skills` is also passed. Flags you type always win. If the new primary runs in agy,
-Meridian skips inherited `--skills` and warns: agy loads primary skills from its synced plugin.
+profile; when you pass `-a AGENT` naming a different agent, the new agent's profile (including
+any `[agents.NAME]` config in Mars) sits above `--from` for every field — its model, harness,
+effort, approval and sandbox win when set, and any setting it leaves unset falls back to the
+source's explicit value (with `-a ""`, there is no profile so every explicit source setting
+carries; on `--from`, an inherited model from another harness is skipped with a warning rather
+than failing). The source's requested `--skills` add to the new agent's skills unless `--skills`
+is also passed. Flags you type always win. If the new primary runs in agy, Meridian skips
+inherited `--skills` and warns: agy loads primary skills from its synced plugin.
 
 If the source's agent profile is not available in the target project (for example, across
 projects or after a profile is deleted), `--from` and `--fork-fresh` warn and fall back to the

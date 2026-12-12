@@ -260,18 +260,33 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     ).chat_id
     spawn_store.update_spawn(root_a, spawn_id, chat_id=chat_id)
 
-    coder_profile = proj_a / ".mars" / "agents" / "coder.md"
-    coder_profile.parent.mkdir(parents=True, exist_ok=True)
-    coder_profile.write_text("---\nname: coder\nmodel: haiku\neffort: low\n---\n", encoding="utf-8")
+    from meridian.lib.ops.mars import MarsAgentLaunchDefaults
 
     def _fake_resolve(project_root: Path, name: str) -> Path:
-        if name in ("explorer", "coder"):
+        if name in ("explorer", "coder", "codex-only"):
             return project_root / ".mars" / "agents" / f"{name}.md"
         raise MarsAgentNotFoundError(
             "agent_not_found", f"agent `{name}` not found", project=project_root
         )
 
+    def _fake_defaults(
+        project_root: Path,
+        name: str,
+        exclude_harnesses: tuple[str, ...] = (),
+    ) -> MarsAgentLaunchDefaults:
+        del exclude_harnesses
+        if name == "coder":
+            return MarsAgentLaunchDefaults(has_model=True, has_effort=True)
+        if name == "codex-only":
+            return MarsAgentLaunchDefaults(harness="codex")
+        if name == "explorer":
+            return MarsAgentLaunchDefaults()
+        raise MarsAgentNotFoundError(
+            "agent_not_found", f"agent `{name}` not found", project=project_root
+        )
+
     monkeypatch.setattr("meridian.lib.launch.inherit.mars_resolve_agent", _fake_resolve)
+    monkeypatch.setattr("meridian.lib.launch.inherit.mars_agent_launch_defaults", _fake_defaults)
 
     source = resolve_session_reference(proj_a, chat_id, launching="from")
 
@@ -350,6 +365,32 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert overridden_agent.overrides.approval == "never"
     assert overridden_agent.overrides.skills == ("testing",)
     assert overridden_agent.task_dir == wt.resolve().as_posix()
+
+    # 3b. Cross-harness -a on --from skips the source model with a warning; on --fork-fresh the
+    #     fork stays pinned to the source harness, so the source model still carries cleanly.
+    cross_from = inherit_launch(
+        source,
+        LaunchFlags(agent="codex-only"),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert cross_from.overrides.model is None
+    assert cross_from.overrides.harness is None
+    assert any("skipped inherited model" in w for w in cross_from.warnings)
+
+    cross_fork = inherit_launch(
+        source,
+        LaunchFlags(agent="codex-only"),
+        "fork-fresh",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert cross_fork.overrides.harness == "claude"
+    assert cross_fork.overrides.model == "sonnet"
+    assert cross_fork.warnings == ()
 
     # 4. --fork-fresh carries the same set as --from (plus required fork harness).
     fork_fresh = inherit_launch(

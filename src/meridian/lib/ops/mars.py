@@ -312,6 +312,58 @@ def mars_resolve_agent(project_root: Path, name: str) -> Path:
     return Path(cast("str", _mars_agent_row(project_root, name)[0]["source_path"]))
 
 
+class MarsAgentLaunchDefaults(BaseModel):
+    """Launch-setting fields Mars resolves for an agent (profile plus ``[agents.NAME]``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    has_model: bool = False
+    harness: str | None = None
+    has_effort: bool = False
+    has_approval: bool = False
+    has_sandbox: bool = False
+
+
+def _non_empty_str(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def mars_agent_launch_defaults(
+    project_root: Path,
+    name: str,
+    exclude_harnesses: Sequence[str] = (),
+) -> MarsAgentLaunchDefaults:
+    """Which launch-setting fields Mars declares for agent *name*.
+
+    Reads ``mars agents show NAME --json``, so ``[agents.NAME]`` config overlays and per-model
+    overrides in ``models:`` / ``model-policies:`` count as the agent's own settings, while
+    project-wide ``[settings] default_model`` (``decided_by.layer == "settings"``) does not.
+    """
+
+    row, _ = _mars_agent_row(project_root, name, exclude_harnesses)
+    selected = row.get("selected")
+    decided_by = (
+        cast("dict[str, object]", selected).get("decided_by")
+        if isinstance(selected, dict)
+        else None
+    )
+    decided_layer = (
+        _non_empty_str(cast("dict[str, object]", decided_by).get("layer"))
+        if isinstance(decided_by, dict)
+        else None
+    )
+    return MarsAgentLaunchDefaults(
+        has_model=decided_layer in ("profile", "overlay"),
+        harness=_non_empty_str(row.get("harness")),
+        has_effort=_non_empty_str(row.get("effort")) is not None,
+        has_approval=_non_empty_str(row.get("approval")) is not None,
+        has_sandbox=_non_empty_str(row.get("sandbox")) is not None,
+    )
+
+
 @dataclass(frozen=True)
 class MarsAgentView:
     """``mars agents show NAME``'s row, Mars's warnings, and (for a primary agent queried
@@ -579,6 +631,7 @@ def format_upgrade_availability(
 __all__ = [
     "MarsAgentEntry",
     "MarsAgentInventory",
+    "MarsAgentLaunchDefaults",
     "MarsAgentView",
     "MarsModelRow",
     "MarsReason",
@@ -588,6 +641,7 @@ __all__ = [
     "check_upgrade_availability",
     "format_upgrade_availability",
     "mars_agent_inventory",
+    "mars_agent_launch_defaults",
     "mars_agent_view",
     "mars_resolve_agent",
     "mars_root_report",
