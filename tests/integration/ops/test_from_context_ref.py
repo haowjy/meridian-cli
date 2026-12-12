@@ -293,18 +293,20 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.warnings == ()
     assert inherited.note is not None and f"Inherited from {chat_id}:" in inherited.note
 
-    # 2. Child spawn --from: does NOT inherit source task_dir (uses parent's task dir).
+    # 2. Child spawn --from: does NOT inherit source task_dir (uses parent's task dir),
+    #    and names the ref the caller typed (spawn_id) in the note.
     child = inherit_launch(
         source,
         LaunchFlags(),
         "from",
         project_root=proj_a,
-        source_ref=chat_id,
+        source_ref=spawn_id,
         surface="spawn",
     )
     assert child.overrides.agent == "explorer"
     assert child.overrides.model == "sonnet"
     assert child.task_dir is None
+    assert child.note is not None and f"Inherited from {spawn_id}:" in child.note
 
     # 2b. A forked child keeps the source's checkout: its transcript names that checkout's paths.
     forked_child = inherit_launch(

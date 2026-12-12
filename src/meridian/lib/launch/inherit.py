@@ -114,7 +114,12 @@ def inherit_launch(
     norm_task_dir = _present(flags.task_dir)
     norm_work = _present(flags.work)
 
-    source_label = _present(source.source_chat_id) or _present(source.source_spawn_id) or source_ref
+    source_label = (
+        _present(source_ref)
+        or _present(source.source_chat_id)
+        or _present(source.source_spawn_id)
+        or source_ref
+    )
     source_agent = _present(source.source_agent)
     source_harness = _present(source.harness)
     snapshot = source.source_launch_policy_snapshot
