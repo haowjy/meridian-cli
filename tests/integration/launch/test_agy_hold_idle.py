@@ -355,6 +355,103 @@ async def test_mcp_reattach_recovers_warned_unclaimed_prompt(session: Session) -
 
 
 @pytest.mark.asyncio
+async def test_child_result_wake_after_acted_warning_starts_new_cycle(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finished spawn's result injected by hook.py after an acted warning opens a new stretch."""
+
+    from meridian.lib.harness.agy import hook
+    from meridian.lib.harness.agy.state import child_stamp_path, request_path, write_private_json
+    from meridian.lib.idle.service import IdleService
+
+    write_private_json(
+        request_path(session.proc, CONVERSATION),
+        {
+            "conversation_id": CONVERSATION,
+            "role": "primary",
+            "cwd": str(session.root),
+            "initial_offset": 0,
+        },
+    )
+    await session.play_turn(reattach=False, typed=True)
+    service = IdleService(
+        env=MappingProxyType(
+            {"MERIDIAN_HOME": str(session.root), "MERIDIAN_PROJECT_DIR": str(session.root)}
+        ),
+        interactive=True,
+        now_ms=lambda: int(session.clock.time() * 1000),
+    )
+    first = session.state()
+    assert first is not None
+    service.store.mutate(
+        "agy",
+        CONVERSATION,
+        lambda st: (
+            st.model_copy(
+                update={
+                    "schedule": st.schedule.model_copy(
+                        update={"warn_at": int(session.clock.time() * 1000)}
+                    )
+                }
+            )
+            if st is not None
+            else None,
+            None,
+        ),
+    )
+    assert (
+        service.fire(
+            "warn",
+            harness="agy",
+            session=CONVERSATION,
+            stretch=first.stretch,
+            anchor=first.anchor,
+        ).decision
+        == "act"
+    )
+
+    # A child finishes: hook.py injects its report and writes a wake record to the journal.
+    stamp = child_stamp_path(session.proc, CONVERSATION)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    monkeypatch.setattr(hook, "process_dir", lambda _pid: session.proc)
+    monkeypatch.setattr(hook, "_guidance", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        "meridian.lib.harness.agy.child_results.collect_for_turn",
+        lambda _p, _c: "[Meridian] Spawn p9 finished.",
+    )
+    raw = hook.run_hook(
+        "PreInvocation",
+        100,
+        json.dumps({"conversationId": CONVERSATION, "transcriptPath": str(session.transcript)}),
+    )
+    assert raw is not None
+    injected_text = json.loads(raw)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    session.write(
+        type="SYSTEM_MESSAGE",
+        source="SYSTEM_SDK",
+        content="The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+        "<SYSTEM_MESSAGE>\nThe following system message was injected by a PreInvocation hook:\n"
+        f"{injected_text}\n</SYSTEM_MESSAGE>",
+    )
+    session.write(type="PLANNER_RESPONSE", source="MODEL", content="Saw p9 finished.")
+
+    async with asyncio.TaskGroup() as group:
+        task = group.create_task(session.hold(reattach=True))
+        deadline = await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+        session.clock.advance_to(deadline)
+        await session.clock.wait_for_timer(SENSOR_POLL_SECONDS)
+        task.cancel()
+
+    after = session.state()
+    assert after is not None
+    assert after.stretch == first.stretch + 1
+    assert after.anchor == 1
+    assert after.done == {}
+    assert after.schedule.warn_at is not None
+
+
+@pytest.mark.asyncio
 async def test_the_sensor_is_busy_from_the_mark_going_until_the_turn_end_is_reported(
     session: Session,
 ) -> None:

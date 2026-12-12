@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -429,7 +430,7 @@ def _agy_turn(
     steps: list[dict[str, object]],
     *,
     injection: dict[str, object] | None = None,
-) -> IdleEvent:
+) -> tuple[IdleEvent, ...]:
     import json
 
     from meridian.lib.harness.agy.state import injections_path
@@ -442,22 +443,25 @@ def _agy_turn(
     indexed = [(i * 10, step) for i, step in enumerate(steps)]
     end = len(steps) * 10 if steps else 1
     monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (indexed, 0, end))
-    event = sensor._turn_end()
-    assert event is not None
-    return event
+    return sensor._turn_end()
 
 
 def test_auto_compaction_stops_keepwarm_pings_on_agy(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    auto_compact = _agy_turn(
+    # agy compacts mid-turn on its own, then the ping's turn goes on to answer.
+    compacted, ended = _agy_turn(
         tmp_path,
         monkeypatch,
-        [{"type": "SYSTEM_MESSAGE", "content": "A child finished."}, {"type": "CHECKPOINT"}],
+        [
+            {"type": "GENERIC", "content": "watcher restarted"},
+            {"type": "CHECKPOINT"},
+            {"type": "PLANNER_RESPONSE", "content": "Warm."},
+        ],
     )
-    assert auto_compact.kind == "compaction"
+    assert compacted.kind == "compaction" and ended.kind == "turn_end"
     sensor = Sensor()
-    _run(sensor, [TYPED, WARN, auto_compact])
+    _run(sensor, [TYPED, WARN, compacted, replace(ended, prompt_nonce=_LAST_NONCE)])
 
     assert sensor.sent == [("ping", True)]
     assert sensor.notices == [(1, "The conversation was compacted automatically.")]
@@ -472,12 +476,13 @@ def test_the_last_idle_prompt_ends_waiting_even_without_a_text_reply(
     class NonceCapture(Sensor):
         def agy_ping_turn(self) -> IdleEvent:
             assert self.last_nonce is not None
-            return _agy_turn(
+            (event,) = _agy_turn(
                 tmp_path,
                 monkeypatch,
                 [{"type": "SYSTEM_MESSAGE", "content": f"[meridian:{self.last_nonce}]"}],
                 injection={"offset": 0, "kind": "prompt", "nonce": self.last_nonce},
             )
+            return event
 
     sensor = NonceCapture()
     # _prompt_turn() resolves to sensor.last_nonce; also verify AgyIdleSensor extracts it.

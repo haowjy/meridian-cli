@@ -94,5 +94,7 @@ cycles. Legacy callers that omit `--wake` do not trigger the reset.
 
 **Auto-compaction on `agy`:** An auto-compaction `CHECKPOINT` (not Meridian's or the user's
 `/compact`) yields `IdleEvent(kind="compaction")`, which calls `end_prompts` and stops
-keepwarm pings on `agy` just like Claude (`notify_end = kw.sent > 0`).
+keepwarm pings on `agy` just like Claude (`notify_end = kw.sent > 0`). agy usually compacts
+mid-turn and the turn goes on to answer, so the sensor reports the compaction and then that
+turn's end.
 Core's `done["warn"]` persists, so an acted warning is not replayed.

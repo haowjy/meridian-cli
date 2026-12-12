@@ -734,26 +734,30 @@ class AgyIdleSensor:
             if self._unreported or state == "idle":
                 # While idle without ``_unreported``, still inspect the tail to catch a
                 # slash command's checkpoint or a turn that finished while the MCP server was down.
-                event = await asyncio.to_thread(self._turn_end, idle_peek=not self._unreported)
-                if event is not None:
+                events = await asyncio.to_thread(self._turn_end, idle_peek=not self._unreported)
+                for event in events:
                     yield event
+                if events:
                     self._unreported = False
                     await asyncio.to_thread(self._persist_state)
 
     def _turn_end(
         self, *, checkpoint_only: bool = False, idle_peek: bool = False
-    ) -> IdleEvent | None:
-        """Read the turn's end, or an idle checkpoint that did not run a normal turn."""
+    ) -> tuple[IdleEvent, ...]:
+        """Read the turn's end, or an idle checkpoint that did not run a normal turn.
+
+        A turn agy compacted on its own reports the compaction before its end.
+        """
 
         with self._observe_lock:
             result = self._read_tail(self._offset, restart_if_shrunk=True)
             if result is None:
-                return None
+                return ()
             steps, start, end = result
             if idle_peek and not any(step.get("type") == "PLANNER_RESPONSE" for _, step in steps):
                 checkpoint_only = True
             if checkpoint_only and not _checkpoint(steps):
-                return None
+                return ()
             if checkpoint_only:
                 # agy can compact a typed prompt's context before its turn marks itself busy.
                 # That prompt is a return its turn's end reports, not an idle checkpoint's.
@@ -763,7 +767,7 @@ class AgyIdleSensor:
                     and typed.typed_step != self._last_user_turn
                     and (typed.user_text or "").strip() != _COMPACT
                 ):
-                    return None
+                    return ()
             self._offset = end
             replies_after_offset, prompt_nonce, wake = self._consume_injections(start, end)
             turn = _read_turn(steps, replies_after_offset=replies_after_offset)
@@ -778,28 +782,24 @@ class AgyIdleSensor:
                 # compact() owns the outcome. A turn end here would cancel that task.
                 self._unreported = False
                 self._persist_state()
-                return None
+                return ()
+            # Not the person's /compact (a return) nor Meridian's (``submitted``): agy's own,
+            # usually mid-turn. It replaced the conversation the prompts keep warm.
+            compacted = (
+                IdleEvent(kind="compaction", harness_session_id=self._conversation, turn_id=None)
+                if not returned and _checkpoint(steps)
+                else None
+            )
             if returned and (turn.user_text or "").strip() == _COMPACT:
                 kind = "user_prompt"
                 self._armed = False
             elif checkpoint_only:
-                # Auto-compaction without a user return or normal turn: stop keepwarm pings.
-                return IdleEvent(
-                    kind="compaction",
-                    harness_session_id=self._conversation,
-                    turn_id=None,
-                )
-            elif not returned and _checkpoint(steps) and turn.assistant_text is None:
-                return IdleEvent(
-                    kind="compaction",
-                    harness_session_id=self._conversation,
-                    turn_id=None,
-                )
+                return () if compacted is None else (compacted,)
             else:
                 kind = "turn_end"
                 self._armed = True
             self._compact_offset = end if prompt_nonce is not None and not returned else None
-            return IdleEvent(
+            ended = IdleEvent(
                 kind=kind,
                 harness_session_id=self._conversation,
                 turn_id=turn.typed_step,
@@ -811,6 +811,7 @@ class AgyIdleSensor:
                 prompt_nonce=prompt_nonce if not returned else None,
                 prompt_replies=turn.replies if prompt_nonce is not None and not returned else (),
             )
+            return (ended,) if compacted is None else (compacted, ended)
 
     def _consume_injections(
         self, start_offset: int, end_offset: int
