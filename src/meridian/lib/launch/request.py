@@ -47,8 +47,14 @@ def present(value: str | None) -> str | None:
 
 
 class InheritedOverrides(RuntimeOverrides):
-    """Launch settings defaulted from another session, not current user input."""
+    """Launch settings defaulted from another session, not current user input.
 
+    The inherited fields rank above the agent's profile, just below typed flags.
+    ``below_profile`` holds the ones Mars ranks below a new ``-a`` agent's profile and
+    ``[agents.NAME]`` overlay, above config defaults (``--inherited-*``).
+    """
+
+    below_profile: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
     skills: tuple[str, ...] = ()
     source_label: str | None = None
     task_dir: str | None = None
@@ -144,8 +150,6 @@ class SpawnRequest(BaseModel):
     execution_policy: ResolvedExecutionPolicy = Field(default_factory=ResolvedExecutionPolicy)
     # Launch defaults inherited from a --fork / --fork-fresh / --from source (own provenance tier).
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
-    # Inherited defaults ranked below a new -a agent's profile (passed to Mars --inherited-*).
-    inherited_defaults: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
 
     session: SessionRequest = Field(default_factory=SessionRequest)
 

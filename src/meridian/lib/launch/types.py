@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from meridian.lib.core.context_ref import ContextRef
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import EnforcementReport
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
@@ -58,7 +57,6 @@ class LaunchRequest(BaseModel):
     task_dir: str | None = None
     inherited_task_dir: str | None = None
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
-    inherited_defaults: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
     session_mode: SessionMode = SessionMode.FRESH
     passthrough_args: tuple[str, ...] = ()
     pinned_context: str = ""

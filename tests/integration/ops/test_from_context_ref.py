@@ -288,9 +288,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
     assert inherited.overrides.skills == ()
-    assert inherited.defaults.model is None
-    assert inherited.defaults.effort is None
-    assert inherited.defaults.approval is None
+    assert inherited.overrides.below_profile.model is None
+    assert inherited.overrides.below_profile.effort is None
+    assert inherited.overrides.below_profile.approval is None
     assert inherited.overrides.source_label == chat_id
     assert inherited.overrides.task_dir == wt.resolve().as_posix()
     assert inherited.task_dir == wt.resolve().as_posix()
@@ -351,10 +351,10 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert overridden_agent.overrides.effort is None
     assert overridden_agent.overrides.approval is None
     assert overridden_agent.overrides.skills == ()
-    assert overridden_agent.defaults.model == "sonnet"
-    assert overridden_agent.defaults.effort == "high"
-    assert overridden_agent.defaults.approval == "never"
-    assert overridden_agent.defaults.sandbox is None
+    assert overridden_agent.overrides.below_profile.model == "sonnet"
+    assert overridden_agent.overrides.below_profile.effort == "high"
+    assert overridden_agent.overrides.below_profile.approval == "never"
+    assert overridden_agent.overrides.below_profile.sandbox is None
     assert overridden_agent.task_dir == wt.resolve().as_posix()
 
     # 3b. Cross-harness -a on --from hands the inherited model to Mars's below-profile defaults;
@@ -369,8 +369,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert cross_from.overrides.model is None
     assert cross_from.overrides.harness is None
-    assert cross_from.defaults.model == "sonnet"
-    assert cross_from.defaults.harness is None
+    assert cross_from.overrides.below_profile.model == "sonnet"
+    assert cross_from.overrides.below_profile.harness is None
     assert cross_from.warnings == ()
 
     cross_fork = inherit_launch(
@@ -383,8 +383,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert cross_fork.overrides.harness == "claude"
     assert cross_fork.overrides.model is None
-    assert cross_fork.defaults.model == "sonnet"
-    assert cross_fork.defaults.harness is None
+    assert cross_fork.overrides.below_profile.model == "sonnet"
+    assert cross_fork.overrides.below_profile.harness is None
     assert cross_fork.overrides.skills == ()
     assert cross_fork.warnings == ()
 

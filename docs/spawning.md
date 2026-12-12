@@ -388,8 +388,9 @@ the source.
   same-project task directory (warning and falling back if it is gone); a child
   `meridian spawn --from` keeps its parent's task directory unless `--task-dir` is passed. With
   `-a` naming an agent on another harness, an inherited model that cannot run on that harness is
-  skipped with a warning and Mars falls back to the agent's own list or harness default. A remote `<machine>/<id>` source carries no launch settings — only
-  the prompt reference and its work folder by path.
+  skipped with a warning, and the agent's own model list or the harness's default model runs
+  instead. A remote `<machine>/<id>` source carries no launch settings — only the prompt
+  reference and its work folder by path.
 
 | Flag | What you get | Use it when |
 | --- | --- | --- |

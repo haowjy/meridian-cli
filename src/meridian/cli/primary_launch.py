@@ -18,7 +18,6 @@ from meridian.cli.invocation import current_output_sink, emit
 from meridian.cli.relocate_prompt import RelocateStop
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.refs import parse_ref
 from meridian.lib.core.util import FormatContext
@@ -345,7 +344,6 @@ def run_primary_launch(
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
     inherited_overrides = InheritedOverrides()
-    inherited_defaults = RuntimeOverrides()
     inherited_task_dir: str | None = None
     explicit_approval = approval if approval is not None else ("never" if yolo else None)
     launch_flags = LaunchFlags(
@@ -506,7 +504,6 @@ def run_primary_launch(
         session_mode = SessionMode.FORK
 
         inherited_overrides = inherited.overrides
-        inherited_defaults = inherited.defaults
         if launch_task_dir is None:
             launch_task_dir = inherited.task_dir
         if not launch_anyway and normalized_task_dir is None:
@@ -550,7 +547,6 @@ def run_primary_launch(
             surface="primary",
         )
         inherited_overrides = inherited.overrides
-        inherited_defaults = inherited.defaults
         inherited_task_dir = inherited.task_dir
         continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
     # A fork names its source's harness the way `--harness` would: the transcript lives
@@ -593,7 +589,6 @@ def run_primary_launch(
                 task_dir=launch_task_dir,
                 inherited_task_dir=inherited_task_dir,
                 inherited_overrides=inherited_overrides,
-                inherited_defaults=inherited_defaults,
                 passthrough_args=(
                     continue_passthrough_args if resume_target is not None else passthrough
                 ),

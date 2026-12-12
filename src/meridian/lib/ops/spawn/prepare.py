@@ -156,7 +156,6 @@ def build_create_payload(
         # The one place a spawn's ``--from`` is resolved; launch only carries the refs.
         context_refs = tuple(resolve_context_ref(project_root, ref) for ref in payload.context_from)
         inherited_overrides = payload.inherited_overrides
-        inherited_defaults = payload.inherited_defaults
         inherited_warnings: list[str] = []
         if context_refs and context_refs[0].machine is None:
             from_ref_str = payload.context_from[0]
@@ -182,7 +181,6 @@ def build_create_payload(
                 deny_headless_harnesses=config.deny_headless_harnesses,
             )
             inherited_overrides = inherited.overrides
-            inherited_defaults = inherited.defaults
             inherited_warnings.extend(inherited.warnings)
         from meridian.lib.machines.caller import carried_reference_files
 
@@ -222,7 +220,6 @@ def build_create_payload(
                 resident_rearm_budget=payload.resident_rearm_budget,
             ),
             inherited_overrides=inherited_overrides,
-            inherited_defaults=inherited_defaults,
             session=payload.session.model_copy(
                 update={
                     "requested_harness_session_id": (

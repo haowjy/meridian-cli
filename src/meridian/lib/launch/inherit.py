@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -37,18 +37,11 @@ class LaunchFlags:
 
 @dataclass(frozen=True)
 class InheritedLaunch:
-    """Resolved inherited settings to feed into the normal launch policy resolver.
-
-    ``overrides`` rank above the agent's profile (command-line rank, used when keeping the
-    source's agent and for fork's pinned harness); ``defaults`` travel to Mars's
-    ``--inherited-*`` layer, below a new ``-a`` agent's profile and ``[agents.NAME]`` overlay
-    and above config defaults.
-    """
+    """Resolved inherited defaults to feed into the normal launch policy resolver."""
 
     overrides: InheritedOverrides
     task_dir: str | None
     work_id: str | None
-    defaults: RuntimeOverrides = field(default_factory=RuntimeOverrides)
     warnings: tuple[str, ...] = ()
 
 
@@ -246,21 +239,21 @@ def inherit_launch(
         work_id = present(source.source_work_id)
 
     if new_agent:
-        # New -a agent: its profile and [agents.NAME] overlay outrank inherited settings, so
-        # send them to Mars's --inherited-* layer; fork/fork-fresh still pin the source harness.
+        # A new -a agent's profile and [agents.NAME] overlay outrank inherited settings, so
+        # Mars ranks them (--inherited-*); a fork's harness stays pinned to its transcript.
         overrides = InheritedOverrides(
+            harness=inherited_harness if path != "from" else None,
+            below_profile=RuntimeOverrides(
+                harness=inherited_harness if path == "from" else None,
+                model=inherited_model,
+                effort=inherited_effort,
+                approval=inherited_approval,
+                sandbox=inherited_sandbox,
+            ),
             agent=inherited_agent,
-            harness=inherited_harness if path in ("fork", "fork-fresh") else None,
             skills=inherited_skills,
             source_label=source_label,
             task_dir=note_task_dir,
-        )
-        defaults = RuntimeOverrides(
-            harness=inherited_harness if path == "from" else None,
-            model=inherited_model,
-            effort=inherited_effort,
-            approval=inherited_approval,
-            sandbox=inherited_sandbox,
         )
     else:
         overrides = InheritedOverrides(
@@ -274,11 +267,9 @@ def inherit_launch(
             source_label=source_label,
             task_dir=note_task_dir,
         )
-        defaults = RuntimeOverrides()
 
     return InheritedLaunch(
         overrides=overrides,
-        defaults=defaults,
         task_dir=inherited_task_dir,
         work_id=work_id,
         warnings=tuple(warnings),
