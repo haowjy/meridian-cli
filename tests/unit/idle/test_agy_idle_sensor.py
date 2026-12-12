@@ -67,6 +67,29 @@ def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPat
     assert event is not None and event.kind == "user_prompt" and event.implies_return
 
 
+def test_agy_idle_checkpoint_leaves_typed_prompt_to_its_turn_end(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path))
+    transcript = transcript_path(tmp_path / ".gemini" / "antigravity-cli" / "brain", "conv")
+    transcript.parent.mkdir(parents=True)
+    transcript.touch()
+    sensor = AgyIdleSensor(tmp_path, "conv", stored_turn_id=None, report_activity=lambda _: None)
+    typed: dict[str, object] = {
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "step_index": 4,
+        "content": "<USER_REQUEST>\nhello\n</USER_REQUEST>",
+    }
+    _append_step(transcript, typed)
+    _append_step(transcript, {"type": "CHECKPOINT"})
+    assert sensor._turn_end(idle_peek=True) is None
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "answer"})
+    event = sensor._turn_end()
+    assert event is not None and event.implies_return and event.turn_id == "4"
+
+
 def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
     def detect(session_id: str) -> CacheTtl:
         return detect_ttl(session_id=session_id, native_store=tmp_path, provider=None, env={})

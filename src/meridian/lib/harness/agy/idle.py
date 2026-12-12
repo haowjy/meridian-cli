@@ -754,6 +754,16 @@ class AgyIdleSensor:
                 checkpoint_only = True
             if checkpoint_only and not _checkpoint(steps):
                 return None
+            if checkpoint_only:
+                # agy can compact a typed prompt's context before its turn marks itself busy.
+                # That prompt is a return its turn's end reports, not an idle checkpoint's.
+                typed = _read_turn(steps)
+                if (
+                    typed.typed_step is not None
+                    and typed.typed_step != self._last_user_turn
+                    and (typed.user_text or "").strip() != _COMPACT
+                ):
+                    return None
             self._offset = end
             replies_after_offset, prompt_nonce, wake = self._consume_injections(start, end)
             turn = _read_turn(steps, replies_after_offset=replies_after_offset)
