@@ -61,7 +61,30 @@ class SensorErrorReporter:
             )
 
     def record_compaction(self, message: str) -> None:
-        self._tracer.emit("idle", "idle.compaction", data={"message": message})
+        if self._closed:
+            return
+        with suppress(BaseException):
+            self._tracer.emit("idle", "idle.compaction", data={"message": message})
+
+    def record_prompt_skipped(self, *, kind: str, reason: str, will_retry: bool) -> None:
+        if self._closed:
+            return
+        with suppress(BaseException):
+            self._tracer.emit(
+                "idle",
+                "idle.prompt_skipped",
+                data={"kind": kind, "reason": reason, "will_retry": will_retry},
+            )
+
+    def record_stage_skipped(self, *, stage: Stage, reason: str) -> None:
+        if self._closed:
+            return
+        with suppress(BaseException):
+            self._tracer.emit(
+                "idle",
+                "idle.stage_skipped",
+                data={"stage": stage, "reason": reason},
+            )
 
     def record_session_mismatch(self, *, expected: str, received: str) -> None:
 
@@ -167,7 +190,10 @@ class _Coordinator:
             await sleep_until_epoch_ms(self.clock, deadline)
             if not self.ctx.tui_alive():
                 return
-            if not await self.busy():
+            if await self.busy():
+                # That turn's end arms the stretch again, which places this stage anew.
+                self.error_reporter.record_stage_skipped(stage=stage, reason="busy")
+            else:
                 fired = await asyncio.to_thread(
                     self.service.fire,
                     stage,
@@ -292,6 +318,11 @@ async def run(
             busy=coordinator.busy,
             report=lambda exc: resolved_error_reporter.record(phase="keepwarm", error=exc),
             report_compaction=lambda message: resolved_error_reporter.record_compaction(message),
+            report_prompt_skipped=lambda kind, reason, will_retry: (
+                resolved_error_reporter.record_prompt_skipped(
+                    kind=kind, reason=reason, will_retry=will_retry
+                )
+            ),
             step_handled=step_handled,
         )
     tasks: set[asyncio.Task[None]] = set()

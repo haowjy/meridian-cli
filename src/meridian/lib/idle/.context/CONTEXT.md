@@ -45,7 +45,10 @@ delays it. The notice goes out before `remind` is decided.
 
 The reminder offers `compact-now` only if the harness can read the latest response's
 context and it meets `compact_min_tokens`. The setting reaches Claude through `idle config`
-and agy through `PromptSink.send`; idle core does not read either transcript.
+and agy through `PromptSink.send`; idle core does not read either transcript. When a
+reminder does not offer compaction, both harnesses record the reason (the Claude mod in its
+status log; agy through `SendOutcome.compact_skip_reason` into `debug.jsonl`'s
+`idle.compaction`).
 The Claude mod parses Claude's reply itself and acts on `compact-now` only when it
 offered it. The mod waits for a quiet prompt box, measures its cold-cache deadline
 from the reminder's turn, and stops if another compaction lands first.
@@ -76,6 +79,13 @@ stretch or change the push and warning schedule. It calls the sink on a
 last prompt, or when there is nothing to send at the warning or the prompt deadline
 has passed. Automatic compaction is an ordinary turn end and doesn't stop prompts
 on its own. The store must still have that stretch open. A prompt doesn't count against
-the limit if the sensor reports it could not queue it. A sidecar that restarts mid-stretch can send
-a reminder if a warning acts, but records a zero ping limit for that stretch.
+the limit if the sensor reports it could not queue it (`SendOutcome.sent` is false):
+`Keepwarm` logs the reason to `debug.jsonl` (`idle.prompt_skipped`) and, when the refusal is
+retryable, retries with bounded backoff (15 s, 30 s, 60 s) before `cold_at` without polling
+past it; a turn end or close cancels the retry. A stage timer in `sidecar._drive` that lands
+while `busy()` is true records `idle.stage_skipped` (`reason: "busy"`) and doesn't fire: that
+turn's end arms the stretch again and places the stage anew. Waiting for busy to clear would
+fire the old stage instead, before a hook-armed harness (Codex) records the new turn end. A
+sidecar that restarts mid-stretch can send a reminder if a warning acts, but records a zero
+ping limit for that stretch.
 Core's `done["warn"]` persists, so an acted warning is not replayed.

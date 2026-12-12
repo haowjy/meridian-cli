@@ -29,6 +29,8 @@ Choice = Literal["stop-waiting", "compact-now"]
 COMPACT_QUIET_MS = 10_000
 # Every check before a ping stops this long before the cache would expire.
 EXPIRY_MARGIN_MS = 60_000
+# Backoff delays when a sensor refuses a prompt (e.g. watcher starting), capped before cold_at.
+_SEND_RETRY_DELAYS_MS = (15_000, 30_000, 60_000)
 _NO_PROMPTS = "Meridian has no more idle prompts for this stretch."
 
 _QUOTES = (("'", "'"), ('"', '"'), ("\u2018", "\u2019"), ("\u201c", "\u201d"), ("`", "`"))
@@ -93,6 +95,7 @@ class Keepwarm:
         busy: Callable[[], Awaitable[bool]],
         report: Callable[[BaseException], None],
         report_compaction: Callable[[str], None],
+        report_prompt_skipped: Callable[[str, str, bool], None],
         step_handled: Callable[[Literal["ping", "compaction"]], None],
     ) -> None:
         self._sink = sink
@@ -103,6 +106,7 @@ class Keepwarm:
         self._busy = busy
         self._report = report
         self._report_compaction = report_compaction
+        self._report_prompt_skipped = report_prompt_skipped
         self._step_handled = step_handled
         self._stretch: Stretch | None = None
         self._ping_task: asyncio.Task[None] | None = None
@@ -245,6 +249,8 @@ class Keepwarm:
             message = f"Compaction was skipped: {outcome.skip_reason}."
             if outcome.draft_note:
                 message += f" {outcome.draft_note}"
+        if outcome.draft_error:
+            self._report_compaction(f"draft not restored: {outcome.draft_error}")
         await self._end_waiting(
             kw, message if notify else None, notice_offset=outcome.notice_offset
         )
@@ -312,7 +318,44 @@ class Keepwarm:
         )
         return states[0] if states and states[0].stretch == kw.stretch else None
 
-    async def _send_next(self, kw: Stretch, *, cold_at: int, policy: IdlePolicyConfig) -> None:
+    async def _retry_safely(
+        self,
+        kw: Stretch,
+        retry_at: int,
+        cold_at: int,
+        policy: IdlePolicyConfig,
+        attempt: int,
+        last_refusal: str,
+    ) -> None:
+        try:
+            await sleep_until_epoch_ms(self._clock, retry_at)
+            if not self._ctx.tui_alive() or kw.ended:
+                return
+            if await self._open_state(kw) is None:
+                await self._end_waiting(kw, None)
+                return
+            await self._send_next(
+                kw,
+                cold_at=cold_at,
+                policy=policy,
+                retry_attempt=attempt,
+                last_refusal=last_refusal,
+            )
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            self._report(exc)
+        self._step_handled("ping")
+
+    async def _send_next(
+        self,
+        kw: Stretch,
+        *,
+        cold_at: int,
+        policy: IdlePolicyConfig,
+        retry_attempt: int = 0,
+        last_refusal: str | None = None,
+    ) -> None:
         """Send the stretch's next prompt, an owed reminder else a ping, unless the cache is
         cold by ``cold_at``: then the stretch ends, since a prompt would only prefill again."""
 
@@ -334,12 +377,27 @@ class Keepwarm:
         kw.sent += 1
         if kind == "reminder":
             kw.reminder_owed = False
-        if not await self._sink.send(
+        outcome = await self._sink.send(
             kind,
             stop_offered=kw.limit > 0,
             expires_at=cold_at,
             compact_min_tokens=policy.compact_min_tokens,
-        ):
+        )
+        if outcome.compact_skip_reason is not None:
+            self._report_compaction(f"compaction not offered: {outcome.compact_skip_reason}")
+        if not outcome.sent:
             kw.sent -= 1
             if kind == "reminder":
                 kw.reminder_owed = True
+            reason = outcome.refused_reason or "sensor refused prompt"
+            delay_ms = _SEND_RETRY_DELAYS_MS[min(retry_attempt, len(_SEND_RETRY_DELAYS_MS) - 1)]
+            retry_at = epoch_ms(self._clock) + delay_ms
+            will_retry = outcome.retryable and retry_at < cold_at
+            if reason != last_refusal or not will_retry:
+                self._report_prompt_skipped(kind, reason, will_retry)
+            if will_retry:
+                if self._ping_task is not None and self._ping_task is not asyncio.current_task():
+                    await self._cancel_ping()
+                self._ping_task = asyncio.create_task(
+                    self._retry_safely(kw, retry_at, cold_at, policy, retry_attempt + 1, reason)
+                )

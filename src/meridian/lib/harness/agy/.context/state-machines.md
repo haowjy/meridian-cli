@@ -61,7 +61,8 @@ offer `compact-now`.
 
 The sensor reads the newest `PLANNER_RESPONSE` before the reminder and adds its
 `input_tokens` and `cache_read_tokens`. It does not offer `compact-now` below
-`compact_min_tokens`, when usage is missing, or after a checkpoint with no new response.
+`compact_min_tokens`, when usage is missing, or after a checkpoint with no new response, and
+records the reason in the launch's `debug.jsonl` (`idle.compaction`).
 It also requires the address to resolve to the registered agy process: the process birth matches, it is at or below the terminal's reported process,
 its TTY matches, and its job is in the foreground. A launcher can be above agy even when
 agy owns the screen (`meridian agy` keeps a parent). Before typing, the sensor checks

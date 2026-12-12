@@ -234,11 +234,12 @@ same transcript reader as interactive sessions.
   message after Esc waits, and the watcher waits on `busy` alone (it stays running). Only the
   idle sensor reads the cancel, through `agy/idle.py` `TurnState`: a new `executor_metadata`
   row with termination reason 2 (`USER_CANCELED`) in the conversation's SQLite database after
-  `busy` was last touched, against the highest row index noted at that touch; until that
-  read succeeds the turn counts as running. That schema is undocumented (seen on 1.5.15);
-  anything unreadable leaves the turn running. An Esc within about a second of any model
-  invocation can be missed (no idle notice until the turn ends); a build that renumbers the
-  enum could read a mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
+  the baseline noted while idle, or at the poll that sees the mark touched again (Esc and a
+  retyped prompt can both land between polls); until that read succeeds the turn counts as
+  running. That schema is undocumented (seen on 1.5.15); anything unreadable leaves the turn
+  running. An Esc within a second of a later model invocation, or before the first poll of a
+  sensor started mid-turn, can still be missed; a build that renumbers the enum could read a
+  mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
   its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
   start command names the process directory and conversation, and asks for no bypass,
   which models refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
@@ -309,11 +310,16 @@ same transcript reader as interactive sessions.
   `prompt_text(...)` through `turn_queue.enqueue` with no sender (so no notice is owed if it is never
   shown) and an `expires_at` (the cache-cold time: `claim` and `confirm` drop an expired entry
   instead of injecting or re-queueing it, and its render has no peer-message framing), but only
-  when a wake is possible (`_can_wake`: the watcher runs, no `busy` mark exists, and no turn end
-  is unreported; the watcher never exits for a running turn or an Esc's leftover mark): otherwise
+  when a wake is possible (`_wake_blocker` returns `None`: the watcher runs, no `busy` mark
+  exists, and no turn end is unreported; the watcher never exits for a running turn or an Esc's
+  leftover mark): otherwise
   the entry would wait for the person's next prompt and tell them they are away, so `send`
-  returns False, the sidecar returns the slot, and a dropped reminder stays owed
-  (`Stretch.reminder_owed`) for the next turn end. The sidecar spends a slot before `send` and
+  returns a refused `SendOutcome` with the reason, the sidecar returns the slot, logs
+  `idle.prompt_skipped` in `debug.jsonl`, keeps a dropped reminder owed
+  (`Stretch.reminder_owed`), and retries with bounded backoff before `cold_at` when the blocker
+  is retryable (not after Esc or while quiet). Compaction-not-offered and draft-restore errors
+  also travel back in `SendOutcome.compact_skip_reason` and `CompactionOutcome.draft_error` to
+  `debug.jsonl` (`idle.compaction`). The sidecar spends a slot before `send` and
   leaves it spent if the send is cancelled. The wording mirrors the Claude mod's. The reminder only
   offers `compact-now` when the latest response meets `compact_min_tokens` and the sensor can
   verify the recorded terminal; the wake notice, not the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar

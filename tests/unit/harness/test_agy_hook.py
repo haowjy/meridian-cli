@@ -457,12 +457,11 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     sensor = AgyIdleSensor(proc, "c1", stored_turn_id=None, report_activity=lambda _activity: None)
 
     # No watcher: it could not wake the session, so nothing is queued and nothing delivered.
-    assert (
-        asyncio.run(
-            sensor.send("reminder", stop_offered=False, compact_min_tokens=100_000, expires_at=FAR)
-        )
-        is False
+    no_watcher = asyncio.run(
+        sensor.send("reminder", stop_offered=False, compact_min_tokens=100_000, expires_at=FAR)
     )
+    assert no_watcher.sent is False
+    assert no_watcher.refused_reason == "no watcher is running"
     assert turn_queue.claim("c1", None, proc_dir=agy_home / "proc") == []
 
     # A busy mark (a running turn, or an Esc that left it) means no wake is possible.
@@ -470,21 +469,18 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     busy.parent.mkdir(parents=True, exist_ok=True)
     busy.touch()
     with _held_watch_lock(proc, "c1"):
-        assert (
-            asyncio.run(
-                sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
-            )
-            is False
+        busy_outcome = asyncio.run(
+            sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
         )
+        assert busy_outcome.sent is False
+        assert busy_outcome.refused_reason == "a turn is running"
     busy.unlink()
 
     with _held_watch_lock(proc, "c1"):
-        assert (
-            asyncio.run(
-                sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
-            )
-            is True
+        sent_outcome = asyncio.run(
+            sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
         )
+        assert sent_outcome.sent is True
     (entry,) = turn_queue.claim("c1", None, proc_dir=agy_home / "proc")
     assert entry.sender is None
     assert "stop-waiting" in entry.text
@@ -529,9 +525,11 @@ def test_agy_reminder_offers_compaction_for_the_latest_context(
     )
     sensor = AgyIdleSensor(proc, "c1", stored_turn_id=None, report_activity=lambda _activity: None)
     with _held_watch_lock(proc, "c1"):
-        assert asyncio.run(
+        outcome = asyncio.run(
             sensor.send("reminder", stop_offered=True, compact_min_tokens=100_000, expires_at=2**62)
         )
+        assert outcome.sent is True
+        assert (outcome.compact_skip_reason is None) is offered
     (entry,) = turn_queue.claim("c1", None, proc_dir=proc)
     assert "meridian work show" in entry.text
     assert "stop-waiting" in entry.text

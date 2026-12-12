@@ -13,7 +13,7 @@ import pytest
 
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.harness.agy.idle import AgyIdleSensor
-from meridian.lib.harness.idle_types import CompactionOutcome, IdleEvent
+from meridian.lib.harness.idle_types import CompactionOutcome, IdleEvent, SendOutcome
 from meridian.lib.idle import keepwarm, sidecar
 from tests.support.idle import IdleClock, Sender, service
 
@@ -34,9 +34,16 @@ class Sensor:
         self.notices: list[tuple[int, str]] = []
         self.notice_offsets: list[int | None] = []
         self.errors: list[BaseException] = []
+        self.compaction_notes: list[str] = []
+        self.prompt_skips: list[tuple[str, str, bool]] = []
+        self.stage_skips: list[tuple[str, str]] = []
         self.running = False
         self.busy_after_send = False
         self.refuse_first = False
+        self.refuse_all = False
+        self.refuse_reason = "no watcher is running"
+        self.refuse_retryable = True
+        self.compact_skip_reason: str | None = None
 
     def on_raw_event(self, event: object) -> None:
         _ = event
@@ -58,10 +65,16 @@ class Sensor:
         stop_offered: bool,
         expires_at: int,
         compact_min_tokens: int,
-    ) -> bool:
+    ) -> SendOutcome:
         self.sent.append((kind, stop_offered))
         self.running = self.busy_after_send
-        return not self.refuse_first or len(self.sent) > 1
+        refused = self.refuse_all or (self.refuse_first and len(self.sent) == 1)
+        return SendOutcome(
+            sent=not refused,
+            refused_reason=self.refuse_reason if refused else None,
+            retryable=self.refuse_retryable,
+            compact_skip_reason=self.compact_skip_reason if kind == "reminder" else None,
+        )
 
     async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
         self.compactions += 1
@@ -139,7 +152,13 @@ def _run(
                 error_reporter=SimpleNamespace(  # type: ignore[arg-type]
                     record=lambda *, phase, error: sensor.errors.append(error),
                     record_session_mismatch=lambda **_: None,
-                    record_compaction=lambda _: None,
+                    record_compaction=lambda msg: sensor.compaction_notes.append(msg),
+                    record_prompt_skipped=lambda *, kind, reason, will_retry: (
+                        sensor.prompt_skips.append((kind, reason, will_retry))
+                    ),
+                    record_stage_skipped=lambda *, stage, reason: sensor.stage_skips.append(
+                        (stage, reason)
+                    ),
                 ),
                 step_handled=progress.put_nowait,
             )
@@ -354,13 +373,13 @@ def test_a_send_cancelled_by_a_turn_end_stays_spent() -> None:
             stop_offered: bool,
             expires_at: int,
             compact_min_tokens: int,
-        ) -> bool:
+        ) -> SendOutcome:
             self.sent.append((kind, stop_offered))
             if len(self.sent) == 2:
                 # The new turn interrupts this ping's in-flight inbox write.
                 self.events_in.put_nowait(TURN)
                 await asyncio.Future[None]()
-            return True
+            return SendOutcome(sent=True)
 
     sensor = Interrupted()
     _run(sensor, [TYPED, WARN, TURN, (420, "event"), TURN, TURN], pings=2)
@@ -426,3 +445,52 @@ def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> 
 
     assert [str(error) for error in sensor.errors] == ["inbox unavailable"]
     assert sender.notices  # the cache warning still fired
+
+
+def test_refused_reminder_retries_within_cache_deadline_and_logs_reason() -> None:
+    sensor = Sensor()
+    sensor.refuse_first = True
+    _run(sensor, [TYPED, WARN], keepwarm_on=False, reminder=True)
+
+    assert sensor.sent == [("reminder", False), ("reminder", False)]
+    assert sensor.prompt_skips == [("reminder", "no watcher is running", True)]
+
+
+def test_permanently_unwakeable_reminder_stops_without_polling_and_logs_reason() -> None:
+    sensor = Sensor()
+    sensor.refuse_all = True
+    _run(sensor, [TYPED, WARN], keepwarm_on=False, reminder=True)
+
+    # Initial attempt + retries at +15s, +30s, +60s before cold_at (+120s); stops cleanly.
+    assert len(sensor.sent) == 4
+    assert sensor.prompt_skips == [
+        ("reminder", "no watcher is running", True),
+        ("reminder", "no watcher is running", False),
+    ]
+
+
+def test_a_warning_that_lands_while_busy_is_skipped_and_logged() -> None:
+    sensor = Sensor()
+    sensor.running = True
+    sender = _run(sensor, [TYPED, WARN], keepwarm_on=False, reminder=True)
+
+    assert not sender.notices
+    assert sensor.sent == []
+    assert sensor.stage_skips == [("warn", "busy")]
+
+
+def test_compaction_not_offered_and_draft_restore_error_reach_debug_log() -> None:
+    sensor = Sensor(
+        CompactionOutcome(
+            skip_reason="agy did not confirm compaction",
+            draft_error="terminal vanished",
+        )
+    )
+    sensor.compact_skip_reason = "context 1200 tokens below compact_min_tokens 100000"
+    _run(sensor, [TYPED, WARN, _COMPACT_REPLY, COMPACT], keepwarm_on=False, reminder=True)
+
+    assert sensor.compaction_notes == [
+        "compaction not offered: context 1200 tokens below compact_min_tokens 100000",
+        "compaction skipped: agy did not confirm compaction",
+        "draft not restored: terminal vanished",
+    ]
