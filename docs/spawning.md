@@ -383,7 +383,8 @@ the source.
   when it came from the profile (to keep the prompt cache warm), and it works in the source's
   checkout (failing with a relocate hint if that directory is gone).
 - **`--fork-fresh`:** keeps the fork's fixed harness and source-checkout rules, and otherwise
-  follows `--from` (a missing source agent profile warns and falls back to the default agent).
+  follows `--from` (a missing source agent profile warns and falls back to the default agent,
+  whose profile then outranks the inherited settings as a new `-a` would).
 - **`--from`:** starts a fresh session with no transcript. A primary takes the source's
   same-project task directory (warning and falling back if it is gone); a child
   `meridian spawn --from` keeps its parent's task directory unless `--task-dir` is passed. With

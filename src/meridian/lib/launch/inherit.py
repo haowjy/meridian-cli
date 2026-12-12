@@ -238,8 +238,9 @@ def inherit_launch(
     if path in ("fork", "fork-fresh") and work_id is None:
         work_id = present(source.source_work_id)
 
-    if new_agent:
-        # A new -a agent's profile and [agents.NAME] overlay outrank inherited settings, so
+    if new_agent or agent_fell_back:
+        # A different agent's profile and [agents.NAME] overlay (a new -a, or the default agent
+        # when the source's is not installed here) outrank inherited settings, so
         # Mars ranks them (--inherited-*); a fork's harness stays pinned to its transcript.
         overrides = InheritedOverrides(
             harness=inherited_harness if path != "from" else None,
