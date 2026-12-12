@@ -16,27 +16,30 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import sqlite3
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.agy import turn_queue
-from meridian.lib.harness.agy.context import is_typed_step, typed_since
+from meridian.lib.harness.agy.context import after_last_complete_turn, is_typed_step, typed_since
 from meridian.lib.harness.agy.state import (
+    SensorState,
     busy_since,
     conversation_present,
+    injections_path,
     is_safe_id,
     quiet_path,
     read_json,
+    read_sensor_state,
     request_path,
+    write_sensor_state,
 )
 from meridian.lib.harness.agy.state import native_store as _native_store
 from meridian.lib.harness.agy.terminal import Draft, DraftChanged, Terminal, TerminalUnavailable
@@ -57,11 +60,6 @@ from meridian.lib.utils.jsonl import reverse_json_objects
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 1.0
-
-_END_NOTICE_MARKER = "[Meridian:end-notice]"
-_PEER_FRAMING = "A message arrived for you through Meridian."
-# A queued entry's id, wherever agy's hook preamble puts it in the step.
-_QUEUED_ENTRY_RE = re.compile(r"\[meridian:([^\]\s]+)\]")
 
 
 _GEMINI_TTL_SECONDS = 3600
@@ -284,10 +282,12 @@ def _created_at_ms(step: dict[str, object]) -> int | None:
         return None
 
 
-def _read_turn(steps: list[dict[str, object]], *, replies_after: int | None = None) -> _Turn:
+def _read_turn(
+    steps: list[tuple[int, dict[str, object]]], *, replies_after_offset: int | None = None
+) -> _Turn:
     parser = AgyTranscriptParser()
     turn = _Turn()
-    for index, step in enumerate(steps):
+    for step_offset, step in steps:
         kind, step_index = step.get("type"), step.get("step_index")
         if is_typed_step(step):
             messages = parser.parse(step).messages
@@ -306,14 +306,14 @@ def _read_turn(steps: list[dict[str, object]], *, replies_after: int | None = No
                     turn.user_text,
                     messages[0].content,
                     (*turn.replies, messages[0].content)
-                    if replies_after is not None and index > replies_after
+                    if replies_after_offset is not None and step_offset >= replies_after_offset
                     else (),
                 )
     return turn
 
 
-def _checkpoint(steps: list[dict[str, object]]) -> bool:
-    return any(step.get("type") == "CHECKPOINT" for step in steps)
+def _checkpoint(steps: list[tuple[int, dict[str, object]]]) -> bool:
+    return any(step.get("type") == "CHECKPOINT" for _, step in steps)
 
 
 def _matches_submission(turn: _Turn, submitted_at: int | None) -> bool:
@@ -350,13 +350,26 @@ class AgyIdleSensor:
         self._poll_seconds = poll_seconds
         self._clock = clock if clock is not None else RealClock()
         self._transcript = transcript_path(_native_store(), conversation)
-        # None until the first read, which takes the whole transcript.
-        self._offset: int | None = None
+        request = read_json(request_path(proc_dir, conversation))
+        existing = read_sensor_state(proc_dir, conversation)
+        if existing is not None:
+            self._offset = existing.offset
+            self._injections_offset = existing.injections_offset
+            self._armed = existing.armed
+        else:
+            initial = request.get("initial_offset") if request else None
+            self._offset = (
+                initial
+                if type(initial) is int and initial >= 0
+                else after_last_complete_turn(self._transcript)
+            )
+            self._injections_offset = 0
+            self._armed = False
+            self._persist_state()
         # A sensor that restarts mid-session must not take a wake for a return: only a typed
         # step the stored stretch has not seen is one.
         self._last_user_turn = stored_turn_id
         self._user_text: str | None = None
-        request = read_json(request_path(proc_dir, conversation))
         self._terminal = Terminal.from_request(request.get("terminal") if request else None)
         self._compact_offset: int | None = None
         self._submitted_at: int | None = None
@@ -458,6 +471,7 @@ class AgyIdleSensor:
                 None,
                 entry_id=nonce,
                 expires_at=expires_at,
+                origin_process=self._proc_dir.name,
             )
 
     async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
@@ -520,13 +534,13 @@ class AgyIdleSensor:
                 restored, draft_error = False, None
         if end is not None:
             return CompactionOutcome(notice_offset=end, draft_error=draft_error)
-        if notice_offset is not None and submitted_at is not None:
+        if submitted_at is not None:
             # The command may have reached the transcript even without a checkpoint.
             # Advance past it, but never past a typed return.
             tail = await asyncio.to_thread(self._read_tail, notice_offset)
             if tail is not None:
-                steps, after = tail
-                if sum(map(is_typed_step, steps)) == 1 and _matches_submission(
+                steps, _start, after = tail
+                if sum(is_typed_step(step) for _, step in steps) == 1 and _matches_submission(
                     _read_turn(steps), submitted_at
                 ):
                     notice_offset = after
@@ -558,7 +572,7 @@ class AgyIdleSensor:
                         raise CompactionInterrupted(
                             "agy's transcript could not be read after /compact"
                         )
-                    steps, end = tail
+                    steps, _start, end = tail
                     turn = _read_turn(steps)
                     if turn.typed_step is not None:
                         if not _matches_submission(turn, submitted_at):
@@ -639,8 +653,6 @@ class AgyIdleSensor:
             if last_turn_id != self._last_user_turn:
                 return
             offset = self._offset if notice_offset is None else notice_offset
-        if offset is None:
-            return
         # agy can write the checkpoint while /compact is still finishing. The watcher
         # waits for the busy mark to clear; the hook rechecks for a typed return on delivery.
         if not conversation_present(self._conversation, unknown=False) or typed_since(
@@ -650,7 +662,7 @@ class AgyIdleSensor:
         restart = start_instructions(self._proc_dir.name, self._conversation)
         turn_queue.enqueue(
             self._conversation,
-            f"{_END_NOTICE_MARKER} [Meridian] {reason} Meridian is no longer keeping the prompt "
+            f"[Meridian] {reason} Meridian is no longer keeping the prompt "
             "cache warm. The watcher has stopped: messages from other sessions and finished "
             "spawn results will wait until the user's next prompt. Tell the user why and what "
             "will wait in your reply. They can also resume this session later with `--from`. "
@@ -683,6 +695,24 @@ class AgyIdleSensor:
             return ("no watcher is running", True)
         return None
 
+    def _persist_state(self) -> None:
+        with suppress(OSError):
+            write_sensor_state(
+                self._proc_dir,
+                self._conversation,
+                SensorState(
+                    offset=self._offset,
+                    injections_offset=self._injections_offset,
+                    armed=self._armed,
+                ),
+            )
+
+    def _fast_forward_injections(self) -> None:
+        with suppress(OSError):
+            self._injections_offset = (
+                injections_path(self._proc_dir, self._conversation).stat().st_size
+            )
+
     async def events(self) -> AsyncIterator[IdleEvent]:
         await asyncio.to_thread(self._observe)
         while True:
@@ -691,36 +721,42 @@ class AgyIdleSensor:
             if not await asyncio.to_thread(conversation_present, self._conversation):
                 if not self._left:
                     self._left = True
+                    self._armed = False
                     quiet_path(self._proc_dir, self._conversation).unlink(missing_ok=True)
                     yield IdleEvent(
                         kind="user_prompt",
                         harness_session_id=self._conversation,
                         turn_id=None,
                     )
+                    await asyncio.to_thread(self._persist_state)
                 continue
             self._left = False
-            if self._unreported or (state == "idle" and self._offset is not None):
-                # A slash command can append a checkpoint without claiming the busy mark.
-                event = await asyncio.to_thread(
-                    self._turn_end, checkpoint_only=not self._unreported
-                )
+            if self._unreported or state == "idle":
+                # While idle without ``_unreported``, still inspect the tail to catch a
+                # slash command's checkpoint or a turn that finished while the MCP server was down.
+                event = await asyncio.to_thread(self._turn_end, idle_peek=not self._unreported)
                 if event is not None:
                     yield event
                     self._unreported = False
+                    await asyncio.to_thread(self._persist_state)
 
-    def _turn_end(self, *, checkpoint_only: bool = False) -> IdleEvent | None:
+    def _turn_end(
+        self, *, checkpoint_only: bool = False, idle_peek: bool = False
+    ) -> IdleEvent | None:
         """Read the turn's end, or an idle checkpoint that did not run a normal turn."""
 
         with self._observe_lock:
-            result = self._read_tail(self._offset or 0, restart_if_shrunk=True)
+            result = self._read_tail(self._offset, restart_if_shrunk=True)
             if result is None:
                 return None
-            steps, end = result
+            steps, start, end = result
+            if idle_peek and not any(step.get("type") == "PLANNER_RESPONSE" for _, step in steps):
+                checkpoint_only = True
             if checkpoint_only and not _checkpoint(steps):
                 return None
             self._offset = end
-            shown_at, prompt_nonce, wake = self._classify_system_messages(steps)
-            turn = _read_turn(steps, replies_after=shown_at)
+            replies_after_offset, prompt_nonce, wake = self._consume_injections(start, end)
+            turn = _read_turn(steps, replies_after_offset=replies_after_offset)
             returned = turn.typed_step is not None and turn.typed_step != self._last_user_turn
             submitted = returned and _matches_submission(turn, self._submitted_at)
             if turn.typed_step is not None:
@@ -731,13 +767,17 @@ class AgyIdleSensor:
             if submitted:
                 # compact() owns the outcome. A turn end here would cancel that task.
                 self._unreported = False
+                self._persist_state()
                 return None
             if returned and (turn.user_text or "").strip() == _COMPACT:
                 kind = "user_prompt"
+                self._armed = False
             elif checkpoint_only:
+                self._persist_state()
                 return None
             else:
                 kind = "turn_end"
+                self._armed = True
             self._compact_offset = end if prompt_nonce is not None and not returned else None
             return IdleEvent(
                 kind=kind,
@@ -752,70 +792,104 @@ class AgyIdleSensor:
                 prompt_replies=turn.replies if prompt_nonce is not None and not returned else (),
             )
 
-    @staticmethod
-    def _classify_system_messages(
-        steps: list[dict[str, object]],
+    def _consume_injections(
+        self, start_offset: int, end_offset: int
     ) -> tuple[int | None, str | None, bool]:
-        """Find what Meridian queued into the turn: ``(shown_at, prompt_nonce, wake)``.
-
-        Only Meridian's queued entries count. agy injects its own system messages into the
-        same turns (the watcher task's ``[Message]`` exit, Stop-hook continuations, other
-        hooks' context), so treating every other message as a wake would make each prompt
-        turn a wake and restart the warning cycle. A peer entry makes the turn a wake;
-        otherwise the turn answers Meridian's prompt, if it carries one. An end notice is
-        neither.
+        """Classify this turn from ``hook.py``'s injection journal:
+        ``(replies_after_offset, prompt_nonce, wake)``.
         """
 
+        path = injections_path(self._proc_dir, self._conversation)
+        try:
+            size = path.stat().st_size
+            if size < self._injections_offset:
+                self._injections_offset = 0
+            if size == self._injections_offset:
+                return None, None, False
+            with path.open("rb") as handle:
+                handle.seek(self._injections_offset)
+                data = handle.read()
+        except OSError:
+            return None, None, False
+
+        complete = data[: data.rfind(b"\n") + 1]
+        cursor = self._injections_offset
         prompts: list[tuple[int, str]] = []
         wake = False
-        for index, step in enumerate(steps):
-            if step.get("type") != "SYSTEM_MESSAGE":
+        for raw_line in complete.splitlines(keepends=True):
+            line_len = len(raw_line)
+            try:
+                rec: object = json.loads(raw_line)
+            except ValueError:
+                cursor += line_len
                 continue
-            text = step.get("content")
-            if not isinstance(text, str) or _END_NOTICE_MARKER in text:
+            if not isinstance(rec, dict):
+                cursor += line_len
                 continue
-            match = _QUEUED_ENTRY_RE.search(text)
-            if match is None:
-                continue
-            if _PEER_FRAMING in text:
-                wake = True
+            rec_dict = cast("dict[str, object]", rec)
+            rec_offset = rec_dict.get("offset")
+            rec_kind = rec_dict.get("kind")
+            nonce = rec_dict.get("nonce")
+            if rec_offset is None:
+                if end_offset == start_offset:
+                    break
+                cursor += line_len
+                if rec_kind == "wake":
+                    wake = True
+                elif rec_kind == "prompt" and isinstance(nonce, str):
+                    prompts.append((start_offset, nonce))
+            elif type(rec_offset) is int:
+                if rec_offset >= end_offset:
+                    break
+                cursor += line_len
+                if rec_offset >= start_offset:
+                    if rec_kind == "wake":
+                        wake = True
+                    elif rec_kind == "prompt" and isinstance(nonce, str):
+                        prompts.append((rec_offset, nonce))
             else:
-                prompts.append((index, match.group(1)))
+                cursor += line_len
 
-        if wake or not prompts:
-            return None, None, wake
-        # Only the latest claim is pending in core; an older stray entry can't match it.
-        shown_at, nonce = prompts[-1]
-        return shown_at, nonce, False
+        self._injections_offset = cursor
+        if wake:
+            return None, None, True
+        if prompts:
+            shown_offset, nonce = prompts[-1]
+            return shown_offset, nonce, False
+        return None, None, False
 
     def _read_tail(
         self, offset: int, *, restart_if_shrunk: bool = False
-    ) -> tuple[list[dict[str, object]], int] | None:
-        """Read complete transcript steps at an offset without consuming them."""
+    ) -> tuple[list[tuple[int, dict[str, object]]], int, int] | None:
+        """Read complete transcript steps with their starting byte offsets."""
 
         try:
             size = self._transcript.stat().st_size
             if size == offset:
-                return [], offset
+                return [], offset, offset
             if size < offset:
                 if not restart_if_shrunk:
                     return None
-                offset = 0
+                offset = after_last_complete_turn(self._transcript)
+                self._fast_forward_injections()
             with self._transcript.open("rb") as handle:
                 handle.seek(offset)
                 data = handle.read()
         except OSError:
             return None
         complete = data[: data.rfind(b"\n") + 1]
-        steps: list[dict[str, object]] = []
-        for line in complete.splitlines():
+        steps: list[tuple[int, dict[str, object]]] = []
+        pos = offset
+        for raw_line in complete.splitlines(keepends=True):
+            step_offset = pos
+            pos += len(raw_line)
             try:
-                step = json.loads(line)
+                step: object = json.loads(raw_line)
             except ValueError:
                 continue
             if isinstance(step, dict):
-                steps.append(step)  # pyright: ignore[reportUnknownArgumentType]
-        return steps, offset + len(complete)
+                steps.append((step_offset, step))  # pyright: ignore[reportUnknownArgumentType]
+        return steps, offset, offset + len(complete)
 
 
 __all__ = ["AgyIdleSensor", "detect_ttl"]

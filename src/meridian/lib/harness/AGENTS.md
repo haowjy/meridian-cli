@@ -295,16 +295,25 @@ same transcript reader as interactive sessions.
   the cancel read above. Each poll that sees the turn start or stop (an Esc counts as a stop) reports
   it once through the hold's `record_turn_activity(launch, ...)`, which writes the row's
   `primary_meta.json` (`activity` only: an agy row has no runner and no other field); a failed
-  write is logged to stderr and retried at the next poll. On each turn end the sensor reads the transcript past an
-  in-memory offset (kept on the sensor, not persisted; a transcript that shrank is re-read).
-  A step with `type` `USER_INPUT` and `source` `USER_EXPLICIT` is a typed prompt: a return,
-  with its `created_at` as `returned_at_ms`. A wake's `SYSTEM_MESSAGE` (and hook-injected
-  `SYSTEM_SDK` steps) is not. An unreadable transcript reports nothing and is retried next poll.
-  `IdleState.last_turn_id` is the step index of the last typed step the stored stretch saw.
-  `hold_idle.py` reads it before closing the old stretch because the sidecar's first arm (an
-  identity pin that opens a stretch with no return) overwrites it with none; the sensor
-  treats a typed step equal to it as already reported. A re-adoption in the same server
-  process (a failed hold retried by the poll) is not a reopen and does not close the stretch.
+  write is logged to stderr and retried at the next poll. On each turn end the sensor reads the
+  transcript past the persisted offset in `proc_dir/sensor/<conversation>.json` (initialized from
+  `requests/<conversation>.json`'s `initial_offset`—`segment.end` on `SessionStart`,
+  `segment.open_turn_offset` on `PreInvocation`—or `after_last_complete_turn` if absent; a
+  transcript that shrank resets to `after_last_complete_turn` and fast-forwards the injection
+  journal instead of replaying from byte 0). A step with `type` `USER_INPUT` and `source`
+  `USER_EXPLICIT` is a typed prompt: a return, with its `created_at` as `returned_at_ms`. A
+  wake's `SYSTEM_MESSAGE` (and hook-injected `SYSTEM_SDK` steps) is not. An unreadable transcript
+  reports nothing and is retried next poll. `IdleState.last_turn_id` is the step index of the
+  last typed step the stored stretch saw. `hold_idle.py` reads it before closing the old stretch
+  on a reopen because the sidecar's first arm (an identity pin that opens a stretch with no
+  return) overwrites it with none; the sensor treats a typed step equal to it as already
+  reported. Reattaching inside the same running `agy` TUI (`<pid>-<birth>` with persisted
+  `armed=true` in `sensor/<conversation>.json`, e.g. an MCP server restart or retried hold) skips
+  `close_on_launch` and resumes the open stretch and pending prompt (`sidecar.run(...,
+  reattach=True)` + `Keepwarm.recover()`); a new `agy` process has a fresh `proc_dir` (real
+  reopen), closes the old stretch, and `turn_queue.claim` drops foreign-process prompts
+  (`origin_process != proc_dir.name`). While idle without `_unreported`, the sensor still peeks
+  the transcript tail to catch turns that finished while the MCP server was down.
   The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
   `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
   runs, no `busy` mark exists, and no turn end is unreported; the watcher never exits for a
@@ -315,15 +324,18 @@ same transcript reader as interactive sessions.
   or while quiet). Otherwise core claims the slot in `KeepwarmState` (`idle/keepwarm/`), compares
   context tokens against `compact_min_tokens`, renders the prompt text, and calls
   `AgyIdleSensor.send(nonce=..., text=..., expires_at=...)`, which queues the text through
-  `turn_queue.enqueue` with `entry_id=nonce`, no sender (so no notice is owed if it is never
-  shown), and `expires_at` (`claim` and `confirm` drop an expired entry instead of injecting or
-  re-queueing it, and its render has no peer-message framing). Compaction-not-offered and
-  draft-restore errors travel to `debug.jsonl` (`idle.compaction`). On turn end, the sensor
-  extracts `[meridian:<nonce>]` and `[Meridian:end-notice]` directly from the transcript without
-  an in-memory map. Only Meridian's queued entries count: agy puts its own system messages in the
-  same turns (the watcher task's `[Message]` exit, Stop-hook continuations). A turn with a peer
-  entry (peer framing) reports `wake=True`, even beside a prompt; otherwise a turn carrying a
-  prompt reports its `prompt_nonce` and `prompt_replies`; an end notice is neither. Ping
+  `turn_queue.enqueue` with `entry_id=nonce`, `origin_process=proc_dir.name`, no sender (so no
+  notice is owed if it is never shown), and `expires_at` (`claim` and `confirm` drop an expired
+  or foreign-process prompt instead of injecting or re-queueing it, and its render has no
+  peer-message framing). Compaction-not-offered and draft-restore errors travel to `debug.jsonl`
+  (`idle.compaction`). Turn origin is recorded at injection time, never parsed from message
+  bodies: `hook.py` appends compact JSONL records (`{"offset": ..., "kind": "wake"}` for peer
+  messages and finished-spawn `child_results`, `{"offset": ..., "kind": "prompt", "nonce": ...}`
+  for idle prompts; nothing for end notices or guidance) in one `O_APPEND` write to
+  `proc_dir/injections/<conversation>.jsonl`. On turn end, the sensor consumes records up to
+  the tail's end offset: any `"wake"` makes the turn a wake (even beside a prompt); otherwise a
+  `"prompt"` supplies `prompt_nonce` and `prompt_replies` (non-tool `PLANNER_RESPONSE` steps at
+  or after `prompt.offset`); end notices and `agy`'s own system messages are neither. Ping
   turns can use tools: `PreToolUse` carries no read-only flag. Idle core decides when to send the
   ending notice (`sidecar_keepwarm.py` drives timers, retries, and compaction). The sensor recovers
   the draft and reports the outcome of an idle compaction attempt to core.

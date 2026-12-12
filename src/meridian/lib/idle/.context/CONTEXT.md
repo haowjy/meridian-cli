@@ -47,12 +47,16 @@ CLI polling during the hold) and the agy sensor returns `PromptFacts`
 `claim_prompt()` compares `context_tokens` against `policy.compact_min_tokens`,
 computes `compact_offered` and `compact_skip_reason`, reserves the slot and writes
 `PendingPrompt` with a core-generated nonce before the adapter submits or queues
-the prompt, and renders the prompt text. On turn end, adapters extract the nonce
-directly from the turn's content (Claude from `[meridian-idle ... <nonce>]` in
-`turn.start`, agy from `[meridian:<nonce>]` in the transcript) and pass it to
-`arm`, which parses `prompt_replies` and returns `prompt_action` (`schedule`,
-`compact`, or `end`). A main-conversation compaction on Claude ends the stretch's
-prompts via `idle keepwarm end` (`precompute` does not).
+the prompt, and renders the prompt text. On turn end, Claude extracts the nonce from `[meridian-idle ... <nonce>]` in `turn.start` and
+`agy` looks up the turn's origin (wake vs prompt nonce) from `hook.py`'s per-process injection
+journal (`proc_dir/injections/<conversation>.jsonl`) keyed by transcript byte offset, passing
+the result to `arm`, which parses `prompt_replies` and returns `prompt_action` (`schedule`,
+`compact`, or `end`). On `agy`, persisting sensor cursors in `proc_dir/sensor/<conversation>.json`
+lets an MCP server restart reattach (`sidecar.run(..., reattach=True)` + `Keepwarm.recover()`)
+without closing the stretch or losing `pending_prompt`, while a new `agy` process starts with a
+fresh `proc_dir`, closes the old stretch, and drops foreign-process queued prompts. A
+main-conversation compaction on Claude ends the stretch's prompts via `idle keepwarm end`
+(`precompute` does not).
 
 For sensors like agy's, the sidecar drives timers, refused-prompt backoff retries,
 and compaction through `Keepwarm` (`sidecar_keepwarm.py`), calling `IdleService`

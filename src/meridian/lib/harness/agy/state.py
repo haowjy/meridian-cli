@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -309,6 +310,55 @@ def inflight_path(conversation_id: str) -> Path:
     return agy_root() / "inflight" / f"{conversation_id}.jsonl"
 
 
+def injections_path(proc_dir: Path, conversation_id: str) -> Path:
+    """Append-only journal of Meridian's idle-relevant injections into ``conversation_id``."""
+
+    return proc_dir / "injections" / f"{conversation_id}.jsonl"
+
+
+def sensor_state_path(proc_dir: Path, conversation_id: str) -> Path:
+    """Persisted transcript/injection cursors and active-stretch flag for ``AgyIdleSensor``."""
+
+    return proc_dir / "sensor" / f"{conversation_id}.json"
+
+
+@dataclass(frozen=True)
+class SensorState:
+    offset: int
+    injections_offset: int
+    armed: bool
+
+
+def read_sensor_state(proc_dir: Path, conversation_id: str) -> SensorState | None:
+    doc = read_json(sensor_state_path(proc_dir, conversation_id))
+    if doc is None or doc.get("v") != 1:
+        return None
+    offset = doc.get("offset")
+    injections_offset = doc.get("injections_offset")
+    armed = doc.get("armed")
+    if (
+        type(offset) is not int
+        or offset < 0
+        or type(injections_offset) is not int
+        or injections_offset < 0
+        or not isinstance(armed, bool)
+    ):
+        return None
+    return SensorState(offset=offset, injections_offset=injections_offset, armed=armed)
+
+
+def write_sensor_state(proc_dir: Path, conversation_id: str, state: SensorState) -> None:
+    write_private_json(
+        sensor_state_path(proc_dir, conversation_id),
+        {
+            "v": 1,
+            "offset": state.offset,
+            "injections_offset": state.injections_offset,
+            "armed": state.armed,
+        },
+    )
+
+
 def write_private_json(path: Path, doc: dict[str, Any]) -> None:
     atomic_write_text(
         path, json.dumps(doc, separators=(",", ":")), durable=False, permissions=PRIVATE_FILE_MODE
@@ -343,6 +393,7 @@ __all__ = [
     "PROJECT_ENV",
     "ROOT_CONVERSATION_ID_KEY",
     "RUNNER_ENV",
+    "SensorState",
     "agy_root",
     "ask_backoff_path",
     "asked_path",
@@ -355,6 +406,7 @@ __all__ = [
     "inbox_path",
     "inbox_stamp_path",
     "inflight_path",
+    "injections_path",
     "is_safe_id",
     "legacy_busy_path",
     "legacy_watch_lock_path",
@@ -367,11 +419,14 @@ __all__ = [
     "process_watch_dir",
     "read_json",
     "read_seen_offset",
+    "read_sensor_state",
     "request_path",
     "row_path",
     "seen_path",
+    "sensor_state_path",
     "watch_lock_path",
     "watch_root",
     "write_private_json",
     "write_seen",
+    "write_sensor_state",
 ]

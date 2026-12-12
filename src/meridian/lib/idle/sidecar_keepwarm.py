@@ -15,6 +15,7 @@ from meridian.lib.harness.idle_types import (
     PromptSink,
     SidecarContext,
 )
+from meridian.lib.idle import keepwarm as keepwarm_policy
 from meridian.lib.idle.keepwarm import COMPACT_QUIET_MS, EndPromptsResult
 from meridian.lib.idle.service import ArmResult, FireResult, IdleService
 from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
@@ -60,6 +61,43 @@ class Keepwarm:
         self._ping_task: asyncio.Task[None] | None = None
         self._pending_compaction: tuple[int, asyncio.Task[None]] | None = None
         self._compact_finished = False
+
+    async def recover(self) -> None:
+        """Restore active stretch and any pending prompt timer after an MCP server reattach."""
+
+        idle_state, kw = await asyncio.to_thread(
+            lambda: (
+                self._service.store.read(self._harness, self._ctx.harness_session_id),
+                self._service.keepwarm_store.read(self._harness, self._ctx.harness_session_id),
+            )
+        )
+        if (
+            idle_state is None
+            or not idle_state.stretch_open
+            or kw is None
+            or kw.stretch != idle_state.stretch
+        ):
+            return
+        stretch = idle_state.stretch
+        self._stretch = stretch
+        if not kw.warned or kw.ended or kw.pending_prompt is not None or kw.cold_at_ms is None:
+            return
+        due_kind = keepwarm_policy.next_kind(kw)
+        if due_kind is None:
+            return
+        fire_at = (
+            kw.next_prompt_at_ms if kw.next_prompt_at_ms is not None else epoch_ms(self._clock)
+        )
+        await self._cancel_ping()
+        self._ping_task = asyncio.create_task(
+            self._delayed_send(
+                stretch,
+                due_kind,
+                fire_at,
+                kw.cold_at_ms,
+                check_busy=True,
+            )
+        )
 
     async def on_warn(self, arm: ArmResult, fired: FireResult) -> None:
         """The warning acted: follow core's prompt decision."""

@@ -40,6 +40,7 @@ from meridian.lib.harness.agy.state import (
     briefed_path,
     busy_path,
     child_stamp_path,
+    injections_path,
     is_quiet,
     is_safe_id,
     legacy_busy_path,
@@ -107,7 +108,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         with turn_queue.hold(conversation, wait=turn_queue.HOOK_LOCK_WAIT_SECONDS) as acquired:
             if not acquired:
                 return None
-            request = _register(proc_dir, conversation, payload, registration)
+            request = _register(proc_dir, conversation, payload, registration, event=event)
         for warning in ensure_user_settings(agy_user_settings()):
             _log_error(warning)
     if request.get("role") == "subagent":
@@ -125,11 +126,14 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         # Guidance and the turn queue are independent: a failure in either loses only its own.
         _log_error("guidance")
         texts = []
+    injections: list[dict[str, object]] = []
     try:
-        texts.extend(
-            entry.render()
-            for entry in turn_queue.claim(conversation, transcript, proc_dir=proc_dir)
-        )
+        for entry in turn_queue.claim(conversation, transcript, proc_dir=proc_dir):
+            texts.append(entry.render())
+            if entry.kind == "peer":
+                injections.append({"offset": entry.offset, "kind": "wake"})
+            elif entry.kind == "prompt":
+                injections.append({"offset": entry.offset, "kind": "prompt", "nonce": entry.id})
     except Exception:
         _log_error("turn_queue")
     if event == "PreInvocation" and child_stamp_path(proc_dir, conversation).exists():
@@ -140,9 +144,28 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             configure_logging()
             if (delivery := collect_for_turn(proc_dir, conversation)) is not None:
                 texts.append(delivery)
+                injections.append(
+                    {"offset": turn_queue.transcript_size(transcript), "kind": "wake"}
+                )
         except Exception:
             _log_error("child results")
+    if injections:
+        try:
+            _append_injections(proc_dir, conversation, injections)
+        except Exception:
+            _log_error("injections")
     return inject_reply(texts) if texts else None
+
+
+def _append_injections(proc_dir: Path, conversation: str, records: list[dict[str, object]]) -> None:
+    path = injections_path(proc_dir, conversation)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = "".join(json.dumps(rec, separators=(",", ":")) + "\n" for rec in records).encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, PRIVATE_FILE_MODE)
+    try:
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
 
 
 # Asks that ended with no watcher, in a row, before the hook backs off; each further miss
@@ -306,7 +329,12 @@ def _has_primary_request(proc_dir: Path) -> bool:
 
 
 def _register(
-    proc_dir: Path, conversation: str, payload: dict[str, Any], segment: Segment
+    proc_dir: Path,
+    conversation: str,
+    payload: dict[str, Any],
+    segment: Segment,
+    *,
+    event: str = "PreInvocation",
 ) -> dict[str, Any]:
     """Write this conversation's request file: its marker, and what the server will adopt."""
 
@@ -335,6 +363,7 @@ def _register(
         "agent": _conversation_agent(segment),
         "approval": approval,
         "continue_spawn_id": os.environ.get(CONTINUE_ENV),
+        "initial_offset": segment.end if event == "SessionStart" else segment.open_turn_offset,
         "registered_at": time.time(),
     }
     if adopt_spawn_id is not None:

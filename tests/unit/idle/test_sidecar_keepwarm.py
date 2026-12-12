@@ -424,10 +424,24 @@ def test_a_send_cancelled_by_a_turn_end_stays_spent() -> None:
 
 
 def _agy_turn(
-    tmp_path: Path, monkeypatch: MonkeyPatch, steps: list[dict[str, object]]
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    steps: list[dict[str, object]],
+    *,
+    injection: dict[str, object] | None = None,
 ) -> IdleEvent:
+    import json
+
+    from meridian.lib.harness.agy.state import injections_path
+
+    if injection is not None:
+        journal = injections_path(tmp_path, SESSION)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(json.dumps(injection) + "\n", encoding="utf-8")
     sensor = AgyIdleSensor(tmp_path, SESSION, stored_turn_id="1", report_activity=lambda _: None)
-    monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (steps, 1))
+    indexed = [(i * 10, step) for i, step in enumerate(steps)]
+    end = len(steps) * 10 if steps else 1
+    monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (indexed, 0, end))
     event = sensor._turn_end()
     assert event is not None
     return event
@@ -464,6 +478,7 @@ def test_the_last_idle_prompt_ends_waiting_even_without_a_text_reply(
                 tmp_path,
                 monkeypatch,
                 [{"type": "SYSTEM_MESSAGE", "content": f"[meridian:{self.last_nonce}]"}],
+                injection={"offset": 0, "kind": "prompt", "nonce": self.last_nonce},
             )
 
     sensor = NonceCapture()

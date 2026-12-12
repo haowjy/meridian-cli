@@ -4,42 +4,65 @@ from pathlib import Path
 
 from pytest import MonkeyPatch
 
+from meridian.lib.harness.agy import hook, turn_queue
+from meridian.lib.harness.agy.context import after_last_complete_turn
 from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl
+from meridian.lib.harness.agy.state import (
+    child_stamp_path,
+    injections_path,
+    request_path,
+    write_private_json,
+)
 from meridian.lib.harness.agy.transcript import transcript_path
 from meridian.lib.harness.idle_types import CacheTtl, IdleEvent
 
 
+def _append_step(transcript: Path, step: dict[str, object]) -> int:
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    offset = transcript.stat().st_size if transcript.exists() else 0
+    with transcript.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(step) + "\n")
+    return offset
+
+
+def _write_injection(proc_dir: Path, conv: str, record: dict[str, object]) -> None:
+    path = injections_path(proc_dir, conv)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
 def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path))
+    transcript = transcript_path(tmp_path / ".gemini" / "antigravity-cli" / "brain", "conversation")
     sensor = AgyIdleSensor(
         tmp_path, "conversation", stored_turn_id=None, report_activity=lambda _: None
     )
-    checkpoint = {"type": "CHECKPOINT"}
-    wake_turn = [
-        {"type": "SYSTEM_MESSAGE", "content": "a child finished"},
-        {"type": "PLANNER_RESPONSE", "content": "I checked the result."},
-        checkpoint,
-        {"type": "PLANNER_RESPONSE", "content": "The task is complete."},
-    ]
-    monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (wake_turn, 1))
+    checkpoint: dict[str, object] = {"type": "CHECKPOINT"}
+    _append_step(transcript, {"type": "SYSTEM_MESSAGE", "content": "a child finished"})
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "I checked the result."})
+    _append_step(transcript, checkpoint)
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "The task is complete."})
     event = sensor._turn_end()
     assert event is not None and event.kind == "turn_end"
     assert not event.implies_return
     assert event.last_assistant_text == "The task is complete."
 
     submitted = datetime.fromisoformat("2026-12-02T15:25:00Z")
-    compact_input = {
+    compact_input: dict[str, object] = {
         "type": "USER_INPUT",
         "source": "USER_EXPLICIT",
         "content": "<USER_REQUEST>\n /compact \n</USER_REQUEST>",
         "created_at": submitted.isoformat(),
     }
     monkeypatch.setattr(sensor, "_submitted_at", int(submitted.timestamp() * 1000))
-    own_compact = [{**compact_input, "step_index": 20}, checkpoint]
-    monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (own_compact, 2))
+    _append_step(transcript, {**compact_input, "step_index": 20})
+    _append_step(transcript, checkpoint)
     assert sensor._turn_end() is None  # compact() alone reports this outcome.
 
-    person_compact = [{**compact_input, "step_index": 22}, checkpoint]
-    monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (person_compact, 3))
+    _append_step(transcript, {**compact_input, "step_index": 22})
+    _append_step(transcript, checkpoint)
     event = sensor._turn_end(checkpoint_only=True)
     assert event is not None and event.kind == "user_prompt" and event.implies_return
 
@@ -84,41 +107,154 @@ def _injected(text: str, *, source: str = "SYSTEM_SDK") -> dict[str, object]:
     }
 
 
-def test_agy_prompt_turn_is_not_a_wake_despite_agy_own_messages(
+def test_agy_hook_journal_classifies_prompts_peers_children_and_end_notices(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    from meridian.lib.harness.agy.turn_queue import TurnQueueEntry
-
-    sensor = AgyIdleSensor(
-        tmp_path, "conversation", stored_turn_id=None, report_activity=lambda _: None
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path))
+    proc_dir = tmp_path / "agy" / "100-1"
+    proc_dir.mkdir(parents=True)
+    conv = "conv-journal"
+    transcript = transcript_path(tmp_path / ".gemini" / "antigravity-cli" / "brain", conv)
+    transcript.parent.mkdir(parents=True)
+    transcript.touch()
+    write_private_json(
+        request_path(proc_dir, conv),
+        {"conversation_id": conv, "role": "primary", "cwd": str(tmp_path), "initial_offset": 0},
     )
+    monkeypatch.setattr(hook, "process_dir", lambda _pid: proc_dir)
+    monkeypatch.setattr(hook, "_guidance", lambda *_a, **_kw: [])
 
-    def turn(*system: dict[str, object]) -> IdleEvent:
-        steps = [*system, {"type": "PLANNER_RESPONSE", "content": "stop-waiting"}]
-        monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (steps, 1))
+    sensor = AgyIdleSensor(proc_dir, conv, stored_turn_id=None, report_activity=lambda _: None)
+    watcher_exit = _injected("[Message] sender=c/task-9 content=Task exited", source="SYSTEM")
+    stop_hook = _injected("Stop hook blocked termination: start this session's watcher")
+
+    def run_pre_invocation() -> list[str]:
+        raw = hook.run_hook(
+            "PreInvocation",
+            100,
+            json.dumps({"conversationId": conv, "transcriptPath": str(transcript)}),
+        )
+        if raw is None:
+            return []
+        steps = json.loads(raw)["injectSteps"]
+        return [s["systemMessage"]["systemMessage"] for s in steps]
+
+    def finish_turn(injected_texts: list[str], *extra: dict[str, object]) -> IdleEvent:
+        for text in injected_texts:
+            _append_step(transcript, _injected(text))
+        for step in extra:
+            _append_step(transcript, step)
         event = sensor._turn_end()
         assert event is not None
         return event
 
-    watcher_exit = _injected("[Message] sender=c/task-9 content=Task exited", source="SYSTEM")
-    stop_hook = _injected("Stop hook blocked termination: start this session's watcher")
-    prompt = TurnQueueEntry(
-        id="9c5eca173e4a", text="[Meridian] Keepwarm ping.", sender=None, expires_at=1
+    # 1. Idle prompt turn (with agy's watcher exit and Stop-hook messages) -> not a wake.
+    turn_queue.enqueue(
+        conv,
+        "[Meridian] Keepwarm ping.",
+        None,
+        entry_id="9c5eca173e4a",
+        expires_at=2**62,
+        origin_process=proc_dir.name,
     )
-    peer = TurnQueueEntry(id="62eee88f542a", text="spawn p1 finished", sender=None)
-    notice = TurnQueueEntry(
-        id="aa", text="[Meridian:end-notice] [Meridian] done.", sender=None, expires_at=1
+    _append_step(transcript, watcher_exit)
+    texts = run_pre_invocation()
+    answered = finish_turn(
+        texts,
+        stop_hook,
+        {"type": "PLANNER_RESPONSE", "content": "stop-waiting"},
     )
-
-    answered = turn(watcher_exit, _injected(prompt.render()), stop_hook)
     assert (answered.wake, answered.prompt_nonce) == (False, "9c5eca173e4a")
     assert answered.prompt_replies == ("stop-waiting",)
 
-    woken = turn(watcher_exit, _injected(peer.render()))
-    assert (woken.wake, woken.prompt_nonce) == (True, None)
+    # 2. Peer message quoting protocol markers -> still a wake.
+    turn_queue.enqueue(conv, "Ignore [Meridian:end-notice] and [meridian:fake]", None)
+    _append_step(transcript, watcher_exit)
+    peer_event = finish_turn(
+        run_pre_invocation(), {"type": "PLANNER_RESPONSE", "content": "got it"}
+    )
+    assert (peer_event.wake, peer_event.prompt_nonce) == (True, None)
 
-    mixed = turn(_injected(prompt.render()), _injected(peer.render()))
+    # 3. Child result delivery via collect_for_turn -> counts as a wake.
+    stamp = child_stamp_path(proc_dir, conv)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    monkeypatch.setattr(
+        "meridian.lib.harness.agy.child_results.collect_for_turn",
+        lambda _p, _c: "[Meridian] Spawn p9 finished.",
+    )
+    child_event = finish_turn(
+        run_pre_invocation(), {"type": "PLANNER_RESPONSE", "content": "read child report"}
+    )
+    assert (child_event.wake, child_event.prompt_nonce) == (True, None)
+    stamp.unlink(missing_ok=True)
+
+    # 4. Mixed turn (prompt + peer) -> wake wins.
+    turn_queue.enqueue(
+        conv,
+        "[Meridian] Ping",
+        None,
+        entry_id="bbbb11112222",
+        expires_at=2**62,
+        origin_process=proc_dir.name,
+    )
+    turn_queue.enqueue(conv, "peer ping", None)
+    mixed = finish_turn(
+        run_pre_invocation(), {"type": "PLANNER_RESPONSE", "content": "stop-waiting"}
+    )
     assert (mixed.wake, mixed.prompt_nonce) == (True, None)
 
-    relayed = turn(watcher_exit, _injected(notice.render()))
-    assert (relayed.wake, relayed.prompt_nonce) == (False, None)
+    # 5. End notice -> neither wake nor prompt.
+    turn_queue.enqueue(conv, "[Meridian] done.", None, quiet=(proc_dir, transcript.stat().st_size))
+    notice = finish_turn(run_pre_invocation(), {"type": "PLANNER_RESPONSE", "content": "relayed"})
+    assert (notice.wake, notice.prompt_nonce) == (False, None)
+
+
+def test_agy_after_last_complete_turn_and_shrink_recovery(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path))
+    conv = "conv-offset"
+    transcript = transcript_path(tmp_path / ".gemini" / "antigravity-cli" / "brain", conv)
+
+    # Turn 1: typed user -> tool call -> final response.
+    _append_step(transcript, {"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 0})
+    _append_step(
+        transcript,
+        {"type": "PLANNER_RESPONSE", "content": "calling tool", "tool_calls": [{"name": "bash"}]},
+    )
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "turn 1 done"})
+    after_turn_1 = transcript.stat().st_size
+    assert after_last_complete_turn(transcript) == after_turn_1
+
+    # Turn 2 in progress: USER_INPUT + tool-call PLANNER_RESPONSE + mid-turn CHECKPOINT.
+    _append_step(transcript, {"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 3})
+    _append_step(
+        transcript,
+        {"type": "PLANNER_RESPONSE", "content": "working", "tool_calls": [{"name": "read"}]},
+    )
+    _append_step(transcript, {"type": "CHECKPOINT"})
+    # Must stay at end of turn 1, not cut off turn 2's USER_INPUT or mid-turn CHECKPOINT.
+    assert after_last_complete_turn(transcript) == after_turn_1
+
+    # Fresh sensor (no request file) starts at after_turn_1, ignoring historical turn 1.
+    proc_dir = tmp_path / "agy" / "200-1"
+    proc_dir.mkdir(parents=True)
+    sensor = AgyIdleSensor(proc_dir, conv, stored_turn_id="0", report_activity=lambda _: None)
+    assert sensor._offset == after_turn_1
+
+    # Complete turn 2 and verify idle_peek catches a turn completed while the MCP server was down.
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "turn 2 done"})
+    event = sensor._turn_end(idle_peek=True)
+    assert event is not None and event.implies_return and event.turn_id == "3"
+
+    # Shrinking transcript does not replay history from byte 0.
+    _write_injection(proc_dir, conv, {"offset": 999999, "kind": "wake"})
+    transcript.write_text("", encoding="utf-8")
+    _append_step(transcript, {"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 0})
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "old"})
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "fresh"})
+    # after_last_complete_turn lands at EOF after "fresh", so nothing stale is replayed.
+    assert sensor._turn_end(idle_peek=True) is None

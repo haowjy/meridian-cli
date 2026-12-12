@@ -20,14 +20,15 @@ async def run_hold_idle(
     make_sensor: Callable[[str | None], IdleSensor],
     ctx: SidecarContext,
     *,
-    readopted: bool = False,
+    reattach: bool = False,
     clock: Clock | None = None,
     detect_ttl: DetectIdleTtl | None = None,
 ) -> None:
-    """Close the session's previous stretch, then drive idle policy until cancelled.
+    """Close the session's previous stretch on reopen, then drive idle policy until cancelled.
 
-    Adopting a session in a new process is reopening it, which ends the stretch the
-    previous process left open; a hold this process already had (``readopted``) is not.
+    Adopting a session in a new TUI process is reopening it, which ends the stretch the
+    previous process left open; reattaching inside the same running TUI (``reattach``, e.g.
+    an MCP server restart or a retried hold) preserves the open stretch and pending prompt.
     The sensor gets the turn the stored stretch last saw, read before the sidecar's first
     arm replaces it.
     """
@@ -42,12 +43,12 @@ async def run_hold_idle(
         detect_ttl=detect_ttl,
     )
     state = await asyncio.to_thread(service.store.read, harness, ctx.harness_session_id)
-    if not readopted:
+    if not reattach:
         await asyncio.to_thread(
             close_on_launch, harness=harness, session=ctx.harness_session_id, env=ctx.env
         )
     sensor = make_sensor(state.last_turn_id if state is not None else None)
-    await sidecar.run(sensor, ctx, service=service, clock=resolved_clock)
+    await sidecar.run(sensor, ctx, service=service, clock=resolved_clock, reattach=reattach)
 
 
 __all__ = ["run_hold_idle"]
