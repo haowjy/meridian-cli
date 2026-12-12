@@ -99,7 +99,6 @@ def launch_primary(
         RuntimeBindings,
         bind_launch_context,
         compile_prepared_policy_surface,
-        is_pinned_task_cwd_source,
         prepare_launch_surface,
     )
     from .cwd import inheritable_task_dir
@@ -223,10 +222,32 @@ def launch_primary(
     )
     warning = summarize_composition_warnings(preview_context.warnings)
 
-    if request.dry_run or is_plugin_hosted(preview_context.harness.id):
-        from meridian.lib.harness.bundle import project_managed_primary_preview
-        from meridian.lib.harness.launch_types import PluginPrimaryLaunch
+    from meridian.lib.harness.bundle import get_launch_ports, project_managed_primary_preview
+    from meridian.lib.launch.plugin_primary import refuse_unreachable_options, require_terminal
+    from meridian.lib.launch.types import SessionMode
 
+    plugin_ports = get_launch_ports(preview_context.harness.id).plugin_primary
+    if plugin_ports is not None:
+        refuse_unreachable_options(
+            str(preview_context.harness.id),
+            {
+                "--fork": request.session_mode == SessionMode.FORK,
+                "-f": bool(request.reference_files),
+                "--skills": bool(request.skills),
+                "--goal": request.goal is not None,
+                "--network": request.network_overrides.mode is not None,
+                "--network-allow": bool(request.network_overrides.allow),
+                "--network-deny": bool(request.network_overrides.deny),
+                "--autocompact": request.execution_policy.autocompact is not None,
+                "--autocompact-pct": request.execution_policy.autocompact_pct is not None,
+                "--timeout": request.execution_policy.timeout is not None,
+                "--approval confirm": request.execution_policy.approval == "confirm",
+            },
+            request.passthrough_args,
+            plugin_ports,
+        )
+
+    if request.dry_run:
         launch_plan = project_managed_primary_preview(
             preview_context.harness.id,
             preview_context.binding.spec,
@@ -234,43 +255,10 @@ def launch_primary(
         )
         if launch_plan is not None:
             launch_plan = launch_plan.model_copy(update={"requested_model": request.model})
-        # Plugin-held primaries run without a runner; the CLI needs the command's
-        # directory, overlay and resolved launch settings, not the preview's synthetic
-        # session identity.
         plugin_held = is_plugin_hosted(preview_context.harness.id)
-        resolved_req = preview_context.resolved_request
-        plugin_launch = (
-            PluginPrimaryLaunch(
-                project_root=preview_context.project_root.as_posix(),
-                control_root=preview_context.control_root.as_posix(),
-                task_cwd=(
-                    preview_context.task_cwd.as_posix()
-                    if preview_context.task_cwd is not None
-                    else None
-                ),
-                task_dir_pinned=is_pinned_task_cwd_source(resolved_req.task_cwd_source),
-                work_id=preview_context.work_id,
-                prompt=resolved_req.prompt,
-                model=resolved_req.model,
-                agent=resolved_req.agent,
-                agent_path=resolved_req.agent_metadata.get("session_agent_path") or "",
-                skills=resolved_req.skills,
-                skill_paths=resolved_req.skill_paths,
-                context_from_chat_id=resolved_req.session.context_from_chat_id,
-                context_from_history_id=(
-                    str(resolved_req.session.context_from_history_id)
-                    if resolved_req.session.context_from_history_id is not None
-                    else None
-                ),
-                execution_policy=resolved_req.execution_policy,
-            )
-            if plugin_held
-            else None
-        )
         return LaunchResult(
             launch_plan=launch_plan,
             plugin_hosted_harness=preview_context.harness.id if plugin_held else None,
-            plugin_primary_launch=plugin_launch,
             command=() if launch_plan is not None else preview_context.binding.argv,
             permission_report=preview_context.enforcement_report(),
             exit_code=0,
@@ -304,6 +292,14 @@ def launch_primary(
             ),
         )
 
+    if plugin_ports is not None:
+        require_terminal(str(preview_context.harness.id))
+        if warning:
+            for line in dict.fromkeys(warning.splitlines()):
+                if line:
+                    print(f"warning: {line}", file=sys.stderr)
+            warning = None
+
     outcome = run_harness_process(
         preview_context,
         harness_registry,
@@ -311,14 +307,16 @@ def launch_primary(
         hold=hold,
     )
     continue_ref = outcome.resolved_harness_session_id.strip() or None
+    merged_warning = "\n".join(item for item in (warning, outcome.warning) if item) or None
 
     return LaunchResult(
+        plugin_hosted_harness=(preview_context.harness.id if plugin_ports is not None else None),
         command=outcome.command,
         exit_code=outcome.exit_code,
         continue_ref=continue_ref,
         continue_chat_id=outcome.chat_id,
         primary_spawn_id=outcome.primary_spawn_id,
-        warning=warning,
+        warning=merged_warning,
         turn_observed=outcome.turn_observed,
         launcher_diagnostics_path=outcome.launcher_diagnostics_path,
     )

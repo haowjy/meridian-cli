@@ -27,10 +27,10 @@ from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.commands import HOOK_EVENTS
 from meridian.lib.harness.agy.context import Segment, read_segment, scan_since
 from meridian.lib.harness.agy.state import (
+    ADOPT_ENV,
     AGENT_ENV,
     APPROVAL_ENV,
     CONTINUE_ENV,
-    LAUNCH_ENV,
     PLUGIN_APPROVALS,
     PROJECT_ENV,
     RUNNER_ENV,
@@ -297,40 +297,12 @@ def _guidance(
     return texts
 
 
-def _read_launch_handoff() -> dict[str, Any] | None:
-    launch_path = os.environ.get(LAUNCH_ENV)
-    if not launch_path:
-        return None
-    return read_json(Path(launch_path))
-
-
 def _has_primary_request(proc_dir: Path) -> bool:
     for path in (proc_dir / "requests").glob("*.json"):
         existing = read_json(path)
         if existing is not None and existing.get("role") == "primary":
             return True
     return False
-
-
-def _launch_request_payload(launch: dict[str, Any], *, is_initial_primary: bool) -> dict[str, Any]:
-    payload: dict[str, Any] = {"initial_conversation": is_initial_primary}
-    for key in (
-        "work_id",
-        "task_cwd",
-        "task_dir_pinned",
-        "model",
-        "agent_path",
-        "skills",
-        "skill_paths",
-        "execution_policy",
-    ):
-        if key in launch:
-            payload[key] = launch[key]
-    if is_initial_primary:
-        for key in ("prompt", "context_from_chat_id", "context_from_history_id"):
-            if key in launch:
-                payload[key] = launch[key]
-    return payload
 
 
 def _register(
@@ -343,18 +315,11 @@ def _register(
         _log_error(f"ignored {APPROVAL_ENV}={approval!r}: not an approval Meridian can set")
         approval = None
     role = "subagent" if _is_subagent(proc_dir, conversation, payload) else "primary"
-    launch = _read_launch_handoff() if role == "primary" else None
-    is_initial_primary = role == "primary" and not _has_primary_request(proc_dir)
-    launch_cwd = (
-        launch.get("control_root")
-        if launch is not None and isinstance(launch.get("control_root"), str)
+    adopt_spawn_id = (
+        (os.environ.get(ADOPT_ENV) or None)
+        if role == "primary" and not _has_primary_request(proc_dir)
         else None
     )
-    if launch is not None:
-        raw_continue = launch.get("continue_spawn_id") if is_initial_primary else None
-        continue_spawn_id = raw_continue if isinstance(raw_continue, str) and raw_continue else None
-    else:
-        continue_spawn_id = os.environ.get(CONTINUE_ENV)
     request: dict[str, Any] = {
         "conversation_id": conversation,
         "role": role,
@@ -363,17 +328,17 @@ def _register(
         # not used. The launch command's handle names the launch directory; without it (a
         # plain ``agy``), the directory holding the plugin: agy runs a plugin's hooks from the
         # plugin's root, the ``.agy/`` Mars syncs into the project.
-        "cwd": launch_cwd or os.environ.get(PROJECT_ENV) or str(Path.cwd().parent),
+        "cwd": os.environ.get(PROJECT_ENV) or str(Path.cwd().parent),
         "workspace_paths": payload.get("workspacePaths"),
         "transcript_path": payload.get("transcriptPath"),
         "model": payload.get("modelName"),
         "agent": _conversation_agent(segment),
         "approval": approval,
-        "continue_spawn_id": continue_spawn_id,
+        "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "registered_at": time.time(),
     }
-    if launch is not None:
-        request["launch"] = _launch_request_payload(launch, is_initial_primary=is_initial_primary)
+    if adopt_spawn_id is not None:
+        request["adopt_spawn_id"] = adopt_spawn_id
     # The request file keeps these keys: an upgraded hook writes it for a sensor still
     # running the previous build.
     term = current_mux_terminal(os.environ)

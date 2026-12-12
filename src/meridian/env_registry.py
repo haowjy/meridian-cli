@@ -345,9 +345,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
         child=False,
     ),
     _internal_handle(
-        "_MERIDIAN_AGY_LAUNCH",
-        "Private JSON file holding a `meridian agy` launch's resolved settings "
-        "(work item, task dir, prompt, lineage, policy) for the agy plugin to apply.",
+        "_MERIDIAN_AGY_ADOPT",
+        "Primary spawn ID created and held by a `meridian agy` launcher; the agy plugin "
+        "binds its first conversation to that row instead of creating a new one.",
         child=False,
     ),
     _public_handle("MERIDIAN_SESSION_ROLE", "Meridian launch role: primary or spawn."),

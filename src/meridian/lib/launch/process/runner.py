@@ -78,6 +78,7 @@ from ..context import (
     materialize_launch_context,
 )
 from ..fork import fork_usage_seed
+from ..plugin_primary import run_plugin_primary
 from ..pre_exec_session import LaunchCancelledError, create_session_before_exec
 from ..primary_hold import PrimaryRow, primary_hold
 from ..request import LaunchCompositionSurface
@@ -117,6 +118,7 @@ class ProcessOutcome(BaseModel):
     resolved_harness_session_id: str
     turn_observed: bool | None = None
     launcher_diagnostics_path: Path | None = None
+    warning: str | None = None
 
 
 def _write_native_primary_metadata(
@@ -678,6 +680,9 @@ def run_harness_process(
     )
     harness_adapter = preview_context.harness
     harness_id = HarnessId(session_metadata.harness)
+    plugin_ports = get_launch_ports(harness_id).plugin_primary
+    plugin_chats: tuple[str, ...] | None = None
+    plugin_warning: str | None = None
     chat_id: str | None = None
     primary_spawn_id: SpawnId | None = None
     launch: LaunchPaths | None = None
@@ -729,7 +734,7 @@ def run_harness_process(
         harness_session_id=resolved_harness_session_id,
         goal=preview_request.goal,
         usage_seed=usage_seed,
-        runner_pid=os.getpid(),
+        runner_pid=None if plugin_ports is not None else os.getpid(),
     )
     try:
         warm_close_imports()
@@ -849,139 +854,172 @@ def run_harness_process(
                     execution_cwd=runtime_context.binding.child_cwd.as_posix(),
                 )
                 lifecycle_service.bootstrap_from_disk(str(primary_spawn_id))
-                launch_spec = runtime_context.binding.spec
-                native_run = primary.bind_identity(
-                    launch_spec,
-                    harness=str(harness_adapter.id),
-                    policy=persisted_launch_policy_snapshot,
-                )
-                resolved_harness_session_id = native_run.entry.session_id or ""
-                lifecycle_service.bootstrap_from_disk(str(primary_spawn_id))
-
-                def _record_effective_config_dir(config_dir: str) -> None:
-                    spawn_store.update_spawn(
-                        runtime_root,
-                        primary_spawn_id,
-                        claude_config_dir=config_dir,
+                if plugin_ports is not None:
+                    if persisted_launch_policy_snapshot is not None:
+                        primary.attempt.own_policy(persisted_launch_policy_snapshot)
+                    primary.attempt.record_started(
+                        runtime_context,
+                        harness_session_id=resolved_harness_session_id or None,
                     )
-                    update_session_claude_config_dir(
-                        runtime_root,
-                        chat_id,
-                        claude_config_dir=config_dir,
-                    )
-
-                try:
-                    prelaunch_state = harness_adapter.prepare_prelaunch(
-                        launch=launch,
-                        identity=native_run.identity,
-                        child_cwd=launch_child_cwd,
-                        child_env=child_env,
-                        resolved_harness_session_id=resolved_harness_session_id,
-                        record_effective_config_dir=_record_effective_config_dir,
-                    )
-                except NativeSessionUnavailable as exc:
-                    # The adapter knows the native session id; the user knows the chat.
-                    raise exc.for_ref(chat_id) from exc
-                if prelaunch_state.env_overrides:
-                    child_env.update(prelaunch_state.env_overrides)
-                command = harness_adapter.resolve_primary_command(
-                    command,
-                    state=prelaunch_state,
-                )
-                if resolved_harness_session_id:
-                    close_on_launch(
-                        harness=str(harness_adapter.id),
-                        session=resolved_harness_session_id,
-                        env=child_env,
-                    )
-                write_native_primary_metadata = harness_adapter.uses_native_primary_metadata()
-                native_primary_runtime_metadata = harness_adapter.native_primary_runtime_metadata(
-                    prelaunch_state
-                )
-                native_primary_metadata_command = (
-                    harness_adapter.redact_primary_command(command)
-                    if write_native_primary_metadata
-                    else command
-                )
-                if write_native_primary_metadata:
-                    _write_native_primary_metadata(
-                        launch=launch,
-                        command=native_primary_metadata_command,
-                        launch_cwd=launch_child_cwd,
-                        launcher_pid=os.getpid(),
-                        tui_pid=None,
-                        activity="starting",
-                        started_at_epoch=primary_started_epoch,
-                        ended_at_epoch=None,
-                        exit_code=None,
-                        harness_session_id=resolved_harness_session_id,
-                        runtime_metadata=native_primary_runtime_metadata,
-                    )
-
-                with native_run.observing(
-                    harness_adapter,
-                    child_env=child_env,
-                ) as observe_child:
-
-                    def _record_primary_started(identity: ProcessIdentity) -> None:
-                        nonlocal native_primary_tui_pid
-                        child_pid = identity.pid
-                        native_primary_tui_pid = child_pid
-                        observe_child(child_pid)
-                        lifecycle_service.record_launch_facts(
-                            primary_spawn_id,
-                            launch_mode=FOREGROUND_LAUNCH_MODE,
-                            worker_pid=child_pid,
+                    overlay = {
+                        key: runtime_context.binding.environment.final_env[key]
+                        for key in ("MERIDIAN_SESSION_ROLE", "_MERIDIAN_HARNESS")
+                    }
+                    overlay.update(
+                        harness_adapter.project_launch_env(
+                            spec=runtime_context.binding.spec,
+                            system_prompt_path=launch.system_prompt,
+                            env=runtime_context.binding.environment.final_env,
+                            primary_mode=prepared.spawn_access.primary,
                         )
-                        if write_native_primary_metadata:
-                            _write_native_primary_metadata(
-                                launch=launch,
-                                command=native_primary_metadata_command,
-                                launch_cwd=launch_child_cwd,
-                                launcher_pid=os.getpid(),
-                                tui_pid=child_pid,
-                                # The runtime reports the TUI's turns.
-                                activity=None,
-                                started_at_epoch=primary_started_epoch,
-                                ended_at_epoch=None,
-                                exit_code=None,
-                                harness_session_id=resolved_harness_session_id,
-                                runtime_metadata=native_primary_runtime_metadata,
-                            )
+                    )
+                    overlay[plugin_ports.adopt_row_env] = str(primary_spawn_id)
+                    exit_code, plugin_chats = run_plugin_primary(
+                        harness_id,
+                        command,
+                        cwd=launch_child_cwd,
+                        overlay=overlay,
+                        resume_chats=plugin_ports.resume_chats,
+                    )
+                    if len(plugin_chats) > 1:
+                        plugin_warning = (
+                            "The plugin recorded several conversations; there is no single "
+                            "Meridian resume target."
+                        )
+                else:
+                    launch_spec = runtime_context.binding.spec
+                    native_run = primary.bind_identity(
+                        launch_spec,
+                        harness=str(harness_adapter.id),
+                        policy=persisted_launch_policy_snapshot,
+                    )
+                    resolved_harness_session_id = native_run.entry.session_id or ""
+                    lifecycle_service.bootstrap_from_disk(str(primary_spawn_id))
 
-                    identity_error_phase = "running"
-                    execution_result = _execute_primary_process(
-                        harness_id=harness_id,
-                        launch=launch,
-                        control_root=control_root,
-                        launch_cwd=launch_child_cwd,
-                        task_cwd=task_cwd,
+                    def _record_effective_config_dir(config_dir: str) -> None:
+                        spawn_store.update_spawn(
+                            runtime_root,
+                            primary_spawn_id,
+                            claude_config_dir=config_dir,
+                        )
+                        update_session_claude_config_dir(
+                            runtime_root,
+                            chat_id,
+                            claude_config_dir=config_dir,
+                        )
+
+                    try:
+                        prelaunch_state = harness_adapter.prepare_prelaunch(
+                            launch=launch,
+                            identity=native_run.identity,
+                            child_cwd=launch_child_cwd,
+                            child_env=child_env,
+                            resolved_harness_session_id=resolved_harness_session_id,
+                            record_effective_config_dir=_record_effective_config_dir,
+                        )
+                    except NativeSessionUnavailable as exc:
+                        # The adapter knows the native session id; the user knows the chat.
+                        raise exc.for_ref(chat_id) from exc
+                    if prelaunch_state.env_overrides:
+                        child_env.update(prelaunch_state.env_overrides)
+                    command = harness_adapter.resolve_primary_command(
+                        command,
+                        state=prelaunch_state,
+                    )
+                    if resolved_harness_session_id:
+                        close_on_launch(
+                            harness=str(harness_adapter.id),
+                            session=resolved_harness_session_id,
+                            env=child_env,
+                        )
+                    write_native_primary_metadata = harness_adapter.uses_native_primary_metadata()
+                    native_primary_runtime_metadata = (
+                        harness_adapter.native_primary_runtime_metadata(prelaunch_state)
+                    )
+                    native_primary_metadata_command = (
+                        harness_adapter.redact_primary_command(command)
+                        if write_native_primary_metadata
+                        else command
+                    )
+                    if write_native_primary_metadata:
+                        _write_native_primary_metadata(
+                            launch=launch,
+                            command=native_primary_metadata_command,
+                            launch_cwd=launch_child_cwd,
+                            launcher_pid=os.getpid(),
+                            tui_pid=None,
+                            activity="starting",
+                            started_at_epoch=primary_started_epoch,
+                            ended_at_epoch=None,
+                            exit_code=None,
+                            harness_session_id=resolved_harness_session_id,
+                            runtime_metadata=native_primary_runtime_metadata,
+                        )
+
+                    with native_run.observing(
+                        harness_adapter,
                         child_env=child_env,
-                        launch_spec=launch_spec,
-                        command=command,
-                        harness_contract=harness_adapter.contract,
-                        native_run=native_run,
-                        run_primary_process_with_capture_fn=run_primary_process_with_capture_fn,
-                        run_primary_attach_fn=run_primary_attach_fn,
-                        on_running=_record_primary_started,
-                        route_payload=prelaunch_state.route_payload,
-                        usage_seed=(
-                            primary.reopened.prior_usage.harness_cumulative
-                            if primary.reopened
-                            else usage_seed
-                        ),
-                    )
-                    exit_code = execution_result.exit_code
-                    cancelled = execution_result.cancelled
-                    facts = execution_result.facts
-                    launcher_diagnostics_path = execution_result.launcher_diagnostics_path
-                if execution_result.managed_session_id is not None:
-                    resolved_harness_session_id = execution_result.managed_session_id
-                with suppress(Exception):
-                    lifecycle_service.record_exited(
-                        primary_spawn_id,
-                        exit_code=exit_code,
-                    )
+                    ) as observe_child:
+
+                        def _record_primary_started(identity: ProcessIdentity) -> None:
+                            nonlocal native_primary_tui_pid
+                            child_pid = identity.pid
+                            native_primary_tui_pid = child_pid
+                            observe_child(child_pid)
+                            lifecycle_service.record_launch_facts(
+                                primary_spawn_id,
+                                launch_mode=FOREGROUND_LAUNCH_MODE,
+                                worker_pid=child_pid,
+                            )
+                            if write_native_primary_metadata:
+                                _write_native_primary_metadata(
+                                    launch=launch,
+                                    command=native_primary_metadata_command,
+                                    launch_cwd=launch_child_cwd,
+                                    launcher_pid=os.getpid(),
+                                    tui_pid=child_pid,
+                                    # The runtime reports the TUI's turns.
+                                    activity=None,
+                                    started_at_epoch=primary_started_epoch,
+                                    ended_at_epoch=None,
+                                    exit_code=None,
+                                    harness_session_id=resolved_harness_session_id,
+                                    runtime_metadata=native_primary_runtime_metadata,
+                                )
+
+                        identity_error_phase = "running"
+                        execution_result = _execute_primary_process(
+                            harness_id=harness_id,
+                            launch=launch,
+                            control_root=control_root,
+                            launch_cwd=launch_child_cwd,
+                            task_cwd=task_cwd,
+                            child_env=child_env,
+                            launch_spec=launch_spec,
+                            command=command,
+                            harness_contract=harness_adapter.contract,
+                            native_run=native_run,
+                            run_primary_process_with_capture_fn=run_primary_process_with_capture_fn,
+                            run_primary_attach_fn=run_primary_attach_fn,
+                            on_running=_record_primary_started,
+                            route_payload=prelaunch_state.route_payload,
+                            usage_seed=(
+                                primary.reopened.prior_usage.harness_cumulative
+                                if primary.reopened
+                                else usage_seed
+                            ),
+                        )
+                        exit_code = execution_result.exit_code
+                        cancelled = execution_result.cancelled
+                        facts = execution_result.facts
+                        launcher_diagnostics_path = execution_result.launcher_diagnostics_path
+                    if execution_result.managed_session_id is not None:
+                        resolved_harness_session_id = execution_result.managed_session_id
+                    with suppress(Exception):
+                        lifecycle_service.record_exited(
+                            primary_spawn_id,
+                            exit_code=exit_code,
+                        )
             except KeyboardInterrupt:
                 # SIGINT that reaches Meridian is a cancel: record what the shell will see.
                 exit_code = signal_to_exit_code(signal.SIGINT)
@@ -1027,13 +1065,15 @@ def run_harness_process(
                             exit_code = 1
                         exit_code = primary.complete(
                             exit_code=exit_code,
-                            extraction=primary.extract(
-                                harness_adapter.id,
-                                facts=facts,
-                                policy=runtime_context.resolved_request.launch_policy_snapshot,
-                            )
-                            if primary.launch is not None
-                            else None,
+                            extraction=(
+                                primary.extract(
+                                    harness_adapter.id,
+                                    facts=facts,
+                                    policy=runtime_context.resolved_request.launch_policy_snapshot,
+                                )
+                                if primary.launch is not None and plugin_ports is None
+                                else None
+                            ),
                             started_monotonic=primary_started,
                             cancellation_observed=cancelled,
                             identity_error=identity_error,
@@ -1073,17 +1113,27 @@ def run_harness_process(
         logger.debug("Harness command not found", exc_info=True)
         exit_code = 2
 
+    outcome_chat_id = chat_id
+    outcome_spawn_id = primary_spawn_id
+    if plugin_ports is not None:
+        if plugin_chats is not None and len(plugin_chats) == 1:
+            outcome_chat_id = plugin_chats[0]
+        else:
+            outcome_chat_id = None
+            outcome_spawn_id = None
+
     return ProcessOutcome(
         command=command,
         exit_code=exit_code,
-        chat_id=chat_id,
-        primary_spawn_id=primary_spawn_id,
+        chat_id=outcome_chat_id,
+        primary_spawn_id=outcome_spawn_id,
         primary_started=primary_started,
         primary_started_epoch=primary_started_epoch,
         primary_started_local_iso=primary_started_local_iso,
         resolved_harness_session_id=resolved_harness_session_id,
         turn_observed=turn_observed,
         launcher_diagnostics_path=launcher_diagnostics_path,
+        warning=plugin_warning,
     )
 
 
