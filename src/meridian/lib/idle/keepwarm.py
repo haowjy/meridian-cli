@@ -1,39 +1,42 @@
-"""Keepwarm for harnesses whose sensor takes prompts (``PromptSink``): the stretch's record, the
-reply rule, and the driver that times the prompts. Claude's mod keeps its own copy of the record
-and the rule in TypeScript (``claude_runtime/meridian-idle/hooks/keepwarm.ts``); change them
-together."""
+"""Pure idle prompt policy: keepwarm cycle transitions, prompt rendering, and reply parsing.
+
+Owned by Meridian core for every harness (Claude mod over CLI JSON, agy sidecar in-process).
+"""
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from meridian.lib.core.clock import Clock
-from meridian.lib.harness.idle_types import (
-    CompactionOutcome,
-    CompactSink,
-    IdleEvent,
-    PromptSink,
-    SidecarContext,
-)
-from meridian.lib.idle.service import ArmResult, IdlePolicyConfig, IdleService
-from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
-from meridian.lib.state.idle_store import IdleState
+from meridian.lib.state.idle_store import IdleState, KeepwarmState, PendingPrompt, PromptKind
 
 STOP = "stop-waiting"
 COMPACT = "compact-now"
 Choice = Literal["stop-waiting", "compact-now"]
 COMPACT_QUIET_MS = 10_000
-# Every check before a ping stops this long before the cache would expire.
+# Every check before a prompt stops this long before the cache would expire.
 EXPIRY_MARGIN_MS = 60_000
-# Backoff delays when a sensor refuses a prompt (e.g. watcher starting), capped before cold_at.
-_SEND_RETRY_DELAYS_MS = (15_000, 30_000, 60_000)
-_NO_PROMPTS = "Meridian has no more idle prompts for this stretch."
+NO_PROMPTS_REASON = "Meridian has no more idle prompts for this stretch."
+COLD_REASON = "It is too late to send an idle prompt before the cache goes cold."
+STOP_REASON = "You chose stop-waiting."
+
+COMPACT_INSTRUCTIONS = (
+    "If the session has a work item (`meridian work show`), it holds the current state of the "
+    "work; do not repeat it. Keep what it does not: the user's latest requests in their own "
+    "words, anything not yet recorded there, and what is needed to pick up where the "
+    "conversation stopped."
+)
 
 _QUOTES = (("'", "'"), ('"', '"'), ("\u2018", "\u2019"), ("\u201c", "\u201d"), ("`", "`"))
+_REMINDER_TASK = (
+    "This turn keeps your prompt cache warm while the user is away; it is about to expire. "
+    "Run `meridian work show`. If this session has a work item, update its recorded state in "
+    "place: status, decisions with their reasons, open questions, promises to other sessions, "
+    "where you stopped. If nothing changed, or there is no work item, write nothing."
+)
+_RESTART_WATCHER = "Restart the watcher as a daemon before ending this turn."
 
 
 def reply_choice(reply: str) -> Choice | None:
@@ -48,356 +51,562 @@ def reply_choice(reply: str) -> Choice | None:
     return line if line in (STOP, COMPACT) else None
 
 
-@dataclass
-class Stretch:
-    """What the sidecar remembers of one stretch's keepwarm. In memory only: a sidecar that
-    restarts has none, which sends no more pings (never an extra one)."""
+def render_prompt(
+    kind: PromptKind,
+    *,
+    harness: str,
+    nonce: str,
+    stop_offered: bool,
+    compact_offered: bool,
+) -> str:
+    """Render one idle prompt (keepwarm ping or state reminder) for the target harness."""
 
-    stretch: int
-    # Prompts this stretch may take with keepwarm on, the reminder's slot included.
-    # 0 when keepwarm is off: only an owed reminder can go out.
+    if harness == "claude":
+        if kind == "ping":
+            return (
+                f"[meridian-idle keepwarm {nonce}]\n\n"
+                "Waiting for the user, keeping warm. To stop, reply with exactly stop-waiting "
+                "and nothing else: that ends this stretch's pings, so you stop waiting for the "
+                "user and accept the cache going cold before they return."
+            )
+        base = f"[meridian-idle state-reminder {nonce}]\n\n{_REMINDER_TASK}"
+        anything_else = "- anything else: keep waiting with the conversation as it is."
+    else:
+        if kind == "ping":
+            body = (
+                "[Meridian] Keepwarm ping. Waiting for the user, keeping warm. "
+                f"{_RESTART_WATCHER} Reply briefly and do no other work this turn."
+            )
+            if stop_offered:
+                body += (
+                    " To end this stretch's pings, end your reply with a last line that is "
+                    "exactly stop-waiting: you then accept the cache going cold before the "
+                    "user returns. Otherwise reply briefly; Meridian may send another ping "
+                    "if any are left."
+                )
+            return body
+        base = f"[Meridian] State reminder. {_REMINDER_TASK} {_RESTART_WATCHER}"
+        anything_else = "- anything else: leave the conversation as it is."
+
+    choices: list[str] = []
+    if compact_offered:
+        choices.append(
+            f"- {COMPACT}: what you need to resume is recorded, or fits in the compaction "
+            "summary. Meridian compacts the conversation now, while the cache is warm, and the "
+            "user returns to a small context. Choose it only after the update above."
+        )
+    if stop_offered:
+        choices.append(
+            f"- {STOP}: ends this stretch's pings; you accept the cache going cold "
+            "before the user returns."
+        )
+    if not choices:
+        return base
+    return (
+        base
+        + " Then end your reply with a last line that is exactly one of:\n"
+        + "\n".join([*choices, anything_else])
+    )
+
+
+def next_kind(kw: KeepwarmState) -> PromptKind | None:
+    """What the stretch sends next: an owed reminder first, else a ping while slots remain."""
+
+    if kw.ended or (kw.on and kw.sent >= kw.limit):
+        return None
+    if kw.reminder_owed:
+        return "reminder"
+    return "ping" if kw.on else None
+
+
+def _derived_lead_ms(idle_state: IdleState) -> int | None:
+    if idle_state.schedule.warn_at is None or idle_state.idle_since_ms is None:
+        return None
+    lead = idle_state.schedule.warn_at - idle_state.idle_since_ms
+    return lead if lead > 0 else None
+
+
+def _ended(
+    kw: KeepwarmState, *, clear_cold: bool = False, clear_pending: bool = False
+) -> KeepwarmState:
+    update: dict[str, object] = {
+        "ended": True,
+        "reminder_owed": False,
+        "next_prompt_at_ms": None,
+    }
+    if clear_cold:
+        update["cold_at_ms"] = None
+    if clear_pending:
+        update["pending_prompt"] = None
+    return kw.model_copy(update=update)
+
+
+def for_open_stretch(
+    current: KeepwarmState | None,
+    idle_state: IdleState,
+    *,
+    default_on: bool,
+    limit: int,
+    now_ms: int,
+    lead_ms: int | None = None,
+) -> KeepwarmState:
+    """Return the active cycle for ``idle_state``, resetting if the stretch does not match."""
+
+    effective_lead = (
+        lead_ms if lead_ms is not None and lead_ms > 0 else _derived_lead_ms(idle_state)
+    )
+    if current is None or current.stretch != idle_state.stretch:
+        override = current.keepwarm_override if current is not None else None
+        return KeepwarmState(
+            harness=idle_state.harness,
+            session=idle_state.session,
+            keepwarm_override=override,
+            stretch=idle_state.stretch,
+            on=default_on if override is None else override,
+            limit=limit,
+            lead_ms=effective_lead,
+            updated_at_ms=now_ms,
+        )
+    if current.lead_ms is None and effective_lead is not None:
+        return current.model_copy(update={"lead_ms": effective_lead})
+    return current
+
+
+@dataclass(frozen=True)
+class ArmPromptOutcome:
+    prompt_action: Literal["schedule", "compact", "end"] | None = None
+    next_prompt_at: int | None = None
+    prompt_cold_at: int | None = None
+    prompt_kind: PromptKind | None = None
+    compact_deadline_ms: int | None = None
+    compact_instructions: str | None = None
+    end_reason: str | None = None
+    notify_end: bool | None = None
+
+
+@dataclass(frozen=True)
+class WarnPromptOutcome:
+    prompt_action: Literal["send", "end"] | None = None
+    prompt_kind: PromptKind | None = None
+    prompt_cold_at: int | None = None
+    end_reason: str | None = None
+    notify_end: bool | None = None
+
+
+@dataclass(frozen=True)
+class ClaimResult:
+    action: Literal["send", "skip", "end"]
+    reason: str | None = None
+    notify_end: bool | None = None
+    kind: PromptKind | None = None
+    nonce: str | None = None
+    slot: int | None = None
+    text: str | None = None
+    stop_offered: bool | None = None
+    compact_offered: bool | None = None
+    compact_skip_reason: str | None = None
+
+    def to_wire(self) -> dict[str, object]:
+        if self.action == "skip":
+            return {"action": "skip", "reason": self.reason}
+        if self.action == "end":
+            return {
+                "action": "end",
+                "reason": self.reason,
+                "notify_end": bool(self.notify_end),
+            }
+        return {
+            "action": "send",
+            "kind": self.kind,
+            "nonce": self.nonce,
+            "slot": self.slot,
+            "text": self.text,
+            "stop_offered": bool(self.stop_offered),
+            "compact_offered": bool(self.compact_offered),
+            "compact_skip_reason": self.compact_skip_reason,
+        }
+
+
+@dataclass(frozen=True)
+class EndPromptsResult:
+    ended: bool
+    notify_end: bool
+    reason: str | None = None
+
+    def to_wire(self) -> dict[str, object]:
+        payload: dict[str, object] = {"ended": self.ended, "notify_end": self.notify_end}
+        if self.reason is not None:
+            payload["reason"] = self.reason
+        return payload
+
+
+@dataclass(frozen=True)
+class KeepwarmStatusResult:
+    on: bool
+    sent: int
     limit: int
-    # The gap core placed between a turn's end and the warning, from the arm that placed it.
-    lead_ms: int | None = None
-    sent: int = 0
-    warned: bool = False
-    ended: bool = False
+    stretch: int | None = None
+    next_prompt_at: int | None = None
+    prompt_cold_at: int | None = None
+    prompt_kind: PromptKind | None = None
 
-    # A reminder the warning could not send is the stretch's next prompt, before any ping.
-    reminder_owed: bool = False
+    def to_wire(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "on": self.on,
+            "sent": self.sent,
+            "limit": self.limit,
+        }
+        if self.stretch is not None:
+            payload["stretch"] = self.stretch
+        if (
+            self.next_prompt_at is not None
+            and self.prompt_cold_at is not None
+            and self.prompt_kind is not None
+        ):
+            payload["next_prompt_at"] = self.next_prompt_at
+            payload["prompt_cold_at"] = self.prompt_cold_at
+            payload["prompt_kind"] = self.prompt_kind
+        return payload
 
-    def next_kind(self) -> Literal["reminder", "ping"] | None:
-        """What the stretch sends next, as the mod's ``nextKind``: an owed reminder (until the
-        stretch's slots are used up), else a ping while keepwarm is on and slots remain."""
 
-        if self.ended or (self.limit and self.sent >= self.limit):
-            return None
-        if self.reminder_owed:
-            return "reminder"
-        return "ping" if self.limit else None
+def on_arm(
+    current: KeepwarmState | None,
+    idle_state: IdleState,
+    *,
+    default_on: bool,
+    limit: int,
+    warn_minutes: int,
+    warn_at: int | None,
+    now_ms: int,
+    prompt_nonce: str | None = None,
+    prompt_replies: Sequence[str] = (),
+) -> tuple[KeepwarmState, ArmPromptOutcome]:
+    """Update keepwarm state on ``idle arm`` and decide any prompt follow-up."""
 
-    def due(self) -> bool:
-        return self.warned and self.lead_ms is not None and self.next_kind() is not None
+    lead_ms = warn_at - now_ms if warn_at is not None and warn_at > now_ms else None
+    kw = for_open_stretch(
+        current,
+        idle_state,
+        default_on=default_on,
+        limit=limit,
+        now_ms=now_ms,
+        lead_ms=lead_ms,
+    )
 
-
-class Keepwarm:
-    """Times the prompts a ``PromptSink`` gets in a stretch: the state reminder when the warning
-    acts, then keepwarm pings. Every prompt goes through ``_send_next``."""
-
-    def __init__(
-        self,
-        sink: PromptSink,
-        *,
-        ctx: SidecarContext,
-        service: IdleService,
-        clock: Clock,
-        harness: str,
-        busy: Callable[[], Awaitable[bool]],
-        report: Callable[[BaseException], None],
-        report_compaction: Callable[[str], None],
-        report_prompt_skipped: Callable[[str, str, bool], None],
-        step_handled: Callable[[Literal["ping", "compaction"]], None],
-    ) -> None:
-        self._sink = sink
-        self._ctx = ctx
-        self._service = service
-        self._clock = clock
-        self._harness = harness
-        self._busy = busy
-        self._report = report
-        self._report_compaction = report_compaction
-        self._report_prompt_skipped = report_prompt_skipped
-        self._step_handled = step_handled
-        self._stretch: Stretch | None = None
-        self._ping_task: asyncio.Task[None] | None = None
-        self._pending_compaction: tuple[Stretch, asyncio.Task[None]] | None = None
-
-    async def on_warn(self, arm: ArmResult, *, remind: bool, due_ms: int) -> None:
-        """The warning acted: send the state reminder, else ping 1 when keepwarm is on. The
-        reminder takes ping 1's slot with keepwarm on and none with it off."""
-
-        kw = self._stretch if self._stretch and self._stretch.stretch == arm.stretch else None
-        if kw is None:
-            # A sidecar with no record sends the reminder and no pings.
-            assert arm.stretch is not None
-            kw = self._stretch = Stretch(arm.stretch, limit=0)
-        kw.warned = True
-        kw.reminder_owed = kw.reminder_owed or remind
-        policy = (await asyncio.to_thread(self._service.config_for, self._harness)).policy
-        await self._send_next(
-            kw, cold_at=due_ms + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS, policy=policy
-        )
-
-    async def on_turn_end(self, event: IdleEvent, result: ArmResult) -> None:
-        """Keep the stretch's record from an arm: its start, its lead, its reply; schedule the
-        next ping."""
-
-        if result.stretch is None:
-            await self.close(
-                reason="the user returned" if event.implies_return else "the stretch closed"
+    if (
+        prompt_nonce is not None
+        and kw.pending_prompt is not None
+        and kw.pending_prompt.nonce == prompt_nonce
+    ):
+        pending = kw.pending_prompt
+        kw = kw.model_copy(update={"pending_prompt": None})
+        if not kw.ended:
+            choice = next(
+                (
+                    parsed
+                    for reply in prompt_replies
+                    if (parsed := reply_choice(reply)) == STOP
+                    or (parsed == COMPACT and pending.compact_offered)
+                ),
+                None,
             )
-            return
-        await self._cancel_compact(
-            "the user returned" if event.implies_return else "another turn ended",
-            notify=not event.implies_return,
-        )
-        policy = (await asyncio.to_thread(self._service.config_for, self._harness)).policy
-        kw = self._stretch
-        if kw is None or kw.stretch != result.stretch:
-            await self._cancel_ping()
-            if kw is not None:
-                await self._end_waiting(kw, None)
-            limit = policy.keepwarm_pings if policy.keepwarm else 0
-            kw = self._stretch = Stretch(result.stretch, limit)
-        now = epoch_ms(self._clock)
-        if kw.lead_ms is None and result.warn_at is not None:
-            kw.lead_ms = result.warn_at - now
-        choice = next(
-            (
-                choice
-                for reply in event.prompt_replies
-                if (choice := reply_choice(reply)) == STOP
-                or (choice == COMPACT and event.compact_offered)
-            ),
-            None,
-        )
-        if not (kw.ended or event.implies_return):
-            if choice == COMPACT and isinstance(self._sink, CompactSink):
-                await self._cancel_ping()
-                cold_at = (
-                    None
-                    if kw.lead_ms is None
-                    else now + kw.lead_ms + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
+            if choice == COMPACT:
+                kw = _ended(kw, clear_cold=True)
+                warn_ms = warn_minutes * 60_000
+                deadline = (
+                    now_ms + kw.lead_ms + warn_ms - EXPIRY_MARGIN_MS
+                    if kw.lead_ms is not None and warn_ms > EXPIRY_MARGIN_MS
+                    else None
                 )
-                task = asyncio.create_task(
-                    self._compact(self._sink, kw, now + COMPACT_QUIET_MS, cold_at)
+                return kw, ArmPromptOutcome(
+                    prompt_action="compact",
+                    compact_deadline_ms=deadline,
+                    compact_instructions=COMPACT_INSTRUCTIONS,
                 )
-                self._pending_compaction = kw, task
-                return
             if choice == STOP:
-                await self._end_waiting(kw, "You chose stop-waiting.")
-            elif event.prompt_delivered and kw.sent and kw.next_kind() is None:
-                await self._end_waiting(kw, _NO_PROMPTS)
-        await self._cancel_ping()
-        if not event.implies_return and kw.due():
-            assert kw.lead_ms is not None
-            fire_at = now + kw.lead_ms
-            cold_at = fire_at + policy.warn_minutes * 60_000 - EXPIRY_MARGIN_MS
-            self._ping_task = asyncio.create_task(self._ping_safely(kw, fire_at, cold_at, policy))
-
-    async def _end_waiting(
-        self, kw: Stretch, reason: str | None, *, notice_offset: int | None = None
-    ) -> None:
-        if kw.ended:
-            return
-        kw.ended = True
-        if reason is None or not self._ctx.tui_alive():
-            return
-        # A turn can cancel the timer that reached this transition. Once ended, the
-        # notice must finish checking for a return even if that timer goes away.
-        notice = asyncio.create_task(self._notify_end(kw, reason, notice_offset))
-        try:
-            await asyncio.shield(notice)
-        except asyncio.CancelledError:
-            await notice
-            raise
-
-    async def _notify_end(self, kw: Stretch, reason: str, notice_offset: int | None) -> None:
-        try:
-            state = await self._open_state(kw)
-            if state is not None and self._stretch is kw:
-                await self._sink.end_waiting(
-                    reason, last_turn_id=state.last_turn_id, notice_offset=notice_offset
+                return _ended(kw, clear_cold=True), ArmPromptOutcome(
+                    prompt_action="end",
+                    end_reason=STOP_REASON,
+                    notify_end=True,
                 )
-        except Exception as exc:
-            self._report(exc)
+            if next_kind(kw) is None:
+                return _ended(kw, clear_cold=True), ArmPromptOutcome(
+                    prompt_action="end",
+                    end_reason=NO_PROMPTS_REASON,
+                    notify_end=True,
+                )
 
-    async def close(self, *, reason: str = "the session closed") -> None:
-        """A return or teardown: cancel pending work and forget the stretch."""
+    due_kind = next_kind(kw)
+    if (
+        not kw.ended
+        and kw.warned
+        and kw.lead_ms is not None
+        and due_kind is not None
+        and warn_at is None
+    ):
+        next_at = now_ms + kw.lead_ms
+        cold_at = next_at + warn_minutes * 60_000 - EXPIRY_MARGIN_MS
+        kw = kw.model_copy(update={"next_prompt_at_ms": next_at, "cold_at_ms": cold_at})
+        return kw, ArmPromptOutcome(
+            prompt_action="schedule",
+            next_prompt_at=next_at,
+            prompt_cold_at=cold_at,
+            prompt_kind=due_kind,
+        )
 
-        await self._cancel_ping()
-        await self._cancel_compact(reason, notify=False)
-        if self._stretch is not None:
-            await self._end_waiting(self._stretch, None)
-        self._stretch = None
+    if kw.next_prompt_at_ms is not None:
+        kw = kw.model_copy(update={"next_prompt_at_ms": None})
+    return kw, ArmPromptOutcome()
 
-    async def _cancel_compact(self, reason: str, *, notify: bool) -> None:
-        pending = self._pending_compaction
-        self._pending_compaction = None
-        if pending is None:
-            return
-        kw, task = pending
-        if task.done():
-            return
-        if kw.ended:
-            # The outcome already won; don't cancel its in-flight inbox write.
-            await task
-            return
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-        await self._finish_compact(kw, CompactionOutcome(skip_reason=reason), notify=notify)
 
-    async def _finish_compact(
-        self, kw: Stretch, outcome: CompactionOutcome, *, notify: bool = True
-    ) -> None:
-        if outcome.skip_reason is None:
-            self._report_compaction("compacted")
-            message = "Idle compaction finished."
+def on_warn(
+    current: KeepwarmState | None,
+    idle_state: IdleState,
+    *,
+    default_on: bool,
+    limit: int,
+    warn_minutes: int,
+    state_reminder: bool,
+    now_ms: int,
+) -> tuple[KeepwarmState, WarnPromptOutcome]:
+    """Update keepwarm state when ``fire warn`` acts."""
+
+    kw = for_open_stretch(
+        current,
+        idle_state,
+        default_on=default_on,
+        limit=limit,
+        now_ms=now_ms,
+    )
+    due_at = idle_state.schedule.warn_at if idle_state.schedule.warn_at is not None else now_ms
+    cold_at = due_at + warn_minutes * 60_000 - EXPIRY_MARGIN_MS
+    kw = kw.model_copy(
+        update={
+            "warned": True,
+            "reminder_owed": kw.reminder_owed or state_reminder,
+            "cold_at_ms": cold_at,
+            "next_prompt_at_ms": None,
+        }
+    )
+    kind = next_kind(kw)
+    if kind is not None:
+        return kw, WarnPromptOutcome(
+            prompt_action="send",
+            prompt_kind=kind,
+            prompt_cold_at=cold_at,
+        )
+    kw = kw.model_copy(update={"ended": True, "reminder_owed": False})
+    return kw, WarnPromptOutcome(
+        prompt_action="end",
+        end_reason=NO_PROMPTS_REASON,
+        notify_end=True,
+    )
+
+
+def claim(
+    current: KeepwarmState | None,
+    idle_state: IdleState | None,
+    *,
+    stretch: int,
+    warn_minutes: int,
+    compact_min_tokens: int,
+    now_ms: int,
+    context_tokens: int | None = None,
+    can_compact: bool = True,
+    compact_unavailable_reason: str | None = None,
+) -> tuple[KeepwarmState | None, ClaimResult]:
+    """Reserve and render the next due idle prompt, or skip/end if no longer eligible."""
+
+    if idle_state is None or not idle_state.stretch_open or idle_state.stretch != stretch:
+        return None, ClaimResult(action="skip", reason="stretch-closed")
+    if current is None or current.stretch != stretch or not current.warned or current.ended:
+        return None, ClaimResult(action="skip", reason="no-prompt-due")
+    kind = next_kind(current)
+    if kind is None:
+        return None, ClaimResult(action="skip", reason="no-prompt-due")
+
+    if warn_minutes * 60_000 <= EXPIRY_MARGIN_MS or (
+        current.cold_at_ms is not None and now_ms >= current.cold_at_ms
+    ):
+        return _ended(current), ClaimResult(action="end", reason=COLD_REASON, notify_end=True)
+
+    compact_offered = False
+    compact_skip_reason: str | None = None
+    if kind == "reminder":
+        if not can_compact:
+            compact_skip_reason = compact_unavailable_reason or "compaction unavailable"
+        elif context_tokens is None:
+            compact_skip_reason = "context token count unavailable"
+        elif context_tokens < compact_min_tokens:
+            compact_skip_reason = (
+                f"context {context_tokens} tokens below compact_min_tokens {compact_min_tokens}"
+            )
         else:
-            self._report_compaction(f"compaction skipped: {outcome.skip_reason}")
-            message = f"Compaction was skipped: {outcome.skip_reason}."
-            if outcome.draft_note:
-                message += f" {outcome.draft_note}"
-        if outcome.draft_error:
-            self._report_compaction(f"draft not restored: {outcome.draft_error}")
-        await self._end_waiting(
-            kw, message if notify else None, notice_offset=outcome.notice_offset
+            compact_offered = True
+
+    slot = current.sent + 1 if current.on else 0
+    new_sent = slot if current.on else current.sent
+    nonce = uuid.uuid4().hex[:12]
+    text = render_prompt(
+        kind,
+        harness=idle_state.harness,
+        nonce=nonce,
+        stop_offered=current.on,
+        compact_offered=compact_offered,
+    )
+    updated = current.model_copy(
+        update={
+            "sent": new_sent,
+            "reminder_owed": False,
+            "next_prompt_at_ms": None,
+            "pending_prompt": PendingPrompt(
+                nonce=nonce,
+                kind=kind,
+                compact_offered=compact_offered,
+                slot=slot,
+                claimed_at_ms=now_ms,
+            ),
+        }
+    )
+    return updated, ClaimResult(
+        action="send",
+        kind=kind,
+        nonce=nonce,
+        slot=slot,
+        text=text,
+        stop_offered=current.on,
+        compact_offered=compact_offered,
+        compact_skip_reason=compact_skip_reason,
+    )
+
+
+def end(
+    current: KeepwarmState | None,
+    idle_state: IdleState | None,
+    *,
+    stretch: int,
+    reason: str,
+) -> tuple[KeepwarmState | None, EndPromptsResult]:
+    """End prompts for ``stretch`` (auto-compaction or cold deadline)."""
+
+    if (
+        idle_state is None
+        or not idle_state.stretch_open
+        or idle_state.stretch != stretch
+        or current is None
+        or current.stretch != stretch
+        or current.ended
+    ):
+        return None, EndPromptsResult(ended=False, notify_end=False)
+    return _ended(current, clear_pending=True), EndPromptsResult(
+        ended=True, notify_end=True, reason=reason
+    )
+
+
+def status_result(
+    current: KeepwarmState | None,
+    idle_state: IdleState | None,
+    *,
+    default_on: bool,
+    limit: int,
+) -> KeepwarmStatusResult:
+    """Build the status reply for ``keepwarm status|on|off|toggle``."""
+
+    override = current.keepwarm_override if current is not None else None
+    effective_on = default_on if override is None else override
+    if idle_state is None or not idle_state.stretch_open:
+        return KeepwarmStatusResult(on=effective_on, sent=0, limit=limit, stretch=None)
+    if current is None or current.stretch != idle_state.stretch:
+        return KeepwarmStatusResult(
+            on=effective_on,
+            sent=0,
+            limit=limit,
+            stretch=idle_state.stretch,
         )
+    due_kind = next_kind(current)
+    scheduled = (
+        current.warned
+        and not current.ended
+        and "warn" in idle_state.done
+        and due_kind is not None
+        and current.next_prompt_at_ms is not None
+        and current.cold_at_ms is not None
+    )
+    return KeepwarmStatusResult(
+        on=current.on,
+        sent=current.sent,
+        limit=current.limit,
+        stretch=current.stretch,
+        next_prompt_at=current.next_prompt_at_ms if scheduled else None,
+        prompt_cold_at=current.cold_at_ms if scheduled else None,
+        prompt_kind=due_kind if scheduled else None,
+    )
 
-    async def _compact(
-        self, sink: CompactSink, kw: Stretch, quiet_at: int, cold_at: int | None
-    ) -> None:
-        try:
-            await sleep_until_epoch_ms(
-                self._clock, quiet_at if cold_at is None else min(quiet_at, cold_at)
-            )
-            if not self._ctx.tui_alive() or await self._open_state(kw) is None:
-                outcome = CompactionOutcome(skip_reason="the stretch closed")
-            elif await self._busy():
-                outcome = CompactionOutcome(skip_reason="another turn is running")
-            else:
-                outcome = await sink.compact(expires_at=cold_at)
-        except Exception as exc:
-            self._report(exc)
-            outcome = CompactionOutcome(skip_reason="Meridian could not complete the attempt")
-        await self._finish_compact(kw, outcome)
-        self._step_handled("compaction")
 
-    async def _cancel_ping(self) -> None:
-        task = self._ping_task
-        self._ping_task = None
-        if task is None:
-            return
-        task.cancel()
-        with suppress(asyncio.CancelledError, Exception):
-            await task
+def control(
+    current: KeepwarmState | None,
+    idle_state: IdleState | None,
+    *,
+    harness: str,
+    session: str,
+    action: Literal["status", "on", "off", "toggle"],
+    default_on: bool,
+    limit: int,
+    now_ms: int,
+) -> tuple[KeepwarmState | None, KeepwarmStatusResult]:
+    """Read or update the session's keepwarm setting."""
 
-    async def _ping_safely(
-        self, kw: Stretch, fire_at: int, cold_at: int, policy: IdlePolicyConfig
-    ) -> None:
-        try:
-            await self._ping(kw, fire_at, cold_at, policy)
-        except asyncio.CancelledError:
-            raise
-        except BaseException as exc:
-            self._report(exc)
-        self._step_handled("ping")
+    if action == "status":
+        return None, status_result(current, idle_state, default_on=default_on, limit=limit)
 
-    async def _ping(
-        self, kw: Stretch, fire_at: int, cold_at: int, policy: IdlePolicyConfig
-    ) -> None:
-        """One later prompt, one lead after a turn that ended in this stretch. A turn running
-        then skips it without a slot: that turn's own end schedules the next."""
+    open_idle = idle_state if idle_state is not None and idle_state.stretch_open else None
+    matches = open_idle is not None and current is not None and current.stretch == open_idle.stretch
+    override = current.keepwarm_override if current is not None else None
+    current_on = (
+        current.on
+        if matches and current is not None
+        else (default_on if override is None else override)
+    )
+    new_on = (not current_on) if action == "toggle" else (action == "on")
 
-        await sleep_until_epoch_ms(self._clock, fire_at)
-        if not self._ctx.tui_alive() or kw.ended:
-            return
-        if await self._busy():
-            return
-        # Something else may have closed the stretch (a new process, ``meridian idle return``):
-        # only the store says so.
-        if await self._open_state(kw) is None:
-            await self._end_waiting(kw, None)
-            return
-        await self._send_next(kw, cold_at=cold_at, policy=policy)
-
-    async def _open_state(self, kw: Stretch) -> IdleState | None:
-        states = await asyncio.to_thread(
-            self._service.status, harness=self._harness, session=self._ctx.harness_session_id
+    if open_idle is not None:
+        base = for_open_stretch(current, open_idle, default_on=new_on, limit=limit, now_ms=now_ms)
+        updated = base.model_copy(update={"keepwarm_override": new_on, "on": new_on})
+    else:
+        updated = KeepwarmState(
+            harness=harness,
+            session=session,
+            keepwarm_override=new_on,
+            on=new_on,
+            limit=limit,
+            updated_at_ms=now_ms,
         )
-        return states[0] if states and states[0].stretch == kw.stretch else None
+    return updated, status_result(updated, idle_state, default_on=default_on, limit=limit)
 
-    async def _retry_safely(
-        self,
-        kw: Stretch,
-        retry_at: int,
-        cold_at: int,
-        policy: IdlePolicyConfig,
-        attempt: int,
-        last_refusal: str,
-    ) -> None:
-        try:
-            await sleep_until_epoch_ms(self._clock, retry_at)
-            if not self._ctx.tui_alive() or kw.ended:
-                return
-            if await self._open_state(kw) is None:
-                await self._end_waiting(kw, None)
-                return
-            await self._send_next(
-                kw,
-                cold_at=cold_at,
-                policy=policy,
-                retry_attempt=attempt,
-                last_refusal=last_refusal,
-            )
-        except asyncio.CancelledError:
-            raise
-        except BaseException as exc:
-            self._report(exc)
-        self._step_handled("ping")
 
-    async def _send_next(
-        self,
-        kw: Stretch,
-        *,
-        cold_at: int,
-        policy: IdlePolicyConfig,
-        retry_attempt: int = 0,
-        last_refusal: str | None = None,
-    ) -> None:
-        """Send the stretch's next prompt, an owed reminder else a ping, unless the cache is
-        cold by ``cold_at``: then the stretch ends, since a prompt would only prefill again."""
-
-        if kw.ended:
-            return
-        kind = kw.next_kind()
-        if kind is None:
-            if not kw.sent:
-                await self._end_waiting(kw, _NO_PROMPTS)
-            return
-        if epoch_ms(self._clock) >= cold_at:
-            await self._end_waiting(
-                kw, "It is too late to send an idle prompt before the cache goes cold."
-            )
-            return
-        # The slot is taken before the send and given back only when the sensor says nothing
-        # was queued: a send cancelled mid-way (its inbox write still lands) stays spent, so
-        # a stretch can lose a ping but never exceed its limit.
-        kw.sent += 1
-        if kind == "reminder":
-            kw.reminder_owed = False
-        outcome = await self._sink.send(
-            kind,
-            stop_offered=kw.limit > 0,
-            expires_at=cold_at,
-            compact_min_tokens=policy.compact_min_tokens,
-        )
-        if outcome.compact_skip_reason is not None:
-            self._report_compaction(f"compaction not offered: {outcome.compact_skip_reason}")
-        if not outcome.sent:
-            kw.sent -= 1
-            if kind == "reminder":
-                kw.reminder_owed = True
-            reason = outcome.refused_reason or "sensor refused prompt"
-            delay_ms = _SEND_RETRY_DELAYS_MS[min(retry_attempt, len(_SEND_RETRY_DELAYS_MS) - 1)]
-            retry_at = epoch_ms(self._clock) + delay_ms
-            will_retry = outcome.retryable and retry_at < cold_at
-            if reason != last_refusal or not will_retry:
-                self._report_prompt_skipped(kind, reason, will_retry)
-            if will_retry:
-                if self._ping_task is not None and self._ping_task is not asyncio.current_task():
-                    await self._cancel_ping()
-                self._ping_task = asyncio.create_task(
-                    self._retry_safely(kw, retry_at, cold_at, policy, retry_attempt + 1, reason)
-                )
+__all__ = [
+    "COLD_REASON",
+    "COMPACT",
+    "COMPACT_INSTRUCTIONS",
+    "COMPACT_QUIET_MS",
+    "EXPIRY_MARGIN_MS",
+    "NO_PROMPTS_REASON",
+    "STOP",
+    "STOP_REASON",
+    "ArmPromptOutcome",
+    "Choice",
+    "ClaimResult",
+    "EndPromptsResult",
+    "KeepwarmStatusResult",
+    "WarnPromptOutcome",
+    "claim",
+    "control",
+    "end",
+    "for_open_stretch",
+    "next_kind",
+    "on_arm",
+    "on_warn",
+    "render_prompt",
+    "reply_choice",
+    "status_result",
+]

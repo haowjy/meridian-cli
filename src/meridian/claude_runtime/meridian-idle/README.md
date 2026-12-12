@@ -3,16 +3,11 @@
 A Claude Code mod that tells Meridian when a session goes idle, what work the
 turn left running, when the user comes back, when each main-loop turn
 starts and ends, and while a dialog waits on the person (`spawn list`'s
-`activity`). Meridian decides what to do
-about it: a push notification, and a warning that the prompt cache is about to
-expire. For those the mod only senses and runs the timers Meridian places.
-It submits two kinds of prompt on its own. The state reminder asks the model to
-record its state in the session's work item when Meridian's cache warning
-fires, then to choose whether to compact now; Meridian decides whether to send it. Keepwarm is off unless
-`[idle] keepwarm` (or its `[harness.claude.idle]` override) or `/keepwarm on`
-turns it on: it submits up to `keepwarm_pings` (default 3) short prompts so the
-cache stays warm while the user is away, the first when the cache warning fires
-and the rest on its own timer.
+`activity`). Meridian core owns every policy decision: push notifications, cache
+warnings, state reminders, keepwarm pings, `compact-now`, `stop-waiting`, and
+prompt-cycle state (`~/.meridian/idle/keepwarm/`). The mod only observes host
+events, runs timers, checks the quiet prompt box, submits prompts core renders,
+and runs `$.session.compact` when core instructs it.
 
 ## What it does
 
@@ -27,14 +22,15 @@ table omits that common flag for readability.
 | `tool.check` answers `ask` for a call, then `classic.PermissionRequest` (a permission dialog) or `ui.render` `AskUserQuestion` (a question, whose `requestId` is the call's id); any loop | `meridian idle activity waiting --harness claude` | The agent waits on the person. A bare `ask` is not one: auto mode hands it to the classifier, which draws nothing. A background subagent's dialog counts after the main turn has ended too, so its `waiting` is sent again after that turn's `arm`. `PermissionRequest` names no call, so it marks the ask with the same loop (`agent_id`), tool and input; between identical pending calls of one loop, the oldest. A call leaves the asks once its row runs, so a wrong pick can only be a call still awaiting its own decision, and it ends the wait early, never late. Sent with idle off too. |
 | Allow: the asked call's row drawn running (`ui.render` `ToolUse` or `ToolGroup` `calls[]`, about 20 ms after the key); a row that runs with no dialog drawn passed without one (auto mode) and leaves the asks too. Deny or Esc: the call's `tool.call` resolving. Backstops: `classic.PostToolUse`, `classic.PostToolUseFailure`, the loop's `turn.complete`, `session.end` | `meridian idle activity turn_active\|idle --harness claude` | The last open dialog closed: `turn_active` while a main-loop turn runs, else `idle`. `PostToolUse` alone would hold `waiting` until an allowed command ends. Render hooks only record the edge and hand back the drawing. Each queued report sends what the session is in when the queue reaches it, and only when that differs from the last report that succeeded: a repeated render sends nothing, quick flips collapse into one call, and a failed report is sent again at the next edge. |
 | `session.start` (TUI only) | `meridian idle config --harness claude` | Stays inert unless the role gate and the config say `enabled`. Under `claude -p` (`isInteractive === false`, no surface) it never calls Meridian. |
-| `session.start`, after a reload or resume | `meridian idle status --json` | Rebuilds timers from the stored schedule of this session's open stretch, skipping stages already done. |
-| `turn.complete` without `agentId` | `meridian idle arm --harness claude --session <id> [--background-tasks=<json>] [--user-text=...] [--assistant-text=...]` | A main-loop turn ended; the arm also records `activity` idle. When the arm fails, times out, never runs or replies with `activity_error`, the mod reports the end with `meridian idle activity idle`. Core resolves the recorded native transcript store through the inherited `MERIDIAN_CHAT_ID`; the mod never derives it from the session's mutable cwd. The mod sends the last composer prompt and the event's answer as notification excerpts; injected origins and system reminders are excluded. `--background-tasks` forwards a bounded prefix of the `background_tasks` from the `classic.Stop` that precedes the turn's end, each as `{kind, command?}`: subagents and workflows are `agent`, monitors `watcher`, and shells are `shell` when their full command fits the bound or `other` otherwise. Core alone decides what they mean: it holds the push while work that wakes the session runs (that turn arms again), delays it for other tasks, and drops the warning when a `spawn wait` yields before the cache goes cold. A new or re-anchored schedule returns absolute `push_at` / `warn_at` (and `push_held` with the reason, for the log); an absorbed arm keeps matching timers or recovers them from `status`. |
+| `session.start`, after a reload or resume | `meridian idle status --json`, `meridian idle keepwarm status ...` | Rebuilds stage and chained-prompt timers from the stored schedule of this session's open stretch, skipping stages already done. |
+| `turn.complete` without `agentId` | `meridian idle arm --harness claude --session <id> [--wake] [--prompt-nonce <nonce>] [--prompt-reply=<text>] [--background-tasks=<json>] [--user-text=...] [--assistant-text=...]` | A main-loop turn ended; the arm also records `activity` idle. Core parses any `--prompt-reply` against the pending prompt's nonce and returns `prompt_action` (`schedule`, `compact`, or `end`) alongside the stretch schedule. Non-return, non-prompt turns pass `--wake`. |
 | `classic.Notification` with `notification_type = "permission_prompt"` | `meridian idle needs-permission --harness claude --message <text>` | Claude reports that a main-loop or background-subagent permission prompt is still unanswered. Meridian forwards one stateless `notify.needs_permission` notice; other notification types are ignored. |
 | `prompt.submit` or `command.run` with origin `composer` (or `bridge`, the user's phone) | `meridian idle return --harness claude --session <id> --user-prompt` | The user is back. Timers are cancelled first, synchronously. |
-| timer: push, warn | `meridian idle fire push\|warn …` | Core sends the notification itself. The mod only reports that the timer fired. |
-| `fire warn` answers `act` with `remind: true` | `$.prompt.submit` (state reminder) | The cache warning fired and core wants the session's recorded state brought up to date. See State reminder. |
-| `fire warn` answers `act` without `remind`, keepwarm on | `$.prompt.submit` (ping 1) | The cache warning fired and the user opted in: keep the cache warm. See Keepwarm. |
-| `turn.start`, `turn.complete`, `tool.check` (main loop) | none beyond the above | Find the ping's or reminder's turn by its nonce, read its reply, and deny tools that change anything while a ping runs. |
+| timer: push, warn | `meridian idle fire push\|warn …` | Core sends the notification itself and returns `prompt_action: "send"` when a state reminder or keepwarm ping is due. |
+| prompt due (`fire warn` or chained timer) | `meridian idle keepwarm claim --harness claude --session <id> --stretch <n> [--context-tokens <n>] --can-compact` then `$.prompt.submit` | After waiting for a quiet prompt box using local signals only, the mod reports context tokens and claims the slot from core, which decides `compact-now` eligibility, reserves the slot, and renders the prompt text. |
+| `session.compact` (main conversation, non-`precompute`) or cold deadline | `meridian idle keepwarm end --harness claude --session <id> --stretch <n> --reason=...` | Ends the stretch's prompts in core. |
+| `/keepwarm [on\|off]` | `meridian idle keepwarm on\|off\|toggle --harness claude --session <id>` | Persists the session's keepwarm override in core. |
+| `turn.start`, `turn.complete`, `tool.check` (main loop) | none beyond the above | Recognize prompt turns by their `[meridian-idle ... <nonce>]` header (surviving hot reloads between submit and `turn.start`) and deny non-read-only tools while a ping runs. |
 | `prompt.edit`, `prompt.change`, `turn.complete` (main loop) | none | Remember when the prompt box was last touched or a turn last ended, so every injected prompt waits for a quiet box. |
 
 Injected prompts (`task-notification`, `peer`, `plugin`, `sdk`, scheduled
@@ -82,27 +78,24 @@ its reply ends with the model's choice (below).
 
 With keepwarm on the reminder takes ping 1's slot (its turn warms the cache
 too) and pings 2 and on follow as usual. With keepwarm off it is one unrequested
-turn and takes no slot. Core claims the warning once per stretch, so the mod
-keeps the reminder as owed in its own stretch record (`reminder` in `$.state`)
-until it is submitted. The warn timer sends it; if a main-loop turn is running
-then, or a guard holds it, the stretch's next prompt is the reminder instead of a
-ping: the next arm schedules it one `lead` later, with keepwarm on or off, and a
-reload recovers the stretch and does the same. The count and the flag are written
-before the submit, so a reload cannot send it twice. The cold-cache deadline still
-applies, and a stop, compaction or cold cache that ends the stretch's prompts
-also drops it.
+turn and takes no slot. Core persists the prompt cycle in
+`~/.meridian/idle/keepwarm/<harness>-<session>.json` so the owed reminder and
+slot count survive restarts, resumes, and hot reloads. Core reserves the slot
+and writes `pending_prompt` before the mod submits the prompt, so a crash or
+reload cannot send a prompt twice. The cold-cache deadline still applies, and a
+stop, compaction or cold cache that ends the stretch's prompts also drops it.
 
 The reminder says its turn keeps the cache warm while the user is away. If it
-offers a choice, the reply's last line selects it:
+offers a choice, core parses the reply's last line:
 
 - `compact-now`: offered only when the latest response reports at least
-  `compact_min_tokens` of input (100,000 by default). The mod gets the setting
-  from `idle config` and the count, including cache reads and writes, from
-  `$.session.usage()`. With unknown usage it doesn't offer or act on the choice.
+  `compact_min_tokens` of input (100,000 by default). The mod reports the token
+  count from `$.session.usage()` to `meridian idle keepwarm claim`; core checks
+  `compact_min_tokens` and renders the prompt. With unknown usage core doesn't
+  offer or act on the choice.
   The reminder says to choose it only after recording enough to resume.
 - `stop-waiting`: offered only with keepwarm on. Ends the stretch's prompts, as
-  on a ping. The mod obeys it on any prompt; with keepwarm off there is nothing
-  more to stop.
+  on a ping.
 - anything else: keep waiting.
 
 Pings do not offer `compact-now` and ignore it: they change nothing, so the
@@ -130,27 +123,20 @@ already ended either way. `state_reminder = false` turns all of this off.
 ## Keepwarm
 
 Runs only in an interactive primary session. Starts at `[idle] keepwarm` (default
-off; `[harness.claude.idle] keepwarm` overrides it), which arrives in the
-`idle config` reply; the mod reads no config itself. A `keepwarm_pings` of 0 or
-less arrives as `keepwarm: false` with the default count, so `/keepwarm on`
-still works for the session. `/keepwarm on|off` (or a
-toggle) overrides it for the session; the model cannot turn it on. A restart, a
-resume or `/clear` drops the override (`$.state` is reset) and the configured
-default applies again; a hot reload keeps it.
+off; `[harness.claude.idle] keepwarm` overrides it). `/keepwarm on|off` (or a
+toggle) calls `meridian idle keepwarm` to persist the override for this session
+in `~/.meridian/idle/keepwarm/`; the model cannot turn it on. The override
+persists across restarts and `--continue`/resumes of the same session, and
+resets to the configured default on `/clear` (which starts a new session id).
 
 With it on, the cache warning (core's `warn` stage, `idle.warn_minutes` before
 the cache expires) is followed by a prompt that keeps the cache warm: ping 1
-when `fire warn` answers `act`, then up to `keepwarm_pings - 1` more. Core fires
-the warning once per stretch, so the mod times the later pings itself: `lead`
-(the gap core placed between the turn and the warning, taken from the arm that
-placed it) after each later main-loop arm of the same stretch, and only once the
-stretch's warning acted (`warned` in `$.state`; a warning core skipped starts no
-pings). A new main-loop arm replaces the timer and a user return cancels it. A
-stretch's record keeps the `limit` it started with (the resolved
-`keepwarm_pings` at that moment, so a config change applies from the next
-stretch), and `warned`; every way its pings end writes `sent = limit`, and the
-count is taken before each submit, so a reload can cost a ping but never add
-one. Pings send no notification.
+when `fire warn` answers `act`, then up to `keepwarm_pings - 1` more. Core owns
+the stretch's prompt state and returns `prompt_action: "schedule"` with
+`next_prompt_at` and `prompt_cold_at` on each later main-loop arm after a
+warning that acted. A new main-loop arm replaces the timer and a user return
+cancels it. Core reserves the slot before each submit, so a reload or crash can
+cost a ping but never add one. Pings send no notification.
 
 - **Quiet box.** A prompt is submitted only after the prompt box has been empty
   and untouched, and no main-loop turn has ended, for 10 s. Every check before the submit stops 1 minute before

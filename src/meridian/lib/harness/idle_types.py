@@ -40,7 +40,7 @@ class BackgroundTask:
 class IdleEvent:
     """One harness observation relevant to an idle stretch."""
 
-    kind: Literal["turn_end", "user_prompt"]
+    kind: Literal["turn_end", "user_prompt", "compaction"]
     harness_session_id: str
     turn_id: str | None
     implies_return: bool = False
@@ -52,14 +52,14 @@ class IdleEvent:
     last_assistant_text: str | None = None
     provider: str | None = None
     background_tasks: tuple[BackgroundTask, ...] = ()
-    # The turn received a prompt from PromptSink, even if there was no text reply.
-    prompt_delivered: bool = False
+    # Non-return, non-prompt wake turn (message or finished spawn).
+    wake: bool = False
+    # Nonce of the Meridian idle prompt observed in this turn, if pure prompt turn.
+    prompt_nonce: str | None = None
     # Every reply without a tool call from a turn that answered a prompt Meridian sent through
     # ``PromptSink`` (a keepwarm ping or the state reminder); core reads its choice from them.
     # All of them, since a ``Stop`` continuation (restarting the watcher) answers last.
     prompt_replies: tuple[str, ...] = ()
-    # These replies answered a reminder that offered compaction, never an ordinary ping.
-    compact_offered: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,13 +109,28 @@ class IdleSensor(Protocol):
 
 
 @dataclass(frozen=True)
-class SendOutcome:
-    """Result of attempting to queue an idle prompt."""
+class Refusal:
+    """Why the session can't take a prompt now, and whether waiting can change that."""
 
-    sent: bool
-    refused_reason: str | None = None
-    retryable: bool = True
-    compact_skip_reason: str | None = None
+    reason: str
+    retryable: bool
+
+
+@dataclass(frozen=True)
+class PromptFacts:
+    """Harness-observed facts checked before core claims a prompt slot."""
+
+    refusal: Refusal | None = None
+    context_tokens: int | None = None
+    can_compact: bool = False
+    compact_unavailable_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class SendOutcome:
+    """Result of delivering an already-claimed prompt: sent when ``refusal`` is None."""
+
+    refusal: Refusal | None = None
 
 
 @runtime_checkable
@@ -123,20 +138,21 @@ class PromptSink(Protocol):
     """A sensor whose harness takes a prompt from Meridian at the cache warning: the state
     reminder, and keepwarm pings. Sensors without it get neither.
 
-    ``stop_offered`` says the prompt may end with ``stop-waiting`` (keepwarm is on). Returns
-    a ``SendOutcome``: a prompt the harness could not deliver (no way to wake the session)
-    spends no keepwarm slot and reports why. ``expires_at`` is the epoch millisecond the cache
-    goes cold: a prompt still undelivered then is worth nothing and the harness drops it.
-    A reminder can offer compaction only with at least ``compact_min_tokens`` of known context.
+    ``prompt_facts`` reports whether the session can accept a prompt now and (for reminders)
+    its latest context token count and compaction capability, before core claims a slot.
+    ``send`` delivers an already-claimed prompt with core's ``nonce`` and rendered ``text``.
+    ``expires_at`` is the epoch millisecond the cache goes cold: a prompt still undelivered
+    then is worth nothing and the harness drops it.
     """
+
+    async def prompt_facts(self, kind: Literal["reminder", "ping"]) -> PromptFacts: ...
 
     async def send(
         self,
-        kind: Literal["reminder", "ping"],
         *,
-        stop_offered: bool,
+        nonce: str,
+        text: str,
         expires_at: int,
-        compact_min_tokens: int,
     ) -> SendOutcome: ...
 
     async def end_waiting(
@@ -199,7 +215,9 @@ __all__ = [
     "IdleSensorContext",
     "NativeIdleHook",
     "PinnedIdleSession",
+    "PromptFacts",
     "PromptSink",
+    "Refusal",
     "SendOutcome",
     "SidecarContext",
 ]

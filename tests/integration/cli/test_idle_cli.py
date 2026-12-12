@@ -422,3 +422,119 @@ def test_idle_config_keepwarm(
     )
     assert isinstance(reply, dict)
     assert (reply["keepwarm"], reply["keepwarm_pings"]) == expected
+
+
+@pytest.mark.integration
+def test_idle_keepwarm_cli_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _idle_env(tmp_path)
+    identity = ("--harness", "claude", "--session", "kw-sess")
+    clock = FakeClock(start=1_000_000)
+    monkeypatch.setattr(idle_cmd, "RealClock", lambda: clock)
+
+    assert _json_success(tmp_path, env, "idle", "keepwarm", "status", *identity) == {
+        "on": False,
+        "sent": 0,
+        "limit": 3,
+    }
+    assert _json_success(tmp_path, env, "idle", "keepwarm", "on", *identity) == {
+        "on": True,
+        "sent": 0,
+        "limit": 3,
+    }
+    assert _json_success(tmp_path, env, "idle", "keepwarm", "toggle", *identity) == {
+        "on": False,
+        "sent": 0,
+        "limit": 3,
+    }
+    assert _json_success(tmp_path, env, "idle", "keepwarm", "on", *identity) == {
+        "on": True,
+        "sent": 0,
+        "limit": 3,
+    }
+
+    armed = _json_success(tmp_path, env, "idle", "arm", *identity, "--ttl", "1200")
+    assert isinstance(armed, dict)
+    warn_at = armed["warn_at"]
+    assert isinstance(warn_at, int)
+    clock.advance((warn_at - int(clock.time() * 1000)) / 1000)
+
+    fired = _json_success(
+        tmp_path,
+        env,
+        "idle",
+        "fire",
+        "warn",
+        *identity,
+        "--stretch",
+        "1",
+        "--anchor",
+        "1",
+    )
+    assert isinstance(fired, dict)
+    assert fired["decision"] == "act"
+    assert fired["remind"] is True
+    assert fired["prompt_action"] == "send"
+    assert fired["prompt_kind"] == "reminder"
+
+    claimed = _json_success(
+        tmp_path,
+        env,
+        "idle",
+        "keepwarm",
+        "claim",
+        *identity,
+        "--stretch",
+        "1",
+        "--context-tokens",
+        "120000",
+        "--can-compact",
+    )
+    assert isinstance(claimed, dict)
+    assert claimed["action"] == "send"
+    assert claimed["kind"] == "reminder"
+    assert claimed["slot"] == 1
+    assert claimed["compact_offered"] is True
+    assert claimed["stop_offered"] is True
+    nonce = claimed["nonce"]
+    assert isinstance(nonce, str) and len(nonce) == 12
+    assert f"[meridian-idle state-reminder {nonce}]" in str(claimed["text"])
+
+    # Keepwarm state lives under idle/keepwarm/ and does not pollute idle status.
+    kw_file = Path(env["MERIDIAN_HOME"]) / "idle" / "keepwarm" / "claude-kw-sess.json"
+    assert kw_file.is_file()
+    status_rows = _json_success(tmp_path, env, "idle", "status", "--json")
+    assert isinstance(status_rows, list) and len(status_rows) == 1
+
+    # Replying compact-now returns prompt_action=compact with instructions.
+    compacting = _json_success(
+        tmp_path,
+        env,
+        "idle",
+        "arm",
+        *identity,
+        "--ttl",
+        "1200",
+        "--prompt-nonce",
+        nonce,
+        "--prompt-reply=Updated.\ncompact-now",
+    )
+    assert isinstance(compacting, dict)
+    assert compacting["prompt_action"] == "compact"
+    assert isinstance(compacting["compact_instructions"], str)
+    assert isinstance(compacting["compact_deadline_ms"], int)
+
+    # A second stretch tests keepwarm end.
+    _json_success(tmp_path, env, "idle", "return", *identity, "--user-prompt")
+    _json_success(tmp_path, env, "idle", "arm", *identity, "--ttl", "1200")
+    ended = _json_success(
+        tmp_path,
+        env,
+        "idle",
+        "keepwarm",
+        "end",
+        *identity,
+        "--stretch",
+        "2",
+        "--reason=compaction (auto)",
+    )
+    assert ended == {"ended": True, "notify_end": True, "reason": "compaction (auto)"}

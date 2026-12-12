@@ -4,9 +4,9 @@ import logging
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
@@ -21,8 +21,14 @@ from meridian.lib.harness.idle_types import (
     NativeIdleHook,
     PinnedIdleSession,
 )
+from meridian.lib.idle import keepwarm as keepwarm_policy
 from meridian.lib.idle.excerpts import trim_turn_excerpts
 from meridian.lib.idle.guards import DecisionKind, GuardFacts, decide
+from meridian.lib.idle.keepwarm import (
+    ClaimResult,
+    EndPromptsResult,
+    KeepwarmStatusResult,
+)
 from meridian.lib.idle.messages import (
     NEEDS_PERMISSION_EVENT,
     STAGE_EVENTS,
@@ -39,6 +45,10 @@ from meridian.lib.state.idle_store import (
     IdleState,
     IdleStore,
     IdleStoreReader,
+    KeepwarmState,
+    KeepwarmStore,
+    KeepwarmStoreReader,
+    PromptKind,
     Stage,
 )
 from meridian.lib.state.paths import resolve_project_runtime_root_or_none
@@ -47,6 +57,7 @@ from meridian.lib.state.user_paths import get_user_home
 from meridian.plugin_api.types import HookEventName, Notification
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
 class NotifySender(Protocol):
@@ -124,15 +135,20 @@ class ArmResult:
     warn_at: int | None = None
     reason: str | None = None
     push_held: str | None = None
+    prompt_action: Literal["schedule", "compact", "end"] | None = None
+    next_prompt_at: int | None = None
+    prompt_cold_at: int | None = None
+    prompt_kind: PromptKind | None = None
+    compact_deadline_ms: int | None = None
+    compact_instructions: str | None = None
+    end_reason: str | None = None
+    notify_end: bool | None = None
 
     def to_wire(self) -> dict[str, object]:
         payload: dict[str, object] = {"stretch": self.stretch, "anchor": self.anchor}
-        for field in ("push_at", "warn_at", "push_held"):
-            value = getattr(self, field)
-            if value is not None:
-                payload[field] = value
-        if self.reason is not None:
-            payload["reason"] = self.reason
+        for key, value in asdict(self).items():
+            if key not in ("stretch", "anchor") and value is not None:
+                payload[key] = value
         return payload
 
 
@@ -151,11 +167,19 @@ class FireResult:
     reason: str
     # The adapter should ask the model to record its state, in its work item if it has one.
     remind: bool = False
+    prompt_action: Literal["send", "end"] | None = None
+    prompt_kind: PromptKind | None = None
+    prompt_cold_at: int | None = None
+    end_reason: str | None = None
+    notify_end: bool | None = None
 
     def to_wire(self) -> dict[str, object]:
         payload: dict[str, object] = {"decision": self.decision, "reason": self.reason}
         if self.remind:
             payload["remind"] = True
+        for key, value in asdict(self).items():
+            if key not in ("decision", "reason", "remind") and value is not None:
+                payload[key] = value
         return payload
 
 
@@ -300,6 +324,7 @@ class IdleService:
         self,
         *,
         store: IdleStoreReader | None = None,
+        keepwarm_store: KeepwarmStoreReader | None = None,
         config: MeridianConfig | None = None,
         env: Mapping[str, str] | None = None,
         now_ms: Callable[[], int] = _default_now_ms,
@@ -316,6 +341,9 @@ class IdleService:
         self.config = config if config is not None else load_config(self.project_root)
         self._now_ms = now_ms
         self.store = store if store is not None else IdleStore(now_ms=now_ms)
+        self.keepwarm_store: KeepwarmStoreReader = (
+            keepwarm_store if keepwarm_store is not None else KeepwarmStore(now_ms=now_ms)
+        )
         self._notify_sender = notify_sender or self._emit
         self._detect_ttl = detect_ttl
         self._native_idle_hook = native_idle_hook
@@ -343,7 +371,11 @@ class IdleService:
         last_assistant_text: str | None = None,
         provider: str | None = None,
         background_tasks: Sequence[BackgroundTask] = (),
+        wake: bool = False,
+        prompt_nonce: str | None = None,
+        prompt_replies: Sequence[str] = (),
     ) -> ArmResult:
+        _ = wake  # Used in PR 2 for wake-after-warning cycle resets.
         config_result = self.config_for(harness)
         if not config_result.enabled:
             return ArmResult(None, None, reason=config_result.reason)
@@ -372,7 +404,7 @@ class IdleService:
         else:
             user_excerpt, assistant_excerpt = None, None
         now_ms = self._now_ms()
-        wake = expected_wake(
+        expected = expected_wake(
             background_tasks,
             now_ms=now_ms,
             default_yield_seconds=self.config.wait_yield_seconds_for_harness(harness),
@@ -410,7 +442,7 @@ class IdleService:
                 resolved_ttl,
                 policy,
                 push_delay_seconds=push_delay(now_ms, owed_since_ms, policy),
-                wake=wake,
+                wake=expected,
             )
             next_state = IdleState(
                 harness=harness,
@@ -436,7 +468,25 @@ class IdleService:
                 done=done,
                 updated_at_ms=now_ms,
             )
-            return next_state, _result_for_state(next_state, push_held=wake.certain)
+            base_result = _result_for_state(next_state, push_held=expected.certain)
+
+            # Fixed lock order: IdleState lock (held by self.store.mutate) -> KeepwarmState lock.
+            outcome = self.keepwarm_store.mutate(
+                harness,
+                session,
+                lambda kw: keepwarm_policy.on_arm(
+                    kw,
+                    next_state,
+                    default_on=policy.keepwarm,
+                    limit=policy.keepwarm_pings,
+                    warn_minutes=policy.warn_minutes,
+                    warn_at=base_result.warn_at,
+                    now_ms=now_ms,
+                    prompt_nonce=prompt_nonce,
+                    prompt_replies=prompt_replies,
+                ),
+            )
+            return next_state, replace(base_result, **asdict(outcome))
 
         return self.store.mutate(harness, session, transition)
 
@@ -543,9 +593,123 @@ class IdleService:
                 state=claimed_state,
                 policy=policy,
             )
-        if stage == "warn" and result.decision == "act" and policy.state_reminder:
-            result = replace(result, remind=True)
+        if stage == "warn" and result.decision == "act" and claimed_state is not None:
+            warn_now_ms = self._now_ms()
+            warn_outcome = self._mutate_keepwarm(
+                harness,
+                session,
+                lambda current, kw: (
+                    (None, None)
+                    if current is None or not current.stretch_open or current.stretch != stretch
+                    else keepwarm_policy.on_warn(
+                        kw,
+                        claimed_state,
+                        default_on=policy.keepwarm,
+                        limit=policy.keepwarm_pings,
+                        warn_minutes=policy.warn_minutes,
+                        state_reminder=policy.state_reminder,
+                        now_ms=warn_now_ms,
+                    )
+                ),
+            )
+            result = replace(
+                result,
+                remind=policy.state_reminder,
+                **(asdict(warn_outcome) if warn_outcome is not None else {}),
+            )
         return result
+
+    def _mutate_keepwarm(
+        self,
+        harness: str,
+        session: str,
+        fn: Callable[[IdleState | None, KeepwarmState | None], tuple[KeepwarmState | None, _T]],
+    ) -> _T:
+        """Run ``fn`` under the fixed ``IdleState`` -> ``KeepwarmState`` lock order."""
+
+        def under_idle(current: IdleState | None) -> tuple[IdleState | None, _T]:
+            return None, self.keepwarm_store.mutate(harness, session, lambda kw: fn(current, kw))
+
+        return self.store.mutate(harness, session, under_idle)
+
+    def claim_prompt(
+        self,
+        *,
+        harness: str,
+        session: str,
+        stretch: int,
+        context_tokens: int | None = None,
+        can_compact: bool = True,
+        compact_unavailable_reason: str | None = None,
+    ) -> ClaimResult:
+        if stretch < 1:
+            raise ValueError("stretch must be greater than zero")
+        if context_tokens is not None and context_tokens < 0:
+            raise ValueError("context_tokens must be zero or greater")
+        policy = resolve_policy(harness, self.config, self.env)
+        now_ms = self._now_ms()
+        return self._mutate_keepwarm(
+            harness,
+            session,
+            lambda current, kw: keepwarm_policy.claim(
+                kw,
+                current,
+                stretch=stretch,
+                warn_minutes=policy.warn_minutes,
+                compact_min_tokens=policy.compact_min_tokens,
+                now_ms=now_ms,
+                context_tokens=context_tokens,
+                can_compact=can_compact,
+                compact_unavailable_reason=compact_unavailable_reason,
+            ),
+        )
+
+    def end_prompts(
+        self,
+        *,
+        harness: str,
+        session: str,
+        stretch: int,
+        reason: str,
+    ) -> EndPromptsResult:
+        if stretch < 1:
+            raise ValueError("stretch must be greater than zero")
+        return self._mutate_keepwarm(
+            harness,
+            session,
+            lambda current, kw: keepwarm_policy.end(kw, current, stretch=stretch, reason=reason),
+        )
+
+    def keepwarm_control(
+        self,
+        *,
+        harness: str,
+        session: str,
+        action: Literal["status", "on", "off", "toggle"] = "status",
+    ) -> KeepwarmStatusResult:
+        policy = resolve_policy(harness, self.config, self.env)
+        if action == "status":
+            return keepwarm_policy.status_result(
+                self.keepwarm_store.read(harness, session),
+                self.store.read(harness, session),
+                default_on=policy.keepwarm,
+                limit=policy.keepwarm_pings,
+            )
+        now_ms = self._now_ms()
+        return self._mutate_keepwarm(
+            harness,
+            session,
+            lambda current, kw: keepwarm_policy.control(
+                kw,
+                current,
+                harness=harness,
+                session=session,
+                action=action,
+                default_on=policy.keepwarm,
+                limit=policy.keepwarm_pings,
+                now_ms=now_ms,
+            ),
+        )
 
     def _send_stage_notice(
         self,
@@ -639,7 +803,7 @@ class IdleService:
         *,
         harness: str,
         ttl_seconds: int | None = None,
-    ) -> ArmResult | ReturnResult:
+    ) -> ArmResult | ReturnResult | EndPromptsResult:
         if event.kind == "turn_end":
             resolved_ttl = event.ttl_seconds if ttl_seconds is None else ttl_seconds
             return self.arm(
@@ -654,6 +818,19 @@ class IdleService:
                 last_assistant_text=event.last_assistant_text,
                 provider=event.provider,
                 background_tasks=event.background_tasks,
+                wake=event.wake,
+                prompt_nonce=event.prompt_nonce,
+                prompt_replies=event.prompt_replies,
+            )
+        if event.kind == "compaction":
+            current = self.store.read(harness, event.harness_session_id)
+            if current is None or not current.stretch_open:
+                return EndPromptsResult(ended=False, notify_end=False)
+            return self.end_prompts(
+                harness=harness,
+                session=event.harness_session_id,
+                stretch=current.stretch,
+                reason="The conversation was compacted automatically.",
             )
         return self.return_(
             harness=harness,
@@ -732,10 +909,13 @@ def close_on_launch(*, harness: str, session: str, env: Mapping[str, str]) -> No
 
 __all__ = [
     "ArmResult",
+    "ClaimResult",
     "ConfigResult",
+    "EndPromptsResult",
     "FireResult",
     "IdlePolicyConfig",
     "IdleService",
+    "KeepwarmStatusResult",
     "NotifySender",
     "ReturnResult",
     "close_on_launch",

@@ -14,8 +14,9 @@ from meridian.lib.harness.idle_types import (
     PromptSink,
     SidecarContext,
 )
-from meridian.lib.idle.keepwarm import Keepwarm
+from meridian.lib.idle.keepwarm import EndPromptsResult
 from meridian.lib.idle.service import ArmResult, IdleService
+from meridian.lib.idle.sidecar_keepwarm import Keepwarm
 from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
 from meridian.lib.observability.debug_tracer import DebugTracer
 from meridian.lib.state.idle_store import IdleState, Stage
@@ -203,7 +204,7 @@ class _Coordinator:
                     anchor=arm.anchor,
                 )
                 if stage == "warn" and fired.decision == "act" and self.keepwarm is not None:
-                    await self.keepwarm.on_warn(arm, remind=fired.remind, due_ms=deadline)
+                    await self.keepwarm.on_warn(arm, fired)
             self.step_handled("stage")
 
     async def _drive_safely(self, arm: ArmResult) -> None:
@@ -232,6 +233,10 @@ class _Coordinator:
             await self.cancel_schedule()
             if self.keepwarm is not None:
                 await self.keepwarm.close(reason="the user returned")
+            return
+        if isinstance(result, EndPromptsResult):
+            if self.keepwarm is not None:
+                await self.keepwarm.on_compaction(result)
             return
         if isinstance(result, ArmResult):
             # The record first: the arm may start the stage timer that reads it.
@@ -284,6 +289,7 @@ async def run(
     error_reporter: SensorErrorReporter | None = None,
     detect_ttl: DetectIdleTtl | None = None,
     step_handled: StepHandled = _ignore_step,
+    reattach: bool = False,
 ) -> None:
     """Drive idle policy until launcher teardown; contain every sensor failure.
 
@@ -327,21 +333,39 @@ async def run(
         )
     tasks: set[asyncio.Task[None]] = set()
     if external_events:
-        try:
-            initial = await asyncio.to_thread(
-                resolved_service.arm,
-                harness=str(ctx.harness_id),
-                session=ctx.harness_session_id,
-            )
-            # This first state is an identity pin, not an observed idle turn.
-            # Remember its version so polling ignores it until an external
-            # event advances the anchor or stretch.
-            if initial.stretch is not None and initial.anchor is not None:
-                coordinator.schedule_key = (initial.stretch, initial.anchor)
-        except asyncio.CancelledError:
-            raise
-        except BaseException as exc:
-            resolved_error_reporter.record(phase="external_start", error=exc)
+        reattached = False
+        if reattach:
+            try:
+                states = await asyncio.to_thread(
+                    resolved_service.status,
+                    harness=str(ctx.harness_id),
+                    session=ctx.harness_session_id,
+                )
+                if states:
+                    await coordinator.apply_state(states[0])
+                    if coordinator.keepwarm is not None:
+                        await coordinator.keepwarm.recover()
+                    reattached = True
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                resolved_error_reporter.record(phase="external_start", error=exc)
+        if not reattached:
+            try:
+                initial = await asyncio.to_thread(
+                    resolved_service.arm,
+                    harness=str(ctx.harness_id),
+                    session=ctx.harness_session_id,
+                )
+                # This first state is an identity pin, not an observed idle turn.
+                # Remember its version so polling ignores it until an external
+                # event advances the anchor or stretch.
+                if initial.stretch is not None and initial.anchor is not None:
+                    coordinator.schedule_key = (initial.stretch, initial.anchor)
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                resolved_error_reporter.record(phase="external_start", error=exc)
         tasks.add(asyncio.create_task(_poll_store(coordinator, poll_seconds)))
     tasks.add(asyncio.create_task(_consume_events(sensor, coordinator)))
     try:

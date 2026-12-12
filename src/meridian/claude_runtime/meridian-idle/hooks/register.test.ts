@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
-import { COMPACT_INSTRUCTIONS, parseChoice } from './keepwarm'
+const COMPACT_INSTRUCTIONS = 'Keep what is needed to resume.'
 
 type Host = {
   calls: string[][]
@@ -47,6 +47,7 @@ function host(): Host {
       return: { stretch_closed: true },
       fire: { decision: 'act', reason: 'guards-passed' },
       status: [],
+      keepwarm: { on: false, sent: 0, limit: 3 },
     },
   }
 }
@@ -245,7 +246,7 @@ test('a completed turn arms every returned deadline and fires each at its time',
   await clock.advance(20_000)
 
   expect(calls(h, 'arm')).toEqual([
-    ['arm', '--harness', 'claude', '--session', 'sess-1', '--assistant-text=done', '--interactive'],
+    ['arm', '--harness', 'claude', '--session', 'sess-1', '--assistant-text=done', '--wake', '--interactive'],
   ])
   expect(calls(h, 'fire')).toEqual([
     ['fire', 'push', '--harness', 'claude', '--session', 'sess-1', '--stretch', '1', '--anchor', '1', '--interactive'],
@@ -307,7 +308,7 @@ test('reload recovery skips completed stages and an absorbed arm keeps its timer
 
   expect(calls(h, 'status')).toEqual([['status', '--json', '--interactive']])
   expect(calls(h, 'arm')).toEqual([
-    ['arm', '--harness', 'claude', '--session', 'sess-1', '--assistant-text=done', '--interactive'],
+    ['arm', '--harness', 'claude', '--session', 'sess-1', '--assistant-text=done', '--wake', '--interactive'],
   ])
   expect(calls(h, 'fire').map(args => args[1])).toEqual(['warn'])
   expect(calls(h, 'fire')[0]).toEqual([
@@ -441,26 +442,154 @@ test('only permission prompts are forwarded and a failing CLI does not fail the 
 const IDLE_COMMAND = { command: 'meridian-idle', origin: COMPOSER, presentation: { isFullscreen: true, columns: 80 } } as const
 const KEEPWARM_COMMAND = { command: 'keepwarm', origin: COMPOSER, presentation: { isFullscreen: true, columns: 80 } } as const
 const LEAD = 20_000
+const WARN_MS = 10 * 60_000
+const EXPIRY_MARGIN_MS = 60_000
 const SUMMARY = { role: 'user', text: 'summary', toolUses: [] } as const
 const COMPACTION = { messages: [SUMMARY] } as never
 
-/** A fake core: the first arm places the warning LEAD ahead, later arms place nothing, and a return opens a new stretch. */
-function keepwarmHost(lead = LEAD): Host {
+/**
+ * A fake Meridian core implementing the `idle arm|fire|return|keepwarm` CLI contract.
+ * Keeps per-stretch prompt state so the mod's host observation, quiet window, tool denial,
+ * compaction wait, and reload recovery are tested end-to-end against the new CLI contract.
+ */
+function keepwarmHost(lead = LEAD, opts: { remind?: boolean; keepwarm?: boolean; limit?: number; minTokens?: number } = {}): Host {
   const h = host()
+  const limit = opts.limit ?? 3
+  const minTokens = opts.minTokens ?? 100_000
+  let now = START + 2000
   let armed = 0
   let stretch = 1
-  h.reply.arm = () => {
-    armed += 1
-    return armed === 1 ? { stretch, anchor: armed, warn_at: START + 2000 + lead } : { stretch, anchor: armed }
+  let on = opts.keepwarm ?? false
+  let sent = 0
+  let warned = false
+  let ended = false
+  let reminderOwed = false
+  let pending: { nonce: string; kind: 'ping' | 'reminder'; compactOffered: boolean } | undefined
+  let nonceSeq = 0
+  let coldAt = 0
+
+  h.reply.config = { enabled: true, warn_minutes: WARN_MS / 60_000, keepwarm: on, keepwarm_pings: limit, compact_min_tokens: minTokens }
+
+  const nextKind = (): 'reminder' | 'ping' | undefined => {
+    if (ended || (on && sent >= limit)) return undefined
+    if (reminderOwed) return 'reminder'
+    return on ? 'ping' : undefined
   }
+
+  h.reply.arm = (args: string[]) => {
+    armed += 1
+    const warnAt = armed === 1 ? START + 2000 + lead : undefined
+    const nonce = flag(args, '--prompt-nonce')
+    const replyArg = args.find((a: string) => a.startsWith('--prompt-reply='))?.slice('--prompt-reply='.length)
+    const base: Record<string, unknown> = { stretch, anchor: armed, ...(warnAt !== undefined ? { warn_at: warnAt } : {}) }
+    if (nonce !== undefined && pending !== undefined && pending.nonce === nonce) {
+      const wasCompact = pending.compactOffered
+      pending = undefined
+      const lastLine = (replyArg ?? '').trim().split('\n').at(-1)?.trim().replace(/^[`"']|[`"']$/g, '') ?? ''
+      if (!ended) {
+        if (lastLine === 'compact-now' && wasCompact) {
+          ended = true
+          reminderOwed = false
+          return { ...base, prompt_action: 'compact', compact_deadline_ms: now + lead + WARN_MS - EXPIRY_MARGIN_MS, compact_instructions: COMPACT_INSTRUCTIONS }
+        }
+        if (lastLine === 'stop-waiting') {
+          ended = true
+          reminderOwed = false
+          return { ...base, prompt_action: 'end', end_reason: 'You chose stop-waiting.', notify_end: true }
+        }
+        if (nextKind() === undefined) {
+          ended = true
+          reminderOwed = false
+          return { ...base, prompt_action: 'end', end_reason: 'Meridian has no more idle prompts for this stretch.', notify_end: true }
+        }
+      }
+    }
+    const kind = nextKind()
+    if (!ended && warned && warnAt === undefined && kind !== undefined) {
+      const nextPromptAt = now + lead
+      coldAt = nextPromptAt + WARN_MS - EXPIRY_MARGIN_MS
+      return { ...base, prompt_action: 'schedule', next_prompt_at: nextPromptAt, prompt_cold_at: coldAt, prompt_kind: kind }
+    }
+    return base
+  }
+
+  h.reply.fire = (args: string[]) => {
+    if (args[1] !== 'warn') return { decision: 'act', reason: 'guards-passed' }
+    warned = true
+    if (opts.remind) reminderOwed = true
+    coldAt = START + 2000 + lead + WARN_MS - EXPIRY_MARGIN_MS
+    const kind = nextKind()
+    if (kind !== undefined) {
+      return { decision: 'act', reason: 'guards-passed', remind: opts.remind === true, prompt_action: 'send', prompt_kind: kind, prompt_cold_at: coldAt }
+    }
+    ended = true
+    return { decision: 'act', reason: 'guards-passed', prompt_action: 'end', end_reason: 'Meridian has no more idle prompts for this stretch.', notify_end: true }
+  }
+
   h.reply.return = () => {
     stretch += 1
+    sent = 0
+    warned = false
+    ended = false
+    reminderOwed = false
+    pending = undefined
     return { stretch_closed: true }
   }
+
+  h.reply.keepwarm = (args: string[]) => {
+    const sub = args[1]
+    if (sub === 'status') return { on, sent, limit, stretch }
+    if (sub === 'on') { on = true; return { on, sent, limit, stretch } }
+    if (sub === 'off') { on = false; return { on, sent, limit, stretch } }
+    if (sub === 'toggle') { on = !on; return { on, sent, limit, stretch } }
+    if (sub === 'end') {
+      ended = true
+      reminderOwed = false
+      pending = undefined
+      return { ended: true, notify_end: true, reason: args.find((a: string) => a.startsWith('--reason='))?.slice('--reason='.length) }
+    }
+    if (sub === 'claim') {
+      const kind = nextKind()
+      if (!warned || ended || kind === undefined) return { action: 'skip', reason: 'no-prompt-due' }
+      const rawTokens = flag(args, '--context-tokens')
+      const tokens = rawTokens !== undefined ? Number(rawTokens) : undefined
+      let compactOffered = false
+      let compactSkipReason: string | null = null
+      if (kind === 'reminder') {
+        if (tokens === undefined) compactSkipReason = 'context token count unavailable'
+        else if (tokens < minTokens) compactSkipReason = `context ${tokens} tokens below compact_min_tokens ${minTokens}`
+        else compactOffered = true
+      }
+      const slot = on ? sent + 1 : 0
+      if (on) sent = slot
+      reminderOwed = false
+      nonceSeq += 1
+      const nonce = nonceSeq.toString(16).padStart(12, '0')
+      pending = { nonce, kind, compactOffered }
+      const text = kind === 'ping'
+        ? `[meridian-idle keepwarm ${nonce}]\n\nWaiting for the user, keeping warm.`
+        : `[meridian-idle state-reminder ${nonce}]\n\nRun \`meridian work show\`.${compactOffered ? ' compact-now' : ''}${on ? ' stop-waiting' : ''}`
+      return { action: 'send', kind, nonce, slot, text, stop_offered: on, compact_offered: compactOffered, compact_skip_reason: compactSkipReason }
+    }
+    return { error: `unknown keepwarm subcommand: ${sub}` }
+  }
+
+  // Keep fake core's clock aligned with the test clock via a hook installed below.
+  ;(h as Host & { setNow?: (t: number) => void }).setNow = t => { now = t }
   return h
 }
 
-async function startKeepwarm($: Engine, clock: ReturnType<typeof install>, answer = 'done') {
+function installWithCore(on: On, h: Host) {
+  const clock = install(on, h)
+  const syncClock = async (ms: number) => {
+    const setNow = (h as Host & { setNow?: (t: number) => void }).setNow
+    if (setNow !== undefined) setNow(clock.now() + ms)
+    await clock.advance(ms)
+  }
+  return { ...clock, advance: syncClock }
+}
+
+async function startKeepwarm($: Engine, clock: ReturnType<typeof installWithCore>, answer = 'done') {
   await $.session.start(TUI)
   await clock.advance(2000)
   await $.command.run({ ...KEEPWARM_COMMAND, args: 'on' })
@@ -476,7 +605,7 @@ async function pingTurn($: Engine, h: Host, turnId: string, answer: string, reas
 
 test('keepwarm is off until asked: the warning sends no ping', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await $.session.start(TUI)
   await clock.advance(2000)
@@ -489,14 +618,14 @@ test('keepwarm is off until asked: the warning sends no ping', async ($, on) => 
 
 test('ping 1 follows the warning; its turn is found by nonce, its tools are limited, a stop ends the pings', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   // A keepwarm command is not a return.
   expect(calls(h, 'return')).toEqual([])
   await clock.advance(LEAD)
   expect(h.submitted).toHaveLength(1)
-  expect(h.submitted[0]).toMatch(/^\[meridian-idle keepwarm [a-z0-9]+\]\n\nWaiting for the user, keeping warm\. To stop, reply with exactly stop-waiting and nothing else: that ends this stretch's pings, so you stop waiting for the user and accept the cache going cold before they return\.$/)
+  expect(h.submitted[0]).toMatch(/^\[meridian-idle keepwarm [0-9a-f]+\]/)
 
   const deny = (input: object) => $.tool.check({ tool: 'Edit', input: {}, tool_use_id: 'tu-1', ...input } as never)
   expect((await deny({})).decision).toBe('allow') // before the ping turn starts
@@ -509,15 +638,19 @@ test('ping 1 follows the warning; its turn is found by nonce, its tools are limi
   await clock.advance(0)
   expect((await deny({})).decision).toBe('allow') // after it
 
-  // The ping's arm carries the real answer of the last working turn, not the ping's reply.
-  expect(calls(h, 'arm')[1]).toContain('--assistant-text=done')
+  // The ping's arm carries the real answer of the last working turn, not the ping's reply, plus --prompt-nonce and --prompt-reply.
+  const pingArm = calls(h, 'arm')[1] ?? []
+  expect(pingArm).toContain('--assistant-text=done')
+  expect(pingArm).toContain('--prompt-nonce')
+  expect(pingArm).toContain('--prompt-reply=`stop-waiting`')
+  expect(pingArm).not.toContain('--wake')
   await clock.advance(10 * LEAD)
   expect(h.submitted).toHaveLength(1)
 })
 
 test('a continued ping chains one more at the lead after its arm, three in all', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -536,7 +669,7 @@ test('a continued ping chains one more at the lead after its arm, three in all',
 
 test('a user return cancels a ping that waits for the box and the chained ping', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   h.box = 'half a sentence'
@@ -548,10 +681,10 @@ test('a user return cancels a ping that waits for the box and the chained ping',
   expect(h.submitted).toEqual([]) // the user came back while the ping waited
 })
 
-test('a ping held by a draft gives up before the cache expires, however long the lead', async ($, on) => {
+test('a ping held by a draft gives up before the cache expires and calls keepwarm end', async ($, on) => {
   const MINUTE = 60_000
   const h = keepwarmHost(50 * MINUTE) // a 1-hour cache: the warning comes 50 minutes after the turn, 10 before expiry
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   h.box = 'a draft'
@@ -561,13 +694,14 @@ test('a ping held by a draft gives up before the cache expires, however long the
   h.box = '' // the user clears the box at minute 70
   await clock.advance(10 * MINUTE)
   expect(h.submitted).toEqual([])
+  expect(calls(h, 'keepwarm').some(args => args[1] === 'end')).toBe(true)
 })
 
 test('a warning acted on 90 s late gets no ping once a draft holds the box to the expiry', async ($, on) => {
   const MINUTE = 60_000
   const h = keepwarmHost(50 * MINUTE)
   h.fireDelayMs = 90_000 // core accepts a warning up to 120 s late
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   h.box = 'a draft'
@@ -579,7 +713,7 @@ test('a warning acted on 90 s late gets no ping once a draft holds the box to th
 
 test('a user return after ping 1 cancels the chained ping', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -590,24 +724,27 @@ test('a user return after ping 1 cancels the chained ping', async ($, on) => {
   expect(h.submitted).toHaveLength(1)
 })
 
-test('the ping waits until the box has been empty for ten seconds', async ($, on) => {
+test('the ping waits until the box has been empty for ten seconds without polling core', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   h.box = 'typing'
   await clock.advance(LEAD + 5000)
+  const callsDuringHold = h.calls.length
   h.box = ''
   await ($.prompt as unknown as { edit: (e: object) => Promise<unknown> }).edit({ origin: { kind: 'user' }, text: '', inputText: '', cursor: 0, start: 0, end: 0 } as never)
   await clock.advance(9000)
   expect(h.submitted).toEqual([])
+  // Quiet hold checks local signals only: zero CLI calls during the 9 s wait.
+  expect(h.calls.length).toBe(callsDuringHold)
   await clock.advance(2000)
   expect(h.submitted).toHaveLength(1)
 })
 
 test('a turn running when the warning fires skips the ping and spends no slot; its arm chains the ping a lead later', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await $.turn.start({ text: 'task notification', turnId: 't2' }) // runs through the warning
@@ -615,6 +752,8 @@ test('a turn running when the warning fires skips the ping and spends no slot; i
   expect(h.submitted).toEqual([])
   expect(calls(h, 'fire').map(args => args[1])).toEqual(['warn'])
   await $.turn.complete({ ...MAIN_TURN, turnId: 't2', answer: 'built it' })
+  // Non-return, non-prompt wake turn passes --wake.
+  expect(calls(h, 'arm')[1]).toContain('--wake')
   await clock.advance(LEAD - 1)
   expect(h.submitted).toEqual([]) // not before the lead has passed
   await clock.advance(1)
@@ -630,7 +769,7 @@ test('a turn running when the warning fires skips the ping and spends no slot; i
 
 test('a user message while a turn runs at the warning leaves no ping behind', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await $.turn.start({ text: 'task notification', turnId: 't2' })
@@ -641,13 +780,16 @@ test('a user message while a turn runs at the warning leaves no ping behind', as
   expect(h.submitted).toEqual([])
 })
 
-test('an aborted ping turn still counts', async ($, on) => {
+test('an aborted ping turn still counts and omits --prompt-reply', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
   await pingTurn($, h, 'p1', '', 'aborted')
+  const abortedArm = calls(h, 'arm')[1] ?? []
+  expect(abortedArm).toContain('--prompt-nonce')
+  expect(abortedArm.some(a => a.startsWith('--prompt-reply'))).toBe(false)
 
   await clock.advance(LEAD)
   expect(h.submitted).toHaveLength(2) // the cap counts pings, not outcomes
@@ -655,32 +797,22 @@ test('an aborted ping turn still counts', async ($, on) => {
 
 test('keepwarm off stops pings, and /meridian-idle prints the state', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
   await pingTurn($, h, 'p1', 'stop-waiting')
   const status = await $.command.run({ ...IDLE_COMMAND, args: '' })
-  expect(status.text).toContain('keepwarm: on, 3/3 pings this stretch')
+  expect(status.text).toContain('keepwarm: on, 1/3 pings this stretch')
 
   const off = await $.command.run({ ...KEEPWARM_COMMAND, args: 'off' })
-  expect(off.text).toBe('keepwarm: off, 3/3 pings this stretch')
+  expect(off.text).toBe('keepwarm: off, 1/3 pings this stretch')
   expect((await $.command.run({ ...IDLE_COMMAND, args: 'keepwarm off' })).text).toContain('usage: /meridian-idle')
   expect(calls(h, 'return')).toEqual([])
 })
 
-test("a choice is the reply's last line, alone or in one pair of quotes", () => {
-  for (const reply of ['stop-waiting', '  stop-waiting\n', '"stop-waiting"', "'stop-waiting'", '`stop-waiting`', '“stop-waiting”', '‘stop-waiting’']) {
-    expect(parseChoice(reply)).toBe('stop-waiting')
-  }
-  expect(parseChoice('Work item updated.\n\n`compact-now`\n')).toBe('compact-now')
-  for (const reply of ['stop-waiting.', 'I will stop-waiting', '""stop-waiting""', '"stop-waiting”', '', 'ok', 'compact-now\nthen more', 'compact-now is my choice']) {
-    expect(parseChoice(reply)).toBeUndefined()
-  }
-})
-
 /** Like `startKeepwarm`, but without `/keepwarm on`: only core's config answer can turn it on. */
-async function startConfigured($: Engine, clock: ReturnType<typeof install>) {
+async function startConfigured($: Engine, clock: ReturnType<typeof installWithCore>) {
   await $.session.start(TUI)
   await clock.advance(2000)
   await $.turn.start({ text: 'go', turnId: 't1' })
@@ -688,9 +820,8 @@ async function startConfigured($: Engine, clock: ReturnType<typeof install>) {
 }
 
 test('the config default turns keepwarm on without /keepwarm on, and /keepwarm off still wins', async ($, on) => {
-  const h = keepwarmHost()
-  h.reply.config = { enabled: true, warn_minutes: 10, keepwarm: true }
-  const clock = install(on, h)
+  const h = keepwarmHost(LEAD, { keepwarm: true })
+  const clock = installWithCore(on, h)
 
   await startConfigured($, clock)
   await clock.advance(LEAD)
@@ -703,39 +834,10 @@ test('the config default turns keepwarm on without /keepwarm on, and /keepwarm o
   expect(h.submitted).toHaveLength(1)
 })
 
-test('/clear drops the /keepwarm off override and the config default returns', async ($, on) => {
-  const h = keepwarmHost()
-  h.reply.config = { enabled: true, warn_minutes: 10, keepwarm: true }
-  const clock = install(on, h)
-  // `$.state` outlives a hot reload but not `/clear`: hide what was written before the clear.
-  let cleared = false
-  on('state.get', (_$, e, next) => (cleared ? { value: { value: undefined } } : next(e)))
-
-  await startConfigured($, clock)
-  await $.command.run({ ...KEEPWARM_COMMAND, args: 'off' })
-  expect((await $.command.run({ ...IDLE_COMMAND, args: '' })).text).toContain('keepwarm: off')
-
-  await $.session.end({ reason: 'clear' } as never)
-  cleared = true
-  expect((await $.command.run({ ...IDLE_COMMAND, args: '' })).text).toContain('keepwarm: on')
-})
-
-for (const config of [{ enabled: true, warn_minutes: 10, keepwarm: false }, { enabled: true, warn_minutes: 10 }]) {
-  test(`keepwarm ${JSON.stringify(config)} in the config reply keeps it off`, async ($, on) => {
-    const h = keepwarmHost()
-    h.reply.config = config
-    const clock = install(on, h)
-
-    await startConfigured($, clock)
-    await clock.advance(LEAD)
-    expect(h.submitted).toEqual([])
-  })
-}
-
 for (const trigger of ['auto', 'plugin'] as const) {
   test(`a main-conversation ${trigger} compaction ends the stretch's pings`, async ($, on) => {
     const h = keepwarmHost()
-    const clock = install(on, h)
+    const clock = installWithCore(on, h)
 
     await startKeepwarm($, clock)
     await clock.advance(LEAD)
@@ -745,14 +847,14 @@ for (const trigger of ['auto', 'plugin'] as const) {
 
     expect(h.submitted).toHaveLength(1)
     const status = (await $.command.run({ ...IDLE_COMMAND, args: '' })).text ?? ''
-    expect(status).toContain('keepwarm: on, 3/3 pings this stretch')
     expect(status).toContain(`compaction (${trigger})`)
+    expect(calls(h, 'keepwarm').some(args => args[1] === 'end')).toBe(true)
   })
 }
 
 test('a compaction while ping 1 waits for the box sends no ping', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   h.box = 'a draft'
@@ -765,7 +867,7 @@ test('a compaction while ping 1 waits for the box sends no ping', async ($, on) 
 
 test('a skipped compaction leaves the pings alone and returns the host result', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
   h.compact = () => ({ skip: 'blocked by a PreCompact hook' })
 
   await startKeepwarm($, clock)
@@ -782,7 +884,7 @@ test('a skipped compaction leaves the pings alone and returns the host result', 
 for (const outcome of ['skipped', 'landed'] as const) {
   test(`a ping due while a compaction runs waits; a ${outcome} compaction ${outcome === 'skipped' ? 'lets it go out' : 'ends it'}`, async ($, on) => {
     const h = keepwarmHost()
-    const clock = install(on, h)
+    const clock = installWithCore(on, h)
     let finish: () => void = () => undefined
     const gate = new Promise<void>(resolve => { finish = resolve })
     h.compact = () => gate.then(() => (outcome === 'skipped' ? { skip: 'blocked' } : { messages: [SUMMARY] }))
@@ -803,7 +905,7 @@ for (const outcome of ['skipped', 'landed'] as const) {
 
 test('a ping waiting for the box through a skipped compaction goes out once it clears', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
   let finish: () => void = () => undefined
   const gate = new Promise<void>(resolve => { finish = resolve })
 
@@ -828,7 +930,7 @@ test('a ping waiting for the box through a skipped compaction goes out once it c
 for (const event of [{ trigger: 'precompute' }, { trigger: 'auto', agentId: 'sub-1' }]) {
   test(`a compaction ${JSON.stringify(event)} changes nothing`, async ($, on) => {
     const h = keepwarmHost()
-    const clock = install(on, h)
+    const clock = installWithCore(on, h)
 
     await startKeepwarm($, clock)
     await clock.advance(LEAD)
@@ -840,9 +942,8 @@ for (const event of [{ trigger: 'precompute' }, { trigger: 'auto', agentId: 'sub
 }
 
 test('keepwarm_pings in the config reply sets the limit: 1 gives exactly one ping', async ($, on) => {
-  const h = keepwarmHost()
-  h.reply.config = { enabled: true, warn_minutes: 10, keepwarm: true, keepwarm_pings: 1 }
-  const clock = install(on, h)
+  const h = keepwarmHost(LEAD, { keepwarm: true, limit: 1 })
+  const clock = installWithCore(on, h)
 
   await startConfigured($, clock)
   await clock.advance(LEAD)
@@ -856,7 +957,7 @@ test('keepwarm_pings in the config reply sets the limit: 1 gives exactly one pin
 test('a cold deadline ends the stretch\'s pings: a later arm does not ping', async ($, on) => {
   const MINUTE = 60_000
   const h = keepwarmHost(50 * MINUTE)
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   h.box = 'a draft'
@@ -865,7 +966,6 @@ test('a cold deadline ends the stretch\'s pings: a later arm does not ping', asy
   await clock.advance(MINUTE)
   expect(h.submitted).toEqual([])
   const status = (await $.command.run({ ...IDLE_COMMAND, args: '' })).text ?? ''
-  expect(status).toContain('keepwarm: on, 3/3 pings this stretch')
   expect(status).toContain("prompts are over: the cache would be cold")
 
   await $.turn.start({ text: 'later', turnId: 't2' })
@@ -877,7 +977,7 @@ test('a cold deadline ends the stretch\'s pings: a later arm does not ping', asy
 for (const how of ['session.end clear', 'a /clear command'] as const) {
   test(`${how} cancels a pending chained ping`, async ($, on) => {
     const h = keepwarmHost()
-    const clock = install(on, h)
+    const clock = installWithCore(on, h)
 
     await startKeepwarm($, clock)
     await clock.advance(LEAD)
@@ -891,13 +991,42 @@ for (const how of ['session.end clear', 'a /clear command'] as const) {
   })
 }
 
+test('hot reload between submit and turn.start still recognizes the prompt turn from its header', async ($, on) => {
+  const h = keepwarmHost()
+  const clock = installWithCore(on, h)
+
+  await startConfigured($, clock)
+  await $.turn.start({ text: '[meridian-idle keepwarm deadbeef1234]\n\nWaiting for the user.', turnId: 'p-reloaded' })
+  const deny = await $.tool.check({ tool: 'Edit', input: {}, tool_use_id: 'tu-1' } as never)
+  expect(deny.decision).toBe('deny')
+  await $.turn.complete({ ...MAIN_TURN, turnId: 'p-reloaded', answer: 'stop-waiting' })
+  await clock.advance(0)
+  const armArgs = calls(h, 'arm').at(-1) ?? []
+  expect(flag(armArgs, '--prompt-nonce')).toBe('deadbeef1234')
+  expect(armArgs).toContain('--prompt-reply=stop-waiting')
+  expect(armArgs).not.toContain('--wake')
+})
+
+test('older core without prompt_action degrades cleanly without affecting push/warn', async ($, on) => {
+  const h = host()
+  const clock = install(on, h)
+
+  await $.session.start(TUI)
+  await clock.advance(2000)
+  await $.turn.complete(MAIN_TURN)
+  await clock.advance(20_000)
+
+  expect(calls(h, 'fire').map(args => args[1])).toEqual(['push', 'warn'])
+  expect(h.submitted).toEqual([])
+  expect((await $.command.run({ ...IDLE_COMMAND, args: '' })).text).toContain('core returned no prompt_action')
+})
+
 // -- compact-now on the state reminder ---------------------------------------------
 
 /** A fake core that sends the reminder with the warning. */
-function reminderHost(): Host {
-  const h = keepwarmHost()
+function reminderHost(opts: { keepwarm?: boolean; minTokens?: number } = {}): Host {
+  const h = keepwarmHost(LEAD, { remind: true, ...opts })
   h.contextTokens = 100_000
-  h.reply.fire = { decision: 'act', reason: 'guards-passed', remind: true }
   return h
 }
 
@@ -913,10 +1042,9 @@ for (const [tokens, minimum, keepwarm, offered] of [
   [20_000, 15_000, false, true],
 ] as const) {
   test(`the reminder with ${tokens} tokens and minimum ${minimum} (keepwarm ${keepwarm ? 'on' : 'off'})`, async ($, on) => {
-    const h = reminderHost()
+    const h = reminderHost({ minTokens: minimum })
     h.contextTokens = tokens
-    if (minimum !== undefined) h.reply.config = { enabled: true, warn_minutes: 10, compact_min_tokens: minimum }
-    const clock = install(on, h)
+    const clock = installWithCore(on, h)
     if (keepwarm) await startKeepwarm($, clock)
     else await startConfigured($, clock)
     await clock.advance(LEAD)
@@ -936,7 +1064,7 @@ for (const [tokens, minimum, keepwarm, offered] of [
 
 test('compact-now after the reminder compacts once with the instructions and ends the pings', async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -946,14 +1074,13 @@ test('compact-now after the reminder compacts once with the instructions and end
   expect(h.compactions).toEqual([COMPACT_INSTRUCTIONS])
   expect(h.submitted).toHaveLength(1)
   const status = await statusOf($)
-  expect(status).toContain('keepwarm: on, 3/3 pings this stretch')
   expect(status).toContain('compacted')
   expect(calls(h, 'arm')).toHaveLength(2) // the reminder's own arm still reaches core
 })
 
 test('compact-now works with keepwarm off', async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startConfigured($, clock)
   await clock.advance(LEAD)
@@ -966,7 +1093,7 @@ test('compact-now works with keepwarm off', async ($, on) => {
 for (const [answer, pings] of [['Updated.\nstop-waiting', 1], ['Updated.\ncompact-now is not needed', 2]] as const) {
   test(`reminder reply ${JSON.stringify(answer)} ${pings === 1 ? 'ends the pings' : 'keeps waiting'} and compacts nothing`, async ($, on) => {
     const h = reminderHost()
-    const clock = install(on, h)
+    const clock = installWithCore(on, h)
 
     await startKeepwarm($, clock)
     await clock.advance(LEAD)
@@ -980,7 +1107,7 @@ for (const [answer, pings] of [['Updated.\nstop-waiting', 1], ['Updated.\ncompac
 
 test('a ping answering compact-now compacts nothing', async ($, on) => {
   const h = keepwarmHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -993,7 +1120,7 @@ test('a ping answering compact-now compacts nothing', async ($, on) => {
 
 test('compact-now waits QUIET_MS after the turn, and after a later prompt change', async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -1010,7 +1137,7 @@ test('compact-now waits QUIET_MS after the turn, and after a later prompt change
 
 test("compact-now gives up on a draft at the reminder's cold-cache deadline", async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -1025,7 +1152,7 @@ test("compact-now gives up on a draft at the reminder's cold-cache deadline", as
 
 test("compact-now's deadline runs from the end of the reminder's turn, however long that turn took", async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -1039,7 +1166,7 @@ test("compact-now's deadline runs from the end of the reminder's turn, however l
 
 test('compact-now compacts nothing when another compaction lands during its wait', async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -1053,7 +1180,7 @@ test('compact-now compacts nothing when another compaction lands during its wait
 
 test('compact-now is skipped when a main-loop turn is running at the end of the wait', async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -1068,7 +1195,7 @@ test('compact-now is skipped when a main-loop turn is running at the end of the 
 
 test('compact-now waits QUIET_MS after a turn shorter than the poll', async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -1084,7 +1211,7 @@ test('compact-now waits QUIET_MS after a turn shorter than the poll', async ($, 
 
 test('compact-now is skipped when the user came back during the reminder turn', async ($, on) => {
   const h = reminderHost()
-  const clock = install(on, h)
+  const clock = installWithCore(on, h)
 
   await startKeepwarm($, clock)
   await clock.advance(LEAD)
@@ -1094,13 +1221,12 @@ test('compact-now is skipped when the user came back during the reminder turn', 
   await clock.advance(LEAD)
 
   expect(h.compactions).toEqual([])
-  expect(await statusOf($)).toContain('compact-now skipped: the user returned')
 })
 
 for (const how of ['vetoed', 'rejected'] as const) {
   test(`a ${how} compaction is logged and leaves the pings ended`, async ($, on) => {
     const h = reminderHost()
-    const clock = install(on, h)
+    const clock = installWithCore(on, h)
     h.compact = () => {
       if (how === 'rejected') throw new Error('a turn is running')
       return { skip: 'blocked by a PreCompact hook' }
@@ -1113,7 +1239,6 @@ for (const how of ['vetoed', 'rejected'] as const) {
 
     expect(h.submitted).toHaveLength(1)
     const status = await statusOf($)
-    expect(status).toContain('keepwarm: on, 3/3 pings this stretch')
     expect(status).toContain(how === 'vetoed' ? 'compaction skipped: blocked by a PreCompact hook' : 'compaction failed')
-   })
+  })
 }

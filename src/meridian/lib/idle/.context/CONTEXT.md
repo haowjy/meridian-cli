@@ -19,73 +19,64 @@ failed, timed out or replied with it reports the end through `idle activity` ins
 fail to read a new field, while an unknown `activity` value already reads as `None`.
 
 Core claims the warning once per stretch, whatever the harness, and sends it
-through the configured notify routes. The Claude mod's keepwarm pings ride that
-one warning (ping 1) and time the later pings itself
-([README](../../../claude_runtime/meridian-idle/README.md)).
-The keepwarm default and ping count (`[idle] keepwarm`, `keepwarm_pings`,
-overridable under `[harness.claude.idle]`) reach the mod in the `idle config`
-reply, and only an interactive primary acts on them. A main-conversation
-compaction ends the stretch's prompts (a `precompute` compaction does not), as
-does a prompt that would go out after the cache is already cold.
-Do not make core re-claim `warn` per anchor to carry them: every ping would then
-send another notice, and remembering the single notice needs a new `IdleState`
-field, which older builds cannot read back (`extra="forbid"`).
+through the configured notify routes. Prompt-cycle policy (state reminders,
+keepwarm pings, `compact-now`, `stop-waiting`, and cycle endings) lives in
+`keepwarm.py` and `service.py`, backed by per-session state under
+`~/.meridian/idle/keepwarm/<harness>-<session>.json` (`KeepwarmStore` in
+`lib/state/idle_store.py`). Older Meridian builds glob only
+`~/.meridian/idle/*.json`, so the subdirectory keeps `IdleState` (`extra="forbid"`)
+unchanged for older builds while persisting prompt state and `/keepwarm` overrides
+across restarts and resumes. Active cycle fields on `KeepwarmState` apply only
+while `IdleState.stretch_open` is true and `KeepwarmState.stretch == IdleState.stretch`;
+closing `IdleState` invalidates the cycle automatically without touching keepwarm
+state. Whenever an operation touches both files, it acquires the `IdleState` lock
+before the `KeepwarmState` lock.
 
-The state reminder (`[idle] state_reminder`, default on, same `[harness.claude.idle]`
-override) is decided here, not in the mod: `fire warn` answers `remind: true` when
-the warning acts and the setting is on, with or without a work item: the reminder
-also carries `compact-now`, which a session without a work item needs as much. `remind` is
-now only the resolved setting, but it stays a `fire warn` reply field: the mods and sensors
-already installed read it there, and the `idle config` reply carries no setting for it. It rides the same
-single warning as ping 1, for the same reason: re-claiming `warn` would send
-another notice, and remembering the reminder needs an `IdleState` field older
-builds cannot read. So the mod keeps the reminder owed in its own `$.state`
-stretch record until it submits it, and a turn running at the warning only
-delays it. The notice goes out before `remind` is decided.
+The state reminder (`[idle] state_reminder`, default on, overridable under
+`[harness.<h>.idle]`) is decided here: when `fire warn` acts, core marks the
+stretch warned, marks the reminder owed when enabled, and returns
+`prompt_action: "send"` (alongside legacy `remind: true` for older mods) with or
+without a work item. The reminder also carries `compact-now`, which a session
+without a work item needs as much. The notice goes out before keepwarm state is
+updated.
 
-The reminder offers `compact-now` only if the harness can read the latest response's
-context and it meets `compact_min_tokens`. The setting reaches Claude through `idle config`
-and agy through `PromptSink.send`; idle core does not read either transcript. When a
-reminder does not offer compaction, both harnesses record the reason (the Claude mod in its
-status log; agy through `SendOutcome.compact_skip_reason` into `debug.jsonl`'s
-`idle.compaction`).
-The Claude mod parses Claude's reply itself and acts on `compact-now` only when it
-offered it. The mod waits for a quiet prompt box, measures its cold-cache deadline
-from the reminder's turn, and stops if another compaction lands first.
+Adapters report facts; core decides. Before claiming a prompt slot, the Claude mod
+reads `$.session.usage().context.tokens` (after its local quiet-box hold, with no
+CLI polling during the hold) and the agy sensor returns `PromptFacts`
+(`_wake_blocker()`, `_context_tokens()`, and `terminal.verify()`). Core's
+`claim_prompt()` compares `context_tokens` against `policy.compact_min_tokens`,
+computes `compact_offered` and `compact_skip_reason`, reserves the slot and writes
+`PendingPrompt` with a core-generated nonce before the adapter submits or queues
+the prompt, and renders the prompt text. On turn end, Claude extracts the nonce from `[meridian-idle ... <nonce>]` in `turn.start` and
+`agy` looks up the turn's origin (wake vs prompt nonce) from `hook.py`'s per-process injection
+journal (`proc_dir/injections/<conversation>.jsonl`) keyed by transcript byte offset, passing
+the result to `arm`, which parses `prompt_replies` and returns `prompt_action` (`schedule`,
+`compact`, or `end`). On `agy`, persisting sensor cursors in `proc_dir/sensor/<conversation>.json`
+lets an MCP server restart reattach (`sidecar.run(..., reattach=True)` + `Keepwarm.recover()`)
+without closing the stretch or losing `pending_prompt`, while a new `agy` process starts with a
+fresh `proc_dir`, closes the old stretch, and drops foreign-process queued prompts. A
+main-conversation compaction on Claude ends the stretch's prompts via `idle keepwarm end`
+(`precompute` does not).
 
-For sensors like agy's, the sidecar times prompts through `Keepwarm` (`keepwarm.py`).
-The sensor queues prompts through `PromptSink`. On turn end it reports delivery separately
-from any text replies, so `Keepwarm` can end after the last prompt even without a reply.
-`CompactSink` is the sensor's optional compaction capability. `Keepwarm` acts on
-`compact-now` only if the reminder
-offered it, never on a ping. The choice ends the prompts even if compaction is skipped.
-A separate task waits ten seconds after the reminder's turn, within that turn's cache
-deadline (lead plus warning window minus one minute). Another turn cancels the attempt.
-The sink returns the outcome, including the transcript offset for the notice
-and whether it put back a draft. Core sends the outcome through the same ending as the
-other cases; a return, closed stretch or teardown only records the skip. See
-[agy's state machines](../../harness/agy/.context/state-machines.md) for terminal checks and
-compaction turn accounting.
+For sensors like agy's, the sidecar drives timers, refused-prompt backoff retries,
+and compaction through `Keepwarm` (`sidecar_keepwarm.py`), calling `IdleService`
+directly. The sensor queues prompts through `PromptSink` (`prompt_facts` before
+claiming, `send` with core's nonce and text) and executes compaction through
+`CompactSink`. A separate task waits ten seconds after the reminder's turn, within
+the cache deadline core computed. The sink returns `CompactionOutcome` (including
+`notice_offset` and `draft_error`); core's sidecar driver sends the outcome through
+the same `end_waiting` path, and logs `compact_skip_reason` and `draft_error` to
+`debug.jsonl` (`idle.compaction`). See
+[agy's state machines](../../harness/agy/.context/state-machines.md) for terminal
+checks and compaction turn accounting.
 
-`Keepwarm` holds one in-memory `Stretch` and sends every prompt through `_send_next`.
-The coordinator builds it only for a `PromptSink` and calls it on a warning that acted,
-a turn end and a user prompt. When `fire warn` acts, the first prompt is the reminder
-if owed (it counts toward `keepwarm_pings` when keepwarm is on), otherwise the first
-ping if keepwarm is on. Each later prompt is due one
-lead after a non-return turn end (using the lead from the arm that placed the warning).
-`_end_waiting` ends the in-memory prompt record once; it doesn't close the store's idle
-stretch or change the push and warning schedule. It calls the sink on a
-`stop-waiting` reply, an idle compaction outcome, the end of the turn that received the
-last prompt, or when there is nothing to send at the warning or the prompt deadline
-has passed. Automatic compaction is an ordinary turn end and doesn't stop prompts
-on its own. The store must still have that stretch open. A prompt doesn't count against
-the limit if the sensor reports it could not queue it (`SendOutcome.sent` is false):
-`Keepwarm` logs the reason to `debug.jsonl` (`idle.prompt_skipped`) and, when the refusal is
-retryable, retries with bounded backoff (15 s, 30 s, 60 s) before `cold_at` without polling
-past it; a turn end or close cancels the retry. A stage timer in `sidecar._drive` that lands
-while `busy()` is true records `idle.stage_skipped` (`reason: "busy"`) and doesn't fire: that
-turn's end arms the stretch again and places the stage anew. Waiting for busy to clear would
-fire the old stage instead, before a hook-armed harness (Codex) records the new turn end. A
-sidecar that restarts mid-stretch can send a reminder if a warning acts, but records a zero
-ping limit for that stretch.
+When `prompt_facts` returns a `Refusal`, no slot is claimed and an owed reminder
+stays owed: `sidecar_keepwarm.py` logs `idle.prompt_skipped` in `debug.jsonl` and,
+when `retryable`, retries with bounded backoff (15 s, 30 s, 60 s) before `cold_at`
+without polling past it; a turn end or close cancels the retry. A stage timer in
+`sidecar._drive` that lands while `busy()` is true records `idle.stage_skipped`
+(`reason: "busy"`) and doesn't fire: that turn's end arms the stretch again and
+places the stage anew. Waiting for busy to clear would fire the old stage instead,
+before a hook-armed harness (Codex) records the new turn end. Automatic compaction
+on agy is currently an ordinary turn end and doesn't stop prompts on its own.
 Core's `done["warn"]` persists, so an acted warning is not replayed.

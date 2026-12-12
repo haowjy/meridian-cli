@@ -23,11 +23,13 @@ stateDiagram-v2
   push `skipped:warned`.
 - **Guards** (`guards.py`) skip a stage that is stale, late, disabled or for a session that
   isn't a primary, and record why as `skipped:<reason>`.
-- **Keepwarm** pings and the state reminder ride the single warning. Their own record is in
-  memory (`keepwarm.py`) or in the Claude mod's state and does not survive a restart, on
-  purpose: a new `IdleState` field would break older builds' reads.
-- Change this diagram with `service.py` (`arm`, `return_`, `fire`).
+- **Keepwarm** pings and the state reminder ride the single warning. Their per-session
+  prompt-cycle state lives in `~/.meridian/idle/keepwarm/<harness>-<session>.json`
+  (`state/idle_store.py:KeepwarmState`), separate from `IdleState` so older builds never open
+  it. Active cycle fields apply only while `IdleState.stretch_open` is true and `stretch`
+  matches; `keepwarm_override` carries across stretches, restarts, and resumes.
+- Change this diagram with `service.py` (`arm`, `return_`, `fire`, `claim_prompt`, `end_prompts`).
 
-**What a rewrite could drop.** Five fields stand in for one state, and the keepwarm half lives
-outside it, in memory or in a harness mod. A process that stays up for the session could hold
-the stretch as one value with an explicit state.
+**What a rewrite could drop.** Five fields stand in for one stretch state across `IdleState`
+and `KeepwarmState`. A future `v3` idle format could unify them once older builds no longer
+need to read `IdleState` v2.

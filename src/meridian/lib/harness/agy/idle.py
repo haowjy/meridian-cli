@@ -20,82 +20,46 @@ import sqlite3
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.agy import turn_queue
-from meridian.lib.harness.agy.context import is_typed_step, typed_since
+from meridian.lib.harness.agy.context import after_last_complete_turn, is_typed_step, typed_since
 from meridian.lib.harness.agy.state import (
+    SensorState,
     busy_since,
     conversation_present,
+    injections_path,
     is_safe_id,
     quiet_path,
     read_json,
+    read_sensor_state,
     request_path,
+    write_sensor_state,
 )
 from meridian.lib.harness.agy.state import native_store as _native_store
 from meridian.lib.harness.agy.terminal import Draft, DraftChanged, Terminal, TerminalUnavailable
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
-from meridian.lib.harness.idle_types import CacheTtl, CompactionOutcome, IdleEvent, SendOutcome
+from meridian.lib.harness.idle_types import (
+    CacheTtl,
+    CompactionOutcome,
+    IdleEvent,
+    PromptFacts,
+    Refusal,
+    SendOutcome,
+)
 from meridian.lib.state.primary_meta import TurnActivity
 from meridian.lib.utils.jsonl import reverse_json_objects
 
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 1.0
-
-# Unlike Claude's idle prompts, agy's must rearm the watcher that exited to deliver them.
-_RESTART_WATCHER = "Restart the watcher as a daemon before ending this turn."
-_KEEPWARM_PING = (
-    "[Meridian] Keepwarm ping. Waiting for the user, keeping warm. "
-    f"{_RESTART_WATCHER} Reply briefly and do no other work this turn."
-)
-_STATE_REMINDER = (
-    "[Meridian] State reminder. This turn keeps your prompt cache warm while the user is "
-    "away; it is about to expire. Run `meridian work show`. If this session has a work item, "
-    "update its recorded state in place: status, decisions with their reasons, open questions, "
-    "promises to other sessions, where you stopped. If nothing changed, or there is no work "
-    "item, write nothing. "
-    f"{_RESTART_WATCHER}"
-)
-
-
-def prompt_text(
-    kind: Literal["reminder", "ping"], *, stop_offered: bool, compact_offered: bool = False
-) -> str:
-    if kind == "ping":
-        return _KEEPWARM_PING + (
-            " To end this stretch's pings, end your reply with a last line that is exactly "
-            "stop-waiting: you then accept the cache going cold before the user returns. "
-            "Otherwise reply briefly; Meridian may send another ping if any are left."
-            if stop_offered
-            else ""
-        )
-    choices: list[str] = []
-    if compact_offered:
-        choices.append(
-            "- compact-now: what you need to resume is recorded, or fits in the compaction "
-            "summary. Meridian compacts the conversation now, while the cache is warm, and the "
-            "user returns to a small context. Choose it only after the update above."
-        )
-    if stop_offered:
-        choices.append(
-            "- stop-waiting: ends this stretch's pings; you accept the cache going cold "
-            "before the user returns."
-        )
-    if not choices:
-        return _STATE_REMINDER
-    return (
-        _STATE_REMINDER
-        + " Then end your reply with a last line that is exactly one of:\n"
-        + "\n".join([*choices, "- anything else: leave the conversation as it is."])
-    )
 
 
 _GEMINI_TTL_SECONDS = 3600
@@ -318,10 +282,12 @@ def _created_at_ms(step: dict[str, object]) -> int | None:
         return None
 
 
-def _read_turn(steps: list[dict[str, object]], *, replies_after: int | None = None) -> _Turn:
+def _read_turn(
+    steps: list[tuple[int, dict[str, object]]], *, replies_after_offset: int | None = None
+) -> _Turn:
     parser = AgyTranscriptParser()
     turn = _Turn()
-    for index, step in enumerate(steps):
+    for step_offset, step in steps:
         kind, step_index = step.get("type"), step.get("step_index")
         if is_typed_step(step):
             messages = parser.parse(step).messages
@@ -340,14 +306,14 @@ def _read_turn(steps: list[dict[str, object]], *, replies_after: int | None = No
                     turn.user_text,
                     messages[0].content,
                     (*turn.replies, messages[0].content)
-                    if replies_after is not None and index > replies_after
+                    if replies_after_offset is not None and step_offset >= replies_after_offset
                     else (),
                 )
     return turn
 
 
-def _checkpoint(steps: list[dict[str, object]]) -> bool:
-    return any(step.get("type") == "CHECKPOINT" for step in steps)
+def _checkpoint(steps: list[tuple[int, dict[str, object]]]) -> bool:
+    return any(step.get("type") == "CHECKPOINT" for _, step in steps)
 
 
 def _matches_submission(turn: _Turn, submitted_at: int | None) -> bool:
@@ -384,15 +350,26 @@ class AgyIdleSensor:
         self._poll_seconds = poll_seconds
         self._clock = clock if clock is not None else RealClock()
         self._transcript = transcript_path(_native_store(), conversation)
-        # None until the first read, which takes the whole transcript.
-        self._offset: int | None = None
+        request = read_json(request_path(proc_dir, conversation))
+        existing = read_sensor_state(proc_dir, conversation)
+        if existing is not None:
+            self._offset = existing.offset
+            self._injections_offset = existing.injections_offset
+            self._armed = existing.armed
+        else:
+            initial = request.get("initial_offset") if request else None
+            self._offset = (
+                initial
+                if type(initial) is int and initial >= 0
+                else after_last_complete_turn(self._transcript)
+            )
+            self._injections_offset = 0
+            self._armed = False
+            self._persist_state()
         # A sensor that restarts mid-session must not take a wake for a return: only a typed
         # step the stored stretch has not seen is one.
         self._last_user_turn = stored_turn_id
         self._user_text: str | None = None
-        # Prompt ids and whether each offered compaction, until it appears in the transcript.
-        self._prompts: dict[str, bool] = {}
-        request = read_json(request_path(proc_dir, conversation))
         self._terminal = Terminal.from_request(request.get("terminal") if request else None)
         self._compact_offset: int | None = None
         self._submitted_at: int | None = None
@@ -440,60 +417,62 @@ class AgyIdleSensor:
     def _busy(self) -> bool:
         return self._observe() == "running" or self._unreported
 
-    async def send(
-        self,
-        kind: Literal["reminder", "ping"],
-        *,
-        stop_offered: bool,
-        expires_at: int,
-        compact_min_tokens: int,
-    ) -> SendOutcome:
-        """Queue the prompt as a message from Meridian when the session can be woken for it.
-        Otherwise it would wait for the person's next prompt and say they are away, so it is
-        dropped and returns a refused ``SendOutcome`` with the reason."""
+    async def prompt_facts(self, kind: Literal["reminder", "ping"]) -> PromptFacts:
+        """Report whether the session can wake for a prompt and (for reminders) compaction facts."""
 
         blocker = await asyncio.to_thread(self._wake_blocker)
         if blocker is not None:
             reason, retryable = blocker
-            return SendOutcome(sent=False, refused_reason=reason, retryable=retryable)
-        compact_offered = False
-        compact_skip_reason: str | None = None
-        if kind == "reminder":
-            if self._terminal is None:
-                compact_skip_reason = "no terminal recorded for this session"
-            else:
-                tokens = await asyncio.to_thread(_context_tokens, self._transcript)
-                if tokens is None:
-                    compact_skip_reason = "context token count unavailable"
-                elif tokens < compact_min_tokens:
-                    compact_skip_reason = (
-                        f"context {tokens} tokens below compact_min_tokens {compact_min_tokens}"
-                    )
-                else:
-                    try:
-                        await self._terminal.verify(self._proc_dir)
-                        compact_offered = True
-                    except TerminalUnavailable as exc:
-                        compact_skip_reason = str(exc)
+            return PromptFacts(refusal=Refusal(reason=reason, retryable=retryable))
+        if kind == "ping":
+            return PromptFacts()
+
+        tokens = await asyncio.to_thread(_context_tokens, self._transcript)
+        can_compact = False
+        compact_unavailable_reason: str | None = None
+        if self._terminal is None:
+            compact_unavailable_reason = "no terminal recorded for this session"
+        elif tokens is None:
+            # Core reports "context token count unavailable" without running a terminal verify.
+            can_compact = True
+        else:
+            try:
+                await self._terminal.verify(self._proc_dir)
+                can_compact = True
+            except TerminalUnavailable as exc:
+                compact_unavailable_reason = str(exc)
             blocker = await asyncio.to_thread(self._wake_blocker)
             if blocker is not None:
                 reason, retryable = blocker
-                return SendOutcome(
-                    sent=False,
-                    refused_reason=reason,
-                    retryable=retryable,
-                    compact_skip_reason=compact_skip_reason,
-                )
-        text = prompt_text(kind, stop_offered=stop_offered, compact_offered=compact_offered)
-        # Remembered from inside the worker: a cancelled await can still leave the entry queued.
-        await asyncio.to_thread(self._queue, text, expires_at, compact_offered)
-        return SendOutcome(sent=True, compact_skip_reason=compact_skip_reason)
+                return PromptFacts(refusal=Refusal(reason=reason, retryable=retryable))
+        return PromptFacts(
+            context_tokens=tokens,
+            can_compact=can_compact,
+            compact_unavailable_reason=compact_unavailable_reason,
+        )
 
-    def _queue(self, text: str, expires_at: int, compact_offered: bool) -> None:
-        # Enqueue wakes the watcher. Don't consume its turn before recording the prompt ID.
+    async def send(
+        self,
+        *,
+        nonce: str,
+        text: str,
+        expires_at: int,
+    ) -> SendOutcome:
+        """Queue an already-claimed Meridian idle prompt with ``nonce`` as its entry id."""
+
+        await asyncio.to_thread(self._queue, nonce, text, expires_at)
+        return SendOutcome()
+
+    def _queue(self, nonce: str, text: str, expires_at: int) -> None:
         with self._observe_lock:
-            entry = turn_queue.enqueue(self._conversation, text, None, expires_at=expires_at)
-            self._prompts[entry.id] = compact_offered
+            turn_queue.enqueue(
+                self._conversation,
+                text,
+                None,
+                entry_id=nonce,
+                expires_at=expires_at,
+                origin_process=self._proc_dir.name,
+            )
 
     async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
         offset = self._compact_offset
@@ -555,13 +534,13 @@ class AgyIdleSensor:
                 restored, draft_error = False, None
         if end is not None:
             return CompactionOutcome(notice_offset=end, draft_error=draft_error)
-        if notice_offset is not None and submitted_at is not None:
+        if submitted_at is not None:
             # The command may have reached the transcript even without a checkpoint.
             # Advance past it, but never past a typed return.
             tail = await asyncio.to_thread(self._read_tail, notice_offset)
             if tail is not None:
-                steps, after = tail
-                if sum(map(is_typed_step, steps)) == 1 and _matches_submission(
+                steps, _start, after = tail
+                if sum(is_typed_step(step) for _, step in steps) == 1 and _matches_submission(
                     _read_turn(steps), submitted_at
                 ):
                     notice_offset = after
@@ -593,7 +572,7 @@ class AgyIdleSensor:
                         raise CompactionInterrupted(
                             "agy's transcript could not be read after /compact"
                         )
-                    steps, end = tail
+                    steps, _start, end = tail
                     turn = _read_turn(steps)
                     if turn.typed_step is not None:
                         if not _matches_submission(turn, submitted_at):
@@ -674,8 +653,6 @@ class AgyIdleSensor:
             if last_turn_id != self._last_user_turn:
                 return
             offset = self._offset if notice_offset is None else notice_offset
-        if offset is None:
-            return
         # agy can write the checkpoint while /compact is still finishing. The watcher
         # waits for the busy mark to clear; the hook rechecks for a typed return on delivery.
         if not conversation_present(self._conversation, unknown=False) or typed_since(
@@ -685,10 +662,10 @@ class AgyIdleSensor:
         restart = start_instructions(self._proc_dir.name, self._conversation)
         turn_queue.enqueue(
             self._conversation,
-            f"[Meridian] {reason} Meridian is no longer keeping the prompt cache warm. "
-            "The watcher has stopped: messages from other sessions and finished spawn results "
-            "will wait until the user's next prompt. Tell the user why and what will wait in "
-            "your reply. They can also resume this session later with `--from`. "
+            f"[Meridian] {reason} Meridian is no longer keeping the prompt "
+            "cache warm. The watcher has stopped: messages from other sessions and finished "
+            "spawn results will wait until the user's next prompt. Tell the user why and what "
+            "will wait in your reply. They can also resume this session later with `--from`. "
             "Leave the watcher stopped unless you need to receive that work sooner. "
             f"To restart it yourself: {restart}",
             None,
@@ -718,6 +695,24 @@ class AgyIdleSensor:
             return ("no watcher is running", True)
         return None
 
+    def _persist_state(self) -> None:
+        with suppress(OSError):
+            write_sensor_state(
+                self._proc_dir,
+                self._conversation,
+                SensorState(
+                    offset=self._offset,
+                    injections_offset=self._injections_offset,
+                    armed=self._armed,
+                ),
+            )
+
+    def _fast_forward_injections(self) -> None:
+        with suppress(OSError):
+            self._injections_offset = (
+                injections_path(self._proc_dir, self._conversation).stat().st_size
+            )
+
     async def events(self) -> AsyncIterator[IdleEvent]:
         await asyncio.to_thread(self._observe)
         while True:
@@ -726,36 +721,52 @@ class AgyIdleSensor:
             if not await asyncio.to_thread(conversation_present, self._conversation):
                 if not self._left:
                     self._left = True
+                    self._armed = False
                     quiet_path(self._proc_dir, self._conversation).unlink(missing_ok=True)
                     yield IdleEvent(
                         kind="user_prompt",
                         harness_session_id=self._conversation,
                         turn_id=None,
                     )
+                    await asyncio.to_thread(self._persist_state)
                 continue
             self._left = False
-            if self._unreported or (state == "idle" and self._offset is not None):
-                # A slash command can append a checkpoint without claiming the busy mark.
-                event = await asyncio.to_thread(
-                    self._turn_end, checkpoint_only=not self._unreported
-                )
+            if self._unreported or state == "idle":
+                # While idle without ``_unreported``, still inspect the tail to catch a
+                # slash command's checkpoint or a turn that finished while the MCP server was down.
+                event = await asyncio.to_thread(self._turn_end, idle_peek=not self._unreported)
                 if event is not None:
                     yield event
                     self._unreported = False
+                    await asyncio.to_thread(self._persist_state)
 
-    def _turn_end(self, *, checkpoint_only: bool = False) -> IdleEvent | None:
+    def _turn_end(
+        self, *, checkpoint_only: bool = False, idle_peek: bool = False
+    ) -> IdleEvent | None:
         """Read the turn's end, or an idle checkpoint that did not run a normal turn."""
 
         with self._observe_lock:
-            result = self._read_tail(self._offset or 0, restart_if_shrunk=True)
+            result = self._read_tail(self._offset, restart_if_shrunk=True)
             if result is None:
                 return None
-            steps, end = result
+            steps, start, end = result
+            if idle_peek and not any(step.get("type") == "PLANNER_RESPONSE" for _, step in steps):
+                checkpoint_only = True
             if checkpoint_only and not _checkpoint(steps):
                 return None
+            if checkpoint_only:
+                # agy can compact a typed prompt's context before its turn marks itself busy.
+                # That prompt is a return its turn's end reports, not an idle checkpoint's.
+                typed = _read_turn(steps)
+                if (
+                    typed.typed_step is not None
+                    and typed.typed_step != self._last_user_turn
+                    and (typed.user_text or "").strip() != _COMPACT
+                ):
+                    return None
             self._offset = end
-            shown_at, compact_offered = self._read_delivered_prompt(steps)
-            turn = _read_turn(steps, replies_after=shown_at)
+            replies_after_offset, prompt_nonce, wake = self._consume_injections(start, end)
+            turn = _read_turn(steps, replies_after_offset=replies_after_offset)
             returned = turn.typed_step is not None and turn.typed_step != self._last_user_turn
             submitted = returned and _matches_submission(turn, self._submitted_at)
             if turn.typed_step is not None:
@@ -763,19 +774,21 @@ class AgyIdleSensor:
                 if not submitted:
                     self._last_user_turn = turn.typed_step
                     self._user_text = turn.user_text
-            if returned:
-                self._prompts.clear()
             if submitted:
                 # compact() owns the outcome. A turn end here would cancel that task.
                 self._unreported = False
+                self._persist_state()
                 return None
             if returned and (turn.user_text or "").strip() == _COMPACT:
                 kind = "user_prompt"
+                self._armed = False
             elif checkpoint_only:
+                self._persist_state()
                 return None
             else:
                 kind = "turn_end"
-            self._compact_offset = end if compact_offered and not returned else None
+                self._armed = True
+            self._compact_offset = end if prompt_nonce is not None and not returned else None
             return IdleEvent(
                 kind=kind,
                 harness_session_id=self._conversation,
@@ -784,56 +797,112 @@ class AgyIdleSensor:
                 returned_at_ms=turn.typed_at_ms if returned else None,
                 last_user_text=self._user_text,
                 last_assistant_text=turn.assistant_text,
-                prompt_delivered=shown_at is not None and not returned,
-                prompt_replies=turn.replies if not returned else (),
-                compact_offered=compact_offered,
+                wake=wake and not returned,
+                prompt_nonce=prompt_nonce if not returned else None,
+                prompt_replies=turn.replies if prompt_nonce is not None and not returned else (),
             )
 
-    def _read_delivered_prompt(self, steps: list[dict[str, object]]) -> tuple[int | None, bool]:
-        """Only replies after an injected prompt can answer it."""
+    def _consume_injections(
+        self, start_offset: int, end_offset: int
+    ) -> tuple[int | None, str | None, bool]:
+        """Classify this turn from ``hook.py``'s injection journal:
+        ``(replies_after_offset, prompt_nonce, wake)``.
+        """
 
-        shown_at = None
-        compact_offered = False
-        if self._prompts:
-            for index, step in enumerate(steps):
-                if step.get("type") != "SYSTEM_MESSAGE":
-                    continue
-                text = step.get("content")
-                if isinstance(text, str):
-                    for id_ in tuple(self._prompts):
-                        if f"[meridian:{id_}]" in text:
-                            shown_at = index
-                            compact_offered = self._prompts.pop(id_)
-        return shown_at, compact_offered
+        path = injections_path(self._proc_dir, self._conversation)
+        try:
+            size = path.stat().st_size
+            if size < self._injections_offset:
+                self._injections_offset = 0
+            if size == self._injections_offset:
+                return None, None, False
+            with path.open("rb") as handle:
+                handle.seek(self._injections_offset)
+                data = handle.read()
+        except OSError:
+            return None, None, False
+
+        complete = data[: data.rfind(b"\n") + 1]
+        cursor = self._injections_offset
+        prompts: list[tuple[int, str]] = []
+        wake = False
+        for raw_line in complete.splitlines(keepends=True):
+            line_len = len(raw_line)
+            try:
+                rec: object = json.loads(raw_line)
+            except ValueError:
+                cursor += line_len
+                continue
+            if not isinstance(rec, dict):
+                cursor += line_len
+                continue
+            rec_dict = cast("dict[str, object]", rec)
+            rec_offset = rec_dict.get("offset")
+            rec_kind = rec_dict.get("kind")
+            nonce = rec_dict.get("nonce")
+            if rec_offset is None:
+                if end_offset == start_offset:
+                    break
+                cursor += line_len
+                if rec_kind == "wake":
+                    wake = True
+                elif rec_kind == "prompt" and isinstance(nonce, str):
+                    prompts.append((start_offset, nonce))
+            elif type(rec_offset) is int:
+                if rec_offset >= end_offset:
+                    break
+                cursor += line_len
+                if rec_offset >= start_offset:
+                    if rec_kind == "wake":
+                        wake = True
+                    elif rec_kind == "prompt" and isinstance(nonce, str):
+                        prompts.append((rec_offset, nonce))
+            else:
+                cursor += line_len
+
+        self._injections_offset = cursor
+        if wake:
+            return None, None, True
+        if prompts:
+            shown_offset, nonce = prompts[-1]
+            return shown_offset, nonce, False
+        return None, None, False
 
     def _read_tail(
         self, offset: int, *, restart_if_shrunk: bool = False
-    ) -> tuple[list[dict[str, object]], int] | None:
-        """Read complete transcript steps at an offset without consuming them."""
+    ) -> tuple[list[tuple[int, dict[str, object]]], int, int] | None:
+        """Read complete transcript steps with their starting byte offsets."""
 
         try:
             size = self._transcript.stat().st_size
             if size == offset:
-                return [], offset
+                return [], offset, offset
             if size < offset:
                 if not restart_if_shrunk:
                     return None
-                offset = 0
+                offset = after_last_complete_turn(self._transcript)
+                # Rebase now: a read that reports nothing must not see the shrink again and
+                # skip the journal past the next turn's records.
+                self._offset = offset
+                self._fast_forward_injections()
             with self._transcript.open("rb") as handle:
                 handle.seek(offset)
                 data = handle.read()
         except OSError:
             return None
         complete = data[: data.rfind(b"\n") + 1]
-        steps: list[dict[str, object]] = []
-        for line in complete.splitlines():
+        steps: list[tuple[int, dict[str, object]]] = []
+        pos = offset
+        for raw_line in complete.splitlines(keepends=True):
+            step_offset = pos
+            pos += len(raw_line)
             try:
-                step = json.loads(line)
+                step: object = json.loads(raw_line)
             except ValueError:
                 continue
             if isinstance(step, dict):
-                steps.append(step)  # pyright: ignore[reportUnknownArgumentType]
-        return steps, offset + len(complete)
+                steps.append((step_offset, step))  # pyright: ignore[reportUnknownArgumentType]
+        return steps, offset, offset + len(complete)
 
 
 __all__ = ["AgyIdleSensor", "detect_ttl"]
