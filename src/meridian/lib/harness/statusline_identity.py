@@ -35,41 +35,28 @@ def _is_safe_segment(value: str) -> bool:
     )
 
 
-def _work_id_from_link(link: Path) -> str:
-    try:
-        target = Path(os.readlink(link))
-    except OSError:
-        return ""
-    # Work links point to `<runtime_root>/work-items/<work_id>/work`; ambient links do not.
-    if target.name != "work" or target.parent.parent.name != "work-items":
-        return ""
-    if not link.exists():
-        return ""
-    return target.parent.name
-
-
 def _claude_work_id(source: Mapping[str, str], *, user_home: Path | None) -> str:
     override = source.get("_MERIDIAN_RUNTIME_DIR", "").strip()
     project_dir = source.get("MERIDIAN_PROJECT_DIR", "").strip()
     project_id = source.get("MERIDIAN_PROJECT_ID", "").strip()
     runtime_root: Path | None = None
-    if override:
-        candidate = Path(override).expanduser()
-        if candidate.is_absolute():
-            runtime_root = candidate
-        elif project_dir:
-            runtime_root = Path(project_dir) / candidate
-    elif (
-        project_id
+    # Fast path: MERIDIAN_PROJECT_ID avoids importing meridian.lib.state (~138 ms) on
+    # every statusline repaint when _MERIDIAN_RUNTIME_DIR is unset.
+    if (
+        not override
+        and project_id
         and "\x00" not in project_id
         and not Path(project_id).is_absolute()
         and ".." not in Path(project_id).parts
     ):
         runtime_root = (user_home or get_user_home(env=source)) / "projects" / project_id
-    elif project_dir:
-        from meridian.lib.state.runtime_root import derive_runtime_root_from_project
+    else:
+        from meridian.lib.state.runtime_root import environment_runtime_root
 
-        runtime_root = derive_runtime_root_from_project(Path(project_dir))
+        runtime_root = environment_runtime_root(
+            Path(project_dir) if project_dir else None,
+            source,
+        )
     if runtime_root is None:
         return ""
 
@@ -88,7 +75,9 @@ def _claude_work_id(source: Mapping[str, str], *, user_home: Path | None) -> str
                 chat_id = state_chat.strip()
     if not _is_safe_segment(chat_id):
         return ""
-    return _work_id_from_link(runtime_root / "sessions" / chat_id / "work")
+    from meridian.lib.state.session_link_paths import session_work_id
+
+    return session_work_id(runtime_root, chat_id) or ""
 
 
 def resolve_statusline_identity(
@@ -179,17 +168,14 @@ def _row_identity(proc_dir: Path, conversation: str) -> StatuslineIdentity:
             work_id = ""
             runtime_root = fields.get("runtime_root")
             chat_id = fields.get("chat_id")
-            row_work = fields.get("work_id")
-            fallback_work = row_work if isinstance(row_work, str) else ""
             if (
                 isinstance(runtime_root, str)
                 and runtime_root
                 and isinstance(chat_id, str)
                 and _is_safe_segment(chat_id)
             ):
-                link = Path(runtime_root) / "sessions" / chat_id / "work"
-                work_id = _work_id_from_link(link) if link.is_symlink() else fallback_work
-            else:
-                work_id = fallback_work
+                from meridian.lib.state.session_link_paths import session_work_id
+
+                work_id = session_work_id(Path(runtime_root), chat_id) or ""
             return StatuslineIdentity(mid, agent if isinstance(agent, str) else "", work_id)
     return StatuslineIdentity()
