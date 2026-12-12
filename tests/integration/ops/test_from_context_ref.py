@@ -545,7 +545,10 @@ def _write_agent(project_root: Path, name: str) -> None:
 
 
 def _mars_args(request: bundle_adapter.BundleRequest) -> list[str]:
-    return bundle_adapter._build_bundle_command(request, mars_location(request.project_root))
+    command = bundle_adapter._build_bundle_command(request, mars_location(request.project_root))
+    return [
+        part for arg in command for part in (arg.split("=", 1) if arg.startswith("--") else [arg])
+    ]
 
 
 def test_policy_delegates_inherited_ranking_to_mars(

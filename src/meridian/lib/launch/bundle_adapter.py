@@ -383,25 +383,25 @@ def _build_bundle_command(request: BundleRequest, location: MarsLocation) -> lis
     if request.no_refresh_models:
         command.append("--no-refresh-models")
     if request.agent:
-        command.extend(["--agent", request.agent])
+        command.append(f"--agent={request.agent}")
     if request.model_override is not None:
-        command.extend(["--model", request.model_override])
+        command.append(f"--model={request.model_override}")
     if request.spawner_model:
         command.extend(["--spawner-model", request.spawner_model])
     if request.literal_model:
         command.append("--literal-model")
     if request.harness_override:
-        command.extend(["--harness", request.harness_override])
+        command.append(f"--harness={request.harness_override}")
     for harness in request.excluded_harnesses:
         command.extend(["--exclude-harness", harness.value])
     if request.effort_override:
-        command.extend(["--effort", request.effort_override])
+        command.append(f"--effort={request.effort_override}")
     if request.config_effort:
         command.extend(["--config-effort", request.config_effort])
     if request.approval_override:
-        command.extend(["--approval", request.approval_override])
+        command.append(f"--approval={request.approval_override}")
     if request.sandbox_override:
-        command.extend(["--sandbox", request.sandbox_override])
+        command.append(f"--sandbox={request.sandbox_override}")
     has_inherited = any(
         (
             request.inherited_defaults.model,
@@ -412,15 +412,15 @@ def _build_bundle_command(request: BundleRequest, location: MarsLocation) -> lis
         )
     )
     if request.inherited_defaults.model:
-        command.extend(["--inherited-model", request.inherited_defaults.model])
+        command.append(f"--inherited-model={request.inherited_defaults.model}")
     if request.inherited_defaults.harness:
-        command.extend(["--inherited-harness", request.inherited_defaults.harness])
+        command.append(f"--inherited-harness={request.inherited_defaults.harness}")
     if request.inherited_defaults.effort:
-        command.extend(["--inherited-effort", request.inherited_defaults.effort])
+        command.append(f"--inherited-effort={request.inherited_defaults.effort}")
     if request.inherited_defaults.approval:
-        command.extend(["--inherited-approval", request.inherited_defaults.approval])
+        command.append(f"--inherited-approval={request.inherited_defaults.approval}")
     if request.inherited_defaults.sandbox:
-        command.extend(["--inherited-sandbox", request.inherited_defaults.sandbox])
+        command.append(f"--inherited-sandbox={request.inherited_defaults.sandbox}")
     if has_inherited:
         command.extend(["--inherited-rank", request.inherited_rank])
     if request.network_overrides.mode is not None:
