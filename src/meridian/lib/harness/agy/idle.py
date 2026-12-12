@@ -42,7 +42,7 @@ from meridian.lib.harness.agy.terminal import Draft, DraftChanged, Terminal, Ter
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
-from meridian.lib.harness.idle_types import CacheTtl, CompactionOutcome, IdleEvent
+from meridian.lib.harness.idle_types import CacheTtl, CompactionOutcome, IdleEvent, SendOutcome
 from meridian.lib.state.primary_meta import TurnActivity
 from meridian.lib.utils.jsonl import reverse_json_objects
 
@@ -229,12 +229,11 @@ class TurnState:
 
     Google documents none of this (the table, the protobuf, the enum): seen on ``agy``
     1.5.15. Every failure to read it, and a missing baseline, leave the turn running, so a
-    working session is never taken for an idle one; the baseline is retried on each poll.
-    That also means an Esc within about a second of any model invocation (the mark is
-    touched on each, and the baseline is noted at the next poll) can be missed, and
-    the session then counts as busy until the next turn ends. The one way this fails
-    open: a later build that renumbers the enum so that 2 marks an execution ending
-    mid-turn would read as an Esc.
+    working session is never taken for an idle one; the baseline is noted on idle and
+    advanced when a cancel is seen, so an Esc within a second of ``PreInvocation`` is still
+    caught once the sensor has observed the session idle. The one way this fails open: a
+    later build that renumbers the enum so that 2 marks an execution ending mid-turn would
+    read as an Esc.
     """
 
     def __init__(self, proc_dir: Path, conversation: str) -> None:
@@ -242,6 +241,7 @@ class TurnState:
         self._conversation = conversation
         self._touched: int | None = None
         self._baseline: int | None = None
+        self._cancelled = False
 
     def state(self) -> Literal["running", "idle", "cancelled"]:
         """``cancelled``: the mark is left over from an Esc. Callers serialize (the sensor's
@@ -249,21 +249,34 @@ class TurnState:
 
         touched = busy_since(self._proc_dir, self._conversation)
         if touched is None:
-            self._touched = None
+            if self._touched is not None or self._baseline is None:
+                self._touched = None
+                self._cancelled = False
+                self._baseline = self._last_index()
             return "idle"
         if touched != self._touched:
             self._touched = touched
-            self._baseline = self._last_index()
-            return "running"
+            self._cancelled = False
+            if self._baseline is None:
+                self._baseline = self._last_index()
+                return "running"
+        elif self._cancelled:
+            return "cancelled"
         if self._baseline is None:
             self._baseline = self._last_index()
             return "running"
-        rows = self._query("SELECT data FROM executor_metadata WHERE idx > ?", self._baseline)
-        if rows is None or _USER_CANCELED not in (
-            _termination_reason(data) for (data,) in rows if isinstance(data, bytes)
-        ):
+        rows = self._query("SELECT idx, data FROM executor_metadata WHERE idx > ?", self._baseline)
+        if rows is None:
             return "running"
-        return "cancelled"
+        for _, data in rows:
+            if isinstance(data, bytes) and _termination_reason(data) == _USER_CANCELED:
+                self._cancelled = True
+                self._baseline = max(
+                    (idx for idx, _ in rows if isinstance(idx, int)),
+                    default=self._baseline,
+                )
+                return "cancelled"
+        return "running"
 
     def _last_index(self) -> int | None:
         rows = self._query("SELECT COALESCE(MAX(idx), -1) FROM executor_metadata")
@@ -434,28 +447,47 @@ class AgyIdleSensor:
         stop_offered: bool,
         expires_at: int,
         compact_min_tokens: int,
-    ) -> bool:
+    ) -> SendOutcome:
         """Queue the prompt as a message from Meridian when the session can be woken for it.
         Otherwise it would wait for the person's next prompt and say they are away, so it is
-        dropped and returns False."""
+        dropped and returns a refused ``SendOutcome`` with the reason."""
 
-        if not await asyncio.to_thread(self._can_wake):
-            return False
+        blocker = await asyncio.to_thread(self._wake_blocker)
+        if blocker is not None:
+            reason, retryable = blocker
+            return SendOutcome(sent=False, refused_reason=reason, retryable=retryable)
         compact_offered = False
-        if kind == "reminder" and self._terminal is not None:
-            tokens = await asyncio.to_thread(_context_tokens, self._transcript)
-            if tokens is not None and tokens >= compact_min_tokens:
-                try:
-                    await self._terminal.verify(self._proc_dir)
-                    compact_offered = True
-                except TerminalUnavailable as exc:
-                    logger.warning("agy %s compaction not offered: %s", self._conversation, exc)
-            if not await asyncio.to_thread(self._can_wake):
-                return False
+        compact_skip_reason: str | None = None
+        if kind == "reminder":
+            if self._terminal is None:
+                compact_skip_reason = "no terminal recorded for this session"
+            else:
+                tokens = await asyncio.to_thread(_context_tokens, self._transcript)
+                if tokens is None:
+                    compact_skip_reason = "context token count unavailable"
+                elif tokens < compact_min_tokens:
+                    compact_skip_reason = (
+                        f"context {tokens} tokens below compact_min_tokens {compact_min_tokens}"
+                    )
+                else:
+                    try:
+                        await self._terminal.verify(self._proc_dir)
+                        compact_offered = True
+                    except TerminalUnavailable as exc:
+                        compact_skip_reason = str(exc)
+            blocker = await asyncio.to_thread(self._wake_blocker)
+            if blocker is not None:
+                reason, retryable = blocker
+                return SendOutcome(
+                    sent=False,
+                    refused_reason=reason,
+                    retryable=retryable,
+                    compact_skip_reason=compact_skip_reason,
+                )
         text = prompt_text(kind, stop_offered=stop_offered, compact_offered=compact_offered)
         # Remembered from inside the worker: a cancelled await can still leave the entry queued.
         await asyncio.to_thread(self._queue, text, expires_at, compact_offered)
-        return True
+        return SendOutcome(sent=True, compact_skip_reason=compact_skip_reason)
 
     def _queue(self, text: str, expires_at: int, compact_offered: bool) -> None:
         # Enqueue wakes the watcher. Don't consume its turn before recording the prompt ID.
@@ -516,13 +548,13 @@ class AgyIdleSensor:
             reason = None
         finally:
             if terminal is not None and progress:
-                restored = await self._recover_draft(
+                restored, draft_error = await self._recover_draft(
                     terminal, original, progress, command_started, submitted_at, end
                 )
             else:
-                restored = False
+                restored, draft_error = False, None
         if end is not None:
-            return CompactionOutcome(notice_offset=end)
+            return CompactionOutcome(notice_offset=end, draft_error=draft_error)
         if notice_offset is not None and submitted_at is not None:
             # The command may have reached the transcript even without a checkpoint.
             # Advance past it, but never past a typed return.
@@ -537,6 +569,7 @@ class AgyIdleSensor:
             skip_reason=reason,
             notice_offset=notice_offset,
             draft_note="The draft was put back in the input box." if restored else "",
+            draft_error=draft_error,
         )
 
     @staticmethod
@@ -587,7 +620,7 @@ class AgyIdleSensor:
         command_started: bool,
         submitted_at: int | None,
         end: int | None,
-    ) -> bool:
+    ) -> tuple[bool, str | None]:
         try:
             await terminal.verify(self._proc_dir)
             if end is not None:
@@ -599,15 +632,15 @@ class AgyIdleSensor:
                 # A different transcript offset can itself be the reason for skipping.
                 # Don't send keys to another conversation, even to recover a draft.
                 await asyncio.to_thread(self._require_present)
-            return await terminal.recover_draft(
+            restored = await terminal.recover_draft(
                 original,
                 progress,
                 remove_compact=command_started and end is None,
                 enter_attempted=submitted_at is not None,
             )
+            return restored, None
         except (TerminalUnavailable, CompactionInterrupted, TimeoutError) as exc:
-            logger.warning("agy %s draft not restored: %s", self._conversation, exc)
-            return False
+            return False, str(exc) or type(exc).__name__
 
     def _require_present(self) -> None:
         if not conversation_present(self._conversation, unknown=False):
@@ -662,17 +695,28 @@ class AgyIdleSensor:
             quiet=(self._proc_dir, offset),
         )
 
-    def _can_wake(self) -> bool:
-        """A watcher runs and the turn is idle. A running turn or an Esc's leftover mark never
-        makes the watcher exit, so nothing would wake the session (#1051)."""
+    def _wake_blocker(self) -> tuple[str, bool] | None:
+        """Why the session cannot be woken right now, and whether retrying before cache expiry
+        could succeed. A running turn or an Esc's leftover mark never makes the watcher exit,
+        so nothing would wake the session (#1051)."""
 
         with self._observe_lock:
             state = self._turn.state()
-        return (
-            state == "idle"
-            and not self._unreported
-            and watcher_running(self._proc_dir, self._conversation, create=False)
-        )
+            unreported = self._unreported
+        if state == "running":
+            return ("a turn is running", True)
+        if state == "cancelled":
+            return (
+                "the last turn was cancelled (Esc); agy will not wake until the user types",
+                False,
+            )
+        if unreported:
+            return ("a turn end has not been reported yet", True)
+        if not watcher_running(self._proc_dir, self._conversation, create=False):
+            if quiet_path(self._proc_dir, self._conversation).exists():
+                return ("no watcher is running (session is quiet)", False)
+            return ("no watcher is running", True)
+        return None
 
     async def events(self) -> AsyncIterator[IdleEvent]:
         await asyncio.to_thread(self._observe)

@@ -243,7 +243,8 @@ wake that session. Type another prompt to restart the watcher.
 See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an example.
 
 A small or unknown context doesn't need a compaction offer: the reminder still asks for the
-update. If you want Claude to offer compaction sooner for a project, add this to its
+update, and Meridian logs why compaction was not offered (in `/meridian-idle` on Claude, and in
+the launch's `debug.jsonl` on agy, alongside any skipped idle prompts or stage timers). If you want Claude to offer compaction sooner for a project, add this to its
 `meridian.toml`:
 
 ```toml

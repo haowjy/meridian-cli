@@ -926,6 +926,7 @@ for (const [tokens, minimum, keepwarm, offered] of [
     expect(h.submitted[0]?.includes('compact-now')).toBe(offered)
     expect(h.submitted[0]?.includes('stop-waiting')).toBe(keepwarm)
     if (!offered) {
+      expect(await statusOf($)).toContain('compaction not offered:')
       await pingTurn($, h, 'p1', 'compact-now')
       await clock.advance(LEAD)
       expect(h.compactions).toEqual([])

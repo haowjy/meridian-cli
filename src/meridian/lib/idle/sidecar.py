@@ -22,6 +22,10 @@ from meridian.lib.state.idle_store import IdleState, Stage
 
 type StepHandled = Callable[[Literal["event", "stage", "ping", "compaction"]], None]
 
+# Interval for re-checking a busy sensor when a stage timer fires, bounded by the stage's
+# late-fire tolerance so a transient or stale busy mark doesn't silently swallow a warning.
+_BUSY_RECHECK_MS = 5_000
+
 
 def _ignore_step(step: str) -> None:
     pass
@@ -61,7 +65,30 @@ class SensorErrorReporter:
             )
 
     def record_compaction(self, message: str) -> None:
-        self._tracer.emit("idle", "idle.compaction", data={"message": message})
+        if self._closed:
+            return
+        with suppress(BaseException):
+            self._tracer.emit("idle", "idle.compaction", data={"message": message})
+
+    def record_prompt_skipped(self, *, kind: str, reason: str, will_retry: bool) -> None:
+        if self._closed:
+            return
+        with suppress(BaseException):
+            self._tracer.emit(
+                "idle",
+                "idle.prompt_skipped",
+                data={"kind": kind, "reason": reason, "will_retry": will_retry},
+            )
+
+    def record_stage_skipped(self, *, stage: Stage, reason: str) -> None:
+        if self._closed:
+            return
+        with suppress(BaseException):
+            self._tracer.emit(
+                "idle",
+                "idle.stage_skipped",
+                data={"stage": stage, "reason": reason},
+            )
 
     def record_session_mismatch(self, *, expected: str, received: str) -> None:
 
@@ -163,11 +190,26 @@ class _Coordinator:
             (deadline, stage) for deadline, stage in candidates if deadline is not None
         ]
         stages.sort()
-        for deadline, stage in stages:
+        for index, (deadline, stage) in enumerate(stages):
             await sleep_until_epoch_ms(self.clock, deadline)
             if not self.ctx.tui_alive():
                 return
-            if not await self.busy():
+            busy = await self.busy()
+            if busy:
+                policy = (await asyncio.to_thread(self.service.config_for, self.harness)).policy
+                retry_until = deadline + policy.late_fire_tolerance_seconds * 1000
+                if index + 1 < len(stages):
+                    retry_until = min(retry_until, stages[index + 1][0])
+                while busy:
+                    now = epoch_ms(self.clock)
+                    if now >= retry_until:
+                        self.error_reporter.record_stage_skipped(stage=stage, reason="busy")
+                        break
+                    await sleep_until_epoch_ms(self.clock, min(now + _BUSY_RECHECK_MS, retry_until))
+                    if not self.ctx.tui_alive():
+                        return
+                    busy = await self.busy()
+            if not busy:
                 fired = await asyncio.to_thread(
                     self.service.fire,
                     stage,
@@ -292,6 +334,11 @@ async def run(
             busy=coordinator.busy,
             report=lambda exc: resolved_error_reporter.record(phase="keepwarm", error=exc),
             report_compaction=lambda message: resolved_error_reporter.record_compaction(message),
+            report_prompt_skipped=lambda kind, reason, will_retry: (
+                resolved_error_reporter.record_prompt_skipped(
+                    kind=kind, reason=reason, will_retry=will_retry
+                )
+            ),
             step_handled=step_handled,
         )
     tasks: set[asyncio.Task[None]] = set()

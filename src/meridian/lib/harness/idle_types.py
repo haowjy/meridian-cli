@@ -108,15 +108,25 @@ class IdleSensor(Protocol):
     async def busy(self) -> bool: ...
 
 
+@dataclass(frozen=True)
+class SendOutcome:
+    """Result of attempting to queue an idle prompt."""
+
+    sent: bool
+    refused_reason: str | None = None
+    retryable: bool = True
+    compact_skip_reason: str | None = None
+
+
 @runtime_checkable
 class PromptSink(Protocol):
     """A sensor whose harness takes a prompt from Meridian at the cache warning: the state
     reminder, and keepwarm pings. Sensors without it get neither.
 
     ``stop_offered`` says the prompt may end with ``stop-waiting`` (keepwarm is on). Returns
-    whether the prompt was delivered: one the harness could not deliver (no way to wake the
-    session) spends no keepwarm slot. ``expires_at`` is the epoch millisecond the cache goes
-    cold: a prompt still undelivered then is worth nothing and the harness drops it.
+    a ``SendOutcome``: a prompt the harness could not deliver (no way to wake the session)
+    spends no keepwarm slot and reports why. ``expires_at`` is the epoch millisecond the cache
+    goes cold: a prompt still undelivered then is worth nothing and the harness drops it.
     A reminder can offer compaction only with at least ``compact_min_tokens`` of known context.
     """
 
@@ -127,7 +137,7 @@ class PromptSink(Protocol):
         stop_offered: bool,
         expires_at: int,
         compact_min_tokens: int,
-    ) -> bool: ...
+    ) -> SendOutcome: ...
 
     async def end_waiting(
         self, reason: str, *, last_turn_id: str | None, notice_offset: int | None = None
@@ -145,6 +155,7 @@ class CompactionOutcome:
     # A submitted /compact is not a user return. Start the notice's return check after it.
     notice_offset: int | None = None
     draft_note: str = ""
+    draft_error: str | None = None
 
 
 @runtime_checkable
@@ -189,5 +200,6 @@ __all__ = [
     "NativeIdleHook",
     "PinnedIdleSession",
     "PromptSink",
+    "SendOutcome",
     "SidecarContext",
 ]

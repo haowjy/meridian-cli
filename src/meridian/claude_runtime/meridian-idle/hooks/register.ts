@@ -558,13 +558,25 @@ async function reserveSlot($: EngineInterface, s: State, armed: Armed, epoch: nu
   return { slot, on: kw.on }
 }
 
-async function canOfferCompaction($: EngineInterface, minimum: number): Promise<boolean> {
+async function canOfferCompaction(
+  $: EngineInterface,
+  minimum: number,
+): Promise<{ offered: boolean; reason?: string }> {
   try {
     // The latest response's input includes both cache reads and writes, not a sum over the turn.
     const tokens = (await $.session.usage()).context.tokens
-    return tokens !== undefined && tokens >= minimum
-  } catch {
-    return false
+    if (tokens === undefined) {
+      return { offered: false, reason: 'context token count unavailable' }
+    }
+    if (tokens < minimum) {
+      return {
+        offered: false,
+        reason: `context ${tokens} tokens below compact_min_tokens ${minimum}`,
+      }
+    }
+    return { offered: true }
+  } catch (err) {
+    return { offered: false, reason: describeError(err) }
   }
 }
 
@@ -585,7 +597,7 @@ async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: numb
       return
     }
     const deadline = dueAt + s.policy.warnMs - EXPIRY_MARGIN_MS
-    let compactOffered: boolean
+    let compactCheck: { offered: boolean; reason?: string } | undefined
     for (;;) {
       const held = await holdForUser($, s, armed, epoch, deadline, record => nextKind(record) === kind)
       if (held === COLD) {
@@ -597,10 +609,14 @@ async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: numb
         return
       }
       const activity = s.lastActivity
-      compactOffered = kind === 'reminder' && await canOfferCompaction($, s.policy.compactMinTokens)
+      compactCheck = kind === 'reminder' ? await canOfferCompaction($, s.policy.compactMinTokens) : undefined
       // A draft edit or turn end while the host looked up usage invalidates the quiet check.
       if (s.lastActivity === activity) break
     }
+    if (compactCheck !== undefined && !compactCheck.offered && compactCheck.reason !== undefined) {
+      note($, s, `compaction not offered: ${compactCheck.reason}`)
+    }
+    const compactOffered = compactCheck?.offered ?? false
     const reserved = await enqueue(s, () => reserveSlot($, s, armed, epoch, deadline, kind))
     if (reserved === undefined || s.epoch !== epoch) return
     const prompt: Prompt = {

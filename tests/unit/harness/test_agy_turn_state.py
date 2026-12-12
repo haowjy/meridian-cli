@@ -72,3 +72,24 @@ def test_an_unreadable_baseline_never_ends_a_running_turn(proc_dir: Path) -> Non
     assert turn.state() == "running"
     _append(_database(), CANCEL)
     assert turn.state() == "cancelled"
+
+
+def test_a_cancel_before_the_first_running_poll_is_detected_when_idle_was_observed(
+    proc_dir: Path,
+) -> None:
+    database = _database()
+    _append(database, NORMAL_END)
+    turn = TurnState(proc_dir, CONVERSATION)
+    assert turn.state() == "idle"
+
+    # PreInvocation touches busy and the user hits Esc before the next sensor poll.
+    _touch(proc_dir, turn=1)
+    _append(database, CANCEL)
+    assert turn.state() == "cancelled"
+    assert turn.state() == "cancelled"
+
+    # A subsequent turn still starts cleanly as running, and a second fast Esc is caught too.
+    _touch(proc_dir, turn=2)
+    assert turn.state() == "running"
+    _append(database, CANCEL)
+    assert turn.state() == "cancelled"
