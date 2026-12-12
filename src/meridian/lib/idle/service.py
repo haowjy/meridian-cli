@@ -295,21 +295,20 @@ def _result_for_state(
     reason: str | None = None,
     push_held: str | None = None,
 ) -> ArmResult:
-    done = state.done
     return ArmResult(
         stretch=state.stretch,
         anchor=state.anchor,
-        push_at=None if reason is not None or "push" in done else state.schedule.push_at,
-        warn_at=None if reason is not None or "warn" in done else state.schedule.warn_at,
+        push_at=None if reason is not None else state.schedule.push_at,
+        warn_at=None if reason is not None else state.schedule.warn_at,
         reason=reason,
         push_held=push_held,
     )
 
 
-def _persisted_schedule(value: Schedule) -> IdleSchedule:
+def _persisted_schedule(value: Schedule, *, done: Mapping[Stage, str]) -> IdleSchedule:
     return IdleSchedule(
-        push_at=value.push_at,
-        warn_at=value.warn_at,
+        push_at=None if "push" in done else value.push_at,
+        warn_at=None if "warn" in done else value.warn_at,
     )
 
 
@@ -474,7 +473,7 @@ class IdleService:
                 push_owed_since_ms=owed_since_ms,
                 ttl_seconds=resolved_ttl,
                 ttl_estimated=ttl_estimated,
-                schedule=_persisted_schedule(placed),
+                schedule=_persisted_schedule(placed, done=done),
                 done=done,
                 updated_at_ms=now_ms,
             )
