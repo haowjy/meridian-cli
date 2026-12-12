@@ -108,9 +108,8 @@ def inherit_launch(
     norm_model = _present(flags.model)
     norm_effort = _present(flags.effort)
     norm_skills = tuple(skill.strip() for skill in flags.skills if skill.strip())
+    # A passed `--approval default` is a choice too: it stops the source's approval.
     norm_approval = _present(flags.approval)
-    if norm_approval == "default":
-        norm_approval = None
     norm_sandbox = _present(flags.sandbox)
     norm_task_dir = _present(flags.task_dir)
     norm_work = _present(flags.work)

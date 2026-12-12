@@ -355,7 +355,7 @@ def run_primary_launch(
         model=model.strip() or None,
         effort=effort,
         skills=requested_skills,
-        approval=explicit_approval,
+        approval=approval if approval is not None else ("never" if yolo else None),
         sandbox=sandbox,
         task_dir=normalized_task_dir,
         work=requested_work_id,
