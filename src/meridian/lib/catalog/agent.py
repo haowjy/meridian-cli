@@ -98,6 +98,13 @@ def _parse_skills(value: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return load, available
 
 
+def profile_load_skills(markdown: str) -> tuple[str, ...]:
+    """The skills an agent profile's ``skills:`` frontmatter loads."""
+
+    frontmatter, _ = _split_markdown_frontmatter(markdown)
+    return _parse_skills(frontmatter.get("skills"))[0]
+
+
 def parse_agent_profile(path: Path) -> AgentProfile:
 
     markdown = path.read_text(encoding="utf-8")

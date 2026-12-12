@@ -160,7 +160,9 @@ def root(
             name="--from",
             help=(
                 "Start a fresh primary session with context from a prior spawn or "
-                "session ref (repeatable). Does not fork transcript lineage."
+                "session ref (repeatable). Inherits what the first local source "
+                "requested (agent, explicit model/effort/approval/sandbox, --skills, "
+                "and same-project task dir); any flag overrides. Does not fork lineage."
             ),
             negative_iterable=(),
         ),

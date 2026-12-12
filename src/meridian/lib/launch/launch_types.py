@@ -40,6 +40,7 @@ class TerminalSurfaceMode(StrEnum):
 class ProvenanceLevel(Enum):
     CLI = "cli"
     ENV = "env"
+    INHERITED = "inherited"
     # A per-agent section of the user's config.toml (``lib/config/agent_routing.py``).
     AGENT_CONFIG = "agent-config"
     OVERLAY_MODEL_POLICY = "overlay-model-policy"

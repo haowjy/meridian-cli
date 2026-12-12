@@ -36,11 +36,11 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
-from meridian.lib.launch.fork import require_replayed_agent
+from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
-from meridian.lib.launch.request import NetworkOverrides, SessionRequest
+from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
@@ -303,7 +303,6 @@ def run_primary_launch(
     fork_fresh_target_requested = raw_fork_fresh_target or None
     context_from_requested = tuple(ref.strip() for ref in from_refs if ref.strip())
     normalized_task_dir = (task_dir or "").strip() or None
-    resolved_approval = approval if approval is not None else ("never" if yolo else "default")
 
     fork_resolution = validate_fork_mode(
         fork_from=fork_target_requested,
@@ -344,6 +343,16 @@ def run_primary_launch(
     requested_skills = skills or ()
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
+    inherited_overrides = InheritedOverrides()
+    inherited_task_dir: str | None = None
+    explicit_approval = approval if approval is not None else ("never" if yolo else None)
+    launch_flags = LaunchFlags(
+        agent=requested_agent,
+        agent_opt_out=agent_opt_out,
+        harness=explicit_harness,
+        task_dir=normalized_task_dir,
+        work=requested_work_id,
+    )
     # A continued conversation keeps the goal it launched with, the way a continued
     # spawn does: `--goal` overrides, its absence inherits.
     source_goal: str | None = None
@@ -451,7 +460,6 @@ def run_primary_launch(
         requested_model = continue_contract.model
         requested_agent = continue_contract.agent
         agent_opt_out = continue_contract.agent_opt_out
-        requested_skills = continue_contract.skills
         source_goal = resolved_continue.source_goal
         session_mode = SessionMode.RESUME
     elif selected_fork_target is not None:
@@ -461,23 +469,17 @@ def run_primary_launch(
         if resolved_fork.missing_harness_session_id:
             raise NativeSessionUnavailable(selected_fork_target, "unbound")
 
-        source_harness = (
-            resolved_fork.harness.strip()
-            if resolved_fork.harness is not None and resolved_fork.harness.strip()
-            else None
+        fork_path = "fork-fresh" if fork_resolution.is_fresh else "fork"
+        inherited = inherit_launch(
+            resolved_fork,
+            launch_flags,
+            fork_path,
+            project_root=project_root,
+            source_ref=selected_fork_target,
+            surface="primary",
         )
-        if (
-            explicit_harness is not None
-            and source_harness is not None
-            and explicit_harness != source_harness
-        ):
-            raise ValueError(
-                "Cannot fork across harnesses: "
-                f"source is '{source_harness}', target is '{explicit_harness}'."
-            )
-
         continue_harness_session_id = resolved_fork.authoritative_harness_session_id
-        continue_harness = explicit_harness or source_harness
+        continue_harness = explicit_harness or inherited.overrides.harness
         if continue_harness is None:
             missing_session_ref = (
                 resolved_fork.authoritative_harness_session_id or selected_fork_target
@@ -487,7 +489,9 @@ def run_primary_launch(
                 "not recognized by any harness. "
                 "Use --harness to specify which harness owns this session."
             )
-        continue_warning = _merge_warnings(fork_resolution.note, resolved_fork.warning)
+        continue_warning = _merge_warnings(
+            fork_resolution.note, resolved_fork.warning, *inherited.warnings
+        )
         continue_fork = True
         forked_from_chat_id = resolved_fork.source_chat_id
         forked_from_history_id = resolved_fork.source_history_id
@@ -499,18 +503,27 @@ def run_primary_launch(
         output_forked_from = resolved_fork.source_chat_id or selected_fork_target
         session_mode = SessionMode.FORK
 
-        if not model.strip() and resolved_fork.source_model is not None:
-            requested_model = resolved_fork.source_model
-        if agent is None and not agent_opt_out and resolved_fork.source_agent is not None:
-            require_replayed_agent(
-                project_root=project_root,
-                agent=resolved_fork.source_agent,
-                source_ref=selected_fork_target,
-                command="meridian",
+        inherited_overrides = inherited.overrides
+        if launch_task_dir is None:
+            launch_task_dir = inherited.task_dir
+        if not launch_anyway and normalized_task_dir is None:
+            _refuse_if_harness_directory_gone(
+                project_root, forked_from_chat_id, continue_harness, selected_fork_target
             )
-            requested_agent = resolved_fork.source_agent
-        if requested_work_id is None and resolved_fork.source_work_id is not None:
-            requested_work_id = resolved_fork.source_work_id
+            if launch_task_dir is not None and not Path(launch_task_dir).is_dir():
+                task_dir_hint = (
+                    relocate_hint(
+                        runtime_root=resolve_project_runtime_root(project_root),
+                        chat_id=forked_from_chat_id,
+                        target=project_root,
+                    )
+                    if forked_from_chat_id is not None
+                    else None
+                )
+                message = f"task_dir does not exist: {launch_task_dir}"
+                raise ValueError(f"{message}\n{task_dir_hint}" if task_dir_hint else message)
+        if requested_work_id is None and inherited.work_id is not None:
+            requested_work_id = inherited.work_id
         source_goal = resolved_fork.source_goal
 
     # Same resolver as the prompt context, so the persisted identity is the one the writer read.
@@ -521,6 +534,27 @@ def run_primary_launch(
     # Lineage names a chat in this machine's records; another machine's is no such chat.
     context_source = (
         context_sources[0] if context_sources and context_sources[0].machine is None else None
+    )
+    if context_source is not None:
+        from_ref_str = fork_resolution.resolved_context_from[0]
+        from_source = resolve_session_reference(project_root, from_ref_str, launching="from")
+        inherited = inherit_launch(
+            from_source,
+            launch_flags,
+            "from",
+            project_root=project_root,
+            source_ref=from_ref_str,
+            surface="primary",
+        )
+        inherited_overrides = inherited.overrides
+        inherited_task_dir = inherited.task_dir
+        continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
+    # A fork names its source's harness the way `--harness` would: the transcript lives
+    # there, so a new `-m` must not route the fork to another harness.
+    requested_harness = (
+        continue_harness
+        if (resume_target is not None or selected_fork_target is not None)
+        else harness
     )
     resolved_goal = normalize_goal(goal) or normalize_goal(source_goal)
 
@@ -548,15 +582,13 @@ def run_primary_launch(
             request=LaunchRequest(
                 ignore_direnv=ignore_direnv,
                 model=requested_model,
-                harness=(
-                    continue_harness
-                    if (resume_target is not None or selected_fork_target is not None)
-                    else harness
-                ),
+                harness=requested_harness,
                 agent=requested_agent,
                 agent_opt_out=agent_opt_out,
                 work_id=requested_work_id,
                 task_dir=launch_task_dir,
+                inherited_task_dir=inherited_task_dir,
+                inherited_overrides=inherited_overrides,
                 passthrough_args=(
                     continue_passthrough_args if resume_target is not None else passthrough
                 ),
@@ -577,7 +609,7 @@ def run_primary_launch(
                     deny=network_deny,
                 ),
                 execution_policy=ResolvedExecutionPolicy(
-                    approval=resolved_approval if resolved_approval != "default" else None,
+                    approval=explicit_approval,
                     effort=effort,
                     sandbox=sandbox,
                     timeout=timeout,

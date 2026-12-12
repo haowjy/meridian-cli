@@ -58,8 +58,7 @@ class ParamsRequestMetadata(BaseModel):
     reference_files: tuple[str, ...]
     template_vars: dict[str, str]
     skills: tuple[str, ...]
-    # The skills the spawner named with `--skills`, unset when they came from a fork's or
-    # continue's source; `skills` is the merged list.
+    # The skills named by this invocation's `--skills`; `skills` is the merged list.
     requested_skills: tuple[str, ...] | None = None
     skill_paths: tuple[str, ...]
     continue_session: str | None

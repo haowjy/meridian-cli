@@ -946,6 +946,7 @@ def compile_prepared_policy_surface(
             catalog=catalog,
             mars_agents=mars_agents,
             layers=(cli_overrides, env_overrides),
+            inherited_overrides=request.inherited_overrides,
             config_overrides=config_overrides,
             config=config,
             harness_registry=harness_registry,

@@ -97,6 +97,7 @@ def build_primary_spawn_request(
         reference_files=request.reference_files,
         reference_copies=request.reference_copies,
         execution_policy=request.execution_policy,
+        inherited_overrides=request.inherited_overrides,
         session=normalized_session,
         goal=request.goal,
         work_id_hint=(request.work_id or "").strip() or None,

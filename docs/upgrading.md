@@ -2,6 +2,28 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.38.0
+
+### `--from` and forks inherit the source's launch settings
+
+No action is needed unless a script or habit relies on `--from`, `--fork` or `--fork-fresh`
+starting with your configured defaults instead of the source's choices.
+
+- **What changed.** `meridian --from REF`, `meridian spawn --from REF`, `--fork` and
+  `--fork-fresh` now default each setting you leave unset to what the source session chose
+  explicitly: its agent, its explicit model, its requested `--skills`, and its explicit effort,
+  approval and sandbox. Settings the source took from a profile or config default are resolved
+  fresh. Before, `--from` carried only references to the source, and the new session took your
+  config defaults.
+- **What to do.** Pass the setting you want (`-a`, `-m`, `--effort`, `--approval`, `--sandbox`,
+  `--skills`): a typed flag always wins. With `-a` naming a different agent, that agent's
+  profile wins over the inherited values for every field it sets. `-a ""` launches with no
+  agent profile.
+- **Why.** A session started from earlier work usually continues it, so it should keep running
+  the way its source ran. The launch prints `Inherited from <ref>:` with what it carried over.
+
+See [Pick up earlier work](spawning.md#pick-up-earlier-work).
+
 ## 0.37.0
 
 ### Legacy `/tmp` control-socket compatibility removed

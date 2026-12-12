@@ -14,7 +14,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
-from meridian.lib.launch.request import NetworkOverrides, SessionRequest
+from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.mars import MarsModelRow, MarsRoute
 from meridian.lib.platform import get_home_path
@@ -246,13 +246,12 @@ class SpawnCreateInput(SpawnLaunchOptions):
     agent: str | None = None
     agent_opt_out: bool = False
     skills: tuple[str, ...] = ()
-    skills_inherited: bool = False
-    """``skills`` is the source session's list (a fork or continue), not ``--skills``."""
     desc: str = ""
     work: str = ""
     task_dir: str | None = None
     caller_cwd: str | None = None
     session: SessionRequest = SessionRequest()
+    inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
     @field_validator("goal", mode="before")
@@ -1785,7 +1784,7 @@ class SpawnForkInput(SpawnLaunchOptions):
     agent: str | None = None
     agent_opt_out: bool = False
     skills: tuple[str, ...] = ()
-    inherit_source_skills: bool = False
+    fork_fresh: bool = False
     goal: str | None = None
     desc: str = ""
     work: str = ""
