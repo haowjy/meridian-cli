@@ -22,10 +22,6 @@ from meridian.lib.state.idle_store import IdleState, Stage
 
 type StepHandled = Callable[[Literal["event", "stage", "ping", "compaction"]], None]
 
-# Interval for re-checking a busy sensor when a stage timer fires, bounded by the stage's
-# late-fire tolerance so a transient or stale busy mark doesn't silently swallow a warning.
-_BUSY_RECHECK_MS = 5_000
-
 
 def _ignore_step(step: str) -> None:
     pass
@@ -190,26 +186,14 @@ class _Coordinator:
             (deadline, stage) for deadline, stage in candidates if deadline is not None
         ]
         stages.sort()
-        for index, (deadline, stage) in enumerate(stages):
+        for deadline, stage in stages:
             await sleep_until_epoch_ms(self.clock, deadline)
             if not self.ctx.tui_alive():
                 return
-            busy = await self.busy()
-            if busy:
-                policy = (await asyncio.to_thread(self.service.config_for, self.harness)).policy
-                retry_until = deadline + policy.late_fire_tolerance_seconds * 1000
-                if index + 1 < len(stages):
-                    retry_until = min(retry_until, stages[index + 1][0])
-                while busy:
-                    now = epoch_ms(self.clock)
-                    if now >= retry_until:
-                        self.error_reporter.record_stage_skipped(stage=stage, reason="busy")
-                        break
-                    await sleep_until_epoch_ms(self.clock, min(now + _BUSY_RECHECK_MS, retry_until))
-                    if not self.ctx.tui_alive():
-                        return
-                    busy = await self.busy()
-            if not busy:
+            if await self.busy():
+                # That turn's end arms the stretch again, which places this stage anew.
+                self.error_reporter.record_stage_skipped(stage=stage, reason="busy")
+            else:
                 fired = await asyncio.to_thread(
                     self.service.fire,
                     stage,

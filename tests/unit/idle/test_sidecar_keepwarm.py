@@ -469,89 +469,14 @@ def test_permanently_unwakeable_reminder_stops_without_polling_and_logs_reason()
     ]
 
 
-def test_busy_at_warn_rechecks_within_tolerance_and_records_skip_if_still_busy() -> None:
+def test_a_warning_that_lands_while_busy_is_skipped_and_logged() -> None:
     sensor = Sensor()
     sensor.running = True
-    config = MeridianConfig.model_validate(
-        {
-            "harness": {
-                "agy": {
-                    "idle": {
-                        "ttl_seconds": 600,
-                        "warn_minutes": 3,
-                        "keepwarm": False,
-                        "state_reminder": True,
-                    }
-                }
-            }
-        }
-    )
-    svc, clock, _, sender = service(config=config, clock=IdleClock(start=1_000))
-    ctx = SimpleNamespace(
-        harness_id="agy",
-        harness_session_id=SESSION,
-        tui_alive=lambda: True,
-        env={},
-        launch=None,
-    )
+    sender = _run(sensor, [TYPED, WARN], keepwarm_on=False, reminder=True)
 
-    async def drive() -> None:
-        progress: asyncio.Queue[str] = asyncio.Queue()
-        task = asyncio.create_task(
-            sidecar.run(
-                sensor,  # type: ignore[arg-type]
-                ctx,  # type: ignore[arg-type]
-                service=svc,
-                clock=clock,
-                poll_seconds=86_400,
-                error_reporter=SimpleNamespace(  # type: ignore[arg-type]
-                    record=lambda *, phase, error: sensor.errors.append(error),
-                    record_session_mismatch=lambda **_: None,
-                    record_compaction=lambda msg: sensor.compaction_notes.append(msg),
-                    record_prompt_skipped=lambda *, kind, reason, will_retry: (
-                        sensor.prompt_skips.append((kind, reason, will_retry))
-                    ),
-                    record_stage_skipped=lambda *, stage, reason: sensor.stage_skips.append(
-                        (stage, reason)
-                    ),
-                ),
-                step_handled=progress.put_nowait,
-            )
-        )
-        try:
-            async with asyncio.timeout(5):
-
-                async def next_recheck() -> float:
-                    while (deadline := clock.next_deadline()) is None or deadline >= 86_400:
-                        await asyncio.sleep(0.001)
-                    return deadline
-
-                sensor.events_in.put_nowait(TYPED)
-                assert await progress.get() == "event"
-                clock.advance(420)  # warn_at arrives while busy=True
-                deadline = await next_recheck()
-                clock.advance(deadline - clock.monotonic())  # first re-check still busy
-                deadline = await next_recheck()
-                assert not sender.notices
-                sensor.running = False
-                # second re-check sees idle -> fires warn
-                clock.advance(deadline - clock.monotonic())
-                assert await progress.get() == "stage"
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-
-    asyncio.run(drive())
-    assert sender.notices
-    assert sensor.sent == [("reminder", False)]
-    assert sensor.stage_skips == []
-
-    stuck = Sensor()
-    stuck.running = True
-    sender_stuck = _run(stuck, [TYPED, (540, "stage")], keepwarm_on=False, reminder=True)
-    assert not sender_stuck.notices
-    assert stuck.stage_skips == [("warn", "busy")]
+    assert not sender.notices
+    assert sensor.sent == []
+    assert sensor.stage_skips == [("warn", "busy")]
 
 
 def test_compaction_not_offered_and_draft_restore_error_reach_debug_log() -> None:

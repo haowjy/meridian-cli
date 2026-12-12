@@ -226,12 +226,12 @@ same transcript reader as interactive sessions.
   message after Esc waits, and the watcher waits on `busy` alone (it stays running). Only the
   idle sensor reads the cancel, through `agy/idle.py` `TurnState`: a new `executor_metadata`
   row with termination reason 2 (`USER_CANCELED`) in the conversation's SQLite database after
-  the baseline recorded on idle (or at the first running poll when the sensor starts mid-turn,
-  and advanced when a cancel is seen); until that
-  read succeeds the turn counts as running. That schema is undocumented (seen on 1.5.15);
-  anything unreadable leaves the turn running. A cancel before the first poll of a sensor
-  started mid-turn can still be missed; a build that renumbers the
-  enum could read a mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
+  the baseline noted while idle, or at the poll that sees the mark touched again (Esc and a
+  retyped prompt can both land between polls); until that read succeeds the turn counts as
+  running. That schema is undocumented (seen on 1.5.15); anything unreadable leaves the turn
+  running. An Esc within a second of a later model invocation, or before the first poll of a
+  sensor started mid-turn, can still be missed; a build that renumbers the enum could read a
+  mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
   its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
   start command names the process directory and conversation, and asks for no bypass,
   which models refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),

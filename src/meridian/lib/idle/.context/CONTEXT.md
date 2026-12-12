@@ -82,9 +82,10 @@ on its own. The store must still have that stretch open. A prompt doesn't count 
 the limit if the sensor reports it could not queue it (`SendOutcome.sent` is false):
 `Keepwarm` logs the reason to `debug.jsonl` (`idle.prompt_skipped`) and, when the refusal is
 retryable, retries with bounded backoff (15 s, 30 s, 60 s) before `cold_at` without polling
-past it; a turn end or close cancels the retry. When a stage timer in `sidecar._drive` lands
-while `busy()` is true, it re-checks every 5 s up to `late_fire_tolerance_seconds` (capped at
-the next stage deadline) before recording `idle.stage_skipped` (`reason: "busy"`). A sidecar
-that restarts mid-stretch can send
-a reminder if a warning acts, but records a zero ping limit for that stretch.
+past it; a turn end or close cancels the retry. A stage timer in `sidecar._drive` that lands
+while `busy()` is true records `idle.stage_skipped` (`reason: "busy"`) and doesn't fire: that
+turn's end arms the stretch again and places the stage anew. Waiting for busy to clear would
+fire the old stage instead, before a hook-armed harness (Codex) records the new turn end. A
+sidecar that restarts mid-stretch can send a reminder if a warning acts, but records a zero
+ping limit for that stretch.
 Core's `done["warn"]` persists, so an acted warning is not replayed.

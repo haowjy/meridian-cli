@@ -222,18 +222,21 @@ class TurnState:
     ``PreInvocation`` and the ``Stop`` hook removes. ``agy`` fires no ``Stop`` on Esc, so
     the mark would stay; but it appends a row to the conversation database's
     ``executor_metadata`` when an execution ends, and field 1 of that row is the
-    termination reason (2 is ``USER_CANCELED``, 4 a normal end). Each time the mark is
-    touched this reader notes the highest row index; a later row with reason 2 means the
-    turn ended. Normal ends are not read: ``Stop`` removes the mark for them, and a
-    ``Stop`` continuation's first execution also ends with a row.
+    termination reason (2 is ``USER_CANCELED``, 4 a normal end). This reader notes the
+    highest row index while the session is idle, and again whenever it sees the mark touched
+    a second time; a later row with reason 2 means the turn ended. Normal ends are not read:
+    ``Stop`` removes the mark for them, and a ``Stop`` continuation's first execution also
+    ends with a row.
 
     Google documents none of this (the table, the protobuf, the enum): seen on ``agy``
     1.5.15. Every failure to read it, and a missing baseline, leave the turn running, so a
-    working session is never taken for an idle one; the baseline is noted on idle and
-    advanced when a cancel is seen, so an Esc within a second of ``PreInvocation`` is still
-    caught once the sensor has observed the session idle. The one way this fails open: a
-    later build that renumbers the enum so that 2 marks an execution ending mid-turn would
-    read as an Esc.
+    working session is never taken for an idle one. The baseline taken on idle catches an Esc
+    within a second of the turn's first ``PreInvocation``. A re-touch takes a new one: Esc and
+    a retyped prompt can both land between polls, and that cancel belongs to the turn before.
+    So an Esc within a second of a later model invocation, or before the first poll of a
+    sensor started mid-turn, is missed and the session counts as busy until the next turn
+    ends. The one way this fails open: a later build that renumbers the enum so that 2 marks
+    an execution ending mid-turn would read as an Esc.
     """
 
     def __init__(self, proc_dir: Path, conversation: str) -> None:
@@ -255,9 +258,10 @@ class TurnState:
                 self._baseline = self._last_index()
             return "idle"
         if touched != self._touched:
+            retouched = self._touched is not None
             self._touched = touched
             self._cancelled = False
-            if self._baseline is None:
+            if retouched or self._baseline is None:
                 self._baseline = self._last_index()
                 return "running"
         elif self._cancelled:
@@ -265,18 +269,14 @@ class TurnState:
         if self._baseline is None:
             self._baseline = self._last_index()
             return "running"
-        rows = self._query("SELECT idx, data FROM executor_metadata WHERE idx > ?", self._baseline)
-        if rows is None:
+        rows = self._query("SELECT data FROM executor_metadata WHERE idx > ?", self._baseline)
+        if rows is None or _USER_CANCELED not in (
+            _termination_reason(data) for (data,) in rows if isinstance(data, bytes)
+        ):
             return "running"
-        for _, data in rows:
-            if isinstance(data, bytes) and _termination_reason(data) == _USER_CANCELED:
-                self._cancelled = True
-                self._baseline = max(
-                    (idx for idx, _ in rows if isinstance(idx, int)),
-                    default=self._baseline,
-                )
-                return "cancelled"
-        return "running"
+        # Sticky until the mark is touched again or removed, each of which takes a new baseline.
+        self._cancelled = True
+        return "cancelled"
 
     def _last_index(self) -> int | None:
         rows = self._query("SELECT COALESCE(MAX(idx), -1) FROM executor_metadata")
