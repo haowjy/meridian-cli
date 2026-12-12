@@ -11,7 +11,7 @@ from meridian.lib.catalog.model_aliases import run_mars_models_for_harness
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.harness.model_observation import observe_session_model
 from meridian.lib.launch.policy_snapshot import managed_model_override_from_persisted_model
-from meridian.lib.launch.request import SessionRequest
+from meridian.lib.launch.request import SessionRequest, present
 from meridian.lib.state.history_index import indexed_last_executed_model
 from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.session_store import (
@@ -25,13 +25,6 @@ MODEL_OVERRIDE_WARNING = (
     "without cached input, making the first response slower and potentially much more "
     "expensive for a long conversation, or consuming more of your plan allowance."
 )
-
-
-def _present(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = value.strip()
-    return normalized or None
 
 
 @dataclass(frozen=True)
@@ -51,7 +44,6 @@ class ContinueReplaySource:
     source_history_id: UUID | None = None
     source_model: str | None = None
     source_agent: str | None = None
-    source_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -61,7 +53,6 @@ class ContinueReplayContract:
     model: str | None
     agent: str | None
     agent_opt_out: bool
-    skills: tuple[str, ...]
     harness: str
     passthrough_args: tuple[str, ...]
     launch_policy_snapshot: LaunchPolicySnapshot | None
@@ -92,9 +83,6 @@ class ContinueReplayReference(Protocol):
 
     @property
     def source_agent(self) -> str | None: ...
-
-    @property
-    def source_skills(self) -> tuple[str, ...]: ...
 
     @property
     def source_work_id(self) -> str | None: ...
@@ -130,7 +118,6 @@ def continue_replay_source_from_reference(
         source_history_id=resolved_reference.source_history_id,
         source_model=resolved_reference.source_model,
         source_agent=resolved_reference.source_agent,
-        source_skills=resolved_reference.source_skills,
         source_work_id=resolved_reference.source_work_id,
         source_execution_cwd=resolved_reference.source_execution_cwd,
         source_control_root=resolved_reference.source_control_root,
@@ -145,10 +132,10 @@ def _resolve_replay_harness(
     source: ContinueReplaySource,
     explicit_harness: str | None,
 ) -> str:
-    explicit = _present(explicit_harness)
-    source_harness = _present(source.harness)
+    explicit = present(explicit_harness)
+    source_harness = present(source.harness)
     snapshot_harness = (
-        _present(source.source_launch_policy_snapshot.harness)
+        present(source.source_launch_policy_snapshot.harness)
         if source.source_launch_policy_snapshot is not None
         else None
     )
@@ -183,7 +170,7 @@ def _reject_exact_continue_agent_override(
     requested_agent: str | None,
     agent_opt_out: bool,
 ) -> None:
-    if _present(requested_agent) is not None:
+    if present(requested_agent) is not None:
         raise ValueError(
             "Cannot combine exact continue with --agent. "
             "Use --fork-fresh to change launch identity."
@@ -314,7 +301,6 @@ def _resolve_continue_conversation_intent(
     *,
     source: ContinueReplaySource,
     replay_harness: str,
-    fork: bool,
     requested_model_override: str | None,
     runtime_root: Path | None,
     snapshot_model: str | None,
@@ -326,7 +312,7 @@ def _resolve_continue_conversation_intent(
             source.harness_session_id,
             source_chat_id=source.source_chat_id,
         )
-        if runtime_root is not None and source.harness_session_id is not None and not fork
+        if runtime_root is not None and source.harness_session_id is not None
         else (None, None)
     )
     if requested_model_override is not None:
@@ -337,7 +323,7 @@ def _resolve_continue_conversation_intent(
             ),
             seed_event,
         )
-    if not fork and runtime_root is not None and source.harness_session_id is not None:
+    if runtime_root is not None and source.harness_session_id is not None:
         observed_token = _observed_last_executed_model(
             source=source,
             replay_harness=replay_harness,
@@ -360,7 +346,7 @@ def _resolve_continue_conversation_intent(
             selection.model_copy(update={"requested_token": routing or selection.requested_token}),
             seed_event,
         )
-    if source.tracked and runtime_root is not None and not fork:
+    if source.tracked and runtime_root is not None:
         raise ValueError(
             "No accepted model selection or original session history is recorded. "
             "Continue with an explicit --model."
@@ -374,7 +360,6 @@ def build_continue_replay_contract(
     explicit_harness: str | None = None,
     requested_agent: str | None = None,
     agent_opt_out: bool = False,
-    fork: bool = False,
     requested_model_override: str | None = None,
     runtime_root: Path | None = None,
 ) -> ContinueReplayContract:
@@ -391,21 +376,18 @@ def build_continue_replay_contract(
     snapshot = source.source_launch_policy_snapshot
     if snapshot is not None:
         snapshot_model = managed_model_override_from_persisted_model(snapshot.model)
-        agent = _present(snapshot.agent)
+        agent = present(snapshot.agent)
         replay_agent_opt_out = snapshot.agent_opt_out
-        skills = snapshot.skills
         passthrough_args = snapshot.extra_args
     else:
-        snapshot_model = _present(source.source_model)
+        snapshot_model = present(source.source_model)
         agent = None
         replay_agent_opt_out = False
-        skills = ()
         passthrough_args = ()
 
     intent, seed_event = _resolve_continue_conversation_intent(
         source=source,
         replay_harness=replay_harness,
-        fork=fork,
         requested_model_override=requested_model_override,
         runtime_root=runtime_root,
         snapshot_model=snapshot_model,
@@ -418,10 +400,10 @@ def build_continue_replay_contract(
         continue_harness=replay_harness,
         continue_source_tracked=source.tracked,
         continue_source_ref=source.source_ref,
-        continue_fork=fork,
+        continue_fork=False,
         continue_chat_id=source.source_chat_id,
-        forked_from_chat_id=source.source_chat_id if fork else None,
-        forked_from_history_id=source.source_history_id if fork else None,
+        forked_from_chat_id=None,
+        forked_from_history_id=None,
         source_control_root=source.source_control_root,
         source_execution_cwd=source.source_execution_cwd,
         source_native_store=source.source_native_store,
@@ -431,7 +413,6 @@ def build_continue_replay_contract(
         model=intent.routing_token,
         agent=agent,
         agent_opt_out=replay_agent_opt_out,
-        skills=skills,
         harness=replay_harness,
         passthrough_args=passthrough_args,
         launch_policy_snapshot=snapshot,

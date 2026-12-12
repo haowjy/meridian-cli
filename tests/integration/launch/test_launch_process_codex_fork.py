@@ -32,6 +32,8 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
     import sqlite3
     import subprocess
 
+    from meridian.lib.launch.inherit import InheritedLaunch
+    from meridian.lib.launch.request import InheritedOverrides
     from meridian.lib.ops.reference import ResolvedSessionReference
     from meridian.lib.ops.spawn.follow_up import _build_fork_create_input
     from meridian.lib.ops.spawn.models import SpawnForkInput
@@ -70,10 +72,13 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         payload=SpawnForkInput(source_ref="c-source", prompt="fork"),
         normalized_source_ref="c-source",
         resolved_reference=reference,
+        inherited=InheritedLaunch(
+            overrides=InheritedOverrides(),
+            task_dir=None,
+            work_id=None,
+        ),
         requested_model="gpt-5.4",
         requested_agent=None,
-        skills_inherited=False,
-        requested_work="",
         requested_task_dir=None,
         requested_goal=None,
         harness="codex",
