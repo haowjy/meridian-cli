@@ -70,6 +70,13 @@ idle_app = App(
     help_format="plaintext",
     show=False,
 )
+idle_keepwarm_app = App(
+    name="keepwarm",
+    help="Manage per-session idle keepwarm state.",
+    help_epilogue="",
+    help_formatter=ALIGNED_PLAIN_FORMATTER,
+    help_format="plaintext",
+)
 qi_app = _group_app("qi")
 telemetry_app = _group_app("telemetry")
 completion_app = _group_app("completion")
@@ -100,6 +107,7 @@ app.command(message_app, name="message")
 app.command(inbox_app, name="inbox")
 app.command(machine_app, name="machine")
 app.command(idle_app, name="idle")
+idle_app.command(idle_keepwarm_app, name="keepwarm")
 app.command(qi_app, name="qi")
 app.command(telemetry_app, name="telemetry")
 app.command(completion_app, name="completion")
@@ -149,6 +157,7 @@ __all__ = [
     "ext_app",
     "hooks_app",
     "idle_app",
+    "idle_keepwarm_app",
     "inbox_app",
     "kg_app",
     "live_app",

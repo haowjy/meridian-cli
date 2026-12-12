@@ -14,8 +14,9 @@ from meridian.lib.harness.idle_types import (
     PromptSink,
     SidecarContext,
 )
-from meridian.lib.idle.keepwarm import Keepwarm
+from meridian.lib.idle.keepwarm import EndPromptsResult
 from meridian.lib.idle.service import ArmResult, IdleService
+from meridian.lib.idle.sidecar_keepwarm import Keepwarm
 from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
 from meridian.lib.observability.debug_tracer import DebugTracer
 from meridian.lib.state.idle_store import IdleState, Stage
@@ -203,7 +204,7 @@ class _Coordinator:
                     anchor=arm.anchor,
                 )
                 if stage == "warn" and fired.decision == "act" and self.keepwarm is not None:
-                    await self.keepwarm.on_warn(arm, remind=fired.remind, due_ms=deadline)
+                    await self.keepwarm.on_warn(arm, fired)
             self.step_handled("stage")
 
     async def _drive_safely(self, arm: ArmResult) -> None:
@@ -232,6 +233,10 @@ class _Coordinator:
             await self.cancel_schedule()
             if self.keepwarm is not None:
                 await self.keepwarm.close(reason="the user returned")
+            return
+        if isinstance(result, EndPromptsResult):
+            if self.keepwarm is not None:
+                await self.keepwarm.on_compaction(result)
             return
         if isinstance(result, ArmResult):
             # The record first: the arm may start the stage timer that reads it.

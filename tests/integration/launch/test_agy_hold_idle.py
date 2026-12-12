@@ -140,14 +140,14 @@ async def test_the_reply_to_a_prompt_meridian_sent_is_reported_with_the_turn_end
     fd = os.open(lock, os.O_RDONLY | os.O_CREAT)
     fcntl.flock(fd, fcntl.LOCK_EX)  # a watcher runs
     try:
+        assert (await sensor.prompt_facts("ping")).refusal is None
         assert (
-            await sensor.send(
-                "ping", stop_offered=True, compact_min_tokens=100_000, expires_at=2**62
-            )
-        ).sent
+            await sensor.send(nonce="a1b2c3d4e5f6", text="ping", expires_at=2**62)
+        ).refusal is None
     finally:
         os.close(fd)
     (entry,) = turn_queue.claim(CONVERSATION, None, proc_dir=session.proc)
+    assert entry.id == "a1b2c3d4e5f6"
 
     async def end_turn(first: str, reply: str) -> tuple[str, ...]:
         session.mark.touch()

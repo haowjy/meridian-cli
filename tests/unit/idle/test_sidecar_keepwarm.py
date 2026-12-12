@@ -13,7 +13,13 @@ import pytest
 
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.harness.agy.idle import AgyIdleSensor
-from meridian.lib.harness.idle_types import CompactionOutcome, IdleEvent, SendOutcome
+from meridian.lib.harness.idle_types import (
+    CompactionOutcome,
+    IdleEvent,
+    PromptFacts,
+    Refusal,
+    SendOutcome,
+)
 from meridian.lib.idle import keepwarm, sidecar
 from tests.support.idle import IdleClock, Sender, service
 
@@ -43,7 +49,11 @@ class Sensor:
         self.refuse_all = False
         self.refuse_reason = "no watcher is running"
         self.refuse_retryable = True
-        self.compact_skip_reason: str | None = None
+        self.context_tokens: int | None = 200_000
+        self.can_compact = True
+        self.compact_unavailable_reason: str | None = None
+        self.facts_calls = 0
+        self.last_nonce: str | None = None
 
     def on_raw_event(self, event: object) -> None:
         _ = event
@@ -58,23 +68,35 @@ class Sensor:
         self.notice_offsets.append(notice_offset)
         self.notices.append((len(self.sent), reason))
 
+    async def prompt_facts(self, kind: Literal["reminder", "ping"]) -> PromptFacts:
+        self.facts_calls += 1
+        refused = self.refuse_all or (self.refuse_first and self.facts_calls == 1)
+        if refused:
+            return PromptFacts(
+                refusal=Refusal(reason=self.refuse_reason, retryable=self.refuse_retryable)
+            )
+        if kind == "ping":
+            return PromptFacts()
+        return PromptFacts(
+            context_tokens=self.context_tokens,
+            can_compact=self.can_compact,
+            compact_unavailable_reason=self.compact_unavailable_reason,
+        )
+
     async def send(
         self,
-        kind: Literal["reminder", "ping"],
         *,
-        stop_offered: bool,
+        nonce: str,
+        text: str,
         expires_at: int,
-        compact_min_tokens: int,
     ) -> SendOutcome:
+        _ = expires_at
+        kind = "reminder" if "State reminder." in text else "ping"
+        stop_offered = "stop-waiting" in text
         self.sent.append((kind, stop_offered))
+        self.last_nonce = nonce
         self.running = self.busy_after_send
-        refused = self.refuse_all or (self.refuse_first and len(self.sent) == 1)
-        return SendOutcome(
-            sent=not refused,
-            refused_reason=self.refuse_reason if refused else None,
-            retryable=self.refuse_retryable,
-            compact_skip_reason=self.compact_skip_reason if kind == "reminder" else None,
-        )
+        return SendOutcome()
 
     async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
         self.compactions += 1
@@ -89,17 +111,25 @@ def _turn(
     *,
     typed: str | None = None,
     replies: tuple[str, ...] = (),
-    compact_offered: bool = False,
+    prompt_nonce: str | None = None,
 ) -> IdleEvent:
     return IdleEvent(
         kind="turn_end",
         harness_session_id=SESSION,
         turn_id=typed,
         implies_return=typed is not None,
-        prompt_delivered=bool(replies),
+        prompt_nonce=prompt_nonce,
         prompt_replies=replies,
-        compact_offered=compact_offered,
     )
+
+
+_LAST_NONCE = "__last_nonce__"
+
+
+def _prompt_turn(*replies: str) -> IdleEvent:
+    """Turn answering whichever prompt the sensor sent most recently."""
+
+    return _turn(replies=replies, prompt_nonce=_LAST_NONCE)
 
 
 # One script step either delivers sensor input or advances elapsed time. Each
@@ -167,6 +197,10 @@ def _run(
             async with asyncio.timeout(15):  # hang guard
                 for step in script:
                     if isinstance(step, IdleEvent):
+                        if step.prompt_nonce == _LAST_NONCE:
+                            from dataclasses import replace as _replace
+
+                            step = _replace(step, prompt_nonce=sensor.last_nonce)
                         sensor.events_in.put_nowait(step)
                         expected = "event"
                     else:
@@ -188,7 +222,7 @@ def _run(
     return sender
 
 
-_COMPACT_REPLY = _turn(replies=("compact-now",), compact_offered=True)
+_COMPACT_REPLY = _prompt_turn("compact-now")
 
 
 @pytest.mark.parametrize(
@@ -260,8 +294,8 @@ class PromptOptions(TypedDict, total=False):
 
 _PING = ("ping", True)
 _REMINDER = ("reminder", True)
-_STOP_REPLY = _turn(replies=("Nothing to do.\n`stop-waiting`", "Watcher restarted."))
-_WAIT_REPLY = _turn(replies=("Still waiting.",))
+_STOP_REPLY = _prompt_turn("Nothing to do.\n`stop-waiting`", "Watcher restarted.")
+_WAIT_REPLY = _prompt_turn("Still waiting.")
 
 
 @pytest.mark.parametrize(
@@ -275,7 +309,7 @@ _WAIT_REPLY = _turn(replies=("Still waiting.",))
             id="stop-waiting",
         ),
         pytest.param(
-            [TYPED, WARN, _turn(replies=("compact-now",)), PING, TURN, PING],
+            [TYPED, WARN, _prompt_turn("compact-now"), PING, TURN, PING],
             [_PING, _PING, _PING],
             None,
             {},
@@ -304,7 +338,7 @@ _WAIT_REPLY = _turn(replies=("Still waiting.",))
         ),
         pytest.param(
             [TYPED, WARN, TURN, PING, TURN, PING, TURN, PING, TURN],
-            [_REMINDER, _REMINDER, _PING, _PING],
+            [_REMINDER, _PING, _PING],
             None,
             {"reminder": True, "refuse_first": True},
             id="refused-reminder-owed",
@@ -368,18 +402,20 @@ def test_a_send_cancelled_by_a_turn_end_stays_spent() -> None:
     class Interrupted(Sensor):
         async def send(
             self,
-            kind: Literal["reminder", "ping"],
             *,
-            stop_offered: bool,
+            nonce: str,
+            text: str,
             expires_at: int,
-            compact_min_tokens: int,
         ) -> SendOutcome:
-            self.sent.append((kind, stop_offered))
+            _ = expires_at
+            kind = "reminder" if "State reminder." in text else "ping"
+            self.sent.append((kind, "stop-waiting" in text))
+            self.last_nonce = nonce
             if len(self.sent) == 2:
                 # The new turn interrupts this ping's in-flight inbox write.
                 self.events_in.put_nowait(TURN)
                 await asyncio.Future[None]()
-            return SendOutcome(sent=True)
+            return SendOutcome()
 
     sensor = Interrupted()
     _run(sensor, [TYPED, WARN, TURN, (420, "event"), TURN, TURN], pings=2)
@@ -388,11 +424,9 @@ def test_a_send_cancelled_by_a_turn_end_stays_spent() -> None:
 
 
 def _agy_turn(
-    tmp_path: Path, monkeypatch: MonkeyPatch, steps: list[dict[str, object]], *, prompt: bool
+    tmp_path: Path, monkeypatch: MonkeyPatch, steps: list[dict[str, object]]
 ) -> IdleEvent:
     sensor = AgyIdleSensor(tmp_path, SESSION, stored_turn_id="1", report_activity=lambda _: None)
-    if prompt:
-        sensor._prompts["ping"] = False
     monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (steps, 1))
     event = sensor._turn_end()
     assert event is not None
@@ -406,12 +440,11 @@ def test_auto_compaction_during_a_child_result_turn_leaves_idle_prompts_owed(
         tmp_path,
         monkeypatch,
         [{"type": "SYSTEM_MESSAGE", "content": "A child finished."}, {"type": "CHECKPOINT"}],
-        prompt=False,
     )
     sensor = Sensor()
     _run(
         sensor,
-        [TYPED, WARN, child_turn, PING, _turn(replies=("Still waiting.",)), PING, child_turn],
+        [TYPED, WARN, child_turn, PING, _prompt_turn("Still waiting."), PING, child_turn],
     )
 
     assert sensor.sent == [("ping", True)] * 3
@@ -421,15 +454,22 @@ def test_auto_compaction_during_a_child_result_turn_leaves_idle_prompts_owed(
 def test_the_last_idle_prompt_ends_waiting_even_without_a_text_reply(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    ping_turn = _agy_turn(
-        tmp_path,
-        monkeypatch,
-        [{"type": "SYSTEM_MESSAGE", "content": "[meridian:ping]"}],
-        prompt=True,
-    )
     sensor = Sensor()
-    _run(sensor, [TYPED, WARN, ping_turn], pings=1)
 
+    # Observe the real nonce core generated for ping 1, then feed an agy turn carrying it.
+    class NonceCapture(Sensor):
+        def agy_ping_turn(self) -> IdleEvent:
+            assert self.last_nonce is not None
+            return _agy_turn(
+                tmp_path,
+                monkeypatch,
+                [{"type": "SYSTEM_MESSAGE", "content": f"[meridian:{self.last_nonce}]"}],
+            )
+
+    sensor = NonceCapture()
+    # _prompt_turn() resolves to sensor.last_nonce; also verify AgyIdleSensor extracts it.
+    _run(sensor, [TYPED, WARN, _prompt_turn()], pings=1)
+    assert sensor.agy_ping_turn().prompt_nonce == sensor.last_nonce
     assert sensor.notices == [(1, "Meridian has no more idle prompts for this stretch.")]
 
 
@@ -441,7 +481,7 @@ def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> 
             raise OSError("inbox unavailable")
 
     sensor = CannotNotify()
-    sender = _run(sensor, [_turn(replies=("stop-waiting",)), WARN])
+    sender = _run(sensor, [TYPED, WARN], keepwarm_on=False)
 
     assert [str(error) for error in sensor.errors] == ["inbox unavailable"]
     assert sender.notices  # the cache warning still fired
@@ -452,7 +492,8 @@ def test_refused_reminder_retries_within_cache_deadline_and_logs_reason() -> Non
     sensor.refuse_first = True
     _run(sensor, [TYPED, WARN], keepwarm_on=False, reminder=True)
 
-    assert sensor.sent == [("reminder", False), ("reminder", False)]
+    assert sensor.facts_calls == 2
+    assert sensor.sent == [("reminder", False)]
     assert sensor.prompt_skips == [("reminder", "no watcher is running", True)]
 
 
@@ -462,7 +503,8 @@ def test_permanently_unwakeable_reminder_stops_without_polling_and_logs_reason()
     _run(sensor, [TYPED, WARN], keepwarm_on=False, reminder=True)
 
     # Initial attempt + retries at +15s, +30s, +60s before cold_at (+120s); stops cleanly.
-    assert len(sensor.sent) == 4
+    assert sensor.facts_calls == 4
+    assert sensor.sent == []
     assert sensor.prompt_skips == [
         ("reminder", "no watcher is running", True),
         ("reminder", "no watcher is running", False),
@@ -486,11 +528,25 @@ def test_compaction_not_offered_and_draft_restore_error_reach_debug_log() -> Non
             draft_error="terminal vanished",
         )
     )
-    sensor.compact_skip_reason = "context 1200 tokens below compact_min_tokens 100000"
-    _run(sensor, [TYPED, WARN, _COMPACT_REPLY, COMPACT], keepwarm_on=False, reminder=True)
+    sensor.context_tokens = 1200
+    _run(sensor, [TYPED, WARN, _COMPACT_REPLY], keepwarm_on=False, reminder=True)
 
     assert sensor.compaction_notes == [
         "compaction not offered: context 1200 tokens below compact_min_tokens 100000",
+    ]
+    assert sensor.compactions == 0
+
+    # When tokens meet the threshold and compact() fails to restore a draft, both are logged.
+    sensor2 = Sensor(
+        CompactionOutcome(
+            skip_reason="agy did not confirm compaction",
+            draft_error="terminal vanished",
+        )
+    )
+    sensor2.context_tokens = 200_000
+    _run(sensor2, [TYPED, WARN, _COMPACT_REPLY, COMPACT], keepwarm_on=False, reminder=True)
+
+    assert sensor2.compaction_notes == [
         "compaction skipped: agy did not confirm compaction",
         "draft not restored: terminal vanished",
     ]

@@ -305,28 +305,25 @@ same transcript reader as interactive sessions.
   identity pin that opens a stretch with no return) overwrites it with none; the sensor
   treats a typed step equal to it as already reported. A re-adoption in the same server
   process (a failed hold retried by the poll) is not a reopen and does not close the stretch.
-  The sensor is also the sidecar's `PromptSink`: when `fire warn` acts, the sidecar calls
-  `AgyIdleSensor.send("reminder" | "ping", stop_offered=..., expires_at=...)`, which queues
-  `prompt_text(...)` through `turn_queue.enqueue` with no sender (so no notice is owed if it is never
-  shown) and an `expires_at` (the cache-cold time: `claim` and `confirm` drop an expired entry
-  instead of injecting or re-queueing it, and its render has no peer-message framing), but only
-  when a wake is possible (`_wake_blocker` returns `None`: the watcher runs, no `busy` mark
-  exists, and no turn end is unreported; the watcher never exits for a running turn or an Esc's
-  leftover mark): otherwise
-  the entry would wait for the person's next prompt and tell them they are away, so `send`
-  returns a refused `SendOutcome` with the reason, the sidecar returns the slot, logs
-  `idle.prompt_skipped` in `debug.jsonl`, keeps a dropped reminder owed
-  (`Stretch.reminder_owed`), and retries with bounded backoff before `cold_at` when the blocker
-  is retryable (not after Esc or while quiet). Compaction-not-offered and draft-restore errors
-  also travel back in `SendOutcome.compact_skip_reason` and `CompactionOutcome.draft_error` to
-  `debug.jsonl` (`idle.compaction`). The sidecar spends a slot before `send` and
-  leaves it spent if the send is cancelled. The wording mirrors the Claude mod's. The reminder only
-  offers `compact-now` when the latest response meets `compact_min_tokens` and the sensor can
-  verify the recorded terminal; the wake notice, not the prompt, asks for the watcher restart. Keepwarm's later pings are timed by the sidecar
-  (`idle/keepwarm.py`; in-memory record, none after a restart), one lead after
-  each non-return turn end. The sensor remembers the prompt IDs; a transcript marker proves
-  delivery even if the turn has no text reply. Ping turns can use tools: `PreToolUse` carries
-  no read-only flag. Idle core decides when to send the ending notice. The sensor recovers
+  The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
+  `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
+  runs, no `busy` mark exists, and no turn end is unreported; the watcher never exits for a
+  running turn or an Esc's leftover mark) and, for reminders, reads the latest response's context
+  tokens and verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
+  claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,
+  and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc
+  or while quiet). Otherwise core claims the slot in `KeepwarmState` (`idle/keepwarm/`), compares
+  context tokens against `compact_min_tokens`, renders the prompt text, and calls
+  `AgyIdleSensor.send(nonce=..., text=..., expires_at=...)`, which queues the text through
+  `turn_queue.enqueue` with `entry_id=nonce`, no sender (so no notice is owed if it is never
+  shown), and `expires_at` (`claim` and `confirm` drop an expired entry instead of injecting or
+  re-queueing it, and its render has no peer-message framing). Compaction-not-offered and
+  draft-restore errors travel to `debug.jsonl` (`idle.compaction`). On turn end, the sensor
+  extracts `[meridian:<nonce>]` and `[Meridian:end-notice]` directly from the transcript without
+  an in-memory map: a pure prompt turn reports `prompt_nonce` and `prompt_replies`, an end-notice
+  turn reports neither wake nor prompt, and a mixed or external turn reports `wake=True`. Ping
+  turns can use tools: `PreToolUse` carries no read-only flag. Idle core decides when to send the
+  ending notice (`sidecar_keepwarm.py` drives timers, retries, and compaction). The sensor recovers
   the draft and reports the outcome of an idle compaction attempt to core.
   See [agy's state machines](agy/.context/state-machines.md) for the terminal checks,
   compaction turn accounting and quiet notices.

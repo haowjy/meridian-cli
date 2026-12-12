@@ -98,8 +98,11 @@ project layers. Saved Claude and agy entries live in
 
 ## idle
 
-`~/.meridian/idle/<harness>-<session>.json`: one harness session's idle stretch. Files older than
-seven days are collected.
+`~/.meridian/idle/<harness>-<session>.json`: one harness session's idle stretch.
+`~/.meridian/idle/keepwarm/<harness>-<session>.json`: that session's prompt-cycle state
+(state reminder, keepwarm pings, pending prompt nonce, and `/keepwarm` override), kept in a
+subdirectory so older builds never open it. Files older than seven days in both directories
+are collected.
 
 - Kind: files
 - Paths: `src/meridian/lib/state/idle_store.py`

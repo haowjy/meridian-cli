@@ -156,11 +156,12 @@ def enqueue(
     text: str,
     sender: MessageSender | None,
     *,
+    entry_id: str | None = None,
     expires_at: int | None = None,
     quiet: tuple[Path, int] | None = None,
 ) -> TurnQueueEntry:
     entry = TurnQueueEntry(
-        id=uuid.uuid4().hex[:12],
+        id=entry_id if entry_id is not None else uuid.uuid4().hex[:12],
         text=text,
         sender=sender,
         expires_at=expires_at,
