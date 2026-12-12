@@ -16,6 +16,20 @@ from pydantic import BaseModel, ConfigDict
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES
 
 
+class SourceLaunchSettings(BaseModel):
+    """Explicit launch settings carried by ``--from`` (local and remote)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    agent: str | None = None
+    agent_opt_out: bool = False
+    harness: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    approval: str | None = None
+    sandbox: str | None = None
+
+
 class SpawnContextRef(BaseModel):
     """Resolved context payload sourced from one spawn."""
 
@@ -44,6 +58,7 @@ class SpawnContextRef(BaseModel):
     work_here: bool = False
     work_synced: bool = True
     work_failure: str | None = None
+    launch_settings: SourceLaunchSettings | None = None
 
 
 class SessionContextRef(BaseModel):
@@ -73,6 +88,7 @@ class SessionContextRef(BaseModel):
     work_here: bool = False
     work_synced: bool = True
     work_failure: str | None = None
+    launch_settings: SourceLaunchSettings | None = None
 
 
 type ContextRef = SpawnContextRef | SessionContextRef
@@ -262,6 +278,7 @@ def context_ref_values(refs: Sequence[ContextRef]) -> tuple[str, ...]:
 __all__ = [
     "ContextRef",
     "SessionContextRef",
+    "SourceLaunchSettings",
     "SpawnContextRef",
     "context_ref_values",
     "render_context_refs",

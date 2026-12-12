@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 from typing import Final, get_args
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from meridian.lib.core.context_ref import (
     ContextRef,
@@ -103,13 +103,13 @@ def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") 
     there, by ``meridian spawn context``.
     """
 
-    found, _ = _resolve_context(project_root, ref, label=label)
+    found, _, _ = _resolve_context(project_root, ref, label=label)
     return found
 
 
 def _resolve_context(
     project_root: Path, ref: str, *, label: str = "--from"
-) -> tuple[ContextRef, Path | None]:
+) -> tuple[ContextRef, Path | None, Located | None]:
     normalized = ref.strip()
     if not normalized:
         raise ValueError("context reference is required")
@@ -131,6 +131,7 @@ def _resolve_context(
         return (
             _remote_context_ref(machine, parse_ref(normalized).value, project_root, label=label),
             None,
+            None,
         )
 
     located = locate(project_root, normalized)
@@ -146,6 +147,7 @@ def _resolve_context(
             return (
                 _spawn_context_ref(row, source_checkout, root, same_project=same_project),
                 source_checkout,
+                located,
             )
         # A primary's spawn is its conversation: show the session form, built from the
         # row the caller named so its status, report and ID stay theirs.
@@ -154,12 +156,14 @@ def _resolve_context(
             return (
                 _spawn_context_ref(row, source_checkout, root, same_project=same_project),
                 source_checkout,
+                located,
             )
         return (
             _session_context_ref(
                 row, chat_hit.chat, source_checkout, root, same_project=same_project
             ),
             source_checkout,
+            located,
         )
 
     chat = located.chat
@@ -169,6 +173,7 @@ def _resolve_context(
         return (
             _session_context_ref(owner_row, chat, source_checkout, root, same_project=same_project),
             source_checkout,
+            located,
         )
     if not (chat.harness_session_id or "").strip():
         raise ValueError(
@@ -178,6 +183,7 @@ def _resolve_context(
     return (
         _session_context_ref_from_record(chat, source_checkout, same_project=same_project),
         source_checkout,
+        located,
     )
 
 
@@ -236,18 +242,25 @@ def _remote_context_ref(
             )
         except ValueError as exc:
             raise ValueError(unreadable) from exc
+    settings = found.launch_settings
     return found.model_copy(
         update={
-            **{
-                key: visible(value)
-                for key, value in found.model_dump().items()
-                if isinstance(value, str)
-            },
+            **_visible_strings(found),
             "machine": machine.name,
             "work_here": False,
             "work_dir": None,
+            "launch_settings": settings.model_copy(update=_visible_strings(settings))
+            if settings is not None
+            else None,
         }
     )
+
+
+def _visible_strings(model: BaseModel) -> dict[str, str]:
+    """Another machine's text fields made fit to print here."""
+    return {
+        key: visible(value) for key, value in model.model_dump().items() if isinstance(value, str)
+    }
 
 
 def _resolve_source_checkout(project_root: Path, located: Located) -> tuple[bool, Path | None]:
@@ -279,22 +292,28 @@ def _source_project_id(source_checkout: Path | None) -> str | None:
 
 
 def context_for_machine(project_root: Path, ref: str) -> ContextRef:
-    """Add the work proof only to the answer another machine reads."""
+    """Add the work proof and explicit launch settings only to the answer another machine reads."""
+    from meridian.lib.launch.inherit import source_launch_settings
+    from meridian.lib.ops.reference import reference_from_located
     from meridian.lib.ops.work_join import work_entry
 
-    found, source_checkout = _resolve_context(project_root, ref)
-    found = found.model_copy(update={"work_dir": None})
-    if found.work_id is None or source_checkout is None:
-        return found
-    entry, synced = work_entry(source_checkout, found.work_id)
-    return found.model_copy(
-        update={
-            "work_root": entry.root,
-            "work_commit": entry.commit,
-            "work_synced": synced,
-            "work_failure": entry.failure,
-        }
-    )
+    found, source_checkout, located = _resolve_context(project_root, ref)
+    updates: dict[str, object] = {"work_dir": None}
+    if located is not None:
+        # Settings travel without their provenance; the caller keeps them only for its project.
+        resolved = reference_from_located(located, project_root, ref=ref, launching="from")
+        updates["launch_settings"] = source_launch_settings(resolved)
+    if found.work_id is not None and source_checkout is not None:
+        entry, synced = work_entry(source_checkout, found.work_id)
+        updates.update(
+            {
+                "work_root": entry.root,
+                "work_commit": entry.commit,
+                "work_synced": synced,
+                "work_failure": entry.failure,
+            }
+        )
+    return found.model_copy(update=updates)
 
 
 def _resolve_source_work(

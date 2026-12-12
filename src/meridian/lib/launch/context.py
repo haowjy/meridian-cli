@@ -1218,7 +1218,8 @@ def prepare_launch_surface(
 
     project_paths = prepared_policy.project_paths
     policies = prepared_policy.resolved_policy
-    if request.agent_opt_out:
+    effective_agent_opt_out = request.agent_opt_out or policies.agent_opt_out
+    if effective_agent_opt_out:
         policies = replace(
             policies,
             profile=None,
@@ -1309,7 +1310,7 @@ def prepare_launch_surface(
     warning = summarize_composition_warnings(composition_warnings)
 
     agent_metadata = dict(request.agent_metadata)
-    if request.agent_opt_out:
+    if effective_agent_opt_out:
         for metadata_key in (
             "session_agent",
             "session_agent_description",
@@ -1329,7 +1330,7 @@ def prepare_launch_surface(
             "model_selection_provider_constraint": model_selection.provider_constraint,
             "model_selection_harness_provenance": model_selection.harness_provenance,
         }
-    if request.agent_opt_out:
+    if effective_agent_opt_out:
         resolved_agent_name = None
     elif profile is not None:
         resolved_agent_name = profile.name
@@ -1379,6 +1380,7 @@ def prepare_launch_surface(
             "model": policies.model,
             "harness": str(policies.harness),
             "agent": resolved_agent_name,
+            "agent_opt_out": effective_agent_opt_out,
             "skills": resolved_skills.skill_names,
             "extra_args": final_passthrough_args,
             "execution_policy": execution_policy,
@@ -1407,7 +1409,7 @@ def prepare_launch_surface(
     resolved_request = resolved_request.model_copy(
         update={
             "launch_policy_snapshot": (
-                None if request.agent_opt_out else request.launch_policy_snapshot
+                None if effective_agent_opt_out else request.launch_policy_snapshot
             )
             or build_launch_policy_snapshot(
                 resolved_request,

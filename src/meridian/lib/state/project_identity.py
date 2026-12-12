@@ -203,6 +203,16 @@ def is_same_project(first: Path, second: Path) -> bool:
     return first_identity.id is not None and first_identity == second_identity
 
 
+def matches_committed_project_id(project_root: Path, project_id: str | None) -> bool:
+    """Return whether *project_root* has the committed ID another machine reported.
+
+    Only a committed ID names one project across machines; an ad-hoc one names a path here.
+    """
+
+    identity = resolve_project_identity(project_root)
+    return isinstance(identity, Committed) and identity.id is not None and identity.id == project_id
+
+
 def nearest_ancestor_project_marker(project_root: Path) -> Path | None:
 
     root = project_root.expanduser().resolve()

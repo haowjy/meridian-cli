@@ -5,12 +5,14 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
+from meridian.lib.core.context_ref import ContextRef
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.harness.plugin_hosted import native_store
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.harness.session_detection import infer_harness_from_untracked_session_ref
+from meridian.lib.launch.inherit import FromSource, source_launch_settings
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.ops.locate import SpawnHit, Untracked, chat_spawn, locate
+from meridian.lib.ops.locate import Located, SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.reference_recovery import (
     RecoveryResult,
     recover_harness_session_id,
@@ -20,6 +22,7 @@ from meridian.lib.state import session_identity, session_store, spawn_store
 from meridian.lib.state.caller import same_runtime_root
 from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.paths import LaunchPaths
+from meridian.lib.state.project_identity import matches_committed_project_id
 from meridian.lib.state.spawn.model import SpawnRecord
 
 
@@ -255,28 +258,16 @@ def _reference_from_session(
     )
 
 
-def resolve_session_reference(
+def reference_from_located(
+    located: Located,
     project_root: Path,
-    ref: str,
     *,
+    ref: str = "",
     runtime_root: Path | None = None,
     harness_hint: str | None = None,
     launching: Literal["fork", "continue", "from"] | None = None,
 ) -> ResolvedSessionReference:
-    """Resolve a reference to the session to resume, with its source metadata.
-
-    A spawn ref (or selector) resumes that spawn's continue chat; a chat ref or native
-    ID resumes that chat. A native ID with no record resumes untracked.
-
-    ``launching`` names a command: ``fork`` and ``continue`` create or reopen state in the
-    invoking project and so refuse a source from another project; ``from`` allows cross-project
-    and sessionless sources and records ``source_same_project``.
-    """
-
-    harness_hint = _normalize_optional(harness_hint)
-    located = locate(project_root, ref, runtime_root=runtime_root, harness=harness_hint)
-    if isinstance(located, Untracked):
-        return _resolve_untracked_reference(project_root, located.native_id, harness_hint)
+    """Build a ``ResolvedSessionReference`` from an already-located session or spawn."""
 
     root = located.runtime_root
     own = runtime_root or resolve_runtime_root_for_read(project_root)
@@ -324,6 +315,72 @@ def resolve_session_reference(
     )
 
 
+def resolve_session_reference(
+    project_root: Path,
+    ref: str,
+    *,
+    runtime_root: Path | None = None,
+    harness_hint: str | None = None,
+    launching: Literal["fork", "continue", "from"] | None = None,
+) -> ResolvedSessionReference:
+    """Resolve a reference to the session to resume, with its source metadata.
+
+    A spawn ref (or selector) resumes that spawn's continue chat; a chat ref or native
+    ID resumes that chat. A native ID with no record resumes untracked.
+
+    ``launching`` names a command: ``fork`` and ``continue`` create or reopen state in the
+    invoking project and so refuse a source from another project; ``from`` allows cross-project
+    and sessionless sources and records ``source_same_project``.
+    """
+
+    harness_hint = _normalize_optional(harness_hint)
+    located = locate(project_root, ref, runtime_root=runtime_root, harness=harness_hint)
+    if isinstance(located, Untracked):
+        return _resolve_untracked_reference(project_root, located.native_id, harness_hint)
+    return reference_from_located(
+        located,
+        project_root,
+        ref=ref,
+        runtime_root=runtime_root,
+        harness_hint=harness_hint,
+        launching=launching,
+    )
+
+
+def resolve_from_source(
+    project_root: Path,
+    ref: str,
+    context_ref: ContextRef,
+    *,
+    runtime_root: Path | None = None,
+) -> FromSource | None:
+    """The launch settings a ``--from`` source carries, or ``None`` when it carries none.
+
+    It carries them only from this project, which another machine shares by committed
+    ID; an older build there sends none.
+    """
+
+    if context_ref.machine is None:
+        resolved = resolve_session_reference(
+            project_root, ref, runtime_root=runtime_root, launching="from"
+        )
+        if not resolved.source_same_project:
+            return None
+        return FromSource(
+            settings=source_launch_settings(resolved),
+            harness=resolved.harness,
+            execution_cwd=resolved.source_execution_cwd,
+        )
+    if context_ref.launch_settings is None or not matches_committed_project_id(
+        project_root, context_ref.project_id
+    ):
+        return None
+    # A path on the other machine is never a task directory here.
+    return FromSource(
+        settings=context_ref.launch_settings, harness=_normalize_optional(context_ref.harness)
+    )
+
+
 def _other_project_message(
     ref: str, launching: Literal["fork", "continue"], project_root: Path | None
 ) -> str:
@@ -345,5 +402,7 @@ def _other_project_message(
 
 __all__ = [
     "ResolvedSessionReference",
+    "reference_from_located",
+    "resolve_from_source",
     "resolve_session_reference",
 ]

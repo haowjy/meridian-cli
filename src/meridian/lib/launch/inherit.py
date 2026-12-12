@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from meridian.lib.core.context_ref import SourceLaunchSettings
 from meridian.lib.core.overrides import KNOWN_APPROVAL_VALUES, KNOWN_EFFORT_VALUES
 from meridian.lib.core.permission_policy import KNOWN_SANDBOX_VALUES
 from meridian.lib.core.types import HarnessId
@@ -29,6 +30,15 @@ class LaunchFlags:
     work: str | None = None
 
 
+@dataclass(frozen=True)
+class FromSource:
+    """A same-project ``--from`` source, local or remote: what it carries and where it ran."""
+
+    settings: SourceLaunchSettings
+    harness: str | None = None
+    execution_cwd: str | None = None
+
+
 # Values an older or newer build may have recorded that this one can't pass on.
 _KNOWN_VALUES: dict[str, frozenset[str]] = {
     "harness": frozenset(harness.value for harness in HarnessId),
@@ -49,8 +59,46 @@ class InheritedLaunch:
     warnings: tuple[str, ...] = ()
 
 
+def source_launch_settings(
+    source: ResolvedSessionReference, *, any_model: bool = False
+) -> SourceLaunchSettings:
+    """Project the explicit launch settings *source* carries.
+
+    The one reading of a source's ``field_provenance``: local ``--from``, forks and the
+    ``spawn context`` reply another machine reads all go through it, so the wire carries
+    values, never provenance. With no per-field record, agent and model only.
+    *any_model* carries the source's model whatever chose it (``--fork``).
+    """
+
+    snapshot = source.source_launch_policy_snapshot
+    provenance = snapshot.field_provenance if snapshot is not None else {}
+
+    def explicit(field: str) -> bool:
+        return provenance.get(f"{field}_source") in _EXPLICIT_PROVENANCE
+
+    if snapshot is None:
+        return SourceLaunchSettings(
+            agent=present(source.source_agent), model=present(source.source_model)
+        )
+    model = (
+        present(snapshot.model_selection_requested_token)
+        or present(snapshot.model_selection_selected_token)
+        or present(source.source_model)
+    )
+    policy = snapshot.execution_policy
+    return SourceLaunchSettings(
+        agent=present(source.source_agent),
+        agent_opt_out=bool(snapshot.agent_opt_out),
+        harness=present(source.harness) if explicit("harness") else None,
+        model=model if any_model or not provenance or explicit("model") else None,
+        effort=present(policy.effort) if explicit("effort") else None,
+        approval=present(policy.approval) if explicit("approval") else None,
+        sandbox=present(policy.sandbox) if explicit("sandbox") else None,
+    )
+
+
 def inherit_launch(
-    source: ResolvedSessionReference,
+    source: ResolvedSessionReference | FromSource,
     flags: LaunchFlags,
     path: InheritPath,
     *,
@@ -60,101 +108,55 @@ def inherit_launch(
 ) -> InheritedLaunch:
     """Extract inherited launch defaults from *source* under *flags* for *path*.
 
-    Defaults are what *source* explicitly requested (agent, requested model token,
-    and effort/approval/sandbox where ``field_provenance`` marks them as flag/env/inherited;
-    with no per-field record, agent and model only, plus fork's fixed harness and checkout).
-    ``--from`` does not carry skills; ``--fork`` and ``--fork-fresh`` carry the source's
-    resolved skill list, which ``policies.py`` loads only when the agent it resolves is the
-    source's. Mars ranks the settings once via ``--inherited-*`` and ``--inherited-rank``.
+    ``--from`` takes a same-project ``FromSource`` (callers pass none for another project)
+    and never carries skills; ``--fork`` and ``--fork-fresh`` take the resolved source and
+    carry its resolved skill list, which ``policies.py`` loads only when the agent it
+    resolves is the source's. Mars ranks the settings once via ``--inherited-*`` and
+    ``--inherited-rank``.
     """
 
     norm_harness = present(flags.harness)
     norm_task_dir = present(flags.task_dir)
     norm_work = present(flags.work)
-
-    source_label = (
-        present(source_ref)
-        or present(source.source_chat_id)
-        or present(source.source_spawn_id)
-        or source_ref
-    )
-    source_agent = present(source.source_agent)
-    source_harness = present(source.harness)
-    snapshot = source.source_launch_policy_snapshot
-    provenance = snapshot.field_provenance if snapshot is not None else {}
-    has_provenance = bool(provenance)
-
+    source_label = present(source_ref) or source_ref
     warnings: list[str] = []
 
-    # 1. Harness: forks pin the source harness in fork_harness (never in overrides.harness);
-    #    --from carries explicit harness and Mars excludes unrunnable/headless harnesses.
+    if isinstance(source, FromSource):
+        settings = source.settings
+        source_harness = present(source.harness) or present(settings.harness)
+        source_cwd = present(source.execution_cwd)
+        fork_skills: tuple[str, ...] = ()
+        work_id = norm_work
+    else:
+        settings = source_launch_settings(source, any_model=path == "fork")
+        source_harness = present(source.harness)
+        source_cwd = present(source.source_execution_cwd)
+        snapshot = source.source_launch_policy_snapshot
+        fork_skills = tuple(
+            skill.strip() for skill in (snapshot.skills if snapshot else ()) if skill.strip()
+        )
+        work_id = norm_work or present(source.source_work_id)
+
+    harness_conflict = (
+        norm_harness is not None and source_harness is not None and norm_harness != source_harness
+    )
+    # Forks pin the source harness (the transcript lives there) in fork_harness, never in
+    # overrides.harness; --from carries an explicit harness as a default Mars may skip.
     fork_harness: str | None = None
-    raw_inherited_harness: str | None = None
-    if path in ("fork", "fork-fresh"):
-        if (
-            norm_harness is not None
-            and source_harness is not None
-            and norm_harness != source_harness
-        ):
+    if path != "from":
+        if harness_conflict:
             raise ValueError(
                 "Cannot fork across harnesses: "
                 f"source is '{source_harness}', target is '{norm_harness}'."
             )
-        if norm_harness is None and source_harness is not None:
-            fork_harness = source_harness
-    elif (
-        has_provenance
-        and provenance.get("harness_source") in _EXPLICIT_PROVENANCE
-        and source_harness is not None
-    ):
-        raw_inherited_harness = source_harness
+        fork_harness = source_harness if norm_harness is None else None
 
-    # 2. Model
-    source_model = (
-        present(snapshot.model_selection_requested_token)
-        or present(snapshot.model_selection_selected_token)
-        or present(source.source_model)
-        if snapshot is not None
-        else present(source.source_model)
-    )
-    inherited_model: str | None = None
-    if source_model is not None:
-        harness_conflict = (
-            norm_harness is not None
-            and source_harness is not None
-            and norm_harness != source_harness
-        )
-        should_inherit_model = not harness_conflict and (
-            path == "fork"
-            or not has_provenance
-            or provenance.get("model_source") in _EXPLICIT_PROVENANCE
-        )
-        if should_inherit_model:
-            inherited_model = source_model
-
-    # 3. Skills: --from never carries skills; forks record the source's full resolved skill list.
-    fork_skills: tuple[str, ...] = ()
-    if path in ("fork", "fork-fresh") and snapshot is not None and snapshot.skills:
-        fork_skills = tuple(skill.strip() for skill in snapshot.skills if skill.strip())
-
-    # 4. Effort, approval, sandbox (only when explicitly requested on source)
-    raw_effort: str | None = None
-    raw_approval: str | None = None
-    raw_sandbox: str | None = None
-    if has_provenance and snapshot is not None:
-        policy = snapshot.execution_policy
-        if provenance.get("effort_source") in _EXPLICIT_PROVENANCE:
-            raw_effort = present(policy.effort)
-        if provenance.get("approval_source") in _EXPLICIT_PROVENANCE:
-            raw_approval = present(policy.approval)
-        if provenance.get("sandbox_source") in _EXPLICIT_PROVENANCE:
-            raw_sandbox = present(policy.sandbox)
-
+    source_agent = present(settings.agent)
     ranked = {
-        "harness": raw_inherited_harness,
-        "effort": raw_effort,
-        "approval": raw_approval,
-        "sandbox": raw_sandbox,
+        "harness": present(settings.harness) if path == "from" else None,
+        "effort": present(settings.effort),
+        "approval": present(settings.approval),
+        "sandbox": present(settings.sandbox),
     }
     for name, value in ranked.items():
         if value is not None and value not in _KNOWN_VALUES[name]:
@@ -163,12 +165,11 @@ def inherit_launch(
     if ranked["approval"] == "default":
         ranked["approval"] = None
 
-    # 5. Task dir. Forks (primary and spawn) keep the source's checkout: their transcript is
+    # Task dir. Forks (primary and spawn) keep the source's checkout: their transcript is
     # full of that checkout's paths, and callers refuse a gone one with the relocate hint.
     # For --from, a primary takes the source's same-project dir (warning if gone) and a spawn
     # child works in its parent's task dir.
     inherited_task_dir: str | None = None
-    source_cwd = present(source.source_execution_cwd)
     resolved_project_root = project_root.expanduser().resolve()
     if path != "from":
         if norm_task_dir is None and source_cwd is not None:
@@ -177,7 +178,6 @@ def inherit_launch(
         surface == "primary"
         and norm_task_dir is None
         and norm_work is None
-        and source.source_same_project
         and source_cwd is not None
     ):
         candidate = Path(source_cwd).expanduser().resolve()
@@ -196,15 +196,11 @@ def inherit_launch(
         if resolved_inherited != resolved_project_root:
             note_task_dir = resolved_inherited.as_posix()
 
-    # 6. Work item (fork/fork-fresh carry source work; --from work is resolved in launch_inputs)
-    work_id = norm_work
-    if path in ("fork", "fork-fresh") and work_id is None:
-        work_id = present(source.source_work_id)
-
     overrides = InheritedOverrides(
         path=path,
         agent=source_agent,
-        model=inherited_model,
+        agent_opt_out=settings.agent_opt_out and source_agent is None,
+        model=None if harness_conflict else present(settings.model),
         skills=fork_skills,
         source_label=source_label,
         task_dir=note_task_dir,
@@ -221,9 +217,11 @@ def inherit_launch(
 
 
 __all__ = [
+    "FromSource",
     "InheritPath",
     "InheritSurface",
     "InheritedLaunch",
     "LaunchFlags",
     "inherit_launch",
+    "source_launch_settings",
 ]

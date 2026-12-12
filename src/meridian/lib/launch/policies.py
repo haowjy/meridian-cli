@@ -170,6 +170,8 @@ class ResolvedLaunchPolicy:
     """Available skill entries from bundle (on-demand, not loaded at launch)."""
     skill_delivery: SkillDeliveryMode = "inline"
     """How loaded skills reach the prompt; snapshotted so an exact continue keeps it."""
+    agent_opt_out: bool = False
+    """True when ``-a ""`` was requested or inherited from the source."""
 
 
 ResolvedPolicies = ResolvedLaunchPolicy
@@ -444,15 +446,21 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     requested_agent = (explicit_user_overrides.agent or "").strip() or None
     from_source = surface.inherited_overrides
     source_agent = (from_source.agent or "").strip() or None
-    inherited_agent = None if requested_agent is not None or surface.agent_opt_out else source_agent
+    inherited_agent_opt_out = (
+        requested_agent is None and not surface.agent_opt_out and from_source.agent_opt_out
+    )
+    effective_agent_opt_out = surface.agent_opt_out or inherited_agent_opt_out
+    inherited_agent = (
+        None if requested_agent is not None or effective_agent_opt_out else source_agent
+    )
     configured_default_agent = (
         None
-        if requested_agent is not None or surface.agent_opt_out
+        if requested_agent is not None or effective_agent_opt_out
         else (surface.config_overrides.agent or "").strip() or None
     )
     agent = (
         None
-        if surface.agent_opt_out
+        if effective_agent_opt_out
         else requested_agent or inherited_agent or configured_default_agent
     )
     explicit_skills = dedupe_skill_names(surface.requested_skills)
@@ -740,25 +748,25 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     inherited_note = _format_inherited_note(
         source_label=from_source.source_label,
         inherited_agent=inherited_agent if agent == inherited_agent else None,
+        inherited_agent_opt_out=inherited_agent_opt_out,
         inherited_skills=carried_skills,
         inherited_task_dir=from_source.task_dir,
         policy=resolved,
     )
+    warnings = resolved.warnings
     if inherited_note is not None:
-        resolved = replace(
-            resolved,
-            warnings=(
-                *resolved.warnings,
-                CompositionWarning(code="inherited_launch_settings", message=inherited_note),
-            ),
+        warnings = (
+            *warnings,
+            CompositionWarning(code="inherited_launch_settings", message=inherited_note),
         )
-    return resolved
+    return replace(resolved, agent_opt_out=effective_agent_opt_out, warnings=warnings)
 
 
 def _format_inherited_note(
     *,
     source_label: str | None,
     inherited_agent: str | None,
+    inherited_agent_opt_out: bool,
     inherited_skills: tuple[str, ...],
     inherited_task_dir: str | None,
     policy: ResolvedLaunchPolicy,
@@ -769,6 +777,8 @@ def _format_inherited_note(
     items: list[str] = []
     if inherited_agent is not None:
         items.append(f"agent {inherited_agent}")
+    elif inherited_agent_opt_out:
+        items.append("agent none")
     if fp.harness_source == ProvenanceLevel.INHERITED:
         items.append(f"harness {policy.harness.value}")
     if fp.model_source == ProvenanceLevel.INHERITED:
