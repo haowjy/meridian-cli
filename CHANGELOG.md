@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-12
+
+### Changed
+- The idle state reminder goes out when the cache warning fires even if the session has no work item, so its `compact-now` choice reaches every interactive Claude and agy primary over `compact_min_tokens`. Without a work item the model writes nothing and can still compact. `state_reminder = false` still turns the reminder off.
+
 ## [0.37.0] - 2026-12-11
 
 ### Upgrade notes
