@@ -125,6 +125,7 @@ def inherit_launch(
     has_provenance = bool(provenance)
 
     agent_overridden = norm_agent is not None or flags.agent_opt_out
+    agent_changed = (norm_agent is not None and norm_agent != source_agent) or flags.agent_opt_out
     warnings: list[str] = []
     inherited_items: list[str] = []
 
@@ -170,7 +171,7 @@ def inherit_launch(
             inherited_harness = source_harness
     elif (
         norm_harness is None
-        and not agent_overridden
+        and not agent_changed
         and norm_model is None
         and has_provenance
         and provenance.get("harness_source") in _EXPLICIT_PROVENANCE
@@ -193,7 +194,7 @@ def inherit_launch(
         else _present(source.source_model)
     )
     inherited_model: str | None = None
-    if norm_model is None and not agent_overridden and source_model is not None:
+    if norm_model is None and not agent_changed and source_model is not None:
         harness_conflict = (
             norm_harness is not None
             and source_harness is not None
@@ -207,9 +208,9 @@ def inherit_launch(
             inherited_model = source_model
             inherited_items.append(f"model {inherited_model}")
 
-    # 4. Requested --skills (never re-pin profile skills)
+    # 4. Requested --skills (never re-pin profile skills; additive with a new agent's profile)
     inherited_skills: tuple[str, ...] = ()
-    if not norm_skills and not agent_overridden and not agent_fell_back:
+    if not norm_skills and not agent_fell_back:
         if has_provenance:
             inherited_skills = _source_requested_skills(source)
             if inherited_skills:
@@ -292,6 +293,7 @@ def inherit_launch(
             approval=inherited_approval,
             sandbox=inherited_sandbox,
             skills=inherited_skills,
+            below_profile=agent_changed,
         ),
         task_dir=inherited_task_dir,
         work_id=work_id,

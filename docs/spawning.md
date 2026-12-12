@@ -388,12 +388,15 @@ Pass `--from` more than once to start from several sessions at once, as in
 new session inherits its default launch settings from the first source, and it joins the first
 source's work item that belongs to this project.
 
-Any flag you pass with `--from` (or `--fork-fresh`) overrides that setting. Passing `-a AGENT`
-(or `-a ""`) picks that agent instead and lets its profile pick the model and skills unless you
-also pass `-m` or `--skills`. Effort, approval and sandbox carry only when the source set them
-explicitly, so profile defaults still resolve from the current profile. If the new primary
-runs in agy, Meridian skips inherited `--skills` and warns: agy loads primary skills from its
-synced plugin.
+Any flag you pass with `--from` (or `--fork-fresh`) overrides that setting. Effort, approval
+and sandbox carry only when the source set them explicitly, so profile defaults still resolve
+from the current profile. When you keep the same agent, inherited settings sit above the
+profile; when you pass `-a AGENT` naming a different agent (or `-a ""`), the new agent's
+profile sits above `--from` — it picks its own model (unless `-m` is also passed), its own
+effort/approval/sandbox win when set (leaving unset ones to fall back to the source's explicit
+values), and the source's requested `--skills` add to the new agent's skills unless `--skills`
+is also passed. Flags you type always win. If the new primary runs in agy, Meridian skips
+inherited `--skills` and warns: agy loads primary skills from its synced plugin.
 
 If the source's agent profile is not available in the target project (for example, across
 projects or after a profile is deleted), `--from` and `--fork-fresh` warn and fall back to the

@@ -162,7 +162,8 @@ def root(
                 "Start a fresh primary session with context from a prior spawn or "
                 "session ref (repeatable). Inherits what the first local source "
                 "requested (agent, explicit model/effort/approval/sandbox, --skills, "
-                "and same-project task dir); any flag overrides. Does not fork lineage."
+                "and same-project task dir); typed flags win, and a new -a ranks its "
+                "profile above inherited defaults. Does not fork lineage."
             ),
             negative_iterable=(),
         ),

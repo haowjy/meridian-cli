@@ -330,7 +330,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert default_approval.overrides.approval is None
 
-    # 3. Explicit -a drops source model (new profile picks it) while explicit effort/approval carry.
+    # 3. Explicit -a naming a different agent drops source model and ranks inherited defaults
+    #    below the new agent's profile (`below_profile=True`); requested --skills still carry.
     overridden_agent = inherit_launch(
         source,
         LaunchFlags(agent="coder"),
@@ -343,8 +344,10 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert overridden_agent.overrides.model is None
     assert overridden_agent.overrides.effort == "high"
     assert overridden_agent.overrides.approval == "never"
-    assert overridden_agent.overrides.skills == ()
+    assert overridden_agent.overrides.skills == ("testing",)
+    assert overridden_agent.overrides.below_profile is True
     assert overridden_agent.task_dir == wt.resolve().as_posix()
+    assert inherited.overrides.below_profile is False
 
     # 4. --fork-fresh carries the same set as --from (plus required fork harness).
     fork_fresh = inherit_launch(
