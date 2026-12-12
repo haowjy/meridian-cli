@@ -466,6 +466,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             sandbox_override=(
                 explicit_user_overrides.sandbox or surface.inherited_overrides.sandbox
             ),
+            inherited_defaults=surface.inherited_overrides.below_profile,
             network_overrides=surface.network_overrides,
             extra_skills=dedupe_skill_names((*inherited_skills, *explicit_skills)),
             no_refresh_models=surface.models_readonly,

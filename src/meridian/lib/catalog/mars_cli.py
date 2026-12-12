@@ -33,8 +33,10 @@ from meridian.lib.platform import get_home_path
 # is the first whose ``agents show`` keeps them on a not-found error. 0.46.0 is the first
 # whose ``build launch-bundle``, ``agents list`` and ``agents show`` accept
 # ``--spawner-model`` and report ``fell_back_reason`` / ``cross-family``. 0.47.0 is the first
-# that takes ``--exclude-provided`` and keeps it in ``.mars/machine.lock``.
-MARS_MIN_VERSION = "0.47.0"
+# that takes ``--exclude-provided`` and keeps it in ``.mars/machine.lock``. 0.47.6 is the first
+# whose ``build launch-bundle`` accepts ``--inherited-{model,harness,effort,approval,sandbox}``
+# and ranks them below the agent's profile and overlay.
+MARS_MIN_VERSION = "0.47.6"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
