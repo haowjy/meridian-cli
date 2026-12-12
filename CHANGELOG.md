@@ -6,6 +6,27 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-12
+
+### Upgrade notes
+- `--from` carries launch settings by project, not machine: a source in the same committed project, on this machine or a saved remote one (`--from <machine>/<id>`), carries its explicit agent, model, harness, effort, approval and sandbox; a source in another project, local or remote, now carries only its prompt reference. A source launched with `-a ""` now stays profile-less on `--from`, `--fork` and `--fork-fresh` unless you type `-a`. See [--from inheritance follows the project](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#--from-inheritance-follows-the-project-and--a--carries).
+
+### Changed
+- `meridian --from REF` and `meridian spawn --from REF` no longer carry the source's `--skills`: the new session loads its agent's skills plus any `--skills` passed now. `--fork` and `--fork-fresh` with the same agent keep the source's full skill list from its launch snapshot, with typed `--skills` added on top; `--fork-fresh -a OTHER` uses the new agent's skills only.
+- `--from` and `--fork-fresh` with a different agent (a new `-a`, or the default agent when the source's agent isn't installed) now let Mars rank the source's inherited model, harness, effort, approval and sandbox below that agent's own settings, so `[agents.NAME]` config and per-model settings also win over inherited values. Requires `mars-agents` 0.47.6.
+- `meridian --from <machine>/<id>` and `meridian spawn --from <machine>/<id>` carry the remote source's explicit launch settings when it is in the same committed project; values this build doesn't know are dropped with a warning, and a model or harness this machine can't run is skipped with a warning. Closes #1338.
+- `--from` a source in a different project on this machine no longer carries its launch settings.
+- A source launched with `-a ""` (no agent profile) carries that choice to `--from`, `--fork` and `--fork-fresh`, instead of picking up the configured default agent.
+
+### Fixed
+- An `agy` started from inside a `meridian agy` session no longer takes over the outer session's Meridian row; only the `agy` process the launcher started adopts it. Closes #1337.
+- `meridian idle status --json` no longer shows a fresh `warn_at` (or `push_at`) after that stage already acted in the open idle stretch; a new prompt still schedules the next warning. Closes #1342.
+- `meridian agy --prompt-file F` in a trusted folder counts the launch prompt as the session's first turn again, so the idle stretch, cache warning and state reminder follow it; since 0.38.0's turn-origin change the stretch opened with no turn and treated the launch as not a user return.
+- `meridian spawn --from` a session that ran on agy (or any inherited model or harness this machine can't run) now skips that model or harness with a warning and launches, instead of failing with a bare `model_candidates_exhausted`. Closes #1351.
+- An effort, approval, sandbox or harness value inherited from a source that this build doesn't know is dropped with a warning naming it, instead of failing the launch with a validation error.
+- `--from`, `--fork` and `--fork-fresh` with the source's own agent now rank the source's explicit choices above that agent's profile in every case, including the `inbox-router` agent's `[inbox.router]` routing. Requires `mars-agents` 0.47.7.
+- MCP `spawn.continue` with `fork: true` prints the note that `-a`, `-m` or `--skills` turned the fork into `--fork-fresh`.
+
 ## [0.38.0] - 2026-12-12
 
 ### Upgrade notes
