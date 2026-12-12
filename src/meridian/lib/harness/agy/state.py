@@ -392,10 +392,11 @@ def format_adopt_handle(spawn_id: str, launcher_pid: int | None = None) -> str:
 
 
 def resolve_adopt_spawn_id(raw: str | None, agy_pid: int) -> str | None:
-    """Decode ``ADOPT_ENV`` and verify ``agy_pid`` is a direct child of that launcher.
+    """The spawn ID ``ADOPT_ENV`` hands to ``agy_pid``; ``None`` unless it is the launched agy.
 
-    A plain spawn ID without launcher identity falls back to today's behavior; malformed
-    values return ``None`` without raising.
+    Only the launcher's direct child adopts: a nested ``agy`` also has the launcher among its
+    ancestors, so walking further up would let it claim the parent's row. A plain spawn ID
+    (an older launcher) is adopted unchecked.
     """
 
     if not raw:

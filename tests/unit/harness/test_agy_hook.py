@@ -721,13 +721,13 @@ def test_adopt_handle_requires_matching_launcher_parent(
     [
         "nonexistent:notapid:birth",
         "../bad:1:2",
-        "p1:1:wrongbirth",
+        "p1:{ppid}:wrongbirth",
     ],
 )
 def test_adopt_handle_ignores_non_matching_or_malformed_handles(
     agy_home: Path, monkeypatch: pytest.MonkeyPatch, handle: str
 ) -> None:
-    monkeypatch.setenv(ADOPT_ENV, handle)
+    monkeypatch.setenv(ADOPT_ENV, handle.format(ppid=os.getppid()))
 
     run_hook("SessionStart", os.getpid(), _payload("c1", agy_home, cwd=str(agy_home)))
 

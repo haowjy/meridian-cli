@@ -437,8 +437,7 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
         "--append-system-prompt": "agy has no system-prompt flag to carry it",
     },
     resume_chats=_resume_chats,
-    adopt_row_env=ADOPT_ENV,
-    adopt_handle=format_adopt_handle,
+    adopt_row_env=lambda spawn_id: {ADOPT_ENV: format_adopt_handle(spawn_id)},
 )
 
 register_harness(

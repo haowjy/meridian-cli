@@ -873,9 +873,7 @@ def run_harness_process(
                             primary_mode=prepared.spawn_access.primary,
                         )
                     )
-                    overlay[plugin_ports.adopt_row_env] = plugin_ports.adopt_handle(
-                        str(primary_spawn_id)
-                    )
+                    overlay.update(plugin_ports.adopt_row_env(str(primary_spawn_id)))
                     exit_code, plugin_chats = run_plugin_primary(
                         harness_id,
                         command,
