@@ -93,7 +93,8 @@ def render_prompt(
         choices.append(
             f"- {COMPACT}: what you need to resume is recorded, or fits in the compaction "
             "summary. Meridian compacts the conversation now, while the cache is warm, and the "
-            "user returns to a small context. Choose it only after the update above."
+            "user returns to a small context. With a work item, update it first; without one, "
+            "nothing needs updating."
         )
     if stop_offered:
         choices.append(
