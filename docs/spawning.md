@@ -389,8 +389,8 @@ new session inherits its default launch settings from the first source, and it j
 source's work item that belongs to this project.
 
 Any flag you pass with `--from` (or `--fork-fresh`) overrides that setting. Passing `-a AGENT`
-(or `-a ""`) picks that agent instead and lets its profile pick the model unless you also pass
-`-m`; effort, approval and sandbox carry only when the source set them explicitly, so profile
+(or `-a ""`) picks that agent instead and lets its profile pick the model and skills unless you
+also pass `-m` or `--skills`; effort, approval and sandbox carry only when the source set them explicitly, so profile
 defaults still resolve from the current profile. If the source's agent profile is not available
 in the target project (for example, across projects or after a profile is deleted), `--from` and
 `--fork-fresh` warn and fall back to the normal default agent instead of failing. A remote `<machine>/<id>`
