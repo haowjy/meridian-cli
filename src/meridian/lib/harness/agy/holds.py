@@ -1,10 +1,12 @@
 """The primary rows one ``agy`` process's MCP server holds, one thread per conversation.
 
 A conversation becomes a Meridian primary row (harness ``agy``, the conversation ID as its
-native session) when the server adopts it. The row has no runner PID: its launch lock, held
-by this server for as long as the conversation's ``agy`` process lives, is its only
-liveness, so a cancel or a recovery pass can never signal the person's TUI. The row ends
-when the server closes its hold, or reads as crashed and is finished by recovery.
+native session) when the server adopts it. The row has no runner PID: its launch lock is
+its only liveness, so a cancel or a recovery pass can never signal the person's TUI. For
+plain ``agy`` this server creates the row and holds the lock while the process lives; for
+``meridian agy`` the launcher created the row, holds the lock and ends the row, and this
+server only binds the first conversation to it. A row whose holder is killed reads as
+crashed and is finished by recovery.
 
 Each hold runs on its own thread because ``primary_hold`` blocks, and serves the row's
 control socket on that thread's own event loop.
@@ -332,8 +334,11 @@ def _attach_launched_row(
     from meridian.lib.state.native_binding import Conflict
     from meridian.lib.state.native_identity import NativeKeyFields
     from meridian.lib.state.paths import LaunchPaths
+    from meridian.lib.state.spawn_status import read_derived
 
-    target = spawn_store.get_spawn(runtime_root, adopt_spawn_id)
+    # Derived, not stored: a launcher killed before this conversation's first message leaves
+    # a stored ``running`` row whose launch lock nobody holds.
+    target = read_derived(runtime_root, adopt_spawn_id)
     if (
         target is None
         or target.status != "running"
@@ -346,12 +351,43 @@ def _attach_launched_row(
     chat_id = (target.continue_chat_id or target.entry_chat_id or "").strip()
     if not chat_id:
         return False
+    # A conversation another chat already owns (``-- --conversation``, or a nested ``agy``
+    # that inherited the handle) is reopened through its own row, never bound twice.
+    if session_store.native_chats(runtime_root, conversation) not in ((), (chat_id,)):
+        return False
+    # Bind under the launcher's session generation and startup attempt, so the model
+    # selection it recorded belongs to this conversation and a continue replays it.
+    rows = session_store.chat_rows(runtime_root, chat_id)
+    generation = next(
+        (
+            event.session_instance_id
+            for event in reversed(rows)
+            if isinstance(event, session_store.SessionStartEvent)
+        ),
+        None,
+    )
+    attempt = next(
+        (
+            event.startup_attempt_id
+            for event in reversed(rows)
+            if isinstance(
+                event, (session_store.SessionUpdateEvent, session_store.SessionModelSelectionEvent)
+            )
+            and event.session_instance_id == generation
+            and event.startup_attempt_id is not None
+        ),
+        None,
+    )
+    if generation is None or attempt is None:
+        return False
 
     outcome = session_store.update_session_harness_id(
         runtime_root,
         chat_id,
         NativeKeyFields("agy", session_id=conversation),
         source="observed",
+        session_instance_id=generation,
+        startup_attempt_id=attempt,
     )
     if isinstance(outcome, Conflict):
         return False

@@ -1118,6 +1118,10 @@ def run_harness_process(
     if plugin_ports is not None:
         if plugin_chats is not None and len(plugin_chats) == 1:
             outcome_chat_id = plugin_chats[0]
+            # The plugin held another chat's row (a reopened conversation): this row is not
+            # the one to resume.
+            if outcome_chat_id != chat_id:
+                outcome_spawn_id = None
         else:
             outcome_chat_id = None
             outcome_spawn_id = None

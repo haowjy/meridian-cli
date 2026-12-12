@@ -341,7 +341,8 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _internal_handle(
         "_MERIDIAN_AGY_CONTINUE",
-        "Row explicitly named by a meridian agy --continue launch; only that row may move.",
+        "Row explicitly named by an older meridian agy --continue launcher that did not hold "
+        "the row; only that row may move.",
         child=False,
     ),
     _internal_handle(

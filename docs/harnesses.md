@@ -367,9 +367,11 @@ meridian mars sync                      # installs the plugin and Meridian's ski
 meridian agy -a reviewer                # starts agy in your terminal
 ```
 
-Meridian starts `agy` in your terminal and waits for it to exit. The project's agy
-plugin registers the session, and the Meridian MCP server holds it; no Meridian
-runner owns it. The launch requires a terminal on stdin and stdout (`--dry-run`
+Meridian creates the session row, starts `agy` in your terminal and waits for it to
+exit. The project's agy plugin binds agy's first conversation to that row, and the
+Meridian MCP server serves its messages and idle notices; no Meridian runner sits
+between you and `agy`. A conversation you start with `/clear`, or with plain `agy`,
+gets its own row. The launch requires a terminal on stdin and stdout (`--dry-run`
 works anywhere). `meridian mars link agy` needs a project Mars root. In a fresh
 project, `meridian init --link .agy` initializes the project and links the target.
 

@@ -36,10 +36,10 @@ for spawn references and resume hints.
 
 ## Plugin-held primaries
 
-After routing, `launch_primary` returns the prepared command and overlay for a
-plugin-hosted primary instead of entering `run_harness_process`. It reserves no row.
-The CLI validates unsupported options, requires a terminal and runs the watcher's
-settings grant. A fresh interpreter in the shell's foreground job waits on a start pipe
+After routing, `launch_primary` refuses the options a plugin-hosted primary cannot
+honour, requires a terminal, and enters `run_harness_process`, which creates and holds
+the row with `runner_pid=None` and runs the TUI through `run_plugin_primary` instead of
+a runner. A fresh interpreter in the shell's foreground job waits on a start pipe
 before it execs the harness. Closing the pipe before release cancels startup; its read
 end does not reach the harness. The harness gets the prepared directory, stdio and
 `inherit_child_env`. The parent drains telemetry after the launch.
@@ -62,7 +62,11 @@ row creation are shared with runner-owned primaries (`run_harness_process` with
 `runner_pid=None`): `--work`, `--from`, `--task-dir`, prompt, lineage, and policy snapshot
 are recorded once on the launcher-held row, and `_MERIDIAN_AGY_ADOPT` hands that spawn ID to
 the plugin so it binds agy's first conversation to the existing row and serves its control
-socket, idle sidecar and child-result watcher.
+socket, idle sidecar and child-result watcher. The plugin binds under the launcher's session
+generation and startup attempt, so the model selection the launcher recorded belongs to the
+conversation. A conversation another chat already owns is not adopted: the plugin reopens
+that chat's row as for plain `agy`, the launcher's row ends without a conversation, and the
+resume line names the reopened chat.
 
 For plain `agy` (no launcher), the plugin creates and holds its own row, and its reopen calls
 `resolve_continue_target` before `begin_continue`, just like a launcher. Without an explicit
