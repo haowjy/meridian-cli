@@ -291,7 +291,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     source = resolve_session_reference(proj_a, chat_id, launching="from")
 
     # 1. Primary --from: inherits requested settings only (drops profile-default sandbox/harness
-    #    and profile skill "code", keeping requested "testing" and requested model token "sonnet").
+    #    and carries no skills; only requested model token "sonnet" and explicit effort/approval).
     inherited = inherit_launch(
         source,
         LaunchFlags(),
@@ -306,7 +306,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.effort == "high"
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
-    assert inherited.overrides.skills == ("testing",)
+    assert inherited.overrides.skills == ()
     assert inherited.overrides.source_label == chat_id
     assert inherited.overrides.task_dir == wt.resolve().as_posix()
     assert inherited.task_dir == wt.resolve().as_posix()
@@ -350,9 +350,10 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert forked_primary.task_dir is not None
     assert Path(forked_primary.task_dir).resolve() == wt.resolve()
+    assert forked_primary.overrides.skills == ("code", "testing")
 
     # 3. Explicit -a naming a different agent drops fields declared by the new agent's profile
-    #    (coder sets model and effort) while keeping unset ones (approval) and additive skills.
+    #    (coder sets model and effort) while keeping unset ones (approval), and carries no skills.
     overridden_agent = inherit_launch(
         source,
         LaunchFlags(agent="coder"),
@@ -365,7 +366,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert overridden_agent.overrides.model is None
     assert overridden_agent.overrides.effort is None
     assert overridden_agent.overrides.approval == "never"
-    assert overridden_agent.overrides.skills == ("testing",)
+    assert overridden_agent.overrides.skills == ()
     assert overridden_agent.task_dir == wt.resolve().as_posix()
 
     # 3b. Cross-harness -a on --from skips the source model with a warning; on --fork-fresh the
@@ -392,9 +393,10 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert cross_fork.overrides.harness == "claude"
     assert cross_fork.overrides.model == "sonnet"
+    assert cross_fork.overrides.skills == ()
     assert cross_fork.warnings == ()
 
-    # 4. --fork-fresh carries the same set as --from (plus required fork harness).
+    # 4. --fork-fresh with the same agent keeps the source's full resolved skill list.
     fork_fresh = inherit_launch(
         source,
         LaunchFlags(),
@@ -409,7 +411,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert fork_fresh.overrides.effort == "high"
     assert fork_fresh.overrides.approval == "never"
     assert fork_fresh.overrides.sandbox is None
-    assert fork_fresh.overrides.skills == ("testing",)
+    assert fork_fresh.overrides.skills == ("code", "testing")
     assert fork_fresh.task_dir == wt.resolve().as_posix()
 
     # 5. Missing provenance (older snapshot / agy plugin row): carries agent and model only.
@@ -437,29 +439,6 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert legacy.overrides.effort is None
     assert legacy.overrides.approval is None
     assert legacy.overrides.skills == ()
-
-    # 5b. A snapshot whose profile dict predates `load_skills`: the recorded profile text
-    # names the profile's skills, so only the requested one carries.
-    pre_load_skills_snap = source.source_launch_policy_snapshot
-    assert pre_load_skills_snap is not None
-    pre_load_skills_snap = pre_load_skills_snap.model_copy(
-        update={
-            "skills": ("code", "testing"),
-            "agent_profile": {
-                "name": "explorer",
-                "raw_content": "---\nname: explorer\nskills: [code]\n---\nbody\n",
-            },
-        }
-    )
-    pre_load_skills = inherit_launch(
-        replace(source, source_launch_policy_snapshot=pre_load_skills_snap),
-        LaunchFlags(),
-        "from",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="spawn",
-    )
-    assert pre_load_skills.overrides.skills == ("testing",)
 
     # 6. Missing profile warns and falls back; cross-project skips task_dir; gone task_dir warns.
     cross_source = replace(

@@ -175,11 +175,12 @@ not MCP server configuration. Named skill delivery points at the base skill file
 including when Mars selected a harness variant; inline delivery includes the selected
 body. The snapshot preserves the delivery mode on continue.
 
-Inherited `--skills` travel with the other inherited launch defaults, not in the
-request's explicit skill list. Only plugin-held primaries can refuse them.
-Recompile without those extra requests so Mars still decides which skills the
-profile loads or offers on demand. An explicit `--skills` on such a primary
-is an error, not a default to drop.
+Inherited skills come only from `--fork` / `--fork-fresh` with the same agent
+(carrying the source's full resolved skill list from its launch snapshot); `--from`
+and `--fork-fresh` with a different `-a` do not carry skills. Typed `--skills` add
+on top of any inherited skills. An explicit `--skills` on a plugin-held primary is
+an error; such a primary never gets inherited skills because it refuses forks, so
+a plugin harness that learns to fork must drop or refuse them.
 
 The Meridian skills block is a trigger index, not loaded content. It omits a skill
 already loaded with nonblank content so the trigger cannot point to a different copy.

@@ -7,9 +7,6 @@
   while ordinary production policy resolution rejects that surface and
   `tests/support/launch.py` recreates its preparation path. Use explicit
   production surfaces and exercise the real prepare/bind pipeline in tests.
-- Record requested skills separately from resolved skills in launch snapshots.
-  Inheritance currently subtracts the recorded profile's load list from resolved
-  skills; it cannot tell if someone also requested a skill that the profile loads.
 - `system-prompt.md` is a launch input (Claude's `prompt_file_path`, OpenCode's
   `{file:}` agent prompt), as is Claude's `claude-settings.json` (`settings_file_path`, its
   rules and roots), but `write_projection_artifacts()` writes it, and each
