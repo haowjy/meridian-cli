@@ -27,7 +27,8 @@ parses the arguments. A dry run keeps the floor check but does not need spawn ca
 not the child guardrail or permission report. Projected roots are not part of that
 guardrail. Mars owns model and harness selection and policy precedence (including ranking `--fork` /
 `--fork-fresh` / `--from` inherited defaults once via `--inherited-*` and `--inherited-rank`,
-`above-profile` for the same agent or no agent and `below-profile` for a different agent, and
+`above-profile` for the source's own agent (or the configured default when the source had none
+and no `-a` was typed) or no agent, and `below-profile` for a different agent, and
 skipping unrunnable inherited models or harnesses with a warning while forks pin their
 transcript's harness at command-line rank); its route
 trace is diagnostic, not a retry queue. The network default is resolved after final

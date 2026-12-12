@@ -221,7 +221,6 @@ def _build_fork_create_input(
         caller_cwd=payload.caller_cwd,
         goal=requested_goal,
         inherited_overrides=inherited.overrides,
-        inheritance_meta=inherited.meta,
         session=SessionRequest(
             requested_harness_session_id=resolved_reference.authoritative_harness_session_id,
             continue_harness=resolved_reference.harness,
@@ -290,8 +289,6 @@ def spawn_fork_sync(
         skills=payload.skills,
     )
     fork_flags = LaunchFlags(
-        agent=requested_agent,
-        agent_opt_out=payload.agent_opt_out,
         harness=requested_harness,
         task_dir=requested_task_dir,
         work=requested_work or None,

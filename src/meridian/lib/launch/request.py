@@ -50,32 +50,26 @@ InheritPath = Literal["fork", "fork-fresh", "from"]
 
 
 class InheritedOverrides(BaseModel):
-    """Ranked launch settings defaulted from another session, not current user input.
+    """What a ``--fork`` / ``--fork-fresh`` / ``--from`` source hands the new launch.
 
-    Mars ranks these once via ``--inherited-*`` and ``--inherited-rank`` (``above-profile``
-    for the same agent or no agent, ``below-profile`` for a different agent).
+    ``agent`` is the source's agent; policy resolution runs it only when no ``-a`` was
+    given and compares the agent it resolves against it. Mars ranks ``model`` through
+    ``sandbox`` once (``--inherited-*``, ``--inherited-rank``); ``skills`` (forks only),
+    ``source_label`` and ``task_dir`` feed skill carry and the ``Inherited from`` note.
     """
 
     model_config = ConfigDict(frozen=True)
 
+    path: InheritPath | None = None
     agent: str | None = None
     model: str | None = None
     harness: str | None = None
     effort: EffortValue = None
     approval: ApprovalValue = None
     sandbox: str | None = None
-
-
-class InheritanceMeta(BaseModel):
-    """Non-ranked metadata carried from a ``--fork`` / ``--fork-fresh`` / ``--from`` source."""
-
-    model_config = ConfigDict(frozen=True)
-
+    skills: tuple[str, ...] = ()
     source_label: str | None = None
-    source_agent: str | None = None
-    source_path: InheritPath | None = None
-    fork_skills: tuple[str, ...] = ()
-    note_task_dir: str | None = None
+    task_dir: str | None = None
 
 
 class NetworkOverrides(BaseModel):
@@ -168,7 +162,6 @@ class SpawnRequest(BaseModel):
     execution_policy: ResolvedExecutionPolicy = Field(default_factory=ResolvedExecutionPolicy)
     # Launch defaults inherited from a --fork / --fork-fresh / --from source (own provenance tier).
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
-    inheritance_meta: InheritanceMeta = Field(default_factory=InheritanceMeta)
 
     session: SessionRequest = Field(default_factory=SessionRequest)
 
@@ -282,7 +275,6 @@ class LaunchRuntime(BaseModel):
 
 __all__ = [
     "InheritPath",
-    "InheritanceMeta",
     "InheritedOverrides",
     "LaunchArgvIntent",
     "LaunchCompositionSurface",

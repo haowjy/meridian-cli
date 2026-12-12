@@ -12,12 +12,7 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.composition import PromptDocument
-from meridian.lib.launch.request import (
-    InheritanceMeta,
-    InheritedOverrides,
-    NetworkOverrides,
-    SessionRequest,
-)
+from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 
 _CONTINUATION_GUIDANCE = (
     "You are resuming an existing Meridian session. Continue from the current state, "
@@ -62,7 +57,6 @@ class LaunchRequest(BaseModel):
     task_dir: str | None = None
     inherited_task_dir: str | None = None
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
-    inheritance_meta: InheritanceMeta = Field(default_factory=InheritanceMeta)
     session_mode: SessionMode = SessionMode.FRESH
     passthrough_args: tuple[str, ...] = ()
     pinned_context: str = ""

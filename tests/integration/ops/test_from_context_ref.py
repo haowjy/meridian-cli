@@ -289,11 +289,10 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
     assert inherited.fork_harness is None
-    assert inherited.meta.source_label == chat_id
-    assert inherited.meta.source_agent == "explorer"
-    assert inherited.meta.source_path == "from"
-    assert inherited.meta.fork_skills == ()
-    assert inherited.meta.note_task_dir == wt.resolve().as_posix()
+    assert inherited.overrides.source_label == chat_id
+    assert inherited.overrides.path == "from"
+    assert inherited.overrides.skills == ()
+    assert inherited.overrides.task_dir == wt.resolve().as_posix()
     assert inherited.task_dir == wt.resolve().as_posix()
     assert inherited.warnings == ()
 
@@ -309,12 +308,12 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert child.overrides.agent == "explorer"
     assert child.overrides.model == "sonnet"
-    assert child.meta.source_label == spawn_id
-    assert child.meta.note_task_dir is None
+    assert child.overrides.source_label == spawn_id
+    assert child.overrides.task_dir is None
     assert child.task_dir is None
 
     # 2b. Both primary and spawn forks keep the source's checkout, pin fork_harness (never in
-    #     overrides.harness), and record fork_skills in meta.
+    #     overrides.harness), and record the source's skills.
     forked_child = inherit_launch(
         source,
         LaunchFlags(),
@@ -340,40 +339,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert Path(forked_primary.task_dir).resolve() == wt.resolve()
     assert forked_primary.fork_harness == "claude"
     assert forked_primary.overrides.harness is None
-    assert forked_primary.meta.fork_skills == ("code", "testing")
+    assert forked_primary.overrides.skills == ("code", "testing")
 
-    # 3. Explicit -a naming a different agent leaves overrides intact (policies.py sets rank).
-    overridden_agent = inherit_launch(
-        source,
-        LaunchFlags(agent="coder"),
-        "from",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
-    assert overridden_agent.overrides.agent is None
-    assert overridden_agent.overrides.model == "sonnet"
-    assert overridden_agent.overrides.effort == "high"
-    assert overridden_agent.overrides.approval == "never"
-    assert overridden_agent.overrides.sandbox is None
-    assert overridden_agent.meta.fork_skills == ()
-    assert overridden_agent.task_dir == wt.resolve().as_posix()
-
-    # 3b. Cross-harness -a on --fork-fresh pins fork_harness while overrides.harness stays None.
-    cross_fork = inherit_launch(
-        source,
-        LaunchFlags(agent="codex-only"),
-        "fork-fresh",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
-    assert cross_fork.fork_harness == "claude"
-    assert cross_fork.overrides.harness is None
-    assert cross_fork.overrides.model == "sonnet"
-    assert cross_fork.warnings == ()
-
-    # 4. --fork-fresh records fork_skills in meta; policies.py gates them on same_agent.
+    # 4. --fork-fresh records the skills too; policies.py loads them only for the same agent.
     fork_fresh = inherit_launch(
         source,
         LaunchFlags(),
@@ -389,7 +357,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert fork_fresh.overrides.effort == "high"
     assert fork_fresh.overrides.approval == "never"
     assert fork_fresh.overrides.sandbox is None
-    assert fork_fresh.meta.fork_skills == ("code", "testing")
+    assert fork_fresh.overrides.skills == ("code", "testing")
     assert fork_fresh.task_dir == wt.resolve().as_posix()
 
     # 5. Missing provenance (older snapshot / agy plugin row): carries agent and model only.
@@ -416,7 +384,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert legacy.overrides.harness is None
     assert legacy.overrides.effort is None
     assert legacy.overrides.approval is None
-    assert legacy.meta.fork_skills == ()
+    assert legacy.overrides.skills == ()
 
     # 6. Unknown inherited values in snapshots are dropped with warnings; yolo normalizes to never.
     unknown_snap = LaunchPolicySnapshot(
@@ -565,7 +533,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     #    are NOT overwritten by inherited danger-full-access/never.
     inh_new = inherit_launch(
         source,
-        LaunchFlags(agent="reviewer"),
+        LaunchFlags(),
         "from",
         project_root=proj,
         source_ref=chat_id,
@@ -597,7 +565,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config=MeridianConfig(),
             harness_registry=registry,
             inherited_overrides=inh_new.overrides,
-            inheritance_meta=inh_new.meta,
         )
     )
     assert resolved.execution_policy.sandbox == "read-only"
@@ -647,7 +614,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config=MeridianConfig(),
             harness_registry=registry,
             inherited_overrides=inh_same.overrides,
-            inheritance_meta=inh_same.meta,
         )
     )
     assert resolved_same.field_provenance.model_source == ProvenanceLevel.INHERITED
@@ -661,9 +627,40 @@ def test_policy_delegates_inherited_ranking_to_mars(
         for w in resolved_same.warnings
     )
 
+    # 2b. An agent-less source forked where a default agent is configured: the default agent is
+    #     config, not a new -a, so the source's choices stay above its profile and skills carry.
+    from dataclasses import replace
+
+    inh_agentless = inherit_launch(
+        replace(source, source_agent=None),
+        LaunchFlags(),
+        "fork",
+        project_root=proj,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch, model="claude-sonnet-5-5", harness=HarnessId.CLAUDE
+    )
+    resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.PRIMARY,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(agent="default-agent"),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_agentless.overrides,
+        )
+    )
+    args = _mars_args(reqs[-1])
+    assert args[args.index("--agent") + 1] == "default-agent"
+    assert args[args.index("--inherited-rank") + 1] == "above-profile"
+    assert "code" in reqs[-1].extra_skills
+
     # 3. Missing source agent: --from warns and retries with configured default at below-profile;
     #    --fork fails with the --fork-fresh hint.
-    from dataclasses import replace
 
     missing_source = replace(source, source_agent="gone-agent")
     inh_missing_from = inherit_launch(
@@ -690,7 +687,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
             harness_registry=registry,
             inherited_overrides=inh_missing_from.overrides,
-            inheritance_meta=inh_missing_from.meta,
         )
     )
     assert len(reqs) == 2
@@ -725,7 +721,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
                 config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
                 harness_registry=registry,
                 inherited_overrides=inh_missing_fork.overrides,
-                inheritance_meta=inh_missing_fork.meta,
             )
         )
 
@@ -756,7 +751,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config=MeridianConfig(),
             harness_registry=registry,
             inherited_overrides=inh_agy.overrides,
-            inheritance_meta=inh_agy.meta,
         )
     )
     args = _mars_args(reqs[-1])
@@ -800,7 +794,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config=MeridianConfig(),
             harness_registry=registry,
             inherited_overrides=inh_router_same.overrides,
-            inheritance_meta=inh_router_same.meta,
         )
     )
     assert reqs[-1].inherited_rank == "above-profile"
@@ -810,7 +803,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
 
     inh_router_switch = inherit_launch(
         source,
-        LaunchFlags(agent="inbox-router"),
+        LaunchFlags(),
         "from",
         project_root=proj,
         source_ref=chat_id,
@@ -832,7 +825,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config=MeridianConfig(),
             harness_registry=registry,
             inherited_overrides=inh_router_switch.overrides,
-            inheritance_meta=inh_router_switch.meta,
         )
     )
     assert reqs[-1].inherited_rank == "below-profile"

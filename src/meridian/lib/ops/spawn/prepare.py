@@ -156,7 +156,6 @@ def build_create_payload(
         # The one place a spawn's ``--from`` is resolved; launch only carries the refs.
         context_refs = tuple(resolve_context_ref(project_root, ref) for ref in payload.context_from)
         inherited_overrides = payload.inherited_overrides
-        inheritance_meta = payload.inheritance_meta
         inherited_warnings: list[str] = []
         if context_refs and context_refs[0].machine is None:
             from_ref_str = payload.context_from[0]
@@ -169,8 +168,6 @@ def build_create_payload(
             inherited = inherit_launch(
                 from_source,
                 LaunchFlags(
-                    agent=payload.agent,
-                    agent_opt_out=payload.agent_opt_out,
                     harness=payload.harness,
                     task_dir=payload.task_dir,
                     work=explicit_work_id,
@@ -181,7 +178,6 @@ def build_create_payload(
                 surface="spawn",
             )
             inherited_overrides = inherited.overrides
-            inheritance_meta = inherited.meta
             inherited_warnings.extend(inherited.warnings)
         from meridian.lib.machines.caller import carried_reference_files
 
@@ -221,7 +217,6 @@ def build_create_payload(
                 resident_rearm_budget=payload.resident_rearm_budget,
             ),
             inherited_overrides=inherited_overrides,
-            inheritance_meta=inheritance_meta,
             session=payload.session.model_copy(
                 update={
                     "requested_harness_session_id": (

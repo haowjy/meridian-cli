@@ -11,8 +11,6 @@ from meridian.lib.state.session_identity import chat_owner_spawn
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
-FORK_FRESH_NOTE = "Using --fork-fresh because -a, -m, or --skills was set."
-
 
 def resolve_fork_fresh(
     *,
@@ -31,7 +29,7 @@ def resolve_fork_fresh(
     if fork_fresh:
         return True, None
     if agent is not None or agent_opt_out or bool((model or "").strip()) or bool(skills):
-        return True, FORK_FRESH_NOTE
+        return True, "Using --fork-fresh because -a, -m, or --skills was set."
     return False, None
 
 
@@ -48,20 +46,7 @@ def fork_usage_seed(runtime_root: Path, session: SessionRequest) -> dict[str, Js
     return terminal_total or source.prior_usage.harness_cumulative
 
 
-def missing_fork_agent_error(
-    *, cause: Exception, agent: str, source_ref: str, command: str
-) -> FileNotFoundError:
-    """Error for a ``--fork`` whose source agent profile is unavailable, naming the alternative."""
-    return FileNotFoundError(
-        f"{cause}\nSession '{source_ref}' ran as agent '{agent}', and --fork keeps the "
-        f"session's agent. Fork it with another agent: {command} --fork-fresh "
-        f"{source_ref} -a <agent>"
-    )
-
-
 __all__ = [
-    "FORK_FRESH_NOTE",
     "fork_usage_seed",
-    "missing_fork_agent_error",
     "resolve_fork_fresh",
 ]

@@ -14,12 +14,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
-from meridian.lib.launch.request import (
-    InheritanceMeta,
-    InheritedOverrides,
-    NetworkOverrides,
-    SessionRequest,
-)
+from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.mars import MarsModelRow, MarsRoute
 from meridian.lib.platform import get_home_path
@@ -257,7 +252,6 @@ class SpawnCreateInput(SpawnLaunchOptions):
     caller_cwd: str | None = None
     session: SessionRequest = SessionRequest()
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
-    inheritance_meta: InheritanceMeta = Field(default_factory=InheritanceMeta)
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
     @field_validator("goal", mode="before")

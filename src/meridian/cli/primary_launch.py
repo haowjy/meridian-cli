@@ -42,7 +42,6 @@ from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
 from meridian.lib.launch.request import (
-    InheritanceMeta,
     InheritedOverrides,
     InheritPath,
     NetworkOverrides,
@@ -350,12 +349,9 @@ def run_primary_launch(
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
     inherited_overrides = InheritedOverrides()
-    inheritance_meta = InheritanceMeta()
     inherited_task_dir: str | None = None
     explicit_approval = approval if approval is not None else ("never" if yolo else None)
     launch_flags = LaunchFlags(
-        agent=requested_agent,
-        agent_opt_out=agent_opt_out,
         harness=explicit_harness,
         task_dir=normalized_task_dir,
         work=requested_work_id,
@@ -518,7 +514,6 @@ def run_primary_launch(
         session_mode = SessionMode.FORK
 
         inherited_overrides = inherited.overrides
-        inheritance_meta = inherited.meta
         if launch_task_dir is None:
             launch_task_dir = inherited.task_dir
         if not launch_anyway and normalized_task_dir is None:
@@ -562,7 +557,6 @@ def run_primary_launch(
             surface="primary",
         )
         inherited_overrides = inherited.overrides
-        inheritance_meta = inherited.meta
         inherited_task_dir = inherited.task_dir
         continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
     # A fork names its source's harness the way `--harness` would: the transcript lives
@@ -605,7 +599,6 @@ def run_primary_launch(
                 task_dir=launch_task_dir,
                 inherited_task_dir=inherited_task_dir,
                 inherited_overrides=inherited_overrides,
-                inheritance_meta=inheritance_meta,
                 passthrough_args=(
                     continue_passthrough_args if resume_target is not None else passthrough
                 ),
