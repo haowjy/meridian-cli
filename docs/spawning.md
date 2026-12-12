@@ -373,7 +373,7 @@ effort/approval/sandbox). Precedence is typed flags > a new `-a` agent's profile
 its launch snapshot (the conversation was built with those skills loaded); `--fork-fresh` with a
 different `-a` uses the new agent's skills only, plus any `--skills` typed now. If the source
 has no per-field provenance record (older snapshots or plugin-held rows), Meridian carries agent
-and model only. Meridian prints an `Inherited from <ref>:` note listing what actually came from
+and model only, and a fork still keeps its harness, checkout and recorded skills. Meridian prints an `Inherited from <ref>:` note listing what actually came from
 the source.
 
 **The three differences between the branching flags:**
