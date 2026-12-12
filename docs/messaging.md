@@ -484,7 +484,7 @@ named, it acts on the named project's; with one and none named, it refuses and a
 | `spawn cancel`, `done`, `rearm` | Act there; that project's hooks run, without the caller's chat, spawn and work variables |
 | `spawn wait` | Watches each target in its own project |
 | `--continue` | Re-runs under `-C <that project>`. Naming another project is an error, and so is a project directory that is gone |
-| `--from` | Reads the source's report and session there; the new session starts here |
+| `--from` | Reads the source's report and session there; the new session starts here without its launch settings, and gets its work item's folder by path |
 | `--fork`, `--fork-fresh` | Refused: harnesses keep sessions per directory. Fork from that project |
 
 Reference: [commands](reference/commands.md). Related: [spawning](spawning.md) for starting

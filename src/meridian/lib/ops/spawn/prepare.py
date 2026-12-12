@@ -26,7 +26,7 @@ from meridian.lib.launch.request import (
 )
 from meridian.lib.launch.resolution import resolve_launch_inputs
 from meridian.lib.launch.resolve import parse_duration_seconds
-from meridian.lib.ops.reference import resolve_session_reference
+from meridian.lib.ops.reference import resolve_from_source
 from meridian.lib.ops.spawn.context_ref import resolve_context_ref
 from meridian.lib.ops.work_attachment import resolve_current_work_alias
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
@@ -157,28 +157,29 @@ def build_create_payload(
         context_refs = tuple(resolve_context_ref(project_root, ref) for ref in payload.context_from)
         inherited_overrides = payload.inherited_overrides
         inherited_warnings: list[str] = []
-        if context_refs and context_refs[0].machine is None:
+        if context_refs:
             from_ref_str = payload.context_from[0]
-            from_source = resolve_session_reference(
+            from_source = resolve_from_source(
                 project_root,
                 from_ref_str,
+                context_refs[0],
                 runtime_root=runtime_root,
-                launching="from",
             )
-            inherited = inherit_launch(
-                from_source,
-                LaunchFlags(
-                    harness=payload.harness,
-                    task_dir=payload.task_dir,
-                    work=explicit_work_id,
-                ),
-                "from",
-                project_root=project_root,
-                source_ref=from_ref_str,
-                surface="spawn",
-            )
-            inherited_overrides = inherited.overrides
-            inherited_warnings.extend(inherited.warnings)
+            if from_source is not None:
+                inherited = inherit_launch(
+                    from_source,
+                    LaunchFlags(
+                        harness=payload.harness,
+                        task_dir=payload.task_dir,
+                        work=explicit_work_id,
+                    ),
+                    "from",
+                    project_root=project_root,
+                    source_ref=from_ref_str,
+                    surface="spawn",
+                )
+                inherited_overrides = inherited.overrides
+                inherited_warnings.extend(inherited.warnings)
         from meridian.lib.machines.caller import carried_reference_files
 
         copies = carried_reference_files()

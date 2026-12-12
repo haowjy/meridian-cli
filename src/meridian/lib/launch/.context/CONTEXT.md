@@ -182,7 +182,9 @@ body. The snapshot preserves the delivery mode on continue.
 
 Inherited skills come only from `--fork` / `--fork-fresh` with the same agent
 (carrying the source's full resolved skill list from its launch snapshot); `--from`
-and `--fork-fresh` with a different `-a` do not carry skills. Typed `--skills` add
+and `--fork-fresh` with a different `-a` do not carry skills. A source's `-a ""`
+(`agent_opt_out`) carries on `--fork`, `--fork-fresh` and same-project `--from` unless a typed
+`-a` overrides it, and is persisted on the new session's `LaunchPolicySnapshot`. Typed `--skills` add
 on top of any inherited skills. An explicit `--skills` on a plugin-held primary is
 an error; such a primary never gets inherited skills because it refuses forks, so
 a plugin harness that learns to fork must drop or refuse them.
