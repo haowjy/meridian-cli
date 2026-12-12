@@ -783,8 +783,18 @@ class AgyIdleSensor:
                 kind = "user_prompt"
                 self._armed = False
             elif checkpoint_only:
-                self._persist_state()
-                return None
+                # Auto-compaction without a user return or normal turn: stop keepwarm pings.
+                return IdleEvent(
+                    kind="compaction",
+                    harness_session_id=self._conversation,
+                    turn_id=None,
+                )
+            elif not returned and _checkpoint(steps) and turn.assistant_text is None:
+                return IdleEvent(
+                    kind="compaction",
+                    harness_session_id=self._conversation,
+                    turn_id=None,
+                )
             else:
                 kind = "turn_end"
                 self._armed = True

@@ -325,14 +325,14 @@ _WAIT_REPLY = _prompt_turn("Still waiting.")
         pytest.param(
             [TYPED, WARN, _WAIT_REPLY, TURN],
             [("reminder", False)],
-            EXHAUSTED,
+            None,
             {"reminder": True, "keepwarm_on": False},
             id="reminder-only",
         ),
         pytest.param(
             [TYPED, WARN, TURN],
             [],
-            EXHAUSTED,
+            None,
             {"keepwarm_on": False},
             id="no-idle-prompts",
         ),
@@ -353,7 +353,7 @@ _WAIT_REPLY = _prompt_turn("Still waiting.")
         pytest.param(
             [TYPED, (540, "stage"), TURN],
             [],
-            "It is too late to send an idle prompt before the cache goes cold.",
+            None,
             {"reminder": True, "warn_minutes": 1},
             id="too-late",
         ),
@@ -447,22 +447,20 @@ def _agy_turn(
     return event
 
 
-def test_auto_compaction_during_a_child_result_turn_leaves_idle_prompts_owed(
+def test_auto_compaction_stops_keepwarm_pings_on_agy(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    child_turn = _agy_turn(
+    auto_compact = _agy_turn(
         tmp_path,
         monkeypatch,
         [{"type": "SYSTEM_MESSAGE", "content": "A child finished."}, {"type": "CHECKPOINT"}],
     )
+    assert auto_compact.kind == "compaction"
     sensor = Sensor()
-    _run(
-        sensor,
-        [TYPED, WARN, child_turn, PING, _prompt_turn("Still waiting."), PING, child_turn],
-    )
+    _run(sensor, [TYPED, WARN, auto_compact])
 
-    assert sensor.sent == [("ping", True)] * 3
-    assert sensor.notices == []
+    assert sensor.sent == [("ping", True)]
+    assert sensor.notices == [(1, "The conversation was compacted automatically.")]
 
 
 def test_the_last_idle_prompt_ends_waiting_even_without_a_text_reply(
@@ -496,7 +494,7 @@ def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> 
             raise OSError("inbox unavailable")
 
     sensor = CannotNotify()
-    sender = _run(sensor, [TYPED, WARN], keepwarm_on=False)
+    sender = _run(sensor, [TYPED, WARN, _STOP_REPLY], keepwarm_on=True)
 
     assert [str(error) for error in sensor.errors] == ["inbox unavailable"]
     assert sender.notices  # the cache warning still fired
