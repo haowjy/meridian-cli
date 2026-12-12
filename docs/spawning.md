@@ -365,10 +365,8 @@ Four flags start a session from earlier work. Each takes a spawn ID (`p12`), a c
 
 **The inheritance rule:** `--fork`, `--fork-fresh` and `--from` default each launch setting to
 what the first source chose explicitly: its agent (including `-a ""` to run with no profile),
-its explicit model, and its explicit harness, effort, approval and sandbox. For `--from`,
-settings carry only when the source belongs to the **same project** — the same committed
-project ID on this machine or on a saved remote `<machine>/<id>`, or the same ad-hoc directory
-on this machine; a source in another project carries only its prompt reference. Precedence is
+its explicit model, and its explicit harness, effort, approval and sandbox (`--from` only from
+a source in the same project, below). Precedence is
 typed flags > a new `-a` agent's profile (including any `[agents.NAME]` config in Mars) >
 inherited defaults > config defaults. With `-a ""` there is no profile, so every explicit
 source setting carries. `--from` does not carry `--skills` — the new session gets its agent's
@@ -407,7 +405,7 @@ listing what actually came from the source.
 | `--continue p12 -p "..."` | The same transcript and the same spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
 | `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, keeping its harness, checkout, agent, model, resolved skills, and explicit effort/approval/sandbox | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
 | `--fork-fresh p12 -a reviewer -p "..."` | A branch keeping `p12`'s harness and checkout, with `--from` inheritance and `-m`, `-a`, and `--skills` allowed to override (keeping the source's resolved skills only when the agent stays the same) | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
-| `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` requested except skills when in the same project (local or remote; for a new primary, also its local task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
+| `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` requested except skills when it is in the same project (and for a new primary, its local task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
 
 `--continue` needs a prompt; without one it exits 1, because resending the original prompt
 would redo the task. If you type `--fork p12 -a reviewer` (or supply `-m` or `--skills`),

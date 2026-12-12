@@ -1,14 +1,12 @@
-import logging
 import re
 from pathlib import Path
 from typing import Final, get_args
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from meridian.lib.core.context_ref import (
     ContextRef,
     SessionContextRef,
-    SourceLaunchSettings,
     SpawnContextRef,
 )
 from meridian.lib.core.refs import (
@@ -40,7 +38,6 @@ _WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _CONTEXT_REF: Final = TypeAdapter[ContextRef](ContextRef)
 _CONTEXT_READ: Final = ("spawn", "context")
 """The read that resolves a ``--from`` source on its own machine, for one on another."""
-_logger = logging.getLogger(__name__)
 
 
 class ContextReadError(ValueError):
@@ -245,30 +242,25 @@ def _remote_context_ref(
             )
         except ValueError as exc:
             raise ValueError(unreadable) from exc
-    sanitized_settings = (
-        found.launch_settings.model_copy(
-            update={
-                key: visible(value)
-                for key, value in found.launch_settings.model_dump().items()
-                if isinstance(value, str)
-            }
-        )
-        if found.launch_settings is not None
-        else None
-    )
+    settings = found.launch_settings
     return found.model_copy(
         update={
-            **{
-                key: visible(value)
-                for key, value in found.model_dump().items()
-                if isinstance(value, str)
-            },
+            **_visible_strings(found),
             "machine": machine.name,
             "work_here": False,
             "work_dir": None,
-            "launch_settings": sanitized_settings,
+            "launch_settings": settings.model_copy(update=_visible_strings(settings))
+            if settings is not None
+            else None,
         }
     )
+
+
+def _visible_strings(model: BaseModel) -> dict[str, str]:
+    """Another machine's text fields made fit to print here."""
+    return {
+        key: visible(value) for key, value in model.model_dump().items() if isinstance(value, str)
+    }
 
 
 def _resolve_source_checkout(project_root: Path, located: Located) -> tuple[bool, Path | None]:
@@ -299,33 +291,18 @@ def _source_project_id(source_checkout: Path | None) -> str | None:
     return state_id(resolve_project_identity(source_checkout))
 
 
-def _extract_machine_launch_settings(
-    located: Located | None, project_root: Path, ref: str
-) -> SourceLaunchSettings | None:
-    if located is None:
-        return None
-    from meridian.lib.launch.inherit import source_launch_settings
-    from meridian.lib.ops.reference import reference_from_located
-
-    try:
-        resolved = reference_from_located(located, project_root, ref=ref, launching="from")
-        return source_launch_settings(resolved)
-    except Exception:
-        _logger.debug(
-            "spawn context: failed to extract launch_settings for %s; omitting", ref, exc_info=True
-        )
-        return None
-
-
 def context_for_machine(project_root: Path, ref: str) -> ContextRef:
     """Add the work proof and explicit launch settings only to the answer another machine reads."""
+    from meridian.lib.launch.inherit import source_launch_settings
+    from meridian.lib.ops.reference import reference_from_located
     from meridian.lib.ops.work_join import work_entry
 
     found, source_checkout, located = _resolve_context(project_root, ref)
-    updates: dict[str, object] = {
-        "work_dir": None,
-        "launch_settings": _extract_machine_launch_settings(located, project_root, ref),
-    }
+    updates: dict[str, object] = {"work_dir": None}
+    if located is not None:
+        # Settings travel without their provenance; the caller keeps them only for its project.
+        resolved = reference_from_located(located, project_root, ref=ref, launching="from")
+        updates["launch_settings"] = source_launch_settings(resolved)
     if found.work_id is not None and source_checkout is not None:
         entry, synced = work_entry(source_checkout, found.work_id)
         updates.update(

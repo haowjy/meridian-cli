@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from meridian.lib.core.context_ref import ContextRef, SpawnContextRef
+from meridian.lib.core.context_ref import ContextRef
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.harness.plugin_hosted import native_store
 from meridian.lib.harness.registry import get_default_harness_registry
@@ -354,42 +354,30 @@ def resolve_from_source(
     *,
     runtime_root: Path | None = None,
 ) -> FromSource | None:
-    """Resolve a local or remote ``--from`` source into the shared ``FromSource`` projection.
+    """The launch settings a ``--from`` source carries, or ``None`` when it carries none.
 
-    Returns ``None`` for a remote source whose machine sent no ``launch_settings`` (an older
-    Meridian build, or a reply that could not extract settings).
+    It carries them only from this project, which another machine shares by committed
+    ID; an older build there sends none.
     """
 
     if context_ref.machine is None:
         resolved = resolve_session_reference(
-            project_root,
-            ref,
-            runtime_root=runtime_root,
-            launching="from",
+            project_root, ref, runtime_root=runtime_root, launching="from"
         )
+        if not resolved.source_same_project:
+            return None
         return FromSource(
             settings=source_launch_settings(resolved),
-            same_project=resolved.source_same_project,
-            source_chat_id=resolved.source_chat_id,
-            source_spawn_id=resolved.source_spawn_id,
-            execution_cwd=resolved.source_execution_cwd,
             harness=resolved.harness,
+            execution_cwd=resolved.source_execution_cwd,
         )
-    if context_ref.launch_settings is None:
+    if context_ref.launch_settings is None or not matches_committed_project_id(
+        project_root, context_ref.project_id
+    ):
         return None
-    same_project = matches_committed_project_id(project_root, context_ref.project_id)
-    spawn_id = (
-        context_ref.spawn_id
-        if isinstance(context_ref, SpawnContextRef)
-        else context_ref.primary_spawn_id
-    )
+    # A path on the other machine is never a task directory here.
     return FromSource(
-        settings=context_ref.launch_settings,
-        same_project=same_project,
-        source_chat_id=context_ref.chat_id,
-        source_spawn_id=spawn_id,
-        execution_cwd=None,
-        harness=_normalize_optional(context_ref.harness),
+        settings=context_ref.launch_settings, harness=_normalize_optional(context_ref.harness)
     )
 
 

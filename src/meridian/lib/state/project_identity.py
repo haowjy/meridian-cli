@@ -204,15 +204,13 @@ def is_same_project(first: Path, second: Path) -> bool:
 
 
 def matches_committed_project_id(project_root: Path, project_id: str | None) -> bool:
-    """Return whether *project_root* and a remote *project_id* share a committed ID.
+    """Return whether *project_root* has the committed ID another machine reported.
 
-    Ad-hoc identities are path-local to one machine and never match across machines.
+    Only a committed ID names one project across machines; an ad-hoc one names a path here.
     """
 
-    if project_id is None or project_id.startswith(ADHOC_PROJECT_ID_PREFIX):
-        return False
     identity = resolve_project_identity(project_root)
-    return isinstance(identity, Committed) and identity.id == project_id
+    return isinstance(identity, Committed) and identity.id is not None and identity.id == project_id
 
 
 def nearest_ancestor_project_marker(project_root: Path) -> Path | None:

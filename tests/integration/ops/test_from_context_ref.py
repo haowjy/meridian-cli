@@ -14,12 +14,21 @@ from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch import bundle_adapter
-from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
+from meridian.lib.launch.inherit import (
+    FromSource,
+    LaunchFlags,
+    inherit_launch,
+    source_launch_settings,
+)
 from meridian.lib.launch.launch_types import ProvenanceLevel
 from meridian.lib.launch.policies import SurfacePolicyInput, resolve_launch_policy
-from meridian.lib.launch.request import InheritedOverrides, LaunchCompositionSurface
+from meridian.lib.launch.request import LaunchCompositionSurface
 from meridian.lib.launch.resolution import resolve_launch_inputs
-from meridian.lib.ops.reference import resolve_from_source, resolve_session_reference
+from meridian.lib.ops.reference import (
+    ResolvedSessionReference,
+    resolve_from_source,
+    resolve_session_reference,
+)
 from meridian.lib.ops.spawn.context_ref import context_for_machine, resolve_context_ref
 from meridian.lib.state import session_store, spawn_store, work_repository
 from meridian.lib.state.paths import resolve_project_paths
@@ -275,7 +284,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     # 1. Primary --from: inherits requested settings only (drops profile-default sandbox/harness
     #    and carries no skills; only requested model token "sonnet" and explicit effort/approval).
     inherited = inherit_launch(
-        source,
+        _from_source(source),
         LaunchFlags(),
         "from",
         project_root=proj_a,
@@ -299,7 +308,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     # 2. Child spawn --from: does NOT inherit source task_dir (uses parent's task dir),
     #    and records the ref the caller typed (spawn_id) as source_label.
     child = inherit_launch(
-        source,
+        _from_source(source),
         LaunchFlags(),
         "from",
         project_root=proj_a,
@@ -372,7 +381,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
 
     no_prov_source = replace(source, source_launch_policy_snapshot=no_prov_snap, harness="agy")
     legacy = inherit_launch(
-        no_prov_source,
+        _from_source(no_prov_source),
         LaunchFlags(),
         "from",
         project_root=proj_a,
@@ -407,7 +416,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         source, source_launch_policy_snapshot=unknown_snap, harness="future-harness"
     )
     sanitized = inherit_launch(
-        unknown_source,
+        _from_source(unknown_source),
         LaunchFlags(),
         "from",
         project_root=proj_a,
@@ -422,20 +431,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert any("ultra" in w and chat_id in w for w in sanitized.warnings)
     assert any("galactic" in w and chat_id in w for w in sanitized.warnings)
 
-    # 7. Cross-project carries no launch settings or task_dir; gone task_dir warns on --from and
-    #    preserves path on --fork.
-    cross_source = resolve_session_reference(proj_b, chat_id, launching="from")
-    cross_from = inherit_launch(
-        cross_source,
-        LaunchFlags(),
-        "from",
-        project_root=proj_b,
-        source_ref=chat_id,
-        surface="primary",
-    )
-    assert cross_from.overrides == InheritedOverrides()
-    assert cross_from.task_dir is None
-    assert cross_from.warnings == ()
+    # 7. Cross-project carries nothing; gone task_dir warns on --from and preserves path on
+    #    --fork.
+    assert resolve_from_source(proj_b, chat_id, resolve_context_ref(proj_b, chat_id)) is None
 
     # 8. Remote --from: same committed project carries explicit launch settings (no task_dir);
     #    different committed project, ad-hoc project, and older remote (launch_settings=None)
@@ -499,35 +497,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert same_remote.overrides.sandbox is None
     assert same_remote.task_dir is None
 
-    diff_remote_src = resolve_from_source(proj_b, f"box-b/{chat_c}", remote_ref)
-    assert diff_remote_src is not None
-    assert (
-        inherit_launch(
-            diff_remote_src,
-            LaunchFlags(),
-            "from",
-            project_root=proj_b,
-            source_ref=f"box-b/{chat_c}",
-            surface="primary",
-        ).overrides
-        == InheritedOverrides()
-    )
-
+    assert resolve_from_source(proj_b, f"box-b/{chat_c}", remote_ref) is None
     adhoc_remote_ref = context_for_machine(proj_a, chat_id).model_copy(update={"machine": "box-b"})
-    adhoc_remote_src = resolve_from_source(proj_a, f"box-b/{chat_id}", adhoc_remote_ref)
-    assert adhoc_remote_src is not None
-    assert adhoc_remote_src.same_project is False
-    assert (
-        inherit_launch(
-            adhoc_remote_src,
-            LaunchFlags(),
-            "from",
-            project_root=proj_a,
-            source_ref=f"box-b/{chat_id}",
-            surface="primary",
-        ).overrides
-        == InheritedOverrides()
-    )
+    assert resolve_from_source(proj_a, f"box-b/{chat_id}", adhoc_remote_ref) is None
 
     older_remote_ref = remote_ref.model_copy(update={"launch_settings": None})
     assert resolve_from_source(proj_c, f"box-b/{chat_c}", older_remote_ref) is None
@@ -535,7 +507,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     gone_dir = tmp_path / "gone-wt"
     gone_source = replace(source, source_execution_cwd=gone_dir.as_posix())
     gone_from = inherit_launch(
-        gone_source,
+        _from_source(gone_source),
         LaunchFlags(),
         "from",
         project_root=proj_a,
@@ -555,6 +527,15 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert gone_fork.task_dir == gone_dir.as_posix()
     assert gone_fork.warnings == ()
+
+
+def _from_source(source: ResolvedSessionReference) -> FromSource:
+    """A local same-project source as ``resolve_from_source`` projects it."""
+    return FromSource(
+        settings=source_launch_settings(source),
+        harness=source.harness,
+        execution_cwd=source.source_execution_cwd,
+    )
 
 
 def _write_agent(project_root: Path, name: str) -> None:
@@ -630,7 +611,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     # 1. New -a reviewer: Mars receives below-profile rank, and Mars's profile sandbox/approval
     #    are NOT overwritten by inherited danger-full-access/never.
     inh_new = inherit_launch(
-        source,
+        _from_source(source),
         LaunchFlags(),
         "from",
         project_root=proj,
@@ -679,7 +660,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
 
     # 2. Same-agent --from: Mars receives above-profile rank and inherited provenance flows through.
     inh_same = inherit_launch(
-        source,
+        _from_source(source),
         LaunchFlags(),
         "from",
         project_root=proj,
@@ -900,7 +881,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert reqs[-1].effort_override is None
 
     inh_router_switch = inherit_launch(
-        source,
+        _from_source(source),
         LaunchFlags(),
         "from",
         project_root=proj,

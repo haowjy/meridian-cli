@@ -29,9 +29,9 @@ and ancestor commit before choosing the work directory or validating reference f
 A failed proof returns a launch warning and no attachment, rather than creating an item
 or matching by name. The caller's inherited item precedes `--from`; typed `--work` bypasses
 proof and retains local name semantics. Rendering uses the join result: only a joined
-remote source names a local `work show` step. The hidden `spawn context` handler adds the git proof and the projected explicit
-`SourceLaunchSettings` (no `field_provenance` on the wire; non-failing on extraction error) to
-its answer; local session reads do not compute the git proof. `--from` carries launch settings
+remote source names a local `work show` step. The hidden `spawn context` handler adds the
+git proof and the source's explicit `SourceLaunchSettings` (values only, no `field_provenance`)
+to its answer; local session reads compute neither. `--from` carries launch settings
 only when the source is in the same project (locally via `same_runtime_root`, remotely via
 `matches_committed_project_id`, so ad-hoc projects never match across machines and a moved or
 deleted remote checkout carries nothing).

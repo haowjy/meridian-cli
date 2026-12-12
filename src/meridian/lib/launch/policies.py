@@ -753,27 +753,20 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         inherited_task_dir=from_source.task_dir,
         policy=resolved,
     )
-    if effective_agent_opt_out or inherited_note is not None:
-        resolved = replace(
-            resolved,
-            agent_opt_out=effective_agent_opt_out,
-            warnings=(
-                (
-                    *resolved.warnings,
-                    CompositionWarning(code="inherited_launch_settings", message=inherited_note),
-                )
-                if inherited_note is not None
-                else resolved.warnings
-            ),
+    warnings = resolved.warnings
+    if inherited_note is not None:
+        warnings = (
+            *warnings,
+            CompositionWarning(code="inherited_launch_settings", message=inherited_note),
         )
-    return resolved
+    return replace(resolved, agent_opt_out=effective_agent_opt_out, warnings=warnings)
 
 
 def _format_inherited_note(
     *,
     source_label: str | None,
     inherited_agent: str | None,
-    inherited_agent_opt_out: bool = False,
+    inherited_agent_opt_out: bool,
     inherited_skills: tuple[str, ...],
     inherited_task_dir: str | None,
     policy: ResolvedLaunchPolicy,

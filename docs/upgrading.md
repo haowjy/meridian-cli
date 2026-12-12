@@ -11,8 +11,8 @@ project's agent or model, or on `--from`/`--fork` of a profile-less session pick
 configured default agent.
 
 - **What changed.**
-  - **Project-based `--from` inheritance:** `--from` now carries launch settings (agent, model,
-    harness, and explicit effort, approval and sandbox) whenever the source belongs to the same
+  - **Project-based `--from` inheritance:** `--from` now carries launch settings (the agent,
+    and the model, harness, effort, approval and sandbox it chose) whenever the source belongs to the same
     project — locally or on a saved remote machine (`--from <machine>/<id>`) with the same
     committed project ID — and carries only the prompt reference when the source is in a
     different project (locally or remotely). Previously, local cross-project `--from` still
