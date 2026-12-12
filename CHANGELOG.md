@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.37.3] - 2026-12-12
+
+### Fixed
+- Interactive `meridian agy` launches now create and hold the primary row through the shared launcher path and bind the agy conversation to it, keeping `--work`/`--from` work attachment, `--task-dir` and pins, prompt, `--from` lineage, and execution policy.
+- Idle prompts refused by an unwakeable `agy` session now log the reason to `debug.jsonl` (`idle.prompt_skipped`) and retry with bounded backoff before the cache goes cold when the blocker is retryable, instead of silently waiting for another turn that never comes.
+- Idle stage timers that land while a sensor reports busy now log `idle.stage_skipped` (the turn's end still places the stage again), and `agy`'s `TurnState` now records its cancel baseline while idle so an Esc within a second of a turn's first `PreInvocation` is detected instead of leaving the session stuck busy.
+- Reasons `compact-now` was not offered and `agy` draft-restore failures now reach the launch's `debug.jsonl` (`idle.compaction`) and the Claude idle mod's status log instead of being swallowed on stderr or dropped silently.
+
 ## [0.37.2] - 2026-12-12
 
 ### Added

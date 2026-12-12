@@ -597,12 +597,13 @@ and waits up to three minutes for confirmation.
 Leave the terminal alone while compaction is running. Outside herdr or tmux, the reminder
 still asks for the update but does not offer to compact.
 
-When Meridian stops sending idle prompts, agy gets one last notice. That includes
-a `stop-waiting` reply, the turn that receives the last ping or reminder (even
-if it produces no text reply), a `compact-now` attempt (even if Meridian had to
-skip it), and a warning that comes too late to send an idle prompt. If keepwarm is off and there's no reminder to send, the warning
-ends idle waiting without either prompt. If you've already returned, Meridian
-doesn't send a separate notice for the stretch that just ended.
+When Meridian stops keepwarm pings that were running — after a `stop-waiting` reply, the turn
+that receives the last ping (even if it produces no text reply), an auto-compaction, or a cold
+deadline after at least one ping — or finishes a `compact-now` attempt (even if Meridian had
+to skip it), agy gets one last notice and goes quiet. With keepwarm off and no `compact-now`,
+the state reminder's own turn is the last idle turn: Meridian sends no end notice and leaves
+the watcher running so messages and finished spawns still wake the session. If you've already
+returned, Meridian doesn't send a separate notice for the stretch that just ended.
 
 The watcher exits to deliver the notice and does not restart. The model tells you
 why it stopped; messages and finished spawns wait. Type in the same window to bring
@@ -635,10 +636,10 @@ With `keepwarm = true`, Meridian sends up to `keepwarm_pings` prompts at and aft
 warning, one lead apart. Both the state reminder and the keepwarm ping ask the model
 to restart the watcher in the same turn. If it doesn't, the Stop hook can ask again
 in a follow-up call. The final notice asks the model to leave the watcher stopped. A ping
-only goes out when the session can be woken. Typing `/compact` counts as a return and ends
-the old stretch. If agy compacts automatically, for example while handling a finished
-spawn, that doesn't retire the watcher or cancel any remaining idle prompts. Unlike
-Claude's ping, agy's ping runs an ordinary turn that can use tools. A ping still queued when the cache goes cold is dropped. See the
+only goes out when the session can be woken. typing `/compact` counts as a return and ends the old stretch. Automatic compaction stops
+remaining keepwarm pings on agy just like on Claude (and sends the end notice if pings were
+running). Unlike Claude's ping, agy's ping runs an ordinary turn that can use tools. A ping
+still queued when the cache goes cold is dropped. See the
 `[harness.<harness>.idle]` keys in [the configuration reference](reference/configuration.md).
 
 State is under `~/.meridian/agy/`; only its `watch/` folder is visible to `agy`'s sandbox.

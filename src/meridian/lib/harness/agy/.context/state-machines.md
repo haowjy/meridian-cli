@@ -120,8 +120,9 @@ A checkpoint seen outside a turn does not by itself arm or end a stretch.
 
 The watcher exits to deliver each idle prompt. Both the state reminder and the
 keepwarm ping ask the model to restart it in that turn. If the model doesn't,
-`Stop` can still ask for another before the sidecar sees the turn end. The transcript
-marker identifies a delivered prompt even when that turn has no text reply. The sidecar
+`Stop` can still ask for another before the sidecar sees the turn end. The injection journal
+(`proc_dir/injections/<conversation>.jsonl`) identifies a delivered prompt and its nonce even
+when that turn has no text reply. The sidecar
 ends the prompts after the final delivery
 or another ending, such as a warning that sent neither a ping nor a reminder. `Stop`
 doesn't make that decision: the turn can still leave prompts owed.

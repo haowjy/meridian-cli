@@ -375,14 +375,17 @@ runs. There is no in-process retry. `--json` has one entry per route, named by i
 
 `idle` is an adapter-facing group: harness mods and launcher tasks use it to report turn ends and
 user returns. Its other subcommands (`config`, `arm`, `activity`, `return`, `needs-permission`,
-`fire`, `event`) are described by `meridian idle -h`. Adapters outside Meridian pass
+`fire`, `event`, `keepwarm`) are described by `meridian idle -h`. Adapters outside Meridian pass
 `--interactive` on every call; an explicit spawn role stays disabled even with it. `activity
 turn_active|waiting|idle` records the calling primary's state for `spawn list`. `config` always
 answers `enabled`, `push_seconds`, `warn_minutes`, `keepwarm`, `keepwarm_pings` and
 `compact_min_tokens` (the resolved `[idle]` and `[harness.<harness>.idle]` values), plus
 `reason` when `enabled` is false and
-`ttl_seconds` when the harness has one. `fire warn` adds `remind: true` to an `act` answer when
-the adapter should ask the model to record its state in the session's work item.
+`ttl_seconds` when the harness has one. `arm` accepts `--wake`, `--prompt-nonce`, and repeatable
+`--prompt-reply` so core tracks prompt turns and decides follow-up `prompt_action` (`schedule`,
+`compact`, or `end`). `fire warn` adds `prompt_action` (alongside legacy `remind: true`) to an
+`act` answer when core owes a state reminder or keepwarm ping. `keepwarm` (`status`, `on`, `off`,
+`toggle`, `claim`, `end`) manages per-session prompt-cycle state under `~/.meridian/idle/keepwarm/`.
 
 ## Configuration and diagnostics
 

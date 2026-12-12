@@ -7,12 +7,12 @@ import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Never, Protocol, cast, get_args
+from typing import Annotated, Literal, Never, Protocol, cast, get_args
 
 import structlog
 from cyclopts import Parameter
 
-from meridian.cli.app_tree import idle_app
+from meridian.cli.app_tree import idle_app, idle_keepwarm_app
 from meridian.cli.invocation import get_global_options
 from meridian.lib.core.clock import RealClock
 from meridian.lib.harness.idle_types import BackgroundTask
@@ -69,6 +69,37 @@ BackgroundTasksOption = Annotated[
 PayloadArgument = Annotated[str | None, Parameter(help="Native event payload; stdin if omitted.")]
 JsonOption = Annotated[bool, _option("--json", "Print open stretches as JSON.")]
 InteractiveOption = Annotated[bool, _option("--interactive", "Assert adapter TUI ownership.")]
+WakeOption = Annotated[
+    bool, _option("--wake", "Non-return, non-prompt wake turn (message or finished spawn).")
+]
+PromptNonceOption = Annotated[
+    str | None,
+    _option("--prompt-nonce", "Nonce of the Meridian idle prompt observed in this turn."),
+]
+PromptReplyOption = Annotated[
+    tuple[str, ...],
+    Parameter(
+        name="--prompt-reply",
+        negative="",
+        help="Non-tool assistant reply from a Meridian idle prompt turn (repeatable).",
+    ),
+]
+ContextTokensOption = Annotated[
+    int | None, _option("--context-tokens", "Latest response context token count.")
+]
+CanCompactOption = Annotated[
+    bool,
+    Parameter(
+        name="--can-compact",
+        negative="--no-can-compact",
+        help="Whether the harness can compact this session right now.",
+    ),
+]
+CompactUnavailableReasonOption = Annotated[
+    str | None,
+    _option("--compact-unavailable-reason", "Why the harness cannot compact this session."),
+]
+ReasonOption = Annotated[str, _option("--reason", "Why the stretch's idle prompts are ending.")]
 
 
 class _WireResult(Protocol):
@@ -180,6 +211,9 @@ def cmd_idle_arm(
     user_text: UserTextOption = None,
     assistant_text: AssistantTextOption = None,
     background_tasks: BackgroundTasksOption = None,
+    wake: WakeOption = False,
+    prompt_nonce: PromptNonceOption = None,
+    prompt_reply: PromptReplyOption = (),
     interactive: InteractiveOption = False,
 ) -> None:
     """Open or re-anchor; same stretch and anchor means keep your timers. An arm is a
@@ -198,6 +232,9 @@ def cmd_idle_arm(
                 last_user_text=user_text,
                 last_assistant_text=assistant_text,
                 background_tasks=_background_tasks(background_tasks),
+                wake=wake,
+                prompt_nonce=prompt_nonce,
+                prompt_replies=prompt_reply,
             ),
             _record_idle(normalized),
         )
@@ -398,3 +435,108 @@ def cmd_idle_mod_path() -> None:
         print(mod_dir)
     except Exception as exc:
         _fail(exc)
+
+
+def _keepwarm_control(
+    action: Literal["status", "on", "off", "toggle"],
+    harness: str | None,
+    session: str,
+    interactive: bool,
+) -> None:
+    _json(
+        harness,
+        interactive,
+        lambda service, normalized: service.keepwarm_control(
+            harness=normalized, session=session, action=action
+        ),
+    )
+
+
+@idle_keepwarm_app.command(name="status")
+def cmd_idle_keepwarm_status(
+    *, harness: HarnessOption = None, session: SessionOption, interactive: InteractiveOption = False
+) -> None:
+    """Show keepwarm status and any pending chained prompt for a session."""
+    _keepwarm_control("status", harness, session, interactive)
+
+
+@idle_keepwarm_app.command(name="on")
+def cmd_idle_keepwarm_on(
+    *, harness: HarnessOption = None, session: SessionOption, interactive: InteractiveOption = False
+) -> None:
+    """Enable keepwarm for a session."""
+    _keepwarm_control("on", harness, session, interactive)
+
+
+@idle_keepwarm_app.command(name="off")
+def cmd_idle_keepwarm_off(
+    *, harness: HarnessOption = None, session: SessionOption, interactive: InteractiveOption = False
+) -> None:
+    """Disable keepwarm for a session."""
+    _keepwarm_control("off", harness, session, interactive)
+
+
+@idle_keepwarm_app.command(name="toggle")
+def cmd_idle_keepwarm_toggle(
+    *, harness: HarnessOption = None, session: SessionOption, interactive: InteractiveOption = False
+) -> None:
+    """Toggle keepwarm for a session."""
+    _keepwarm_control("toggle", harness, session, interactive)
+
+
+@idle_keepwarm_app.command(name="claim")
+def cmd_idle_keepwarm_claim(
+    *,
+    harness: HarnessOption = None,
+    session: SessionOption,
+    stretch: StretchOption,
+    context_tokens: ContextTokensOption = None,
+    can_compact: CanCompactOption = True,
+    compact_unavailable_reason: CompactUnavailableReasonOption = None,
+    interactive: InteractiveOption = False,
+) -> None:
+    """Claim the next due idle prompt slot and render its text."""
+
+    _json(
+        harness,
+        interactive,
+        lambda service, normalized: service.claim_prompt(
+            harness=normalized,
+            session=session,
+            stretch=stretch,
+            context_tokens=context_tokens,
+            can_compact=can_compact,
+            compact_unavailable_reason=compact_unavailable_reason,
+        ),
+        checks=(
+            (stretch >= 1, "--stretch must be greater than zero"),
+            (
+                context_tokens is None or context_tokens >= 0,
+                "--context-tokens must be zero or greater",
+            ),
+        ),
+    )
+
+
+@idle_keepwarm_app.command(name="end")
+def cmd_idle_keepwarm_end(
+    *,
+    harness: HarnessOption = None,
+    session: SessionOption,
+    stretch: StretchOption,
+    reason: ReasonOption,
+    interactive: InteractiveOption = False,
+) -> None:
+    """End the active stretch's idle prompts (e.g. auto-compaction or cold deadline)."""
+
+    _json(
+        harness,
+        interactive,
+        lambda service, normalized: service.end_prompts(
+            harness=normalized,
+            session=session,
+            stretch=stretch,
+            reason=reason,
+        ),
+        checks=((stretch >= 1, "--stretch must be greater than zero"),),
+    )

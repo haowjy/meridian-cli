@@ -1,31 +1,20 @@
 import type { ClassicHookInputs, EngineInterface, Register, Timer } from 'claude-code'
 
-import {
-  COMPACT_INSTRUCTIONS,
-  DEFAULT_PINGS,
-  FRESH,
-  parseChoice,
-  type Choice,
-  pingText,
-  reminderText,
-  type Stretch,
-} from './keepwarm'
-
 // Meridian's Claude idle sensor.
 //
-// This module senses three things and hands every decision to `meridian idle`:
+// This module senses host events and hands every policy decision to `meridian idle`:
 //   idle    a main-loop turn finished        -> `idle arm` with the work still running, then one timer per stage
 //   return  the user typed or sent something -> `idle return`, timers cancelled
 //   permission  Claude still awaits approval -> `idle needs-permission`, with no state change
-//   keepwarm  the cache warning fired and the user opted in -> up to `keepwarm_pings` prompts that keep the cache warm (see keepwarm.ts)
-//   reminder  the cache warning fired and core said `remind` -> one prompt asking the model to record its state; it takes ping 1's place
+//   prompts   state reminder & keepwarm pings -> core owns state, wording, reply parsing, and `compact_min_tokens`
 //   activity  a main-loop turn started or ended, or the session started -> `idle activity`, or the turn end's `idle arm`; also with idle off
 //   waiting   a permission or AskUserQuestion dialog is open, in any loop -> `idle activity waiting`, and back once the last one closes
-// Notifications belong to core; this file never sends one, reads
+// Notifications and prompt policy belong to core; this file never sends a notification, reads
 // meridian config or env, or writes under `~/.meridian`. Nothing here writes to the terminal: diagnostics go to the
 // plugin's own `$.store` key `log`, and `/meridian-idle` prints them on request. `/keepwarm` toggles or sets keepwarm.
 
 type Stage = 'push' | 'warn'
+type PromptKind = 'ping' | 'reminder'
 
 const STAGES: readonly Stage[] = ['push', 'warn']
 const HARNESS = 'claude'
@@ -43,10 +32,8 @@ const QUIET_MS = 10_000
 const HOLD_POLL_MS = 1_000
 /** Why a prompt waited past `deadline`: ends the stretch's prompts. */
 const COLD = 'the cache would be cold'
-/** A prompt gives up this long before the cache expires: one sent then would rebuild a cold cache. */
-const EXPIRY_MARGIN_MS = 60_000
-// The host lists the state a module touches, so the reference must be literal in this file. The key keeps its old name: stored records live under it.
-const IDLE_STRETCH = { plugin: 'meridian-idle', key: 'keepwarm' } as const
+/** Matches core's prompt header so a hot reload between submit and turn.start still recognizes the prompt turn. */
+const PROMPT_HEADER_RE = /^\[meridian-idle (keepwarm|state-reminder) ([0-9a-f]+)\]/
 
 type Json = Record<string, unknown>
 type BackgroundTask = NonNullable<ClassicHookInputs['Stop']['background_tasks']>[number]
@@ -71,35 +58,18 @@ type Armed = {
   fired: Partial<Record<Stage, string>>
 }
 
-const DEFAULT_COMPACT_MIN_TOKENS = 100_000
-
-type PromptKind = 'ping' | 'reminder'
-
 /** The prompt that was submitted and has not completed. Only one exists at a time. */
 type Prompt = {
   nonce: string
   /** A reminder asks for writes, so its turn's tools are not denied. */
   kind: PromptKind
-  compactOffered: boolean
   /** The keepwarm slot taken, or 0 for a reminder sent with keepwarm off. */
   index: number
-  session: string
-  stretch: number
   /** `submitted`: no main-loop turn carrying the nonce has started yet. `running`: that turn is in flight (`turnId`). */
   phase: 'submitted' | 'running'
   turnId: string | undefined
   /** The user typed during the prompt's turn: tools are theirs to steer again. */
   userCame: boolean
-}
-
-type Policy = {
-  /** What `/keepwarm` has not yet overridden this session. */
-  keepwarm: boolean
-  /** `warn_minutes` in ms: the time left on the cache when the warning fires. */
-  warnMs: number | undefined
-  /** Pings per stretch; a stretch's record keeps the limit it started with. */
-  pings: number
-  compactMinTokens: number
 }
 
 type State = {
@@ -109,8 +79,8 @@ type State = {
   inert: boolean
   /** Memoised `idle config --interactive` verdict. */
   gate: Promise<boolean> | undefined
-  /** The `idle config` reply, set once by `checkGate`; no other field holds a config-derived value. */
-  policy: Policy
+  /** Locally cached keepwarm setting for quiet-hold checks without polling core; updated from config and keepwarm replies. */
+  keepwarmOn: boolean
   armed: Armed | undefined
   timers: Timer[]
   /** The chained prompt's timer (pings 2 and on), kept apart so a compaction can cancel it alone. */
@@ -123,6 +93,8 @@ type State = {
   epoch: number
   /** An `arm` reached core since the last `return`, so a `return` call has something to close. */
   mayBeOpen: boolean
+  /** The current or upcoming main-loop turn was started by user input (prompt or slash command). */
+  turnFromUser: boolean
   /** Serialises the short `meridian idle` calls so arm/return/fire reach core in hook order. */
   queue: Promise<unknown>
   log: string[]
@@ -148,7 +120,7 @@ function newState(): State {
     headless: false,
     inert: false,
     gate: undefined,
-    policy: { keepwarm: false, warnMs: undefined, pings: DEFAULT_PINGS, compactMinTokens: DEFAULT_COMPACT_MIN_TOKENS },
+    keepwarmOn: false,
     armed: undefined,
     timers: [],
     promptTimer: undefined,
@@ -156,6 +128,7 @@ function newState(): State {
     compactions: 0,
     epoch: 0,
     mayBeOpen: false,
+    turnFromUser: false,
     queue: Promise.resolve(),
     log: [],
     lastUserText: undefined,
@@ -182,6 +155,10 @@ function isRecord(value: unknown): value is Json {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function asPromptKind(value: unknown): PromptKind | undefined {
+  return value === 'ping' || value === 'reminder' ? value : undefined
 }
 
 function capExcerpt(value: string | undefined): string | undefined {
@@ -240,8 +217,12 @@ function failure(reply: unknown): string | undefined {
   return typeof reply.error === 'string' ? reply.error : undefined
 }
 
-function who(armed: Armed): string[] {
+function who(armed: Pick<Armed, 'session' | 'stretch'>): string[] {
   return ['--harness', HARNESS, '--session', armed.session, '--stretch', String(armed.stretch)]
+}
+
+function label(prompt: Prompt): string {
+  return prompt.kind === 'ping' ? `ping ${prompt.index}` : 'state reminder'
 }
 
 // -- activity: is a main-loop turn running, or a dialog waiting on the person? --
@@ -303,13 +284,7 @@ async function checkGate($: EngineInterface, s: State): Promise<boolean> {
     note($, s, `inert: idle disabled (${typeof reply.reason === 'string' ? reply.reason : 'no reason given'})`)
     return false
   }
-  const warnMinutes = asNumber(reply.warn_minutes)
-  s.policy = {
-    keepwarm: reply.keepwarm === true,
-    warnMs: warnMinutes === undefined ? undefined : warnMinutes * 60_000,
-    pings: asNumber(reply.keepwarm_pings) ?? DEFAULT_PINGS,
-    compactMinTokens: asNumber(reply.compact_min_tokens) ?? DEFAULT_COMPACT_MIN_TOKENS,
-  }
+  s.keepwarmOn = reply.keepwarm === true
   note($, s, 'active: idle enabled')
   return true
 }
@@ -380,7 +355,11 @@ async function recover($: EngineInterface, s: State, session: string, epoch: num
   s.mayBeOpen = true
   const armed: Armed = { session, stretch, anchor, at, fired: {} }
   await adopt($, s, armed, epoch)
-  await schedulePrompt($, s, armed, epoch) // a reload with a prompt owed resumes the stretch's prompts
+  const kw = await cli($, s, ['keepwarm', 'status', '--harness', HARNESS, '--session', session])
+  if (failure(kw) === undefined && isRecord(kw)) {
+    s.keepwarmOn = kw.on === true
+    await scheduleFromReply($, s, armed, epoch, kw)
+  }
 }
 
 /** Core's name for each kind of host background task. Core decides what each means for the push and the warning. */
@@ -400,12 +379,20 @@ function backgroundTasks(tasks: BackgroundTask[]): string {
   )
 }
 
+type ArmOptions = {
+  assistantText: string | undefined
+  tasks: BackgroundTask[] | undefined
+  wake: boolean
+  prompt: Prompt | undefined
+  promptReply: string | undefined
+  compactions: number
+}
+
 async function armTask(
   $: EngineInterface,
   s: State,
   epoch: number,
-  assistantText: string | undefined,
-  tasks: BackgroundTask[] | undefined,
+  opts: ArmOptions,
 ): Promise<boolean> {
   // Returns true once an arm's reply shows it recorded the turn's end; the caller reports it otherwise.
   if (!(await gate($, s))) return false
@@ -414,11 +401,16 @@ async function armTask(
     // Work still running does not stop the arm: core reads it and holds or delays the push.
     const session = await $.session.id()
     const args = ['arm', '--harness', HARNESS, '--session', session]
-    if (tasks !== undefined && tasks.length > 0) args.push(`--background-tasks=${backgroundTasks(tasks)}`)
+    if (opts.tasks !== undefined && opts.tasks.length > 0) args.push(`--background-tasks=${backgroundTasks(opts.tasks)}`)
     const userExcerpt = capExcerpt(s.lastUserText)
-    const assistantExcerpt = capExcerpt(assistantText)
+    const assistantExcerpt = capExcerpt(opts.assistantText)
     if (userExcerpt !== undefined) args.push(`--user-text=${userExcerpt}`)
     if (assistantExcerpt !== undefined) args.push(`--assistant-text=${assistantExcerpt}`)
+    if (opts.wake) args.push('--wake')
+    if (opts.prompt !== undefined) {
+      args.push('--prompt-nonce', opts.prompt.nonce)
+      if (opts.promptReply !== undefined) args.push(`--prompt-reply=${opts.promptReply}`)
+    }
     const reply = await cli($, s, args)
     const problem = failure(reply)
     if (problem !== undefined || !isRecord(reply)) {
@@ -441,8 +433,6 @@ async function armTask(
     if (current !== undefined && current.session === session && current.stretch === stretch && current.anchor === anchor) {
       return ended // same stretch and anchor: core absorbed this arm (a duplicate turn); keep our timers
     }
-    const warnAt = asNumber(reply.warn_at)
-    await trackStretch($, s, session, stretch, warnAt === undefined ? undefined : warnAt - (await $.clock.now()))
     if (typeof reply.push_held === 'string') note($, s, `push held: ${reply.push_held}`)
     const at = readSchedule(reply)
     if (Object.keys(at).length === 0 && typeof reply.reason === 'string') {
@@ -452,7 +442,21 @@ async function armTask(
     }
     const armed: Armed = { session, stretch, anchor, at, fired: {} }
     await adopt($, s, armed, epoch)
-    await schedulePrompt($, s, armed, epoch)
+    if (reply.prompt_action === 'schedule') {
+      await scheduleFromReply($, s, armed, epoch, reply)
+    } else if (reply.prompt_action === 'compact') {
+      void compactNow(
+        $,
+        s,
+        opts.prompt,
+        epoch,
+        opts.compactions,
+        asNumber(reply.compact_deadline_ms),
+        typeof reply.compact_instructions === 'string' ? reply.compact_instructions : undefined,
+      )
+    } else if (reply.prompt_action === 'end' && typeof reply.end_reason === 'string') {
+      note($, s, `this stretch's prompts are over: ${reply.end_reason}`)
+    }
   } catch (err) {
     note($, s, `arm error: ${describeError(err)}`)
   }
@@ -461,77 +465,41 @@ async function armTask(
 
 // -- keepwarm ---------------------------------------------------------------
 
-/** The session's record, else core's configured default: `/keepwarm` writes the record, and `/clear` drops it. */
-async function readRecord($: EngineInterface, s: State): Promise<Stretch> {
-  return (await $.state.get(IDLE_STRETCH)).value ?? { ...FRESH, on: s.policy.keepwarm, limit: s.policy.pings }
-}
-
-async function keepwarmLine($: EngineInterface, s: State): Promise<string> {
-  const kw = await readRecord($, s)
-  const armed = s.armed
-  const sent = armed !== undefined && kw.session === armed.session && kw.stretch === armed.stretch ? kw.sent : 0
-  return `keepwarm: ${kw.on ? 'on' : 'off'}, ${sent}/${kw.limit} pings this stretch`
-}
-
-/** The record as it stands for this stretch: a different session or core stretch starts the count, limit and lead over. */
-async function stretchRecord($: EngineInterface, s: State, session: string, stretch: number): Promise<Stretch> {
-  const kw = await readRecord($, s)
-  if (kw.session !== session || kw.stretch !== stretch) {
-    return { ...kw, session, stretch, sent: 0, limit: s.policy.pings, lead: 0, warned: false, reminder: false }
+async function keepwarmCommand($: EngineInterface, s: State, action: 'status' | 'on' | 'off' | 'toggle'): Promise<string> {
+  const reply = await cli($, s, ['keepwarm', action, '--harness', HARNESS, '--session', await $.session.id()])
+  const problem = failure(reply)
+  if (problem !== undefined || !isRecord(reply)) {
+    note($, s, `keepwarm ${action} failed: ${problem ?? 'unexpected reply'}`)
+    return `keepwarm: ${s.keepwarmOn ? 'on' : 'off'} (status unavailable)`
   }
-  // A record written by an older build has no limit: give it this session's.
-  return asNumber(kw.limit) === undefined ? { ...kw, limit: s.policy.pings } : kw
+  s.keepwarmOn = reply.on === true
+  return `keepwarm: ${s.keepwarmOn ? 'on' : 'off'}, ${asNumber(reply.sent) ?? 0}/${asNumber(reply.limit) ?? 3} pings this stretch`
 }
 
-/** The one place a stretch's prompts end: the stop marker is `sent = limit`, so a changed config cannot reopen it. */
-async function endPrompts($: EngineInterface, s: State, session: string, stretch: number, why: string): Promise<void> {
-  const kw = await stretchRecord($, s, session, stretch)
-  await $.state.set(IDLE_STRETCH, { ...kw, sent: kw.limit, reminder: false })
-  note($, s, `this stretch's prompts are over: ${why}`)
-}
-
-/** An arm reached core: record which stretch it belongs to and, when it placed the warning, the lead. */
-async function trackStretch($: EngineInterface, s: State, session: string, stretch: number, lead: number | undefined): Promise<void> {
-  const before = await readRecord($, s)
-  const kw = await stretchRecord($, s, session, stretch)
-  const next = lead !== undefined && lead > 0 ? { ...kw, lead } : kw
-  if (next.session !== before.session || next.stretch !== before.stretch || next.lead !== before.lead) {
-    await $.state.set(IDLE_STRETCH, next)
-  }
+async function endPromptsTask($: EngineInterface, s: State, armed: Pick<Armed, 'session' | 'stretch'>, why: string): Promise<void> {
+  const problem = failure(await cli($, s, ['keepwarm', 'end', ...who(armed), `--reason=${why}`]))
+  note($, s, problem !== undefined ? `keepwarm end failed: ${problem}` : `this stretch's prompts are over: ${why}`)
 }
 
 /**
- * What the stretch's next prompt is, or undefined when none is due. An owed reminder goes first and needs only that the stretch's
- * prompts are not ended (`sent = limit`: a compaction, a cold cache or a stop); a ping needs keepwarm on and a slot left.
- */
-function nextKind(kw: Stretch): PromptKind | undefined {
-  if (kw.sent >= kw.limit) return undefined
-  return kw.reminder ? 'reminder' : kw.on ? 'ping' : undefined
-}
-
-/**
- * Resolves undefined once the prompt box is empty and nothing has touched it or ended a turn for `QUIET_MS`; otherwise why the prompt must not go: the user
- * returned, a main-loop turn is running (it refreshes the cache and, when it ends, arms the next prompt itself; one sent now would queue behind it),
- * `stillDue` says the caller no longer owes it, or `deadline` (epoch ms) came first. `deadline` is the one cold-cache check: the caller ends
- * the stretch's prompts when it wins. A running compaction pauses the wait.
+ * Resolves undefined once the prompt box is empty and nothing has touched it or ended a turn for `QUIET_MS`; otherwise why the prompt must not go.
+ * Checks only local signals so holding for the user never spawns `meridian` subprocesses on the poll tick.
  */
 async function holdForUser(
   $: EngineInterface,
   s: State,
-  at: Pick<Armed, 'session' | 'stretch'>,
   epoch: number,
   deadline: number,
-  stillDue: (record: Stretch) => boolean,
+  stillDue: () => boolean,
 ): Promise<string | undefined> {
   const RETURNED = 'the user returned'
   const RUNNING = 'a turn is running'
   if (s.running) return RUNNING
   for (;;) {
     if (s.epoch !== epoch) return RETURNED
-    if (!stillDue(await stretchRecord($, s, at.session, at.stretch))) return "nothing is due this stretch: its prompts are over or keepwarm is off"
+    if (!stillDue()) return 'nothing is due this stretch: its prompts are over or keepwarm is off'
     const now = await $.clock.now()
     if (now >= deadline) return COLD
-    // A compaction that lands meanwhile makes `stillDue` false: a prompt's through the stretch's cap, the compact-now's through `compactions`.
     if (!s.compacting) {
       const activeAt = await s.lastActivity
       const { text } = await $.prompt.read()
@@ -542,66 +510,40 @@ async function holdForUser(
   }
 }
 
-function newNonce(): string {
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
-}
-
-/**
- * Takes the next slot of this stretch; undefined when the prompt must not go (a compaction, the user returned,
- * `deadline` passed, or `kind` is no longer what the stretch owes). A reminder takes ping 1's slot when keepwarm is on, else none (0) and clears the owed flag.
- */
-async function reserveSlot($: EngineInterface, s: State, armed: Armed, epoch: number, deadline: number, kind: PromptKind): Promise<{ slot: number; on: boolean } | undefined> {
-  const kw = await stretchRecord($, s, armed.session, armed.stretch)
-  if ((await $.clock.now()) >= deadline || s.running || s.compacting || s.epoch !== epoch || nextKind(kw) !== kind) return undefined
-  const slot = kw.on ? kw.sent + 1 : 0
-  await $.state.set(IDLE_STRETCH, { ...kw, sent: kw.on ? slot : kw.sent, reminder: false })
-  return { slot, on: kw.on }
-}
-
-async function canOfferCompaction(
-  $: EngineInterface,
-  minimum: number,
-): Promise<{ offered: boolean; reason?: string }> {
+async function readContextTokens($: EngineInterface): Promise<number | undefined> {
   try {
-    // The latest response's input includes both cache reads and writes, not a sum over the turn.
     const tokens = (await $.session.usage()).context.tokens
-    if (tokens === undefined) {
-      return { offered: false, reason: 'context token count unavailable' }
-    }
-    if (tokens < minimum) {
-      return {
-        offered: false,
-        reason: `context ${tokens} tokens below compact_min_tokens ${minimum}`,
-      }
-    }
-    return { offered: true }
-  } catch (err) {
-    return { offered: false, reason: describeError(err) }
+    return asNumber(tokens)
+  } catch {
+    return undefined
   }
 }
 
 /**
- * Sends the stretch's next prompt (`nextKind`: an owed state reminder, else a keep-warm ping), once the box has been quiet. `dueAt` is when the stage's timer
- * was scheduled to fire: `warn_minutes` of cache remain then, so the prompt gives up at `dueAt + warn_minutes - margin`
- * however late the timer ran. The count is taken before the submit so that a reload or a failure can only cost a
- * prompt, never add one.
+ * Waits for a quiet prompt box, then claims and submits the next due prompt from core.
+ * Runs outside the CLI queue while waiting; the final claim runs on the queue.
  */
-async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: number, dueAt: number): Promise<void> {
-  let kind: PromptKind = 'ping'
+async function runPrompt(
+  $: EngineInterface,
+  s: State,
+  armed: Armed,
+  epoch: number,
+  kind: PromptKind,
+  deadline: number,
+  compactions: number,
+): Promise<void> {
   try {
-    const due = nextKind(await stretchRecord($, s, armed.session, armed.stretch))
-    if (due === undefined) return
-    kind = due
-    if (s.policy.warnMs === undefined || s.policy.warnMs <= EXPIRY_MARGIN_MS) {
-      note($, s, `${kind} skipped: no usable warn_minutes from core`)
-      return
-    }
-    const deadline = dueAt + s.policy.warnMs - EXPIRY_MARGIN_MS
-    let compactCheck: { offered: boolean; reason?: string } | undefined
+    let tokens: number | undefined
     for (;;) {
-      const held = await holdForUser($, s, armed, epoch, deadline, record => nextKind(record) === kind)
+      const held = await holdForUser(
+        $,
+        s,
+        epoch,
+        deadline,
+        () => s.compactions === compactions && (kind === 'reminder' || s.keepwarmOn),
+      )
       if (held === COLD) {
-        await enqueue(s, () => endPrompts($, s, armed.session, armed.stretch, COLD))
+        await enqueue(s, () => endPromptsTask($, s, armed, COLD))
         return
       }
       if (held !== undefined) {
@@ -609,23 +551,38 @@ async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: numb
         return
       }
       const activity = s.lastActivity
-      compactCheck = kind === 'reminder' ? await canOfferCompaction($, s.policy.compactMinTokens) : undefined
+      tokens = kind === 'reminder' ? await readContextTokens($) : undefined
       // A draft edit or turn end while the host looked up usage invalidates the quiet check.
       if (s.lastActivity === activity) break
     }
-    if (compactCheck !== undefined && !compactCheck.offered && compactCheck.reason !== undefined) {
-      note($, s, `compaction not offered: ${compactCheck.reason}`)
+    const claimReply = await enqueue(s, async () => {
+      if (s.epoch !== epoch || s.running || s.compacting || s.compactions !== compactions) return undefined
+      const args = ['keepwarm', 'claim', ...who(armed), '--can-compact']
+      if (tokens !== undefined) args.push('--context-tokens', String(Math.floor(tokens)))
+      return cli($, s, args)
+    })
+    if (claimReply === undefined || s.epoch !== epoch) return
+    const problem = failure(claimReply)
+    if (problem !== undefined || !isRecord(claimReply)) {
+      note($, s, `${kind} claim failed: ${problem ?? 'unexpected reply'}`)
+      return
     }
-    const compactOffered = compactCheck?.offered ?? false
-    const reserved = await enqueue(s, () => reserveSlot($, s, armed, epoch, deadline, kind))
-    if (reserved === undefined || s.epoch !== epoch) return
+    if (typeof claimReply.compact_skip_reason === 'string') {
+      note($, s, `compaction not offered: ${claimReply.compact_skip_reason}`)
+    }
+    if (claimReply.action === 'end') {
+      if (typeof claimReply.reason === 'string') note($, s, `this stretch's prompts are over: ${claimReply.reason}`)
+      return
+    }
+    if (claimReply.action !== 'send') return
+    if (typeof claimReply.nonce !== 'string' || typeof claimReply.text !== 'string') {
+      note($, s, `${kind} claim returned incomplete payload`)
+      return
+    }
     const prompt: Prompt = {
-      nonce: newNonce(),
-      kind,
-      compactOffered,
-      index: reserved.slot,
-      session: armed.session,
-      stretch: armed.stretch,
+      nonce: claimReply.nonce,
+      kind: asPromptKind(claimReply.kind) ?? kind,
+      index: asNumber(claimReply.slot) ?? 0,
       phase: 'submitted',
       turnId: undefined,
       userCame: false,
@@ -633,7 +590,7 @@ async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: numb
     // A prompt still unmatched never started (its queue was cleared): this one replaces it, and its slot stays spent.
     s.prompt = prompt
     try {
-      const result = await $.prompt.submit({ text: kind === 'ping' ? pingText(prompt.nonce) : reminderText(prompt.nonce, reserved.on, prompt.compactOffered) })
+      const result = await $.prompt.submit({ text: claimReply.text })
       if (result.drop !== undefined && s.prompt === prompt && prompt.phase === 'submitted') {
         s.prompt = undefined
         note($, s, `${label(prompt)} dropped: ${result.drop}`)
@@ -647,67 +604,44 @@ async function runPrompt($: EngineInterface, s: State, armed: Armed, epoch: numb
   }
 }
 
-/**
- * The prompts after the warn timer's: one timer, `lead` after this arm (pings 2 and on, or a reminder the warn timer could not send). Any later main-loop arm replaces it and a return cancels it.
- * Only after this stretch's warning acted (`warned`), and not while a warn timer is pending: that timer sends the first prompt.
- */
-async function schedulePrompt($: EngineInterface, s: State, armed: Armed, epoch: number): Promise<void> {
-  const kw = await readRecord($, s)
-  const kind = nextKind(kw)
-  if (kind === undefined || !kw.warned || armed.at.warn !== undefined) return
-  if (kw.session !== armed.session || kw.stretch !== armed.stretch || kw.lead <= 0) return
-  const due = (await $.clock.now()) + kw.lead
+/** Schedules the chained prompt timer core requested (`next_prompt_at` / `prompt_cold_at`). */
+async function scheduleFromReply($: EngineInterface, s: State, armed: Armed, epoch: number, reply: Json): Promise<void> {
+  const nextAt = asNumber(reply.next_prompt_at)
+  const coldAt = asNumber(reply.prompt_cold_at)
+  const kind = asPromptKind(reply.prompt_kind)
+  if (nextAt === undefined || coldAt === undefined || kind === undefined) return
+  const now = await $.clock.now()
   if (s.epoch !== epoch || s.armed !== armed) return
+  const delay = Math.max(0, nextAt - now)
+  const compactions = s.compactions
   s.promptTimer?.cancel()
-  s.promptTimer = $.clock.after(kw.lead, () => {
-    void (async () => {
-      try {
-        if (s.armed !== armed || s.epoch !== epoch) return
-        await runPrompt($, s, armed, epoch, due)
-      } catch (err) {
-        note($, s, `prompt timer error: ${describeError(err)}`)
-      }
-    })()
+  s.promptTimer = $.clock.after(delay, () => {
+    if (s.armed === armed && s.epoch === epoch) void runPrompt($, s, armed, epoch, kind, coldAt, compactions)
   })
-  note($, s, `${kind === 'reminder' ? 'state reminder' : `ping ${kw.sent + 1}`} in ${Math.round(kw.lead / 1000)}s`)
-}
-
-function label(prompt: Prompt): string {
-  return prompt.kind === 'ping' ? `ping ${prompt.index}` : 'state reminder'
+  note($, s, `${kind === 'reminder' ? 'state reminder' : 'keepwarm ping'} in ${Math.round(delay / 1000)}s`)
 }
 
 /**
- * The prompt's own turn ended: record how it went, and on a stop end this stretch's prompts. Returns the parsed choice. A reminder's `compact-now` ends the
- * prompts here too, so nothing races the compaction and a vetoed one does not restart them.
+ * Compacts the conversation the reminder just brought up to date, once the box has been quiet.
+ * Runs outside the CLI queue: a compaction takes a minute and must not hold `return` or `fire` behind it.
  */
-async function finishPrompt($: EngineInterface, s: State, prompt: Prompt, reason: string, answer: string): Promise<Choice | undefined> {
-  if (reason !== 'answer') {
-    note($, s, `${label(prompt)} ended: ${reason}`)
-    return undefined
-  }
-  const parsed = parseChoice(answer)
-  const choice = parsed === 'compact-now' && !prompt.compactOffered ? undefined : parsed
-  if (choice === undefined) note($, s, `${label(prompt)} continued`)
-  else await endPrompts($, s, prompt.session, prompt.stretch, `${label(prompt)} replied ${choice}`)
-  return choice
-}
-
-/**
- * Compacts the conversation the reminder just brought up to date, once the box has been quiet like a prompt's: the call must land between turns. The reminder's turn
- * warmed the cache, so the wait ends a chained prompt's `lead + warn_minutes - margin` after it. It gives up when the user came back, a main-loop turn is running or another
- * compaction landed. Runs outside the CLI queue: a compaction takes a minute and must not hold `return` or `fire` behind it.
- */
-async function compactNow($: EngineInterface, s: State, prompt: Prompt, epoch: number, compactions: number): Promise<void> {
+async function compactNow(
+  $: EngineInterface,
+  s: State,
+  prompt: Prompt | undefined,
+  epoch: number,
+  compactions: number,
+  deadline: number | undefined,
+  instructions: string | undefined,
+): Promise<void> {
   try {
-    if (prompt.userCame) return note($, s, 'compact-now skipped: the user returned') // back during the reminder's own turn, before `epoch` was taken
-    const { lead } = await stretchRecord($, s, prompt.session, prompt.stretch)
-    if (s.policy.warnMs === undefined || s.policy.warnMs <= EXPIRY_MARGIN_MS || lead <= 0) {
+    if (prompt?.userCame) return note($, s, 'compact-now skipped: the user returned')
+    if (deadline === undefined) {
       return note($, s, 'compact-now skipped: no usable lead or warn_minutes')
     }
-    const deadline = (await $.clock.now()) + lead + s.policy.warnMs - EXPIRY_MARGIN_MS
-    const held = await holdForUser($, s, prompt, epoch, deadline, () => s.compactions === compactions)
+    const held = await holdForUser($, s, epoch, deadline, () => s.compactions === compactions)
     if (held !== undefined) return note($, s, `compact-now skipped: ${held}`)
-    const result = await $.session.compact({ instructions: COMPACT_INSTRUCTIONS })
+    const result = await $.session.compact(instructions !== undefined ? { instructions } : {})
     note($, s, result.skip === undefined ? 'compacted' : `compaction skipped: ${result.skip}`)
   } catch (err) {
     note($, s, `compaction failed: ${describeError(err)}`)
@@ -748,6 +682,7 @@ async function needsPermissionTask($: EngineInterface, s: State, message: string
 /** The user is back. Cancels timers at once (synchronously), then closes the stretch in core. */
 function userReturned($: EngineInterface, s: State): void {
   s.epoch += 1
+  s.turnFromUser = true
   cancelTimers(s)
   s.armed = undefined
   if (s.prompt !== undefined) s.prompt.userCame = true
@@ -770,16 +705,18 @@ async function onTimer($: EngineInterface, s: State, stage: Stage, armed: Armed,
     }
     note($, s, `fire ${stage}: ${String(reply.decision)} (${String(reply.reason)})`)
     armed.fired[stage] = reply.decision === 'act' ? 'act' : `skip: ${String(reply.reason)}`
-    // The notice is already sent; the first ping follows it. Waiting for a quiet box must not hold the queue.
-    const dueAt = armed.at.warn
-    if (stage === 'warn' && reply.decision === 'act' && dueAt !== undefined) {
-      await enqueue(s, async () => {
-        const kw = await stretchRecord($, s, armed.session, armed.stretch)
-        await $.state.set(IDLE_STRETCH, { ...kw, warned: true, reminder: reply.remind === true })
-      })
-      // Core says `remind` when `[idle] state_reminder` is on: the reminder is owed until submitted, so a turn
-      // running now does not lose it (the next arm sends it).
-      void runPrompt($, s, armed, epoch, dueAt)
+    if (stage === 'warn' && reply.decision === 'act') {
+      if (reply.prompt_action === 'send') {
+        const kind = asPromptKind(reply.prompt_kind)
+        const coldAt = asNumber(reply.prompt_cold_at)
+        if (kind !== undefined && coldAt !== undefined) {
+          void runPrompt($, s, armed, epoch, kind, coldAt, s.compactions)
+        }
+      } else if (reply.prompt_action === 'end' && typeof reply.end_reason === 'string') {
+        note($, s, `this stretch's prompts are over: ${reply.end_reason}`)
+      } else if (reply.prompt_action === undefined) {
+        note($, s, 'warn: core returned no prompt_action; skipping prompt')
+      }
     }
   } catch (err) {
     note($, s, `timer ${stage} error: ${describeError(err)}`)
@@ -823,7 +760,7 @@ async function statusText($: EngineInterface, s: State): Promise<string> {
       lines.push(`  ${stage.padEnd(7)} ${timing}`)
     }
   }
-  lines.push(await keepwarmLine($, s))
+  lines.push(await keepwarmCommand($, s, 'status'))
   if (s.log.length > 0) {
     lines.push('log:')
     for (const line of s.log.slice(-8)) lines.push(`  ${line}`)
@@ -857,10 +794,23 @@ export const register: Register = on => {
       s.running = true
       sync($, s)
       // The prompt may queue behind a running turn, so its turn is found by the nonce in its text, not by order.
+      // Matching the header also recovers prompt identity after a hot reload between submit and turn.start.
       const prompt = s.prompt
       if (prompt?.phase === 'submitted' && e.text.includes(prompt.nonce)) {
         prompt.phase = 'running'
         prompt.turnId = e.turnId
+      } else {
+        const match = PROMPT_HEADER_RE.exec(e.text.trimStart())
+        if (match !== null) {
+          s.prompt = {
+            nonce: match[2] ?? '',
+            kind: match[1] === 'keepwarm' ? 'ping' : 'reminder',
+            index: 0,
+            phase: 'running',
+            turnId: e.turnId,
+            userCame: false,
+          }
+        }
       }
     }
     return next(e)
@@ -885,14 +835,26 @@ export const register: Register = on => {
       const compactions = s.compactions // read at the turn's end, so a compaction landing during the arm still counts
       const tasks = s.stopTasks
       s.stopTasks = undefined
+      const fromUser = s.turnFromUser
+      s.turnFromUser = false
       const prompt = s.prompt?.turnId === e.turnId ? s.prompt : undefined
-      if (prompt !== undefined) s.prompt = undefined
-      else s.lastAnswer = e.answer
+      if (prompt !== undefined) {
+        s.prompt = undefined
+        if (e.reason !== 'answer') note($, s, `${label(prompt)} ended: ${e.reason}`)
+      } else {
+        s.lastAnswer = e.answer
+      }
       void enqueue(s, async () => {
-        const choice = prompt !== undefined ? await finishPrompt($, s, prompt, e.reason, e.answer) : undefined
-        // The prompt's reply must not become the your-turn notice's excerpt.
-        if (await armTask($, s, epoch, prompt !== undefined ? s.lastAnswer : e.answer, tasks)) s.reported = 'idle'
-        if (prompt !== undefined && choice === 'compact-now') void compactNow($, s, prompt, epoch, compactions)
+        const armed = await armTask($, s, epoch, {
+          // The prompt's reply must not become the your-turn notice's excerpt.
+          assistantText: prompt !== undefined ? s.lastAnswer : e.answer,
+          tasks,
+          wake: prompt === undefined && !fromUser,
+          prompt,
+          promptReply: prompt !== undefined && e.reason === 'answer' ? e.answer : undefined,
+          compactions,
+        })
+        if (armed) s.reported = 'idle'
       })
     }
     // Runs after the arm: reports the end when the arm did not record it (idle off, or a failed, timed-out or skipped arm), and a
@@ -937,9 +899,6 @@ export const register: Register = on => {
   // -- waiting: a dialog asks the person ---------------------------------------
   // Render hooks run per draw and repeat: they only record the edge, and hand the drawing back untouched.
 
-  // Fires when an ask reaches the dialog, never for one auto mode's classifier settles. It names no call, so it is matched on loop,
-  // tool and input. Identical pending calls in one loop take the oldest: a call leaves `asks` once its row runs, so a wrong pick can
-  // only be one still waiting on its own decision, and its run or resolution ends the wait early, never late.
   on('classic.PermissionRequest', async ($, e, next) => {
     const key = askKey(e.agent_id, e.tool_name, e.tool_input)
     for (const ask of s.asks.values()) {
@@ -950,13 +909,10 @@ export const register: Register = on => {
     }
     return next(e)
   })
-  // The question dialog's `requestId` is its call's tool_use_id.
   on('ui.render', { component: 'AskUserQuestion' }, ($, e, next) => {
     openDialog($, s, s.asks.get(e.requestId))
     return next(e)
   })
-  // Allow: the call's row runs about 20 ms later, while PostToolUse waits for the command to end. A row that runs with no dialog
-  // passed its check without one, so it leaves `asks` too.
   on('ui.render', { component: 'ToolUse' }, ($, e, next) => {
     if (e.props.isRunning) resolved($, s, e.props.tool_use_id)
     return next(e)
@@ -965,7 +921,6 @@ export const register: Register = on => {
     for (const call of e.props.calls) if (call.isRunning) resolved($, s, call.tool_use_id)
     return next(e)
   })
-  // Deny and Esc resolve the call with an error; it wraps the dialog and the tool.
   on('tool.call', async ($, e, next) => {
     try {
       return await next(e)
@@ -1006,11 +961,9 @@ export const register: Register = on => {
     if (word !== '' && word !== 'on' && word !== 'off') {
       return { text: 'usage: /keepwarm [on|off]' }
     }
-    await enqueue(s, async () => {
-      const kw = await readRecord($, s)
-      await $.state.set(IDLE_STRETCH, { ...kw, on: word === '' ? !kw.on : word === 'on' })
-    })
-    return { text: await keepwarmLine($, s) }
+    const action = word === '' ? 'toggle' : word
+    const line = await enqueue(s, () => keepwarmCommand($, s, action))
+    return { text: line ?? `keepwarm: ${s.keepwarmOn ? 'on' : 'off'}` }
   })
 
   on('command.run', async ($, e, next) => {
@@ -1027,8 +980,6 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => {
     const armed = s.armed
     if (s.inert || e.agentId !== undefined || e.trigger === 'precompute') return next(e)
-    // `session.compact` fires before the compaction, and `next` resolves to its outcome: a skip (a PreCompact hook
-    // blocked it) leaves the conversation and its cache, so only a result with messages ends the prompts.
     s.compacting = true
     let result: Awaited<ReturnType<typeof next>>
     try {
@@ -1041,8 +992,7 @@ export const register: Register = on => {
       if (armed !== undefined) {
         s.promptTimer?.cancel()
         s.promptTimer = undefined
-        // Queued before the next reservation, so a prompt waiting in holdForUser or a timer that already fired finds the cap.
-        void enqueue(s, () => endPrompts($, s, armed.session, armed.stretch, `compaction (${e.trigger})`))
+        void enqueue(s, () => endPromptsTask($, s, armed, `compaction (${e.trigger})`))
       }
     }
     return result

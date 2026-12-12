@@ -8,7 +8,7 @@ from meridian.lib.config.models import MeridianConfig
 from meridian.lib.harness.idle_types import DetectIdleTtl
 from meridian.lib.idle.service import IdleService
 from meridian.lib.notify import RouteReport, RouteResult
-from meridian.lib.state.idle_store import IdleState
+from meridian.lib.state.idle_store import IdleState, KeepwarmState
 from meridian.plugin_api.types import HookEventName, Notification
 from tests.support.fakes import FakeClock
 
@@ -28,19 +28,19 @@ class IdleClock(FakeClock):
         self.advance((value - self.now_ms()) / 1_000)
 
 
-class MemoryStore:
+class MemoryStore[S: (IdleState, KeepwarmState)]:
     def __init__(self) -> None:
-        self.states: dict[tuple[str, str], IdleState] = {}
+        self.states: dict[tuple[str, str], S] = {}
         self.lock = Lock()
 
-    def read(self, harness: str, session: str) -> IdleState | None:
+    def read(self, harness: str, session: str) -> S | None:
         return self.states.get((harness, session))
 
     def mutate(
         self,
         harness: str,
         session: str,
-        mutation: Callable[[IdleState | None], tuple[IdleState | None, T]],
+        mutation: Callable[[S | None], tuple[S | None, T]],
     ) -> T:
         with self.lock:
             key = (harness, session)
@@ -49,7 +49,7 @@ class MemoryStore:
                 self.states[key] = state
             return result
 
-    def list_states(self) -> tuple[IdleState, ...]:
+    def list_states(self) -> tuple[S, ...]:
         return tuple(self.states.values())
 
 
@@ -72,14 +72,15 @@ def service(
     config: MeridianConfig | None = None,
     env: dict[str, str] | None = None,
     clock: IdleClock | None = None,
-) -> tuple[IdleService, IdleClock, MemoryStore, Sender]:
+) -> tuple[IdleService, IdleClock, MemoryStore[IdleState], Sender]:
     resolved_clock = clock if clock is not None else IdleClock()
-    resolved_store = MemoryStore()
+    resolved_store = MemoryStore[IdleState]()
     resolved_sender = sender or Sender()
     resolved_env = {"MERIDIAN_SESSION_ROLE": "primary", **(env or {})}
     return (
         IdleService(
             store=resolved_store,
+            keepwarm_store=MemoryStore[KeepwarmState](),
             config=config or MeridianConfig(),
             env=resolved_env,
             now_ms=resolved_clock.now_ms,

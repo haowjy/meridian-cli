@@ -23,7 +23,7 @@ from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from meridian.lib.core.delivery import MessageSender
 from meridian.lib.harness.agy.state import (
@@ -74,6 +74,18 @@ class TurnQueueEntry:
     # A quiet notice is only useful in the agy process that queued it, and only until
     # the person types again.
     quiet_process: str | None = None
+    # The agy process that queued an idle prompt; a reopened process drops foreign prompts.
+    # Kept separate from ``quiet_process`` because older builds treat ``quiet_process`` as
+    # a quiet end-notice.
+    origin_process: str | None = None
+
+    @property
+    def kind(self) -> Literal["peer", "prompt", "end_notice"]:
+        if self.quiet_process is not None:
+            return "end_notice"
+        if self.sender is None and self.expires_at is not None:
+            return "prompt"
+        return "peer"
 
     def expired(self, now_ms: float) -> bool:
         # The stamp costs a wake even when the cache is cold. Always show a quiet notice.
@@ -86,7 +98,7 @@ class TurnQueueEntry:
         # one), so the opening says it is addressed to the model and what to do.
         # A message with a sender names the session it came from; a sender-less one
         # (Meridian's own reminder, a sender with no session) says where it is from itself.
-        if self.sender is None and (self.expires_at is not None or self.quiet_process is not None):
+        if self.kind != "peer":
             # Meridian's own prompt: the peer framing would add a "received it" line to the reply.
             return f"[meridian:{self.id}] {self.text}"
         source = " from the session named below" if self.sender else ""
@@ -106,6 +118,7 @@ class TurnQueueEntry:
                 "attempts": self.attempts,
                 **({} if self.offset is None else {"offset": self.offset}),
                 **({} if self.quiet_process is None else {"quiet_process": self.quiet_process}),
+                **({} if self.origin_process is None else {"origin_process": self.origin_process}),
                 **({"exhausted": True} if self.exhausted else {}),
                 **({} if self.expires_at is None else {"expires_at": self.expires_at}),
             },
@@ -156,15 +169,18 @@ def enqueue(
     text: str,
     sender: MessageSender | None,
     *,
+    entry_id: str | None = None,
     expires_at: int | None = None,
     quiet: tuple[Path, int] | None = None,
+    origin_process: str | None = None,
 ) -> TurnQueueEntry:
     entry = TurnQueueEntry(
-        id=uuid.uuid4().hex[:12],
+        id=entry_id if entry_id is not None else uuid.uuid4().hex[:12],
         text=text,
         sender=sender,
         expires_at=expires_at,
         quiet_process=quiet[0].name if quiet is not None else None,
+        origin_process=origin_process,
     )
     path = inbox_path(conversation_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -203,6 +219,7 @@ def _read_entries(path: Path) -> list[TurnQueueEntry]:
                     offset=None if doc.get("offset") is None else int(doc["offset"]),
                     exhausted=bool(doc.get("exhausted", False)),
                     quiet_process=doc.get("quiet_process"),
+                    origin_process=doc.get("origin_process"),
                     expires_at=None if doc.get("expires_at") is None else int(doc["expires_at"]),
                 )
             )
@@ -296,13 +313,19 @@ def claim(
                     # watcher itself sees it and exits.
                     deferred.append(entry)
                     continue
+            if (
+                entry.kind == "prompt"
+                and entry.origin_process is not None
+                and entry.origin_process != proc_dir.name
+            ):
+                continue
             if not entry.expired(now_ms):
                 queued.append(entry)
         if not queued:
             if len(deferred) != len(entries) or not deferred:
                 _write_queue(conversation_id, deferred)
             return []
-        offset = _transcript_size(transcript_path)
+        offset = transcript_size(transcript_path)
         batch = [replace(e, attempts=e.attempts + 1, offset=offset) for e in queued]
         # In-flight first: a crash between the two steps repeats a batch instead of losing it.
         _write_entries(
@@ -401,7 +424,7 @@ def settle_undelivered(
             _write_queue(conversation_id, owed[position:])
 
 
-def _transcript_size(transcript_path: str | None) -> int | None:
+def transcript_size(transcript_path: str | None) -> int | None:
     try:
         return Path(transcript_path).stat().st_size if transcript_path else None
     except OSError:
@@ -433,4 +456,5 @@ __all__ = [
     "hold",
     "inbox_path",
     "settle_undelivered",
+    "transcript_size",
 ]

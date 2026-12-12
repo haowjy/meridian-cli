@@ -456,12 +456,10 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     proc = agy_home / "proc"
     sensor = AgyIdleSensor(proc, "c1", stored_turn_id=None, report_activity=lambda _activity: None)
 
-    # No watcher: it could not wake the session, so nothing is queued and nothing delivered.
-    no_watcher = asyncio.run(
-        sensor.send("reminder", stop_offered=False, compact_min_tokens=100_000, expires_at=FAR)
-    )
-    assert no_watcher.sent is False
-    assert no_watcher.refused_reason == "no watcher is running"
+    # No watcher: it could not wake the session, so prompt_facts refuses.
+    no_watcher = asyncio.run(sensor.prompt_facts("reminder"))
+    assert no_watcher.refusal is not None
+    assert no_watcher.refusal.reason == "no watcher is running"
     assert turn_queue.claim("c1", None, proc_dir=agy_home / "proc") == []
 
     # A busy mark (a running turn, or an Esc that left it) means no wake is possible.
@@ -469,34 +467,38 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     busy.parent.mkdir(parents=True, exist_ok=True)
     busy.touch()
     with _held_watch_lock(proc, "c1"):
-        busy_outcome = asyncio.run(
-            sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
-        )
-        assert busy_outcome.sent is False
-        assert busy_outcome.refused_reason == "a turn is running"
+        busy_facts = asyncio.run(sensor.prompt_facts("ping"))
+        assert busy_facts.refusal is not None
+        assert busy_facts.refusal.reason == "a turn is running"
     busy.unlink()
 
     with _held_watch_lock(proc, "c1"):
+        ready = asyncio.run(sensor.prompt_facts("ping"))
+        assert ready.refusal is None
         sent_outcome = asyncio.run(
-            sensor.send("ping", stop_offered=True, compact_min_tokens=100_000, expires_at=FAR)
+            sensor.send(nonce="abc123def456", text="keepwarm ping", expires_at=FAR)
         )
-        assert sent_outcome.sent is True
+        assert sent_outcome.refusal is None
     (entry,) = turn_queue.claim("c1", None, proc_dir=agy_home / "proc")
     assert entry.sender is None
-    assert "stop-waiting" in entry.text
+    assert entry.id == "abc123def456"
+    assert entry.text == "keepwarm ping"
 
 
 @pytest.mark.parametrize(
-    ("latest", "offered"),
+    ("latest", "expected_tokens"),
     [
-        ({"type": "PLANNER_RESPONSE", "input_tokens": 2, "cache_read_tokens": 99_998}, True),
-        ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 99_998}, False),
-        ({"type": "PLANNER_RESPONSE", "content": "usage missing"}, False),
-        ({"type": "CHECKPOINT"}, False),
+        ({"type": "PLANNER_RESPONSE", "input_tokens": 2, "cache_read_tokens": 99_998}, 100_000),
+        ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 99_998}, 99_999),
+        ({"type": "PLANNER_RESPONSE", "content": "usage missing"}, None),
+        ({"type": "CHECKPOINT"}, None),
     ],
 )
-def test_agy_reminder_offers_compaction_for_the_latest_context(
-    agy_home: Path, monkeypatch: pytest.MonkeyPatch, latest: dict[str, object], offered: bool
+def test_agy_reminder_reports_latest_context_tokens_and_compaction_capability(
+    agy_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    latest: dict[str, object],
+    expected_tokens: int | None,
 ) -> None:
     import asyncio
 
@@ -525,15 +527,11 @@ def test_agy_reminder_offers_compaction_for_the_latest_context(
     )
     sensor = AgyIdleSensor(proc, "c1", stored_turn_id=None, report_activity=lambda _activity: None)
     with _held_watch_lock(proc, "c1"):
-        outcome = asyncio.run(
-            sensor.send("reminder", stop_offered=True, compact_min_tokens=100_000, expires_at=2**62)
-        )
-        assert outcome.sent is True
-        assert (outcome.compact_skip_reason is None) is offered
-    (entry,) = turn_queue.claim("c1", None, proc_dir=proc)
-    assert "meridian work show" in entry.text
-    assert "stop-waiting" in entry.text
-    assert ("compact-now" in entry.text) is offered
+        facts = asyncio.run(sensor.prompt_facts("reminder"))
+    assert facts.refusal is None
+    assert facts.context_tokens == expected_tokens
+    assert facts.can_compact is True
+    assert facts.compact_unavailable_reason is None
 
 
 def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> None:

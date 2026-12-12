@@ -17,9 +17,11 @@ from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.utils.json_shapes import loads_json_object
 
 Stage = Literal["push", "warn"]
+PromptKind = Literal["reminder", "ping"]
 _RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 _GC_INTERVAL_MS = 60 * 60 * 1000
 T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
 logger = logging.getLogger(__name__)
 
 
@@ -78,6 +80,63 @@ class IdleState(BaseModel):
             if outcome not in {"sent", "failed"} and not outcome.startswith("skipped:"):
                 raise ValueError(f"Invalid {stage} outcome: {outcome!r}")
         return value
+
+
+class PendingPrompt(BaseModel):
+    """One claimed idle prompt whose turn has not yet ended."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    nonce: str
+    kind: PromptKind
+    compact_offered: bool = False
+    # Keepwarm slot taken (1..limit), or 0 for a reminder sent with keepwarm off.
+    slot: int = Field(ge=0)
+    claimed_at_ms: int
+
+
+class KeepwarmState(BaseModel):
+    """Versioned prompt-cycle state for one harness-native session.
+
+    Stored under ``~/.meridian/idle/keepwarm/`` so older Meridian builds never open it.
+    Active cycle fields apply only while ``IdleState.stretch_open`` is true and ``stretch``
+    matches ``IdleState.stretch``; ``keepwarm_override`` carries across stretches.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    v: Literal[1] = 1
+    harness: str
+    session: str
+    # Session-level /keepwarm on|off override; None follows config.
+    keepwarm_override: bool | None = None
+    # Active prompt cycle, valid only while IdleState.stretch_open and stretch matches.
+    stretch: int | None = Field(default=None, ge=1)
+    on: bool = False
+    limit: int = Field(default=3, ge=1)
+    lead_ms: int | None = Field(default=None, gt=0)
+    sent: int = Field(default=0, ge=0)
+    warned: bool = False
+    ended: bool = False
+    reminder_owed: bool = False
+    # Deadlines for reload recovery when a chained prompt is already due.
+    next_prompt_at_ms: int | None = None
+    cold_at_ms: int | None = None
+    pending_prompt: PendingPrompt | None = None
+    updated_at_ms: int
+
+
+class KeepwarmStoreReader(Protocol):
+    """Read/mutate seam for per-session keepwarm state."""
+
+    def read(self, harness: str, session: str) -> KeepwarmState | None: ...
+
+    def mutate(
+        self,
+        harness: str,
+        session: str,
+        mutation: Callable[[KeepwarmState | None], tuple[KeepwarmState | None, T]],
+    ) -> T: ...
 
 
 class IdleStoreReader(Protocol):
@@ -142,6 +201,59 @@ def _upgrade_v1(payload: dict[str, object]) -> dict[str, object]:
     return upgraded
 
 
+def _session_filename(harness: str, session: str) -> str:
+    safe_harness = _validate_component(harness, label="harness")
+    safe_session = _validate_component(session, label="session")
+    return f"{safe_harness}-{safe_session}.json"
+
+
+def _stamped_mutate(
+    path: Path,
+    model_cls: type[M],
+    lock_path: Path,
+    read_fn: Callable[[], M | None],
+    now_ms: Callable[[], int],
+    mutation: Callable[[M | None], tuple[M | None, T]],
+) -> tuple[M | None, T]:
+    def stamp(current: M | None) -> tuple[M | None, T]:
+        next_state, result = mutation(current)
+        if next_state is not None:
+            next_state = next_state.model_copy(update={"updated_at_ms": now_ms()})
+        return next_state, result
+
+    return mutate_model(
+        path,
+        model_cls,
+        stamp,
+        lock=lock_file(lock_path),
+        read_current=read_fn,
+        indent=2,
+    )
+
+
+def _gc_dir(
+    directory: Path,
+    lock_for: Callable[[Path], Path],
+    read_fn: Callable[[Path], IdleState | KeepwarmState | None],
+    cutoff: int,
+) -> None:
+    if not directory.is_dir():
+        return
+    for path in directory.glob("*.json"):
+        with lock_file(lock_for(path)):
+            state = read_fn(path)
+            if state is not None:
+                stale = state.updated_at_ms < cutoff
+            else:
+                try:
+                    stale = int(path.stat().st_mtime * 1000) < cutoff
+                except OSError:
+                    stale = False
+            if stale:
+                with suppress(FileNotFoundError):
+                    path.unlink()
+
+
 class IdleStore:
     """One atomically replaced JSON file per harness-native session."""
 
@@ -155,9 +267,7 @@ class IdleStore:
         self._now_ms = now_ms
 
     def path_for(self, harness: str, session: str) -> Path:
-        safe_harness = _validate_component(harness, label="harness")
-        safe_session = _validate_component(session, label="session")
-        return self.root / f"{safe_harness}-{safe_session}.json"
+        return self.root / _session_filename(harness, session)
 
     def _lock_path(self, path: Path) -> Path:
         return self.root / ".locks" / f"{path.name}.lock"
@@ -198,20 +308,13 @@ class IdleStore:
         mutation: Callable[[IdleState | None], tuple[IdleState | None, T]],
     ) -> T:
         path = self.path_for(harness, session)
-
-        def stamp(current: IdleState | None) -> tuple[IdleState | None, T]:
-            next_state, result = mutation(current)
-            if next_state is not None:
-                next_state = next_state.model_copy(update={"updated_at_ms": self._now_ms()})
-            return next_state, result
-
-        next_state, result = mutate_model(
+        next_state, result = _stamped_mutate(
             path,
             IdleState,
-            stamp,
-            lock=lock_file(self._lock_path(path)),
-            read_current=lambda: self._read_path(path),
-            indent=2,
+            self._lock_path(path),
+            lambda: self._read_path(path),
+            self._now_ms,
+            mutation,
         )
         if next_state is not None:
             self.gc()
@@ -253,20 +356,65 @@ class IdleStore:
             os.utime(self._gc_marker, ns=(marker_ns, marker_ns))
 
         cutoff = now_ms - _RETENTION_MS
-        for path in self.root.glob("*.json"):
-            lock_path = self._lock_path(path)
-            with lock_file(lock_path):
-                state = self._read_path(path)
-                if state is not None:
-                    stale = state.updated_at_ms < cutoff
-                else:
-                    try:
-                        stale = int(path.stat().st_mtime * 1000) < cutoff
-                    except OSError:
-                        stale = False
-                if stale:
-                    with suppress(FileNotFoundError):
-                        path.unlink()
+        _gc_dir(self.root, self._lock_path, self._read_path, cutoff)
+        _gc_dir(
+            self.root / "keepwarm",
+            lambda p: self.root / ".locks" / f"keepwarm-{p.name}.lock",
+            _read_keepwarm_path,
+            cutoff,
+        )
+
+
+def _read_keepwarm_path(path: Path) -> KeepwarmState | None:
+    try:
+        payload = loads_json_object(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    if payload is None or type(payload.get("v", 1)) is not int or payload.get("v", 1) != 1:
+        return None
+    try:
+        return KeepwarmState.model_validate(payload)
+    except ValidationError:
+        return None
+
+
+class KeepwarmStore:
+    """One atomically replaced keepwarm JSON file per harness-native session."""
+
+    def __init__(
+        self,
+        root: Path | None = None,
+        *,
+        now_ms: Callable[[], int] = _default_now_ms,
+    ) -> None:
+        self.root = root if root is not None else get_user_home() / "idle"
+        self._now_ms = now_ms
+
+    def path_for(self, harness: str, session: str) -> Path:
+        return self.root / "keepwarm" / _session_filename(harness, session)
+
+    def _lock_path(self, path: Path) -> Path:
+        return self.root / ".locks" / f"keepwarm-{path.name}.lock"
+
+    def read(self, harness: str, session: str) -> KeepwarmState | None:
+        return _read_keepwarm_path(self.path_for(harness, session))
+
+    def mutate(
+        self,
+        harness: str,
+        session: str,
+        mutation: Callable[[KeepwarmState | None], tuple[KeepwarmState | None, T]],
+    ) -> T:
+        path = self.path_for(harness, session)
+        _, result = _stamped_mutate(
+            path,
+            KeepwarmState,
+            self._lock_path(path),
+            lambda: _read_keepwarm_path(path),
+            self._now_ms,
+            mutation,
+        )
+        return result
 
 
 __all__ = [
@@ -274,5 +422,10 @@ __all__ = [
     "IdleState",
     "IdleStore",
     "IdleStoreReader",
+    "KeepwarmState",
+    "KeepwarmStore",
+    "KeepwarmStoreReader",
+    "PendingPrompt",
+    "PromptKind",
     "Stage",
 ]

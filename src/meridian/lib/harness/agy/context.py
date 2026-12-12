@@ -52,9 +52,54 @@ class Segment(NamedTuple):
     profile: str | None
     answered: bool
     end: int
+    open_turn_offset: int = 0
 
     def holds(self, text: str) -> bool:
         return any(text in held for held in self.texts)
+
+
+def _scan_open_turn_offset(data: bytes) -> int:
+    """Byte offset immediately after the last complete non-tool ``PLANNER_RESPONSE`` or idle
+    ``CHECKPOINT`` (one with no ``USER_INPUT`` or ``SYSTEM_MESSAGE`` since the previous boundary).
+    """
+
+    end = data.rfind(b"\n") + 1
+    pos = 0
+    open_turn_offset = 0
+    turn_started = False
+    for raw_line in data[:end].splitlines(keepends=True):
+        pos += len(raw_line)
+        if not (
+            b"PLANNER_RESPONSE" in raw_line
+            or b"CHECKPOINT" in raw_line
+            or b"USER_INPUT" in raw_line
+            or b"SYSTEM_MESSAGE" in raw_line
+        ):
+            continue
+        try:
+            step: object = json.loads(raw_line)
+        except ValueError:
+            continue
+        if not isinstance(step, dict):
+            continue
+        step_dict = cast("dict[str, object]", step)
+        step_type = step_dict.get("type")
+        if step_type == "PLANNER_RESPONSE":
+            if not step_dict.get("tool_calls"):
+                open_turn_offset = pos
+                turn_started = False
+        elif step_type == "CHECKPOINT":
+            if not turn_started:
+                open_turn_offset = pos
+        elif step_type in ("USER_INPUT", "SYSTEM_MESSAGE"):
+            turn_started = True
+    return open_turn_offset
+
+
+def after_last_complete_turn(path: str | Path | None) -> int:
+    """Byte offset where an in-progress or next turn begins in ``path`` (0 if unreadable)."""
+
+    return _scan_open_turn_offset(_read(str(path) if path is not None else None, 0))
 
 
 def read_segment(path: str | None) -> Segment:
@@ -80,7 +125,7 @@ def read_segment(path: str | None) -> Segment:
                 profile = text[len(PROFILE_HEADING) :].partition("\n")[0].strip() or None
             else:
                 texts.append(text)
-    return Segment(texts, held_profile, profile, answered, end)
+    return Segment(texts, held_profile, profile, answered, end, _scan_open_turn_offset(data))
 
 
 def _injected_text(line: bytes) -> str | None:

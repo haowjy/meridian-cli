@@ -34,7 +34,9 @@ from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl
 from meridian.lib.harness.agy.state import (
     agy_root,
     is_safe_id,
+    process_birth,
     read_json,
+    read_sensor_state,
     request_path,
     row_path,
     write_private_json,
@@ -121,8 +123,7 @@ class _Hold:
     stop: threading.Event = field(default_factory=threading.Event)
     row: HeldRow | None = None
     borrowed_launch_number: int | None = None
-    # This server process already held the conversation: the person never left it.
-    readopted: bool = False
+    borrowed_server: tuple[int, str] | None = None
     error: str | None = None
     thread: threading.Thread | None = None
 
@@ -132,7 +133,6 @@ class ConversationHolds:
         self._proc_dir = proc_dir
         self._holds: dict[str, _Hold] = {}
         self._failures: dict[str, tuple[str, float]] = {}  # conversation -> (error, when)
-        self._adopted: set[str] = set()
         self._lock = threading.Lock()
 
     def sync(self) -> None:
@@ -212,14 +212,17 @@ class ConversationHolds:
                 or (
                     known.row is not None
                     and _is_live(known.row, conversation, known.borrowed_launch_number)
+                    and (
+                        known.borrowed_server is None
+                        or process_birth(known.borrowed_server[0]) == known.borrowed_server[1]
+                    )
                 )
             ):
                 return known
             request = read_json(request_path(self._proc_dir, conversation))
             if request is None or request.get("role") != "primary":
                 return None
-            hold = _Hold(conversation, readopted=conversation in self._adopted)
-            self._adopted.add(conversation)
+            hold = _Hold(conversation)
             self._holds[conversation] = hold
         hold.thread = threading.Thread(
             target=self._run,
@@ -285,8 +288,13 @@ def _is_live(held: HeldRow, conversation: str, launch_number: int) -> bool:
 
 def _peer_row(
     proc_dir: Path, conversation: str, project_root: Path, runtime_root: Path, cwd: Path
-) -> tuple[HeldRow, int] | None:
-    """A second server of this agy process can call as the owner without holding its row."""
+) -> tuple[HeldRow, int, tuple[int, str] | None] | None:
+    """A second server of this agy process can call as the owner without holding its row.
+
+    For a ``meridian agy`` launched row, the launcher keeps the row live after the MCP server
+    exits, so a recorded ``server_pid``/``server_birth`` that no longer matches means the
+    previous server died and this server must take over serving instead of borrowing.
+    """
 
     published = read_json(row_path(proc_dir, conversation))
     if (
@@ -306,8 +314,21 @@ def _peer_row(
         and isinstance(may_spawn, bool)
     ):
         return None
+    server_pid = published.get("server_pid")
+    server_birth = published.get("server_birth")
+    server: tuple[int, str] | None = None
+    if type(server_pid) is int and isinstance(server_birth, str):
+        if process_birth(server_pid) != server_birth:
+            return None
+        server = (server_pid, server_birth)
     held = HeldRow(spawn_id, chat_id, project_root, runtime_root, cwd, may_spawn)
-    return (held, n) if _is_live(held, conversation, n) else None
+    return (held, n, server) if _is_live(held, conversation, n) else None
+
+
+def _server_identity() -> dict[str, Any]:
+    pid = os.getpid()
+    birth = process_birth(pid)
+    return {"server_pid": pid, "server_birth": birth} if birth is not None else {}
 
 
 def _attach_launched_row(
@@ -414,12 +435,13 @@ def _attach_launched_row(
             "runtime_root": runtime_root.as_posix(),
             "launch_number": launch.n,
             "may_spawn": may_spawn,
+            **_server_identity(),
         },
     )
     hold.row = held
     hold.ready.set()
     adoption.close()
-    _run_loop(_serve(launch, held, conversation, proc_dir, hold.stop, hold.readopted))
+    _run_loop(_serve(launch, held, conversation, proc_dir, hold.stop))
     return True
 
 
@@ -460,7 +482,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
         adoption.enter_context(lock_file(agy_root() / "adoption-locks" / f"{conversation}.lock"))
         peer = _peer_row(proc_dir, conversation, project_root, runtime_root, cwd)
         if peer is not None:
-            borrowed, hold.borrowed_launch_number = peer
+            borrowed, hold.borrowed_launch_number, hold.borrowed_server = peer
             hold.row = borrowed
             return
         may_spawn = _may_spawn(project_root, agent)
@@ -550,7 +572,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
         adoption.close()
         failure: str | None = None
         try:
-            _run_loop(_serve(launch, held, conversation, proc_dir, hold.stop, hold.readopted))
+            _run_loop(_serve(launch, held, conversation, proc_dir, hold.stop))
         except Exception as exc:
             failure = str(exc) or type(exc).__name__
             raise
@@ -642,7 +664,6 @@ async def _serve(
     conversation: str,
     proc_dir: Path,
     stop: threading.Event,
-    readopted: bool,
 ) -> None:
     from meridian.lib.harness.agy.child_results import watch_children
     from meridian.lib.launch.process.primary_control_socket import serving_route
@@ -652,7 +673,7 @@ async def _serve(
         return DeliveryKind.QUEUED
 
     async with serving_route(launch, MessageRoute(deliver)):
-        idle = asyncio.create_task(_run_idle(launch, held, conversation, proc_dir, stop, readopted))
+        idle = asyncio.create_task(_run_idle(launch, held, conversation, proc_dir, stop))
         children = asyncio.create_task(watch_children(proc_dir, conversation, held))
         try:
             await asyncio.to_thread(stop.wait)
@@ -671,7 +692,6 @@ async def _run_idle(
     conversation: str,
     proc_dir: Path,
     stop: threading.Event,
-    readopted: bool,
 ) -> None:
     """Idle notices for the conversation; a failure here never ends the row."""
 
@@ -688,6 +708,7 @@ async def _run_idle(
             tui_alive=lambda: not stop.is_set(),
             launch=launch,
         )
+        existing = await asyncio.to_thread(read_sensor_state, proc_dir, conversation)
         await run_hold_idle(
             lambda stored_turn_id: AgyIdleSensor(
                 proc_dir,
@@ -696,7 +717,7 @@ async def _run_idle(
                 report_activity=lambda activity: record_turn_activity(launch, activity),
             ),
             ctx,
-            readopted=readopted,
+            reattach=bool(existing is not None and existing.armed),
             detect_ttl=detect_ttl,
         )
     except Exception:
