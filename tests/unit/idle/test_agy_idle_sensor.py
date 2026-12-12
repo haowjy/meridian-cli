@@ -6,7 +6,7 @@ from pytest import MonkeyPatch
 
 from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl
 from meridian.lib.harness.agy.transcript import transcript_path
-from meridian.lib.harness.idle_types import CacheTtl
+from meridian.lib.harness.idle_types import CacheTtl, IdleEvent
 
 
 def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -71,3 +71,54 @@ def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
 
     append({"type": "PLANNER_RESPONSE"})
     assert detect("conv-1") == CacheTtl(1800, estimated=True)
+
+
+def _injected(text: str, *, source: str = "SYSTEM_SDK") -> dict[str, object]:
+    # How agy records a hook-injected message (1.5.19): a preamble, then the text.
+    return {
+        "type": "SYSTEM_MESSAGE",
+        "source": source,
+        "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+        "<SYSTEM_MESSAGE>\nThe following system message was injected by a PreInvocation hook:\n"
+        f"{text}\n</SYSTEM_MESSAGE>",
+    }
+
+
+def test_agy_prompt_turn_is_not_a_wake_despite_agy_own_messages(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from meridian.lib.harness.agy.turn_queue import TurnQueueEntry
+
+    sensor = AgyIdleSensor(
+        tmp_path, "conversation", stored_turn_id=None, report_activity=lambda _: None
+    )
+
+    def turn(*system: dict[str, object]) -> IdleEvent:
+        steps = [*system, {"type": "PLANNER_RESPONSE", "content": "stop-waiting"}]
+        monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (steps, 1))
+        event = sensor._turn_end()
+        assert event is not None
+        return event
+
+    watcher_exit = _injected("[Message] sender=c/task-9 content=Task exited", source="SYSTEM")
+    stop_hook = _injected("Stop hook blocked termination: start this session's watcher")
+    prompt = TurnQueueEntry(
+        id="9c5eca173e4a", text="[Meridian] Keepwarm ping.", sender=None, expires_at=1
+    )
+    peer = TurnQueueEntry(id="62eee88f542a", text="spawn p1 finished", sender=None)
+    notice = TurnQueueEntry(
+        id="aa", text="[Meridian:end-notice] [Meridian] done.", sender=None, expires_at=1
+    )
+
+    answered = turn(watcher_exit, _injected(prompt.render()), stop_hook)
+    assert (answered.wake, answered.prompt_nonce) == (False, "9c5eca173e4a")
+    assert answered.prompt_replies == ("stop-waiting",)
+
+    woken = turn(watcher_exit, _injected(peer.render()))
+    assert (woken.wake, woken.prompt_nonce) == (True, None)
+
+    mixed = turn(_injected(prompt.render()), _injected(peer.render()))
+    assert (mixed.wake, mixed.prompt_nonce) == (True, None)
+
+    relayed = turn(watcher_exit, _injected(notice.render()))
+    assert (relayed.wake, relayed.prompt_nonce) == (False, None)

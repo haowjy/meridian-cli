@@ -60,7 +60,8 @@ POLL_SECONDS = 1.0
 
 _END_NOTICE_MARKER = "[Meridian:end-notice]"
 _PEER_FRAMING = "A message arrived for you through Meridian."
-_MERIDIAN_PROMPT_RE = re.compile(r"^\[meridian:([^\]]+)\]")
+# A queued entry's id, wherever agy's hook preamble puts it in the step.
+_QUEUED_ENTRY_RE = re.compile(r"\[meridian:([^\]\s]+)\]")
 
 
 _GEMINI_TTL_SECONDS = 3600
@@ -755,36 +756,37 @@ class AgyIdleSensor:
     def _classify_system_messages(
         steps: list[dict[str, object]],
     ) -> tuple[int | None, str | None, bool]:
-        """Classify ``SYSTEM_MESSAGE`` steps into a pure prompt turn, an end-notice turn, or a wake.
+        """Find what Meridian queued into the turn: ``(shown_at, prompt_nonce, wake)``.
 
-        Returns ``(shown_at, prompt_nonce, wake)``.
+        Only Meridian's queued entries count. agy injects its own system messages into the
+        same turns (the watcher task's ``[Message]`` exit, Stop-hook continuations, other
+        hooks' context), so treating every other message as a wake would make each prompt
+        turn a wake and restart the warning cycle. A peer entry makes the turn a wake;
+        otherwise the turn answers Meridian's prompt, if it carries one. An end notice is
+        neither.
         """
 
         prompts: list[tuple[int, str]] = []
-        end_notices = 0
-        external_wakes = 0
+        wake = False
         for index, step in enumerate(steps):
             if step.get("type") != "SYSTEM_MESSAGE":
                 continue
             text = step.get("content")
-            if not isinstance(text, str):
+            if not isinstance(text, str) or _END_NOTICE_MARKER in text:
                 continue
-            if _END_NOTICE_MARKER in text:
-                end_notices += 1
+            match = _QUEUED_ENTRY_RE.search(text)
+            if match is None:
                 continue
-            match = _MERIDIAN_PROMPT_RE.match(text.lstrip())
-            if match is not None and _PEER_FRAMING not in text:
+            if _PEER_FRAMING in text:
+                wake = True
+            else:
                 prompts.append((index, match.group(1)))
-                continue
-            external_wakes += 1
 
-        if len(prompts) == 1 and end_notices == 0 and external_wakes == 0:
-            shown_at, nonce = prompts[0]
-            return shown_at, nonce, False
-        if not prompts and external_wakes == 0:
-            # Either no system messages or only an end-notice relay: never a wake.
-            return None, None, False
-        return None, None, True
+        if wake or not prompts:
+            return None, None, wake
+        # Only the latest claim is pending in core; an older stray entry can't match it.
+        shown_at, nonce = prompts[-1]
+        return shown_at, nonce, False
 
     def _read_tail(
         self, offset: int, *, restart_if_shrunk: bool = False

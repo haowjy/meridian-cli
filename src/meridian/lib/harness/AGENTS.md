@@ -320,8 +320,10 @@ same transcript reader as interactive sessions.
   re-queueing it, and its render has no peer-message framing). Compaction-not-offered and
   draft-restore errors travel to `debug.jsonl` (`idle.compaction`). On turn end, the sensor
   extracts `[meridian:<nonce>]` and `[Meridian:end-notice]` directly from the transcript without
-  an in-memory map: a pure prompt turn reports `prompt_nonce` and `prompt_replies`, an end-notice
-  turn reports neither wake nor prompt, and a mixed or external turn reports `wake=True`. Ping
+  an in-memory map. Only Meridian's queued entries count: agy puts its own system messages in the
+  same turns (the watcher task's `[Message]` exit, Stop-hook continuations). A turn with a peer
+  entry (peer framing) reports `wake=True`, even beside a prompt; otherwise a turn carrying a
+  prompt reports its `prompt_nonce` and `prompt_replies`; an end notice is neither. Ping
   turns can use tools: `PreToolUse` carries no read-only flag. Idle core decides when to send the
   ending notice (`sidecar_keepwarm.py` drives timers, retries, and compaction). The sensor recovers
   the draft and reports the outcome of an idle compaction attempt to core.
