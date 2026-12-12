@@ -35,6 +35,11 @@ import structlog
 from meridian.lib.platform.atomic import atomic_symlink
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.paths import RuntimePaths, resolve_ambient_work_dir
+from meridian.lib.state.session_link_paths import (
+    session_task_link_path,
+    session_work_id,
+    session_work_link_path,
+)
 from meridian.lib.state.spawn.repository import SpawnStateNewer
 from meridian.lib.state.spawn_scope import read_spawn_scope
 
@@ -52,20 +57,6 @@ class Execution(NamedTuple):
     entry_chat: str
     chats: tuple[str, ...]
     work_id: str | None = None
-
-
-def session_work_link_path(runtime_root: Path, chat_id: str) -> Path:
-
-    return _link_path(runtime_root, chat_id, _WORK_LINK)
-
-
-def session_task_link_path(runtime_root: Path, chat_id: str) -> Path:
-
-    return _link_path(runtime_root, chat_id, _TASK_LINK)
-
-
-def _link_path(runtime_root: Path, chat_id: str, name: str) -> Path:
-    return RuntimePaths.from_root_dir(runtime_root).sessions_dir / chat_id.strip() / name
 
 
 def execution_link_chat(
@@ -225,8 +216,8 @@ def publish_chat_links(
             ambient_dir=ambient_dir,
         )
         return (
-            _publish(runtime_root, chat_id, _WORK_LINK, work_target),
-            _publish(runtime_root, chat_id, _TASK_LINK, task_target),
+            _publish(session_work_link_path(runtime_root, chat_id), work_target),
+            _publish(session_task_link_path(runtime_root, chat_id), task_target),
         )
 
 
@@ -249,8 +240,7 @@ def republish_chat_links(
         )
 
 
-def _publish(runtime_root: Path, chat_id: str, name: str, target: Path) -> Path:
-    link = _link_path(runtime_root, chat_id, name)
+def _publish(link: Path, target: Path) -> Path:
     displaced = atomic_symlink(link, target)
     if displaced is not None:
         logger.warning(
@@ -270,5 +260,6 @@ __all__ = [
     "publish_chat_links",
     "republish_chat_links",
     "session_task_link_path",
+    "session_work_id",
     "session_work_link_path",
 ]

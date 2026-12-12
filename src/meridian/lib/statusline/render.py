@@ -21,6 +21,7 @@ _CYAN = "\033[36m"
 _MAGENTA = "\033[35m"
 _DIM = "\033[2m"
 _ID = "\033[38;5;111m"
+_WORK = "\033[38;5;180m"
 _RESET = "\033[0m"
 _COLOR = re.compile(r"\033\[[\d;]*m")
 
@@ -108,6 +109,14 @@ def _visible_length(value: str) -> int:
     return len(_COLOR.sub("", value))
 
 
+def _truncate_work(text: str, max_len: int) -> str:
+    if len(text) <= max_len:
+        return text
+    if max_len <= 1:
+        return "…"[:max_len]
+    return text[: max_len - 1] + "…"
+
+
 def render_statusline(
     data: StatuslineData,
     *,
@@ -115,6 +124,7 @@ def render_statusline(
     segments: Sequence[str] = DEFAULT_SEGMENTS,
     agent: str = "",
     meridian_id: str = "",
+    work: str = "",
     now: float | None = None,
     width: int | None = None,
     git_branch_lookup: bool = True,
@@ -141,6 +151,7 @@ def render_statusline(
     # Claude Code already names the agent on the prompt border.
     profile = _display_text(agent) if harness != "claude" else ""
     mid = _display_text(meridian_id)
+    work_text = _display_text(work)
     rendered = {
         "model": _colored(_CYAN, _display_text(data.model) or "?"),
         "context": context,
@@ -150,19 +161,34 @@ def render_statusline(
         "cache": _cache(data, now) if "cache" in segments else "",
         "agent": _colored(_ID, profile) if profile else "",
         "meridian_id": _colored(_ID, mid) if mid else "",
+        "work": _colored(_WORK, work_text) if work_text else "",
         "cost": _colored(_DIM, f"${data.cost_usd:.2f}") if data.cost_usd is not None else "",
         "cwd": _colored(_DIM, _display_text(Path(data.cwd).name)) if data.cwd else "",
         "branch": _colored(_MAGENTA, branch) if branch else "",
     }
     shown = [segment for segment in segments if rendered.get(segment)]
-    if not shown or shown[-1] != "branch":
-        return " ".join(rendered[segment] for segment in shown)
-
     cols = width if width is not None else data.term_width
     usable = cols - 4 if cols is not None and 4 < cols <= 65535 else 0
+    if not shown or shown[-1] != "branch":
+        line = " ".join(rendered[segment] for segment in shown)
+        if usable and "work" in shown:
+            overflow = _visible_length(line) - usable
+            if overflow > 0:
+                target = max(6, len(work_text) - overflow)
+                if target < len(work_text):
+                    rendered["work"] = _colored(_WORK, _truncate_work(work_text, target))
+                    line = " ".join(rendered[segment] for segment in shown)
+        return line
+
     left_segments = shown[:-1]
     left = " ".join(rendered[segment] for segment in left_segments)
     gap = usable - _visible_length(left) - len(branch)
+    if usable and gap < 1 and "work" in left_segments:
+        target = max(6, len(work_text) + gap - 1)
+        if target < len(work_text):
+            rendered["work"] = _colored(_WORK, _truncate_work(work_text, target))
+            left = " ".join(rendered[segment] for segment in left_segments)
+            gap = usable - _visible_length(left) - len(branch)
     if usable and harness == "claude" and gap < 1 and "meridian_id" in left_segments:
         left_segments = [segment for segment in left_segments if segment != "meridian_id"]
         left = " ".join(rendered[segment] for segment in left_segments)
@@ -188,7 +214,7 @@ def run_render_fast_path(argv: Sequence[str]) -> int:
     config = load_fast_statusline_config()
     identity = (
         resolve_statusline_identity(harness, conversation_id=data.conversation_id)
-        if "agent" in config.segments or "meridian_id" in config.segments
+        if any(segment in config.segments for segment in ("agent", "meridian_id", "work"))
         else StatuslineIdentity()
     )
     width = data.term_width
@@ -204,6 +230,7 @@ def run_render_fast_path(argv: Sequence[str]) -> int:
             segments=config.segments,
             agent=identity.agent,
             meridian_id=identity.meridian_id,
+            work=identity.work_id,
             width=width,
         )
     )
