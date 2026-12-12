@@ -17,6 +17,7 @@ DEFAULT_SEGMENTS: tuple[str, ...] = (
     "cache",
     "agent",
     "meridian_id",
+    "work",
     "branch",
 )
 SEGMENT_SPECS: tuple[tuple[str, str, str], ...] = (
@@ -26,6 +27,7 @@ SEGMENT_SPECS: tuple[tuple[str, str, str], ...] = (
     ("cache", "Prompt cache", "Time left before the warm prompt cache expires."),
     ("agent", "Agent", "Meridian agent profile; Claude Code shows its own instead."),
     ("meridian_id", "Meridian ID", "Chat or spawn ID for a session tracked by Meridian."),
+    ("work", "Work item", "Current work item attached to this session."),
     ("cost", "Cost", "Total session cost in USD, when reported."),
     ("cwd", "Directory", "Name of the current working directory."),
     ("branch", "Git branch", "Current branch, aligned right when it is last."),

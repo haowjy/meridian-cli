@@ -127,13 +127,17 @@ def test_statusline_uses_live_agy_process_row(dirs: tuple[Path, Path, Path]) -> 
     os.utime(rows / "b.json", ns=(2, 2))
     pid = os.getpid()
     user_home = dirs[0] / ".meridian"
-    assert resolve_statusline_identity("agy", ppid=pid, user_home=user_home, env={}) == ("p2", "")
+    assert resolve_statusline_identity("agy", ppid=pid, user_home=user_home, env={}) == (
+        "p2",
+        "",
+        "",
+    )
     assert resolve_statusline_identity(
         "agy", conversation_id="a", ppid=pid, user_home=user_home, env={}
-    ) == ("c1", "tech-lead")
+    ) == ("c1", "tech-lead", "")
     assert resolve_statusline_identity(
         "agy", ppid=pid, user_home=user_home, env={"ANTIGRAVITY_CONVERSATION_ID": "a"}
-    ) == ("c1", "tech-lead")
+    ) == ("c1", "tech-lead", "")
     assert resolve_statusline_identity(
         "agy",
         conversation_id="a",
@@ -144,7 +148,7 @@ def test_statusline_uses_live_agy_process_row(dirs: tuple[Path, Path, Path]) -> 
             "MERIDIAN_SPAWN_ID": "p3",
             "MERIDIAN_SESSION_AGENT": "reviewer",
         },
-    ) == ("c1", "tech-lead")
+    ) == ("c1", "tech-lead", "")
     # Before its first message an agy has no row; env session IDs are an outer session's.
     assert resolve_statusline_identity(
         "agy",
@@ -155,15 +159,15 @@ def test_statusline_uses_live_agy_process_row(dirs: tuple[Path, Path, Path]) -> 
             "MERIDIAN_SESSION_AGENT": "reviewer",
             "_MERIDIAN_AGY_AGENT": "tech-lead",
         },
-    ) == ("", "tech-lead")
+    ) == ("", "tech-lead", "")
     # A row from a build before the agent field takes the launch's agent.
     assert resolve_statusline_identity(
         "agy", ppid=pid, user_home=user_home, env={"_MERIDIAN_AGY_AGENT": "coder"}
-    ) == ("p2", "coder")
+    ) == ("p2", "coder", "")
     (rows / "a.json").write_text("[malformed")
     assert resolve_statusline_identity(
         "agy", conversation_id="a", ppid=pid, user_home=user_home, env={}
-    ) == ("", "")
+    ) == ("", "", "")
 
 
 @pytest.mark.parametrize(

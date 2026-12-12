@@ -79,9 +79,9 @@ segments = ["model", "agent", "meridian_id", "branch"]
 
 `meridian statusline render` reads `~/.meridian/config.toml` on each redraw, so
 Claude Code and `agy` pick up layout edits without reinstalling. The default
-order is model, context, quota, cache, agent, Meridian ID, then branch. If you
-already saved a custom segment list, add `agent` to it to show the profile
-selected by a launch such as `meridian agy -a tech-lead`. Missing values are
+order is model, context, quota, cache, agent, Meridian ID, work item, then
+branch. If you already saved a custom segment list, add `agent` or `work` to it
+to show the profile or work item attached to the session. Missing values are
 omitted. Pi's extension does not read `segments`.
 
 | Segment | Shows |
@@ -92,6 +92,7 @@ omitted. Pi's extension does not read `segments`.
 | `cache` | Prompt cache status (`CW cold` or remaining warm time like `12m`). Claude Code only. |
 | `agent` | The Meridian agent profile name, such as `tech-lead`. Not shown in Claude Code, which already names the agent on the prompt's top border. |
 | `meridian_id` | The Meridian session ID (chat ID for interactive sessions, spawn ID for spawned children). In Antigravity CLI it appears after the first message, when Meridian registers the conversation; the agent shows from launch. |
+| `work` | Current work item slug attached to this session, updated when you switch or clear work items. Truncates with `…` on narrow terminals. |
 | `cost` | Total session cost in USD, when reported. |
 | `cwd` | Basename of the current working directory. |
 | `branch` | Current Git branch. When `branch` is last in `segments` and terminal width is known (from `agy`'s payload or `COLUMNS`), it aligns to the right edge. If the branch doesn't fit in Claude Code, Meridian drops the session ID. |
