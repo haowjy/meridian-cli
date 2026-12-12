@@ -168,8 +168,6 @@ def build_create_payload(
             inherited = inherit_launch(
                 from_source,
                 LaunchFlags(
-                    agent=payload.agent,
-                    agent_opt_out=payload.agent_opt_out,
                     harness=payload.harness,
                     task_dir=payload.task_dir,
                     work=explicit_work_id,
@@ -178,7 +176,6 @@ def build_create_payload(
                 project_root=project_root,
                 source_ref=from_ref_str,
                 surface="spawn",
-                deny_headless_harnesses=config.deny_headless_harnesses,
             )
             inherited_overrides = inherited.overrides
             inherited_warnings.extend(inherited.warnings)

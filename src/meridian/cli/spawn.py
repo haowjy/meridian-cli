@@ -694,11 +694,8 @@ def _spawn_create(
         fork_fresh_from=raw_fork_fresh_from,
         continue_from=resolved_continue_from,
         context_from=context_from,
-        changes_identity=agent is not None or model is not None or skills is not None,
     )
     auto_bg = background is None and not dry_run and load_config(resolve_cli_project_root()).auto_bg
-    if fork_resolution.note is not None:
-        current_output_sink().warning(fork_resolution.note)
     shared_launch_kwargs = _shared_launch_input_kwargs(
         dry_run=dry_run,
         verbose=verbose,
@@ -749,19 +746,18 @@ def _spawn_create(
     fork_source_ref = fork_resolution.fork_ref or fork_resolution.fork_fresh_ref
     with hold_blocking_command():
         if fork_source_ref is not None:
-            fork_is_fresh = fork_resolution.is_fresh
             result = spawn_fork_sync(
                 SpawnForkInput(
                     source_ref=fork_source_ref,
                     prompt=resolved_prompt,
-                    model=(model or "") if fork_is_fresh else "",
+                    model=model or "",
                     files=references,
                     template_vars=template_vars,
-                    agent=agent_launch.agent if fork_is_fresh else None,
+                    agent=agent_launch.agent,
                     agent_opt_out=agent_launch.agent_opt_out,
-                    skills=parsed_skills if fork_is_fresh else (),
+                    skills=parsed_skills,
                     goal=resolved_goal,
-                    fork_fresh=fork_is_fresh,
+                    fork_fresh=fork_resolution.is_fresh,
                     desc=desc,
                     work=work,
                     task_dir=normalized_task_dir,

@@ -1,16 +1,36 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.launch.request import SessionRequest
-from meridian.lib.ops.mars import mars_resolve_agent
 from meridian.lib.state import spawn_store
 from meridian.lib.state.session_identity import chat_owner_spawn
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
+
+
+def resolve_fork_fresh(
+    *,
+    fork_fresh: bool,
+    agent: str | None = None,
+    agent_opt_out: bool = False,
+    model: str | None = None,
+    skills: Sequence[str] = (),
+) -> tuple[bool, str | None]:
+    """Return ``(is_fresh, note)`` for a fork launch.
+
+    Setting ``-a`` (including ``-a ""``), ``-m``, or ``--skills`` on ``--fork``
+    upgrades it to ``--fork-fresh`` with a note; an explicit ``--fork-fresh``
+    needs no note.
+    """
+    if fork_fresh:
+        return True, None
+    if agent is not None or agent_opt_out or bool((model or "").strip()) or bool(skills):
+        return True, "Using --fork-fresh because -a, -m, or --skills was set."
+    return False, None
 
 
 def fork_usage_seed(runtime_root: Path, session: SessionRequest) -> dict[str, JsonValue] | None:
@@ -26,22 +46,7 @@ def fork_usage_seed(runtime_root: Path, session: SessionRequest) -> dict[str, Js
     return terminal_total or source.prior_usage.harness_cumulative
 
 
-def require_replayed_agent(
-    *, project_root: Path, agent: str, source_ref: str, command: str
-) -> None:
-    """Refuse a fork whose session's agent profile is gone, naming the fork that works.
-
-    ``--fork`` replays the session's agent; ``--fork-fresh`` with ``-a`` picks another.
-    Raises ``ValueError`` when Mars cannot answer.
-    """
-    try:
-        mars_resolve_agent(project_root, agent)
-    except MarsAgentNotFoundError as exc:
-        raise FileNotFoundError(
-            f"{exc}\nSession '{source_ref}' ran as agent '{agent}', and --fork keeps the "
-            f"session's agent. Fork it with another agent: {command} --fork-fresh "
-            f"{source_ref} -a <agent>"
-        ) from exc
-
-
-__all__ = ["fork_usage_seed", "require_replayed_agent"]
+__all__ = [
+    "fork_usage_seed",
+    "resolve_fork_fresh",
+]

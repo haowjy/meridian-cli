@@ -29,14 +29,14 @@ from meridian.lib.core.permission_policy import (
     resolve_network_policy,
 )
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
-from meridian.lib.core.types import HarnessId
+from meridian.lib.core.types import PLUGIN_HOSTED, HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.ops.mars import MarsAgentInventory
 from meridian.plugin_api.types import SpawnKind
 
 from . import bundle_adapter
-from .bundle_adapter import LoadedSkillEntry
+from .bundle_adapter import InheritedRank, LoadedSkillEntry
 from .launch_types import (
     CompositionWarning,
     FieldProvenance,
@@ -311,7 +311,6 @@ _EXECUTION_POLICY_PROVENANCE_KEYS: dict[ExecutionPolicyField, str] = {
 _BUNDLE_ROUTING_PRECEDENCE: tuple[ProvenanceLevel, ...] = (
     ProvenanceLevel.CLI,
     ProvenanceLevel.ENV,
-    ProvenanceLevel.INHERITED,
     ProvenanceLevel.AGENT_CONFIG,
 )
 
@@ -344,7 +343,6 @@ def _resolve_bundle_routing(
     tiers = (
         surface.cli_overrides,
         surface.env_overrides,
-        surface.inherited_overrides,
         agent_routing,
     )
     model_candidate = _first_routing_candidate(tuple(tier.model for tier in tiers))
@@ -365,9 +363,8 @@ def _resolve_bundle_routing(
         provenance_overrides["model_source"] = model_candidate[0].value
     if harness_candidate is not None:
         provenance_overrides["harness_source"] = harness_candidate[0].value
-    effort_not_typed = effort_candidate is not None and effort_candidate[0] in (
-        ProvenanceLevel.INHERITED,
-        ProvenanceLevel.AGENT_CONFIG,
+    effort_not_typed = (
+        effort_candidate is not None and effort_candidate[0] == ProvenanceLevel.AGENT_CONFIG
     )
     if effort_not_typed and effort_candidate is not None:
         provenance_overrides["effort_source"] = effort_candidate[0].value
@@ -381,53 +378,77 @@ def _resolve_bundle_routing(
     )
 
 
+_MARS_OWNED_EXECUTION_FIELDS: frozenset[ExecutionPolicyField] = frozenset(
+    {"effort", "approval", "sandbox"}
+)
+
+
 def _resolve_bundle_execution_policy(
     *,
     surface: SurfacePolicyInput,
     bundle_execution_policy: RuntimeOverrides,
     profile_overrides: RuntimeOverrides,
 ) -> tuple[RuntimeOverrides, dict[str, str]]:
-    # Effort is Mars's: the bundle already holds the level the model and harness take, so
-    # it has no layer here.
-    fields: frozenset[ExecutionPolicyField] = surface.supported_execution_policy_fields - {"effort"}
-    config_policy = surface.config_overrides.execution_policy_scope(fields)
+    # Mars owns effort, approval, and sandbox (ranking CLI/env, inherited, overlay, profile, and
+    # Mars config once). Meridian layers only fields Mars does not own, plus primary config
+    # defaults for approval/sandbox when Mars left them unset.
+    meridian_fields: frozenset[ExecutionPolicyField] = (
+        surface.supported_execution_policy_fields - _MARS_OWNED_EXECUTION_FIELDS
+    )
+    config_policy = surface.config_overrides.execution_policy_scope(
+        surface.supported_execution_policy_fields
+    )
     policy_layers: tuple[tuple[str, RuntimeOverrides], ...] = (
-        ("cli", surface.cli_overrides.execution_policy_scope(fields)),
-        ("env", surface.env_overrides.execution_policy_scope(fields)),
-        ("inherited", surface.inherited_overrides.execution_policy_scope(fields)),
-        ("bundle", bundle_execution_policy),
-        ("profile-default", profile_overrides.execution_policy_scope(fields)),
-        ("config-default", config_policy),
+        ("cli", surface.cli_overrides.execution_policy_scope(meridian_fields)),
+        ("env", surface.env_overrides.execution_policy_scope(meridian_fields)),
+        ("bundle", bundle_execution_policy.execution_policy_scope(meridian_fields)),
+        ("profile-default", profile_overrides.execution_policy_scope(meridian_fields)),
+        ("config-default", config_policy.execution_policy_scope(meridian_fields)),
     )
     resolved = resolve_policy_fields(tuple(layer for _, layer in policy_layers))
-    if "effort" in surface.supported_execution_policy_fields:
-        resolved = resolved.model_copy(update={"effort": bundle_execution_policy.effort})
 
     provenance_overrides: dict[str, str] = {}
-    for field_name in fields:
+    for field_name in meridian_fields:
         for source, layer in policy_layers:
             if getattr(layer, field_name) is None:
                 continue
             if source != "bundle":
                 provenance_overrides[_EXECUTION_POLICY_PROVENANCE_KEYS[field_name]] = source
             break
+
+    mars_updates: dict[str, object] = {}
+    if "effort" in surface.supported_execution_policy_fields:
+        mars_updates["effort"] = bundle_execution_policy.effort
+    for field_name in ("approval", "sandbox"):
+        if field_name not in surface.supported_execution_policy_fields:
+            continue
+        bundle_value = getattr(bundle_execution_policy, field_name)
+        config_value = getattr(config_policy, field_name)
+        mars_updates[field_name] = bundle_value if bundle_value is not None else config_value
+        if (
+            getattr(surface.cli_overrides, field_name) is None
+            and getattr(surface.env_overrides, field_name) is not None
+        ):
+            provenance_overrides[_EXECUTION_POLICY_PROVENANCE_KEYS[field_name]] = "env"
+        elif bundle_value is None and config_value is not None:
+            provenance_overrides[_EXECUTION_POLICY_PROVENANCE_KEYS[field_name]] = "config-default"
+    if mars_updates:
+        resolved = resolved.model_copy(update=mars_updates)
+
     return resolved, provenance_overrides
 
 
 def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
     project_root = surface.catalog.project_root
-    pre_profile_resolved = resolve(*surface.layers, surface.config_overrides)
     explicit_user_overrides = resolve(*surface.layers)
     requested_agent = (explicit_user_overrides.agent or "").strip() or None
-    inherited_agent = (
-        None
-        if requested_agent is not None or surface.agent_opt_out
-        else (surface.inherited_overrides.agent or "").strip() or None
-    )
+    from_source = surface.inherited_overrides
+    source_agent = (from_source.agent or "").strip() or None
+    inherited_agent = None if requested_agent is not None or surface.agent_opt_out else source_agent
     configured_default_agent = (
         None
-        if requested_agent is not None or inherited_agent is not None or surface.agent_opt_out
-        else (pre_profile_resolved.agent or "").strip() or None
+        if requested_agent is not None or surface.agent_opt_out
+        else (surface.config_overrides.agent or "").strip() or None
     )
     agent = (
         None
@@ -435,61 +456,109 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         else requested_agent or inherited_agent or configured_default_agent
     )
     explicit_skills = dedupe_skill_names(surface.requested_skills)
-    inherited_skills = dedupe_skill_names(surface.inherited_overrides.skills)
 
     def ask_for_bundle(
-        agent: str | None,
+        bundle_agent: str | None,
     ) -> tuple[
         _BundleRouting,
         dict[str, AliasEntry],
         bundle_adapter.BundleResult,
+        tuple[str, ...],
     ]:
-        routing = _resolve_bundle_routing(
-            surface=surface, agent_routing=configured_agent_routing(agent)
+        # The source's own agent (or, for an agent-less source, no typed -a) keeps its
+        # explicit choices above the profile and its fork skills; another agent's profile
+        # outranks them. With no agent there is no profile to rank against.
+        same_agent = from_source.path is not None and (
+            (source_agent is None and requested_agent is None)
+            or (
+                bundle_agent is not None
+                and source_agent is not None
+                and bundle_agent.casefold() == source_agent.casefold()
+            )
         )
+        inherited_rank: InheritedRank = (
+            "above-profile" if same_agent or bundle_agent is None else "below-profile"
+        )
+        carried_skills = dedupe_skill_names(from_source.skills) if same_agent else ()
+        agent_routing = configured_agent_routing(bundle_agent)
+        if inherited_rank == "above-profile":
+            # Agent routing rides Mars's command-line tier; drop what the source set so its
+            # (skippable) inherited value outranks [inbox.router] as it does the profile.
+            agent_routing = agent_routing.model_copy(
+                update={
+                    "model": None if from_source.model else agent_routing.model,
+                    "harness": None
+                    if from_source.harness or from_source.model
+                    else agent_routing.harness,
+                    "effort": None if from_source.effort else agent_routing.effort,
+                }
+            )
+        routing = _resolve_bundle_routing(surface=surface, agent_routing=agent_routing)
         alias_catalog: dict[str, AliasEntry] = {}
         if routing.model:
             alias_catalog = surface.catalog.alias_map(no_refresh_models=surface.models_readonly)
         bundle_request = bundle_adapter.BundleRequest(
-            agent=agent,
+            agent=bundle_agent,
             project_root=project_root,
             builtin_agents=surface.config.builtin_agents,
             model_override=routing.model,
             spawner_model=surface.spawner_model,
             harness_override=routing.harness,
-            excluded_harnesses=_excluded_harnesses_for_surface(surface),
+            excluded_harnesses=_excluded_harnesses_for_surface(
+                surface, explicit_harness=routing.harness
+            ),
             effort_override=routing.effort,
             config_effort=surface.config_overrides.effort,
-            approval_override=(
-                explicit_user_overrides.approval or surface.inherited_overrides.approval
-            ),
-            sandbox_override=(
-                explicit_user_overrides.sandbox or surface.inherited_overrides.sandbox
-            ),
-            inherited_defaults=surface.inherited_overrides.below_profile,
+            approval_override=explicit_user_overrides.approval,
+            sandbox_override=explicit_user_overrides.sandbox,
+            inherited_defaults=from_source,
+            inherited_rank=inherited_rank,
             network_overrides=surface.network_overrides,
-            extra_skills=dedupe_skill_names((*inherited_skills, *explicit_skills)),
+            extra_skills=dedupe_skill_names((*carried_skills, *explicit_skills)),
             no_refresh_models=surface.models_readonly,
         )
         bundle = bundle_adapter.request_and_resolve(
             bundle_request,
             harness_registry=surface.harness_registry,
         )
-        return routing, alias_catalog, bundle
+        return routing, alias_catalog, bundle, carried_skills
 
     # Mars resolves the agent by name and the profile read here is the file it chose, so the
-    # two never disagree about which profile runs.
-    profile_warning: str | None = None
-    try:
-        routing, alias_catalog, bundle_result = ask_for_bundle(agent)
-    except MarsAgentNotFoundError:
-        if configured_default_agent is None:
-            raise
-        profile_warning = (
-            f"Configured agent profile '{agent}' is unavailable; running without an agent profile."
-        )
-        agent = None
-        routing, alias_catalog, bundle_result = ask_for_bundle(agent)
+    # two never disagree about which profile runs. A missing inherited agent fails a --fork
+    # (it replays that agent) and falls back to the configured default otherwise.
+    profile_warnings: list[str] = []
+    while True:
+        try:
+            routing, alias_catalog, bundle_result, carried_skills = ask_for_bundle(agent)
+            break
+        except MarsAgentNotFoundError as exc:
+            if agent is None or requested_agent is not None:
+                raise
+            source_label = from_source.source_label or "source"
+            if agent != inherited_agent:
+                profile_warnings.append(
+                    f"Configured agent profile '{agent}' is unavailable; running without an "
+                    "agent profile."
+                )
+                agent = None
+            elif from_source.path == "fork":
+                command = (
+                    "meridian"
+                    if surface.surface == LaunchCompositionSurface.PRIMARY
+                    else "meridian spawn"
+                )
+                raise FileNotFoundError(
+                    f"{exc}\nSession '{source_label}' ran as agent '{agent}', and --fork keeps "
+                    f"the session's agent. Fork it with another agent: {command} --fork-fresh "
+                    f"{source_label} -a <agent>"
+                ) from exc
+            else:
+                profile_warnings.append(
+                    f"--{from_source.path or 'from'} {source_label}: agent profile '{agent}' is "
+                    "not available here; falling back to default agent."
+                )
+                agent, inherited_agent = configured_default_agent, None
+    profile_warning = "\n".join(profile_warnings) or None
     profile = (
         parse_agent_profile(Path(bundle_result.agent_source_path).expanduser())
         if bundle_result.agent_source_path is not None
@@ -669,10 +738,10 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         provenance_overrides=provenance_overrides or None,
     )
     inherited_note = _format_inherited_note(
-        source_label=surface.inherited_overrides.source_label,
+        source_label=from_source.source_label,
         inherited_agent=inherited_agent if agent == inherited_agent else None,
-        inherited_skills=inherited_skills,
-        inherited_task_dir=surface.inherited_overrides.task_dir,
+        inherited_skills=carried_skills,
+        inherited_task_dir=from_source.task_dir,
         policy=resolved,
     )
     if inherited_note is not None:
@@ -920,12 +989,17 @@ def _model_selection_from_replayed_snapshot(
     )
 
 
-def _excluded_harnesses_for_surface(surface: SurfacePolicyInput) -> tuple[HarnessId, ...]:
+def _excluded_harnesses_for_surface(
+    surface: SurfacePolicyInput,
+    *,
+    explicit_harness: str | None = None,
+) -> tuple[HarnessId, ...]:
     if surface.surface != LaunchCompositionSurface.SPAWN_PREPARE:
         return ()
-    # `spawn subagents` tells Mars only `deny_headless_harnesses`; Mars excludes a plugin-hosted
-    # harness (agy) itself. This list is for the launch, which has no runner for it.
-    denied = surface.config.deny_headless_harnesses
+    # Spawns exclude plugin-hosted harnesses (agy) unless the caller explicitly pinned one
+    # with --harness, so inherited defaults from an agy primary skip cleanly (#1351).
+    plugin_excluded = (name for name in sorted(PLUGIN_HOSTED) if name != explicit_harness)
+    denied = (*surface.config.deny_headless_harnesses, *plugin_excluded)
     return tuple(HarnessId(name) for name in dict.fromkeys(denied))
 
 
@@ -965,7 +1039,9 @@ def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
                     intent.literal_model or not model if intent is not None else not model
                 ),
                 harness_override=session.continue_harness,
-                excluded_harnesses=_excluded_harnesses_for_surface(surface),
+                excluded_harnesses=_excluded_harnesses_for_surface(
+                    surface, explicit_harness=session.continue_harness
+                ),
                 effort_override=execution_policy.effort,
                 approval_override=execution_policy.approval,
                 sandbox_override=execution_policy.sandbox,

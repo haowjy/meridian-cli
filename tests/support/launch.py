@@ -299,11 +299,32 @@ def stub_bundle_request_and_resolve(
             agent_file = request.project_root / ".mars" / "agents" / f"{request.agent}.md"
             if not agent_file.is_file():
                 raise MarsAgentNotFoundError(
-                    "agent_not_found", f"agent `{request.agent}` not found"
+                    "agent_not_found",
+                    f"agent `{request.agent}` not found",
+                    project=request.project_root,
                 )
             agent_source_path = agent_file.as_posix()
-        resolved_policy = execution_policy or ResolvedExecutionPolicy()
-        resolved_provenance = provenance or {"model_source": "cli", "harness_source": "provider"}
+        base_policy = execution_policy or ResolvedExecutionPolicy()
+        policy_updates: dict[str, object] = {}
+        if request.effort_override is not None:
+            policy_updates["effort"] = request.effort_override
+        if request.approval_override is not None:
+            policy_updates["approval"] = request.approval_override
+        if request.sandbox_override is not None:
+            policy_updates["sandbox"] = request.sandbox_override
+        resolved_policy = (
+            base_policy.model_copy(update=policy_updates) if policy_updates else base_policy
+        )
+        resolved_provenance = dict(
+            provenance or {"model_source": "cli", "harness_source": "provider"}
+        )
+        if provenance is None:
+            if request.effort_override is not None:
+                resolved_provenance["effort_source"] = "cli"
+            if request.approval_override is not None:
+                resolved_provenance["approval_source"] = "cli"
+            if request.sandbox_override is not None:
+                resolved_provenance["sandbox_source"] = "cli"
         resolved_model_token = (
             model_token if model_token is not None else request.model_override or model
         )

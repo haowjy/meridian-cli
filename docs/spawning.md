@@ -387,8 +387,9 @@ the source.
   whose profile then outranks the inherited settings as a new `-a` would).
 - **`--from`:** starts a fresh session with no transcript. A primary takes the source's
   same-project task directory (warning and falling back if it is gone); a child
-  `meridian spawn --from` keeps its parent's task directory unless `--task-dir` is passed. With
-  `-a` naming an agent on another harness, an inherited model that cannot run on that harness is
+  `meridian spawn --from` keeps its parent's task directory unless `--task-dir` is passed. An
+  inherited model or harness that cannot run here (for example an `agy` session on a headless
+  `spawn --from`, an unknown alias, or a model incompatible with a new `-a` agent's harness) is
   skipped with a warning, and the agent's own model list or the harness's default model runs
   instead. A remote `<machine>/<id>` source carries no launch settings — only the prompt
   reference and its work folder by path.

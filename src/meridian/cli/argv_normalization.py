@@ -10,7 +10,6 @@ from meridian.lib.state.caller import caller_spawn_id
 
 SELF_FORK_REF_SENTINEL = "__SELF__"
 SYNTHETIC_VALUE_TOKENS: frozenset[str] = frozenset({SELF_FORK_REF_SENTINEL})
-_FORK_FRESH_NOTE = "Using --fork-fresh because -a, -m, or --skills was set."
 FORK_INFERENCE_ERROR = (
     "Cannot infer --fork target: not inside a Meridian-managed session, or -C targets "
     "another project. Pass --fork REF explicitly."
@@ -36,7 +35,6 @@ class ForkModeResolution:
     fork_fresh_ref: str | None
     is_fresh: bool
     resolved_context_from: tuple[str, ...]
-    note: str | None = None
 
 
 def canonicalize_argv(argv: Sequence[str]) -> list[str]:
@@ -208,7 +206,6 @@ def validate_fork_mode(
     fork_fresh_from: str | None,
     continue_from: str | None,
     context_from: tuple[str, ...] | Sequence[str] = (),
-    changes_identity: bool = False,
 ) -> ForkModeResolution:
     """Validate fork/continue/from mutual exclusions and resolve refs."""
 
@@ -233,14 +230,9 @@ def validate_fork_mode(
     )
     resolved_fork = resolve_optional_ref(fork_from, flag_name="--fork")
     resolved_fork_fresh = resolve_optional_ref(fork_fresh_from, flag_name="--fork-fresh")
-    note = None
-    if resolved_fork is not None and changes_identity:
-        resolved_fork, resolved_fork_fresh = None, resolved_fork
-        note = _FORK_FRESH_NOTE
     return ForkModeResolution(
         fork_ref=resolved_fork,
         fork_fresh_ref=resolved_fork_fresh,
         is_fresh=resolved_fork_fresh is not None,
         resolved_context_from=resolved_context_from,
-        note=note,
     )
