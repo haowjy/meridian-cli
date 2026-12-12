@@ -99,6 +99,7 @@ def launch_primary(
         RuntimeBindings,
         bind_launch_context,
         compile_prepared_policy_surface,
+        is_pinned_task_cwd_source,
         prepare_launch_surface,
     )
     from .cwd import inheritable_task_dir
@@ -224,6 +225,7 @@ def launch_primary(
 
     if request.dry_run or is_plugin_hosted(preview_context.harness.id):
         from meridian.lib.harness.bundle import project_managed_primary_preview
+        from meridian.lib.harness.launch_types import PluginPrimaryLaunch
 
         launch_plan = project_managed_primary_preview(
             preview_context.harness.id,
@@ -233,11 +235,42 @@ def launch_primary(
         if launch_plan is not None:
             launch_plan = launch_plan.model_copy(update={"requested_model": request.model})
         # Plugin-held primaries run without a runner; the CLI needs the command's
-        # directory and overlay, not the preview's synthetic session identity.
+        # directory, overlay and resolved launch settings, not the preview's synthetic
+        # session identity.
         plugin_held = is_plugin_hosted(preview_context.harness.id)
+        resolved_req = preview_context.resolved_request
+        plugin_launch = (
+            PluginPrimaryLaunch(
+                project_root=preview_context.project_root.as_posix(),
+                control_root=preview_context.control_root.as_posix(),
+                task_cwd=(
+                    preview_context.task_cwd.as_posix()
+                    if preview_context.task_cwd is not None
+                    else None
+                ),
+                task_dir_pinned=is_pinned_task_cwd_source(resolved_req.task_cwd_source),
+                work_id=preview_context.work_id,
+                prompt=resolved_req.prompt,
+                model=resolved_req.model,
+                agent=resolved_req.agent,
+                agent_path=resolved_req.agent_metadata.get("session_agent_path") or "",
+                skills=resolved_req.skills,
+                skill_paths=resolved_req.skill_paths,
+                context_from_chat_id=resolved_req.session.context_from_chat_id,
+                context_from_history_id=(
+                    str(resolved_req.session.context_from_history_id)
+                    if resolved_req.session.context_from_history_id is not None
+                    else None
+                ),
+                execution_policy=resolved_req.execution_policy,
+            )
+            if plugin_held
+            else None
+        )
         return LaunchResult(
             launch_plan=launch_plan,
             plugin_hosted_harness=preview_context.harness.id if plugin_held else None,
+            plugin_primary_launch=plugin_launch,
             command=() if launch_plan is not None else preview_context.binding.argv,
             permission_report=preview_context.enforcement_report(),
             exit_code=0,

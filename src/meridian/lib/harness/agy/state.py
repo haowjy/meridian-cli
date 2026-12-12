@@ -31,6 +31,7 @@ APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
 RUNNER_ENV = "_MERIDIAN_AGY_RUNNER"
 CONTINUE_ENV = "_MERIDIAN_AGY_CONTINUE"
+LAUNCH_ENV = "_MERIDIAN_AGY_LAUNCH"
 # The approvals the launch command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
 PLUGIN_APPROVALS = frozenset({"auto", "never", "yolo"})
@@ -79,6 +80,12 @@ def user_settings_path() -> Path:
 
 def agy_root() -> Path:
     return agy_state_root(get_user_home())
+
+
+def launches_dir() -> Path:
+    """Private per-launch handover files staged by ``meridian agy`` for the hook."""
+
+    return agy_root() / "launches"
 
 
 def process_birth(pid: int) -> str | None:
@@ -134,10 +141,17 @@ def process_dir(pid: int) -> Path | None:
 
 # ``<pid>-<birth>``, the name ``process_dir`` gives; ``process_birth`` maps to this alphabet.
 _PROCESS_NAME = re.compile(r"([0-9]+)-([A-Za-z0-9_]+)")
+# ``<pid>-<birth>-<token>.json``, staged by ``_stage_launch`` for one launcher process.
+_LAUNCH_FILE_NAME = re.compile(r"([0-9]+)-([A-Za-z0-9_]+)-[A-Za-z0-9_]+\.json")
 
 
 def process_dir_alive(path: Path) -> bool:
     match = _PROCESS_NAME.fullmatch(path.name)
+    return match is not None and process_birth(int(match[1])) == match[2]
+
+
+def launch_file_alive(path: Path) -> bool:
+    match = _LAUNCH_FILE_NAME.fullmatch(path.name)
     return match is not None and process_birth(int(match[1])) == match[2]
 
 
@@ -337,6 +351,7 @@ __all__ = [
     "APPROVAL_ENV",
     "CONTINUE_ENV",
     "CONVERSATION_ID_KEY",
+    "LAUNCH_ENV",
     "PLUGIN_APPROVALS",
     "PROJECT_ENV",
     "ROOT_CONVERSATION_ID_KEY",
@@ -354,6 +369,8 @@ __all__ = [
     "inbox_stamp_path",
     "inflight_path",
     "is_safe_id",
+    "launch_file_alive",
+    "launches_dir",
     "legacy_busy_path",
     "legacy_watch_lock_path",
     "native_store",

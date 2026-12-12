@@ -344,6 +344,12 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "Row explicitly named by a meridian agy --continue launch; only that row may move.",
         child=False,
     ),
+    _internal_handle(
+        "_MERIDIAN_AGY_LAUNCH",
+        "Private JSON file holding a `meridian agy` launch's resolved settings "
+        "(work item, task dir, prompt, lineage, policy) for the agy plugin to apply.",
+        child=False,
+    ),
     _public_handle("MERIDIAN_SESSION_ROLE", "Meridian launch role: primary or spawn."),
     _public_handle("MERIDIAN_SESSION_AGENT", "Resolved agent profile for this launch."),
     _public_handle(

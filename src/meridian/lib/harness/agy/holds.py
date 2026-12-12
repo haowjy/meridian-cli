@@ -23,7 +23,7 @@ from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from meridian.env_registry import session_free_env
 from meridian.lib.core.delivery import DeliveryKind, MessageRoute, MessageSender
@@ -308,32 +308,62 @@ def _peer_row(
     return (held, n) if _is_live(held, conversation, n) else None
 
 
+def _parse_execution_policy(raw_policy: object, *, fallback_approval: str | None) -> Any:
+    from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
+
+    if isinstance(raw_policy, dict):
+        with suppress(ValueError):
+            return ResolvedExecutionPolicy.model_validate(raw_policy)
+    return ResolvedExecutionPolicy(approval=fallback_approval)
+
+
+def _parse_uuid(raw: object) -> Any:
+    from uuid import UUID
+
+    if isinstance(raw, str) and raw.strip():
+        with suppress(ValueError):
+            return UUID(raw.strip())
+    return None
+
+
 def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     # Imported here: the hook shares this package and must not load the launch stack.
     from meridian.lib.bootstrap.services import build_spawn_application_service_from_roots
     from meridian.lib.config.project_root import resolve_project_root_resolution
     from meridian.lib.core.domain import PrimarySessionMetadata
-    from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
     from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
     from meridian.lib.core.types import SpawnId
     from meridian.lib.launch.primary_hold import PrimaryRow, primary_hold
+    from meridian.lib.launch.process.session import resolve_attached_work_id
     from meridian.lib.launch.request import SessionRequest
     from meridian.lib.launch.session_links import republish_chat_links
     from meridian.lib.ops.runtime import resolve_runtime_root
-    from meridian.lib.state import spawn_store
+    from meridian.lib.ops.work_attachment import activate_work
+    from meridian.lib.state import session_store, spawn_store, work_repository
+    from meridian.lib.state.paths import resolve_project_paths
+    from meridian.lib.state.spawn_scope import write_spawn_scope_task_dir
 
     conversation = hold.conversation
+    raw_launch = request.get("launch")
+    launch_info: dict[str, Any] = (
+        cast("dict[str, Any]", raw_launch) if isinstance(raw_launch, dict) else {}
+    )
+    initial_conversation = bool(launch_info.get("initial_conversation", False))
     agent = str(request.get("agent") or "")
-    model = str(request.get("model") or "")
-    # The command the person ran named this agent and approval; the snapshot is what a
-    # continue replays, so ``meridian agy --continue`` restores them.
+    model = str(request.get("model") or launch_info.get("model") or "")
+    execution_policy = _parse_execution_policy(
+        launch_info.get("execution_policy"),
+        fallback_approval=request.get("approval") or None,
+    )
+    # The command the person ran named this agent and execution policy; the snapshot is what
+    # a continue replays, so ``meridian agy --continue`` restores them.
     policy = LaunchPolicySnapshot(
         model=model,
         harness="agy",
         agent=agent or None,
         # The plugin records no rules: a continue asks Mars for the agent's current ones.
         tool_rules_recorded=False,
-        execution_policy=ResolvedExecutionPolicy(approval=request.get("approval") or None),
+        execution_policy=execution_policy,
     )
     cwd = Path(str(request.get("cwd") or Path.home()))
     project_root = resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
@@ -358,6 +388,47 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
         )
         if resumed is not None:
             lifetime.enter_context(resumed.hold.slot)
+        apply_work_and_task = bool(launch_info) and (initial_conversation or resumed is None)
+        apply_one_shot = bool(launch_info) and initial_conversation and resumed is None
+        launch_work_id = (
+            str(launch_info.get("work_id") or "").strip() or None if apply_work_and_task else None
+        )
+        raw_task_cwd = (
+            str(launch_info.get("task_cwd") or "").strip() or None if apply_work_and_task else None
+        )
+        task_cwd_path = Path(raw_task_cwd).expanduser().resolve() if raw_task_cwd else None
+        distinct_task_cwd = (
+            task_cwd_path
+            if task_cwd_path is not None and task_cwd_path != project_root.resolve()
+            else None
+        )
+        task_dir_pinned = bool(launch_info.get("task_dir_pinned")) if apply_work_and_task else False
+        launch_prompt = (
+            str(launch_info.get("prompt") or "")
+            if bool(launch_info) and initial_conversation
+            else ""
+        )
+        context_from_chat_id = (
+            str(launch_info.get("context_from_chat_id") or "").strip() or None
+            if apply_one_shot
+            else None
+        )
+        context_from_history_id = (
+            _parse_uuid(launch_info.get("context_from_history_id")) if apply_one_shot else None
+        )
+        agent_path = str(launch_info.get("agent_path") or "") if apply_work_and_task else ""
+        raw_skills = launch_info.get("skills") if apply_work_and_task else None
+        skills = (
+            tuple(s for s in cast("list[object]", raw_skills) if isinstance(s, str))
+            if isinstance(raw_skills, list)
+            else ()
+        )
+        raw_skill_paths = launch_info.get("skill_paths") if apply_work_and_task else None
+        skill_paths = (
+            tuple(s for s in cast("list[object]", raw_skill_paths) if isinstance(s, str))
+            if isinstance(raw_skill_paths, list)
+            else ()
+        )
         row = PrimaryRow(
             spawn_id=(
                 spawn_store.reserve_launch(runtime_root).spawn_id
@@ -368,15 +439,20 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
                 harness="agy",
                 model=model,
                 agent=agent,
-                agent_path="",
-                skills=(),
-                skill_paths=(),
+                agent_path=agent_path,
+                skills=skills,
+                skill_paths=skill_paths,
             ),
-            session_request=SessionRequest(),
-            prompt="Antigravity session",
+            session_request=SessionRequest(
+                context_from_chat_id=context_from_chat_id,
+                context_from_history_id=context_from_history_id,
+            ),
+            prompt=launch_prompt or "Antigravity session",
             control_root=project_root,
-            execution_cwd=cwd,
+            execution_cwd=distinct_task_cwd or project_root,
+            task_cwd=distinct_task_cwd,
             resume_chat_id=resumed.chat_id if resumed else None,
+            work_id=launch_work_id,
             harness_session_id=conversation,
         )
         primary = lifetime.enter_context(
@@ -384,7 +460,36 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
                 row, spawn_service=service, continue_hold=resumed.hold if resumed else None
             )
         )
-        launch = primary.start(work_id=None)
+        attached_work_id = resolve_attached_work_id(
+            project_root=project_root,
+            runtime_root=runtime_root,
+            chat_id=primary.chat_id,
+            explicit_work_id=launch_work_id,
+            resume_chat_id=resumed.chat_id if resumed else None,
+            get_session_active_work_id_fn=session_store.get_session_active_work_id,
+            activate_work_fn=activate_work,
+        )
+        launch = primary.start(work_id=attached_work_id)
+        if resumed is None or apply_work_and_task:
+            spawn_store.update_spawn(
+                runtime_root,
+                launch.spawn_id,
+                control_root=project_root.as_posix(),
+                task_cwd=distinct_task_cwd.as_posix() if distinct_task_cwd is not None else None,
+                execution_cwd=project_root.as_posix(),
+                launch_policy_snapshot=policy,
+            )
+        if task_dir_pinned:
+            write_spawn_scope_task_dir(
+                project_root,
+                str(launch.spawn_id),
+                task_cwd_path or project_root,
+            )
+        if attached_work_id is not None:
+            work_repository.ensure_item_links(
+                resolve_project_paths(project_root).root_dir,
+                attached_work_id,
+            )
         primary.bind_observed_identity(
             conversation, harness="agy", policy=policy, observed_model=model or None
         )

@@ -393,7 +393,9 @@ What Meridian maps for you:
 - **Model and effort** are one choice. Mars folds `--effort` into the model slug (`gemini-3.8-flash`
   plus `high` is `gemini-3.8-flash-high`). A continue always passes `--model`; `agy` resumes on
   your default model otherwise.
-- **Directories.** The command starts in the project. Workspace and context roots, `--task-dir`,
+- **Directories and work items.** The command starts in the project. `--work`, `--from`,
+  `--task-dir` and `-p` attach to the session row and its `work`/`task` links the same as
+  for other harnesses. Workspace and context roots, `--task-dir`,
   `--work`'s directory and this project's Meridian runtime root (for ambient work directories)
   become `--add-dir`, except roots that would load another plugin, skills or agents. A pointer
   to an absent plugin does not exclude a worktree. Skipped roots stay reachable by absolute path

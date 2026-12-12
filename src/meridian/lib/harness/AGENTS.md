@@ -96,12 +96,20 @@ report a thread stuck while holding that lock. At the 8 GiB ceiling, the server
 tries ordinary shutdown so `holds.close()` can end its rows before forced exit.
 See [telemetry](../telemetry/.context/CONTEXT.md).
 
-`meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns unsupported options, the
-workspace note and the explicit continue-row environment handle.
-`project_launch_env` carries the project, agent, profile-delivery and approval handles.
-An explicit `--continue <spawn id>` also carries `_MERIDIAN_AGY_CONTINUE`; the hook
-copies it to the request and `holds._reopen` checks `resolve_continue_target` before
-acquiring a hold. Without that exact row handle a chat may not change kind or caller.
+`meridian agy` requires a terminal; `--dry-run` previews the command. `PluginPrimaryPorts` owns
+unsupported options, exit chat attribution and `stage_launch`, which stages the launcher's
+resolved `PluginPrimaryLaunch` settings (work item, task dir and pin, prompt, `--from` lineage,
+execution policy, agent/model metadata, and explicit continue row) in a private JSON file under
+`agy/launches/` pointed to by `_MERIDIAN_AGY_LAUNCH` and removes it on exit (`notices.py` sweeps
+any left by a killed launcher). `project_launch_env` carries the project, agent, profile-delivery
+and approval handles; an explicit `--continue <spawn id>` also sets `_MERIDIAN_AGY_CONTINUE`.
+The hook copies the staged settings into the conversation's request file (one-shot prompt,
+`--from` lineage and continue row only on the process's initial primary conversation; work item and
+task dir on the initial conversation and fresh `/clear` conversations, never onto an unrelated
+existing conversation). `holds.py` applies them through the same work-attachment, task-dir pin,
+and chat-link publishing path as a runner-owned primary, and `holds._reopen` checks
+`resolve_continue_target` before acquiring a hold; without that exact row handle a chat may not
+change kind or caller.
 
 A root is not added when its pointer resolves to an existing plugin or `.agents/`
 holds skills, agents or loose plugin files. A dangling pointer alone loads nothing. The hook copies the overlay into the request

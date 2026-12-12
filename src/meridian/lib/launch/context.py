@@ -453,6 +453,10 @@ _INLINE_FILE_REFS_WARNING_MESSAGE = (
 _PINNED_TASK_DIR_SOURCES = frozenset({"explicit-task-dir", "inherited-task-dir", "ambient-cwd"})
 
 
+def is_pinned_task_cwd_source(source: str | None) -> bool:
+    return (source or "").strip() in _PINNED_TASK_DIR_SOURCES
+
+
 def _build_inline_file_refs_warning(content: PreparedLaunchContent) -> CompositionWarning | None:
     reference_items = content.loaded_references
     if not reference_items:
@@ -2047,6 +2051,7 @@ __all__ = [
     "build_child_runtime_env_overrides",
     "build_launch_policy_snapshot",
     "compile_prepared_policy_surface",
+    "is_pinned_task_cwd_source",
     "materialize_launch_artifacts",
     "materialize_launch_context",
     "normalize_usage_model_family",

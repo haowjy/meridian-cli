@@ -640,34 +640,37 @@ def run_primary_launch(
 
         if not dry_run:
             assert launch_result.command_cwd is not None
+            assert launch_result.plugin_primary_launch is not None
             require_terminal(str(launch_result.plugin_hosted_harness))
-            note = plugin_ports.workspace_note if work.strip() or normalized_task_dir else None
             prepared_warnings = (launch_result.warning or "").splitlines()
             warnings = dict.fromkeys(
                 warning
                 for warning in (
                     continue_warning,
                     *prepared_warnings,
-                    note,
                     *ensure_user_settings(launch_result.user_settings),
                 )
                 if warning
             )
-            env = dict(launch_result.command_env)
+            plugin_launch = launch_result.plugin_primary_launch
             if continue_source is not None and parse_ref(normalized_continue_ref).kind in {
                 "spawn",
                 "selector",
             }:
-                env[plugin_ports.continue_row_env] = continue_source.id
+                plugin_launch = plugin_launch.model_copy(
+                    update={"continue_spawn_id": continue_source.id}
+                )
             for warning in warnings:
                 print(f"warning: {warning}", file=sys.stderr)
-            exit_code, chats = run_plugin_primary(
-                launch_result.plugin_hosted_harness,
-                launch_result.command,
-                cwd=Path(launch_result.command_cwd),
-                overlay=env,
-                resume_chats=plugin_ports.resume_chats,
-            )
+            with plugin_ports.stage_launch(plugin_launch) as staged_env:
+                env = {**launch_result.command_env, **staged_env}
+                exit_code, chats = run_plugin_primary(
+                    launch_result.plugin_hosted_harness,
+                    launch_result.command,
+                    cwd=Path(launch_result.command_cwd),
+                    overlay=env,
+                    resume_chats=plugin_ports.resume_chats,
+                )
             launch_result = launch_result.model_copy(
                 update={
                     "exit_code": exit_code,

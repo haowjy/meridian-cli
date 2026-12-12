@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import os
+import uuid
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -37,11 +40,15 @@ from meridian.lib.harness.agy.state import (
     AGENT_ENV,
     APPROVAL_ENV,
     CONTINUE_ENV,
+    LAUNCH_ENV,
     PROJECT_ENV,
     RUNNER_ENV,
+    launches_dir,
     native_store,
+    process_birth,
     process_dir,
     read_json,
+    write_private_json,
 )
 from meridian.lib.harness.agy.transcript import AgyReader
 from meridian.lib.harness.agy.user_settings import agy_user_settings
@@ -53,6 +60,7 @@ from meridian.lib.harness.bundle import (
     register_harness,
 )
 from meridian.lib.harness.connections.agy_stdio import BASE_COMMAND_AGY_STREAMING, AgyConnection
+from meridian.lib.harness.launch_types import PluginPrimaryLaunch
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.command import normalize_system_prompt_passthrough_args
 from meridian.lib.launch.composition import (
@@ -417,6 +425,24 @@ def _resume_chats(pid: int) -> tuple[str, ...]:
     return tuple(sorted(chats))
 
 
+@contextmanager
+def _stage_launch(launch: PluginPrimaryLaunch) -> Generator[dict[str, str]]:
+    """Write resolved launch settings for the plugin hook to read, and remove on exit."""
+
+    token = uuid.uuid4().hex
+    birth = process_birth(os.getpid()) or "0"
+    path = launches_dir() / f"{os.getpid()}-{birth}-{token}.json"
+    write_private_json(path, launch.model_dump(mode="json", exclude_none=True))
+    overlay: dict[str, str] = {LAUNCH_ENV: path.as_posix()}
+    if launch.continue_spawn_id:
+        overlay[CONTINUE_ENV] = launch.continue_spawn_id
+    try:
+        yield overlay
+    finally:
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
 _PLUGIN_PRIMARY = PluginPrimaryPorts(
     refused_options={
         "--fork": _FORK_REASON,
@@ -435,12 +461,8 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
     refused_passthrough={
         "--append-system-prompt": "agy has no system-prompt flag to carry it",
     },
-    workspace_note=(
-        "--work and --task-dir do not move the session: it starts in the project directory "
-        "and is not attached to the work item."
-    ),
     resume_chats=_resume_chats,
-    continue_row_env=CONTINUE_ENV,
+    stage_launch=_stage_launch,
 )
 
 register_harness(

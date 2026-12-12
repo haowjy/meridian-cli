@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -23,7 +24,7 @@ from meridian.lib.harness.idle_types import (
     IdleSensorContext,
     NativeIdleHook,
 )
-from meridian.lib.harness.launch_types import ManagedPrimaryPreview
+from meridian.lib.harness.launch_types import ManagedPrimaryPreview, PluginPrimaryLaunch
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.harness.semantics import HarnessSemantics
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec, SpecT
@@ -133,12 +134,11 @@ class PluginPrimaryPorts:
     # the person's passthrough flags (``refused_passthrough``).
     refused_options: Mapping[str, str]
     refused_passthrough: Mapping[str, str]
-    # Said when ``--work`` or ``--task-dir`` only adds directories to the session.
-    workspace_note: str
     # Read the candidate chats while the exited harness PID still belongs to this launch.
     resume_chats: Callable[[int], tuple[str, ...]]
-    # Explicitly named row the plugin may move when reopening a conversation.
-    continue_row_env: str
+    # Stage the launcher's resolved settings for the plugin to read, yielding the extra
+    # environment variables for the TUI and cleaning up on exit.
+    stage_launch: Callable[[PluginPrimaryLaunch], AbstractContextManager[Mapping[str, str]]]
 
 
 @dataclass(frozen=True)

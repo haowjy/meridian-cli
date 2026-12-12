@@ -59,13 +59,17 @@ notice sweep can remove its process directory as soon as the PID/birth disappear
 The CLI uses a single candidate for the normal resume line and returns the harness's
 status. Primary output is skipped if its original stdout terminal hung up. Startup is
 shared with runner-owned primaries; only the resolved harness decides who owns the row.
-Explicit `--work` is materialized through the ordinary primary path, though the
-plugin-held row is not attached to that item.
+Explicit `--work` is materialized through the ordinary primary path, and the resolved launch
+settings (work item from `--work` or `--from`, task dir and pin, prompt, `--from` lineage,
+execution policy, and explicit continue row) are staged for the plugin through
+`PluginPrimaryPorts.stage_launch` (`_MERIDIAN_AGY_LAUNCH`) so the plugin-held row attaches to
+them the same as a runner-owned primary.
 
 The plugin's reopen calls `resolve_continue_target` before `begin_continue`, just like
 a launcher. Only an explicit row reference may change kind or caller. An agy launch
-carries the resolved explicitly named row to the plugin in `_MERIDIAN_AGY_CONTINUE`;
-a hand-started `agy --conversation` carries none, so it cannot silently move a spawn.
+carries the resolved explicitly named row to the plugin in the staged launch record and
+`_MERIDIAN_AGY_CONTINUE`; a hand-started `agy --conversation` carries none, so it cannot
+silently move a spawn.
 
 ## Pre-exec session
 

@@ -19,6 +19,8 @@ from meridian.env_registry import session_free_env
 from meridian.lib.core.delivery import MessageSender
 from meridian.lib.harness.agy import turn_queue
 from meridian.lib.harness.agy.state import (
+    launch_file_alive,
+    launches_dir,
     open_conversations,
     process_dirs,
     read_json,
@@ -115,6 +117,11 @@ def send_owed_notices() -> None:
     for watch, alive in process_dirs(watch_root()):
         if not alive:
             shutil.rmtree(watch, ignore_errors=True)
+    # Sweep staged launch handover files whose launcher process exited without cleaning up.
+    for staged in sorted(launches_dir().glob("*.json")):
+        if not launch_file_alive(staged):
+            with suppress(OSError):
+                staged.unlink(missing_ok=True)
 
 
 __all__ = ["send_owed_notices"]

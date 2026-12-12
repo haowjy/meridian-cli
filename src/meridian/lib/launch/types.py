@@ -9,7 +9,7 @@ from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport
 from meridian.lib.core.types import HarnessId
-from meridian.lib.harness.launch_types import ManagedPrimaryPreview
+from meridian.lib.harness.launch_types import ManagedPrimaryPreview, PluginPrimaryLaunch
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
@@ -95,6 +95,7 @@ class LaunchResult(BaseModel):
     # Plugin-held primaries return the prepared command without entering a runner.
     # Dry runs expose the same directory and environment overlay.
     plugin_hosted_harness: HarnessId | None = None
+    plugin_primary_launch: PluginPrimaryLaunch | None = None
     command_cwd: Path | None = None
     command_env: dict[str, str] = Field(default_factory=dict)
     user_settings: tuple[UserSettings, ...] = Field(default=(), exclude=True, repr=False)
