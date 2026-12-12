@@ -34,8 +34,9 @@ field, which older builds cannot read back (`extra="forbid"`).
 The state reminder (`[idle] state_reminder`, default on, same `[harness.claude.idle]`
 override) is decided here, not in the mod: `fire warn` answers `remind: true` when
 the warning acts and the setting is on, with or without a work item: the reminder
-also carries `compact-now`, which a session without a work item needs as much. The mod only submits the
-prompt, so the `idle config` reply carries no setting for it. It rides the same
+also carries `compact-now`, which a session without a work item needs as much. `remind` is
+now only the resolved setting, but it stays a `fire warn` reply field: the mods and sensors
+already installed read it there, and the `idle config` reply carries no setting for it. It rides the same
 single warning as ping 1, for the same reason: re-claiming `warn` would send
 another notice, and remembering the reminder needs an `IdleState` field older
 builds cannot read. So the mod keeps the reminder owed in its own `$.state`

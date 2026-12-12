@@ -761,7 +761,7 @@ async function onTimer($: EngineInterface, s: State, stage: Stage, armed: Armed,
         const kw = await stretchRecord($, s, armed.session, armed.stretch)
         await $.state.set(IDLE_STRETCH, { ...kw, warned: true, reminder: reply.remind === true })
       })
-      // Core says `remind` when the session has a work item and `[idle] state_reminder` is on: the reminder is owed until submitted, so a turn
+      // Core says `remind` when `[idle] state_reminder` is on: the reminder is owed until submitted, so a turn
       // running now does not lose it (the next arm sends it).
       void runPrompt($, s, armed, epoch, dueAt)
     }
@@ -905,7 +905,7 @@ export const register: Register = on => {
   on('tool.check', async ($, e, next) => {
     const prompt = s.prompt
     // Other plugins' permission queries carry no tool_use_id and are neither calls to deny nor asks of the person.
-    // The reminder turn must write the work item, so only a ping's turn is denied.
+    // The reminder turn may write the work item, so only a ping's turn is denied.
     if (e.tool_use_id !== undefined && e.agentId === undefined && e.isReadOnly !== true && prompt?.phase === 'running' && prompt.kind === 'ping' && !prompt.userCame) {
       return {
         decision: 'deny',

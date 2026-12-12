@@ -173,7 +173,7 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `late_fire_tolerance_seconds` | `120` | `MERIDIAN_IDLE_LATE_FIRE_TOLERANCE_SECONDS` | Skip a timer that fires this late |
 | `keepwarm` | `false` | `MERIDIAN_IDLE_KEEPWARM` | Start an interactive primary with keepwarm on |
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
-| `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state and offer compaction |
+| `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state and offer compaction (Claude and agy) |
 | `compact_min_tokens` | `100000` | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
 
 Per harness, seven keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
@@ -238,7 +238,7 @@ the work item, if it has one:
 
 When agy's idle prompts end, Meridian tells the model why the watcher is stopping, even
 if its `compact-now` attempt was skipped, the last prompt's turn had no text reply,
-or the warning couldn't send a reminder or ping. Messages and finished spawns no longer
+or the warning had no reminder or ping to send. Messages and finished spawns no longer
 wake that session. Type another prompt to restart the watcher.
 See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an example.
 
