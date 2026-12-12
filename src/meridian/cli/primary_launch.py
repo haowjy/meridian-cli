@@ -18,7 +18,6 @@ from meridian.cli.invocation import current_output_sink, emit
 from meridian.cli.relocate_prompt import RelocateStop
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.refs import parse_ref
 from meridian.lib.core.util import FormatContext
@@ -41,7 +40,7 @@ from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
-from meridian.lib.launch.request import NetworkOverrides, SessionRequest
+from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
@@ -343,10 +342,9 @@ def run_primary_launch(
     requested_agent: str | None = agent_launch.agent
     agent_opt_out = agent_launch.agent_opt_out
     requested_skills = skills or ()
-    skills_inherited = False
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
-    inherited_overrides = RuntimeOverrides()
+    inherited_overrides = InheritedOverrides()
     inherited_task_dir: str | None = None
     explicit_approval = resolved_approval if resolved_approval != "default" else None
     launch_flags = LaunchFlags(
@@ -468,7 +466,6 @@ def run_primary_launch(
         requested_model = continue_contract.model
         requested_agent = continue_contract.agent
         agent_opt_out = continue_contract.agent_opt_out
-        requested_skills = continue_contract.skills
         source_goal = resolved_continue.source_goal
         session_mode = SessionMode.RESUME
     elif selected_fork_target is not None:
@@ -514,9 +511,6 @@ def run_primary_launch(
 
         inherited_overrides = inherited.overrides
         inherited_task_dir = inherited.task_dir
-        if not requested_skills and inherited.skills:
-            requested_skills = inherited.skills
-            skills_inherited = inherited.skills_inherited
         if requested_work_id is None and inherited.work_id is not None:
             requested_work_id = inherited.work_id
         source_goal = resolved_fork.source_goal
@@ -543,9 +537,6 @@ def run_primary_launch(
         )
         inherited_overrides = inherited.overrides
         inherited_task_dir = inherited.task_dir
-        if not requested_skills and inherited.skills:
-            requested_skills = inherited.skills
-            skills_inherited = inherited.skills_inherited
         continue_warning = _merge_warnings(continue_warning, *inherited.warnings, inherited.note)
     # A fork names its source's harness the way `--harness` would: the transcript lives
     # there, so a new `-m` must not route the fork to another harness.
@@ -599,7 +590,6 @@ def run_primary_launch(
                 reference_copies=reference_copies or {},
                 prompt=prompt,
                 skills=requested_skills,
-                skills_inherited=skills_inherited,
                 goal=resolved_goal,
                 dry_run=dry_run,
                 network_overrides=NetworkOverrides(

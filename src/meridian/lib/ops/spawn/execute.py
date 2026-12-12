@@ -277,7 +277,7 @@ def execute_spawn_background(
         launch.dir.mkdir(parents=True, exist_ok=True)
         request_metadata = _build_params_request_metadata(
             request,
-            requested_skills=None if payload.skills_inherited else payload.skills,
+            requested_skills=payload.skills or None,
             desc=payload.desc,
             work_id=context.work_id,
         )
@@ -515,7 +515,7 @@ def execute_spawn_blocking(
             execution_cwd_str = initial_execution_cwd
             request_metadata = _build_params_request_metadata(
                 request,
-                requested_skills=None if payload.skills_inherited else payload.skills,
+                requested_skills=payload.skills or None,
                 desc=payload.desc,
                 work_id=context.work_id,
             )

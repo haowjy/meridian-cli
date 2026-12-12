@@ -761,7 +761,6 @@ def _spawn_create(
                     agent_opt_out=agent_launch.agent_opt_out,
                     skills=parsed_skills if fork_is_fresh else (),
                     goal=resolved_goal,
-                    inherit_source_skills=True if not fork_is_fresh else skills is None,
                     fork_fresh=fork_is_fresh,
                     desc=desc,
                     work=work,

@@ -32,8 +32,8 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
     import sqlite3
     import subprocess
 
-    from meridian.lib.core.overrides import RuntimeOverrides
     from meridian.lib.launch.inherit import InheritedLaunch
+    from meridian.lib.launch.request import InheritedOverrides
     from meridian.lib.ops.reference import ResolvedSessionReference
     from meridian.lib.ops.spawn.follow_up import _build_fork_create_input
     from meridian.lib.ops.spawn.models import SpawnForkInput
@@ -73,9 +73,7 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         normalized_source_ref="c-source",
         resolved_reference=reference,
         inherited=InheritedLaunch(
-            overrides=RuntimeOverrides(),
-            skills=(),
-            skills_inherited=False,
+            overrides=InheritedOverrides(),
             task_dir=None,
             work_id=None,
         ),

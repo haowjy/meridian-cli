@@ -390,12 +390,16 @@ source's work item that belongs to this project.
 
 Any flag you pass with `--from` (or `--fork-fresh`) overrides that setting. Passing `-a AGENT`
 (or `-a ""`) picks that agent instead and lets its profile pick the model and skills unless you
-also pass `-m` or `--skills`; effort, approval and sandbox carry only when the source set them explicitly, so profile
-defaults still resolve from the current profile. If the source's agent profile is not available
-in the target project (for example, across projects or after a profile is deleted), `--from` and
-`--fork-fresh` warn and fall back to the normal default agent instead of failing. A remote `<machine>/<id>`
-source carries only the prompt reference and its work folder by path, not launch settings. A
-new primary inherits the source's same-project task directory (warning and falling back if it
+also pass `-m` or `--skills`. Effort, approval and sandbox carry only when the source set them
+explicitly, so profile defaults still resolve from the current profile. If the new primary
+runs in agy, Meridian skips inherited `--skills` and warns: agy loads primary skills from its
+synced plugin.
+
+If the source's agent profile is not available in the target project (for example, across
+projects or after a profile is deleted), `--from` and `--fork-fresh` warn and fall back to the
+normal default agent instead of failing. A remote `<machine>/<id>` source carries only the
+prompt reference and its work folder by path, not launch settings. A new primary inherits
+the source's same-project task directory (warning and falling back if it
 no longer exists); a child `meridian spawn --from` keeps its parent's task directory unless you
 pass `--task-dir`. A forked spawn (`--fork`, `--fork-fresh`) works in the source's task directory,
 because its transcript names that checkout's paths; if the directory is gone it fails and says

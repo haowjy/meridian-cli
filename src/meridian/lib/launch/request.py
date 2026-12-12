@@ -37,6 +37,12 @@ def _empty_config_snapshot() -> dict[str, object]:
     return {}
 
 
+class InheritedOverrides(RuntimeOverrides):
+    """Launch settings defaulted from another session, not current user input."""
+
+    skills: tuple[str, ...] = ()
+
+
 class NetworkOverrides(BaseModel):
     """Raw per-launch network additions passed to Mars for policy resolution."""
 
@@ -113,7 +119,6 @@ class SpawnRequest(BaseModel):
     agent: str | None = None
     agent_opt_out: bool = False
     skills: tuple[str, ...] = ()
-    skills_inherited: bool = False
     supplemental_prompt_documents: tuple[PromptDocument, ...] = ()
 
     extra_args: tuple[str, ...] = ()
@@ -127,7 +132,7 @@ class SpawnRequest(BaseModel):
     # Execution policy carrier (replaces flat effort/sandbox/approval/autocompact/autocompact_pct)
     execution_policy: ResolvedExecutionPolicy = Field(default_factory=ResolvedExecutionPolicy)
     # Launch defaults inherited from a --fork / --fork-fresh / --from source (own provenance tier).
-    inherited_overrides: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
+    inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
 
     session: SessionRequest = Field(default_factory=SessionRequest)
 

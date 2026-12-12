@@ -51,7 +51,6 @@ class ContinueReplaySource:
     source_history_id: UUID | None = None
     source_model: str | None = None
     source_agent: str | None = None
-    source_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -61,7 +60,6 @@ class ContinueReplayContract:
     model: str | None
     agent: str | None
     agent_opt_out: bool
-    skills: tuple[str, ...]
     harness: str
     passthrough_args: tuple[str, ...]
     launch_policy_snapshot: LaunchPolicySnapshot | None
@@ -92,9 +90,6 @@ class ContinueReplayReference(Protocol):
 
     @property
     def source_agent(self) -> str | None: ...
-
-    @property
-    def source_skills(self) -> tuple[str, ...]: ...
 
     @property
     def source_work_id(self) -> str | None: ...
@@ -130,7 +125,6 @@ def continue_replay_source_from_reference(
         source_history_id=resolved_reference.source_history_id,
         source_model=resolved_reference.source_model,
         source_agent=resolved_reference.source_agent,
-        source_skills=resolved_reference.source_skills,
         source_work_id=resolved_reference.source_work_id,
         source_execution_cwd=resolved_reference.source_execution_cwd,
         source_control_root=resolved_reference.source_control_root,
@@ -393,13 +387,11 @@ def build_continue_replay_contract(
         snapshot_model = managed_model_override_from_persisted_model(snapshot.model)
         agent = _present(snapshot.agent)
         replay_agent_opt_out = snapshot.agent_opt_out
-        skills = snapshot.skills
         passthrough_args = snapshot.extra_args
     else:
         snapshot_model = _present(source.source_model)
         agent = None
         replay_agent_opt_out = False
-        skills = ()
         passthrough_args = ()
 
     intent, seed_event = _resolve_continue_conversation_intent(
@@ -431,7 +423,6 @@ def build_continue_replay_contract(
         model=intent.routing_token,
         agent=agent,
         agent_opt_out=replay_agent_opt_out,
-        skills=skills,
         harness=replay_harness,
         passthrough_args=passthrough_args,
         launch_policy_snapshot=snapshot,

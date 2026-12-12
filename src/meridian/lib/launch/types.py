@@ -7,13 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from meridian.lib.core.context_ref import ContextRef
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import EnforcementReport
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.launch_types import ManagedPrimaryPreview
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.composition import PromptDocument
-from meridian.lib.launch.request import NetworkOverrides, SessionRequest
+from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 
 _CONTINUATION_GUIDANCE = (
     "You are resuming an existing Meridian session. Continue from the current state, "
@@ -57,7 +56,7 @@ class LaunchRequest(BaseModel):
     work_id: str | None = None
     task_dir: str | None = None
     inherited_task_dir: str | None = None
-    inherited_overrides: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
+    inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
     session_mode: SessionMode = SessionMode.FRESH
     passthrough_args: tuple[str, ...] = ()
     pinned_context: str = ""
@@ -67,7 +66,6 @@ class LaunchRequest(BaseModel):
     reference_copies: dict[str, dict[str, str]] = Field(default_factory=dict)
     prompt: str | None = None
     skills: tuple[str, ...] = ()
-    skills_inherited: bool = False
     goal: str | None = None
     include_bootstrap_documents: bool = False
     dry_run: bool = False

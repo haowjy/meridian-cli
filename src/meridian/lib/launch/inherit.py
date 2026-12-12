@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from meridian.lib.catalog.agent import profile_load_skills
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
-from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.launch.fork import require_replayed_agent
+from meridian.lib.launch.request import InheritedOverrides
 from meridian.lib.ops.mars import mars_resolve_agent
 
 if TYPE_CHECKING:
@@ -75,9 +75,7 @@ class LaunchFlags:
 class InheritedLaunch:
     """Resolved inherited defaults to feed into the normal launch policy resolver."""
 
-    overrides: RuntimeOverrides
-    skills: tuple[str, ...]
-    skills_inherited: bool
+    overrides: InheritedOverrides
     task_dir: str | None
     work_id: str | None
     warnings: tuple[str, ...] = ()
@@ -211,17 +209,13 @@ def inherit_launch(
 
     # 4. Requested --skills (never re-pin profile skills)
     inherited_skills: tuple[str, ...] = ()
-    skills_inherited = False
     if not norm_skills and not agent_overridden and not agent_fell_back:
         if has_provenance:
-            requested_skills = _source_requested_skills(source)
-            if requested_skills:
-                inherited_skills = requested_skills
-                skills_inherited = True
+            inherited_skills = _source_requested_skills(source)
+            if inherited_skills:
                 inherited_items.append(f"skills {', '.join(inherited_skills)}")
-        elif path == "fork" and source.source_skills:
+        elif path == "fork":
             inherited_skills = source.source_skills
-            skills_inherited = True
 
     # 5. Effort, approval, sandbox (only when explicitly requested on source)
     inherited_effort: str | None = None
@@ -290,16 +284,15 @@ def inherit_launch(
         else None
     )
     return InheritedLaunch(
-        overrides=RuntimeOverrides(
+        overrides=InheritedOverrides(
             agent=inherited_agent,
             harness=inherited_harness,
             model=inherited_model,
             effort=inherited_effort,
             approval=inherited_approval,
             sandbox=inherited_sandbox,
+            skills=inherited_skills,
         ),
-        skills=inherited_skills,
-        skills_inherited=skills_inherited,
         task_dir=inherited_task_dir,
         work_id=work_id,
         warnings=tuple(warnings),

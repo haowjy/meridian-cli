@@ -89,7 +89,6 @@ def build_primary_spawn_request(
         agent=request.agent,
         agent_opt_out=request.agent_opt_out,
         skills=request.skills,
-        skills_inherited=request.skills_inherited,
         extra_args=request.passthrough_args,
         ignore_direnv=request.ignore_direnv,
         network_overrides=request.network_overrides,

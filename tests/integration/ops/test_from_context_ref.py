@@ -287,8 +287,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.effort == "high"
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
-    assert inherited.skills == ("testing",)
-    assert inherited.skills_inherited is True
+    assert inherited.overrides.skills == ("testing",)
     assert inherited.task_dir == wt.resolve().as_posix()
     assert inherited.warnings == ()
     assert inherited.note is not None and f"Inherited from {chat_id}:" in inherited.note
@@ -344,7 +343,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert overridden_agent.overrides.model is None
     assert overridden_agent.overrides.effort == "high"
     assert overridden_agent.overrides.approval == "never"
-    assert overridden_agent.skills == ()
+    assert overridden_agent.overrides.skills == ()
     assert overridden_agent.task_dir == wt.resolve().as_posix()
 
     # 4. --fork-fresh carries the same set as --from (plus required fork harness).
@@ -362,7 +361,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert fork_fresh.overrides.effort == "high"
     assert fork_fresh.overrides.approval == "never"
     assert fork_fresh.overrides.sandbox is None
-    assert fork_fresh.skills == ("testing",)
+    assert fork_fresh.overrides.skills == ("testing",)
     assert fork_fresh.task_dir == wt.resolve().as_posix()
 
     # 5. Missing provenance (older snapshot / agy plugin row): carries agent and model only.
@@ -389,7 +388,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert legacy.overrides.harness is None
     assert legacy.overrides.effort is None
     assert legacy.overrides.approval is None
-    assert legacy.skills == ()
+    assert legacy.overrides.skills == ()
 
     # 5b. A snapshot whose profile dict predates `load_skills`: the recorded profile text
     # names the profile's skills, so only the requested one carries.
@@ -412,7 +411,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         source_ref=chat_id,
         surface="spawn",
     )
-    assert pre_load_skills.skills == ("testing",)
+    assert pre_load_skills.overrides.skills == ("testing",)
 
     # 6. Missing profile warns and falls back; cross-project skips task_dir; gone task_dir warns.
     cross_source = replace(
@@ -428,7 +427,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         surface="primary",
     )
     assert fallback.overrides.agent is None
-    assert fallback.skills == ()
+    assert fallback.overrides.skills == ()
     assert fallback.task_dir is None
     assert any("deleted-agent" in w and "falling back" in w for w in fallback.warnings)
 

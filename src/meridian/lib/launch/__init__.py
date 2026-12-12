@@ -234,7 +234,7 @@ def launch_primary(
             {
                 "--fork": request.session_mode == SessionMode.FORK,
                 "-f": bool(request.reference_files),
-                "--skills": bool(request.skills) and not request.skills_inherited,
+                "--skills": bool(request.skills),
                 "--goal": request.goal is not None,
                 "--network": request.network_overrides.mode is not None,
                 "--network-allow": bool(request.network_overrides.allow),
