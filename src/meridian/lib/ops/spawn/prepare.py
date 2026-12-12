@@ -157,6 +157,7 @@ def build_create_payload(
         context_refs = tuple(resolve_context_ref(project_root, ref) for ref in payload.context_from)
         inherited_overrides = payload.inherited_overrides
         effective_skills = payload.skills
+        effective_skills_inherited = payload.skills_inherited
         inherited_warnings: list[str] = []
         if context_refs and context_refs[0].machine is None:
             from_ref_str = payload.context_from[0]
@@ -189,6 +190,7 @@ def build_create_payload(
             inherited_overrides = inherited.overrides
             if not effective_skills and inherited.skills:
                 effective_skills = inherited.skills
+                effective_skills_inherited = inherited.skills_inherited
             inherited_warnings.extend(inherited.warnings)
             if inherited.note:
                 inherited_warnings.append(inherited.note)
@@ -218,6 +220,7 @@ def build_create_payload(
             agent=payload.agent,
             agent_opt_out=payload.agent_opt_out,
             skills=effective_skills,
+            skills_inherited=effective_skills_inherited,
             extra_args=payload.passthrough_args,
             network_overrides=payload.network,
             execution_policy=ResolvedExecutionPolicy(

@@ -67,6 +67,7 @@ class LaunchRequest(BaseModel):
     reference_copies: dict[str, dict[str, str]] = Field(default_factory=dict)
     prompt: str | None = None
     skills: tuple[str, ...] = ()
+    skills_inherited: bool = False
     goal: str | None = None
     include_bootstrap_documents: bool = False
     dry_run: bool = False

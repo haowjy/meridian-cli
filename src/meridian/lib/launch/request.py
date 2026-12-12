@@ -113,6 +113,7 @@ class SpawnRequest(BaseModel):
     agent: str | None = None
     agent_opt_out: bool = False
     skills: tuple[str, ...] = ()
+    skills_inherited: bool = False
     supplemental_prompt_documents: tuple[PromptDocument, ...] = ()
 
     extra_args: tuple[str, ...] = ()

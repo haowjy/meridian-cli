@@ -343,6 +343,7 @@ def run_primary_launch(
     requested_agent: str | None = agent_launch.agent
     agent_opt_out = agent_launch.agent_opt_out
     requested_skills = skills or ()
+    skills_inherited = False
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
     inherited_overrides = RuntimeOverrides()
@@ -515,6 +516,7 @@ def run_primary_launch(
         inherited_task_dir = inherited.task_dir
         if not requested_skills and inherited.skills:
             requested_skills = inherited.skills
+            skills_inherited = inherited.skills_inherited
         if requested_work_id is None and inherited.work_id is not None:
             requested_work_id = inherited.work_id
         source_goal = resolved_fork.source_goal
@@ -543,6 +545,7 @@ def run_primary_launch(
         inherited_task_dir = inherited.task_dir
         if not requested_skills and inherited.skills:
             requested_skills = inherited.skills
+            skills_inherited = inherited.skills_inherited
         continue_warning = _merge_warnings(continue_warning, *inherited.warnings, inherited.note)
     # A fork names its source's harness the way `--harness` would: the transcript lives
     # there, so a new `-m` must not route the fork to another harness.
@@ -596,6 +599,7 @@ def run_primary_launch(
                 reference_copies=reference_copies or {},
                 prompt=prompt,
                 skills=requested_skills,
+                skills_inherited=skills_inherited,
                 goal=resolved_goal,
                 dry_run=dry_run,
                 network_overrides=NetworkOverrides(

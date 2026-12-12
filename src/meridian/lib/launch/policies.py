@@ -120,6 +120,7 @@ class SurfacePolicyInput:
     inherited_overrides: RuntimeOverrides = field(default_factory=RuntimeOverrides)
     models_readonly: bool = False
     requested_skills: tuple[str, ...] = ()
+    skills_inherited: bool = False
     network_overrides: NetworkOverrides = field(default_factory=NetworkOverrides)
     policy_snapshot: LaunchPolicySnapshot | None = None
     continuation: SessionRequest | None = None
@@ -568,6 +569,34 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         bundle_result.skills_loaded,
         missing=bundle_result.skills_missing,
     )
+    dropped_inherited_skills_warning: CompositionWarning | None = None
+    if surface.skills_inherited and requested_skill_names:
+        from meridian.lib.harness.bundle import get_launch_ports
+
+        plugin_ports = get_launch_ports(resolved_harness).plugin_primary
+        if plugin_ports is not None and "--skills" in plugin_ports.refused_options:
+            profile_skill_set: set[str] = set(profile.load_skills) if profile is not None else set()
+            dropped = tuple(name for name in requested_skill_names if name not in profile_skill_set)
+            if dropped:
+                dropped_set = set(dropped)
+                resolved_skills = ResolvedSkills(
+                    skill_names=tuple(
+                        name for name in resolved_skills.skill_names if name not in dropped_set
+                    ),
+                    loaded_skills=tuple(
+                        skill
+                        for skill in resolved_skills.loaded_skills
+                        if skill.name not in dropped_set
+                    ),
+                    missing_skills=tuple(
+                        name for name in resolved_skills.missing_skills if name not in dropped_set
+                    ),
+                )
+                reason = plugin_ports.refused_options["--skills"]
+                dropped_inherited_skills_warning = CompositionWarning(
+                    code="inherited_skills_dropped",
+                    message=f"Dropped inherited skills ({', '.join(dropped)}): {reason}.",
+                )
 
     bundle_model_warning = (
         "\n".join(
@@ -581,6 +610,8 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             model_warning=bundle_model_warning,
         )
     )
+    if dropped_inherited_skills_warning is not None:
+        policy_warnings.append(dropped_inherited_skills_warning)
     if inherited:
         policy_warnings.append(
             CompositionWarning(
