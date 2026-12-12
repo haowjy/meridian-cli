@@ -58,7 +58,6 @@ class LaunchRequest(BaseModel):
     inherited_task_dir: str | None = None
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
     session_mode: SessionMode = SessionMode.FRESH
-    fork_fresh: bool = False
     passthrough_args: tuple[str, ...] = ()
     pinned_context: str = ""
     supplemental_prompt_documents: tuple[PromptDocument, ...] = ()

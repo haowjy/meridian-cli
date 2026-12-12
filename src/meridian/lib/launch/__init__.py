@@ -225,15 +225,12 @@ def launch_primary(
 
     from meridian.lib.harness.bundle import get_launch_ports, project_managed_primary_preview
     from meridian.lib.launch.plugin_primary import refuse_unreachable_options, require_terminal
-    from meridian.lib.launch.types import SessionMode
 
     plugin_ports = get_launch_ports(preview_context.harness.id).plugin_primary
     if plugin_ports is not None:
         refuse_unreachable_options(
             str(preview_context.harness.id),
             {
-                "--fork": request.session_mode == SessionMode.FORK and not request.fork_fresh,
-                "--fork-fresh": request.session_mode == SessionMode.FORK and request.fork_fresh,
                 "-f": bool(request.reference_files),
                 "--skills": bool(request.skills),
                 "--goal": request.goal is not None,

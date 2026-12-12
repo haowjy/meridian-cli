@@ -1063,9 +1063,10 @@ def run_harness_process(
                             cancelled = True
                         if identity_error is not None:
                             exit_code = 1
-                        if plugin_ports is not None and primary.discard_unadopted():
-                            pass
-                        else:
+                        # A plugin-held row nothing adopted never held a conversation:
+                        # remove it instead of finishing it.
+                        discarded = plugin_ports is not None and primary.discard_unadopted()
+                        if not discarded:
                             exit_code = primary.complete(
                                 exit_code=exit_code,
                                 extraction=(
