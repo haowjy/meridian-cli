@@ -12,6 +12,7 @@ from meridian.lib.core.domain import (
     is_terminal_spawn_status,
 )
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
+from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.request import NetworkOverrides, SessionRequest
@@ -253,6 +254,7 @@ class SpawnCreateInput(SpawnLaunchOptions):
     task_dir: str | None = None
     caller_cwd: str | None = None
     session: SessionRequest = SessionRequest()
+    inherited_overrides: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
     launch_policy_snapshot: LaunchPolicySnapshot | None = None
 
     @field_validator("goal", mode="before")
@@ -1786,6 +1788,7 @@ class SpawnForkInput(SpawnLaunchOptions):
     agent_opt_out: bool = False
     skills: tuple[str, ...] = ()
     inherit_source_skills: bool = False
+    fork_fresh: bool = False
     goal: str | None = None
     desc: str = ""
     work: str = ""

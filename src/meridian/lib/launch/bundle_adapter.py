@@ -826,6 +826,7 @@ def _map_provenance_level(value: str | None) -> ProvenanceLevel:
     mapping = {
         "cli": ProvenanceLevel.CLI,
         "env": ProvenanceLevel.ENV,
+        "inherited": ProvenanceLevel.INHERITED,
         "agent-config": ProvenanceLevel.AGENT_CONFIG,
         "overlay-model-policy": ProvenanceLevel.OVERLAY_MODEL_POLICY,
         "overlay": ProvenanceLevel.OVERLAY,

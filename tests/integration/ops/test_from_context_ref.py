@@ -2,8 +2,15 @@
 
 from pathlib import Path
 
+import pytest
+
+from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.core.context_ref import render_context_refs
+from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
+from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
 from meridian.lib.launch.resolution import resolve_launch_inputs
+from meridian.lib.ops.reference import resolve_session_reference
 from meridian.lib.ops.spawn.context_ref import context_for_machine, resolve_context_ref
 from meridian.lib.state import session_store, spawn_store, work_repository
 from meridian.lib.state.paths import resolve_project_paths
@@ -195,3 +202,197 @@ def test_reused_checkout_path_omits_work_details_and_ssh_proof(tmp_path: Path) -
     assert machine_ref.project_id is None
     assert machine_ref.work_root is None
     assert machine_ref.work_commit is None
+
+
+def test_from_inherits_launch_settings_and_respects_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj_a, root_a = _project(tmp_path, "proj-a")
+    proj_b, _ = _project(tmp_path, "proj-b")
+    wt = tmp_path / "wt-a"
+    wt.mkdir()
+    snap = LaunchPolicySnapshot(
+        model="claude-sonnet-5-5",
+        harness="claude",
+        agent="explorer",
+        agent_profile={"name": "explorer", "load_skills": ["code"]},
+        skills=("code", "testing"),
+        execution_policy=ResolvedExecutionPolicy(
+            effort="high",
+            approval="never",
+            sandbox="workspace-write",
+        ),
+        model_selection_requested_token="sonnet",
+        field_provenance={
+            "model_source": "cli",
+            "harness_source": "profile-default",
+            "effort_source": "cli",
+            "approval_source": "cli",
+            "sandbox_source": "profile-default",
+        },
+    )
+    spawn_id = str(
+        spawn_store.start_spawn(
+            root_a,
+            chat_id=None,
+            model="claude-sonnet-5-5",
+            agent="explorer",
+            harness="claude",
+            skills=("code", "testing"),
+            prompt="lead",
+            kind="primary",
+            control_root=proj_a.as_posix(),
+            task_cwd=wt.as_posix(),
+            launch_policy_snapshot=snap,
+        ).spawn_id
+    )
+    chat_id = session_store.start_session(
+        root_a,
+        "claude",
+        "native-inherit-1",
+        "claude-sonnet-5-5",
+        agent="explorer",
+        skills=("code", "testing"),
+        kind="primary",
+        spawn_id=spawn_id,
+        control_root=proj_a.as_posix(),
+        task_cwd=wt.as_posix(),
+    ).chat_id
+    spawn_store.update_spawn(root_a, spawn_id, chat_id=chat_id)
+
+    def _fake_resolve(project_root: Path, name: str) -> Path:
+        if name == "explorer":
+            return project_root / ".mars" / "agents" / "explorer.md"
+        raise MarsAgentNotFoundError(
+            "agent_not_found", f"agent `{name}` not found", project=project_root
+        )
+
+    monkeypatch.setattr("meridian.lib.launch.inherit.mars_resolve_agent", _fake_resolve)
+
+    source = resolve_session_reference(proj_a, chat_id, launching="from")
+
+    # 1. Primary --from: inherits requested settings only (drops profile-default sandbox/harness
+    #    and profile skill "code", keeping requested "testing" and requested model token "sonnet").
+    inherited = inherit_launch(
+        source,
+        LaunchFlags(),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert inherited.overrides.agent == "explorer"
+    assert inherited.overrides.model == "sonnet"
+    assert inherited.overrides.harness is None
+    assert inherited.overrides.effort == "high"
+    assert inherited.overrides.approval == "never"
+    assert inherited.overrides.sandbox is None
+    assert inherited.skills == ("testing",)
+    assert inherited.skills_inherited is True
+    assert inherited.task_dir == wt.resolve().as_posix()
+    assert inherited.warnings == ()
+    assert inherited.note is not None and f"Inherited from {chat_id}:" in inherited.note
+
+    # 2. Child spawn --from: does NOT inherit source task_dir (uses parent's task dir).
+    child = inherit_launch(
+        source,
+        LaunchFlags(),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    assert child.overrides.agent == "explorer"
+    assert child.overrides.model == "sonnet"
+    assert child.task_dir is None
+
+    # 3. Explicit -a drops source model (new profile picks it) while explicit effort/approval carry.
+    overridden_agent = inherit_launch(
+        source,
+        LaunchFlags(agent="coder"),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert overridden_agent.overrides.agent is None
+    assert overridden_agent.overrides.model is None
+    assert overridden_agent.overrides.effort == "high"
+    assert overridden_agent.overrides.approval == "never"
+    assert overridden_agent.skills == ()
+    assert overridden_agent.task_dir == wt.resolve().as_posix()
+
+    # 4. --fork-fresh carries the same set as --from (plus required fork harness).
+    fork_fresh = inherit_launch(
+        source,
+        LaunchFlags(),
+        "fork-fresh",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert fork_fresh.overrides.agent == "explorer"
+    assert fork_fresh.overrides.model == "sonnet"
+    assert fork_fresh.overrides.harness == "claude"
+    assert fork_fresh.overrides.effort == "high"
+    assert fork_fresh.overrides.approval == "never"
+    assert fork_fresh.overrides.sandbox is None
+    assert fork_fresh.skills == ("testing",)
+    assert fork_fresh.task_dir == wt.resolve().as_posix()
+
+    # 5. Missing provenance (older snapshot / agy plugin row): carries agent and model only.
+    no_prov_snap = LaunchPolicySnapshot(
+        model="claude-sonnet-5-5",
+        harness="agy",
+        agent="explorer",
+        skills=("code", "testing"),
+        execution_policy=ResolvedExecutionPolicy(effort="high", approval="never"),
+    )
+    from dataclasses import replace
+
+    no_prov_source = replace(source, source_launch_policy_snapshot=no_prov_snap, harness="agy")
+    legacy = inherit_launch(
+        no_prov_source,
+        LaunchFlags(),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    assert legacy.overrides.agent == "explorer"
+    assert legacy.overrides.model == "claude-sonnet-5-5"
+    assert legacy.overrides.harness is None
+    assert legacy.overrides.effort is None
+    assert legacy.overrides.approval is None
+    assert legacy.skills == ()
+
+    # 6. Missing profile warns and falls back; cross-project skips task_dir; gone task_dir warns.
+    cross_source = replace(
+        resolve_session_reference(proj_b, chat_id, launching="from"),
+        source_agent="deleted-agent",
+    )
+    fallback = inherit_launch(
+        cross_source,
+        LaunchFlags(),
+        "from",
+        project_root=proj_b,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert fallback.overrides.agent is None
+    assert fallback.skills == ()
+    assert fallback.task_dir is None
+    assert any("deleted-agent" in w and "falling back" in w for w in fallback.warnings)
+
+    gone_dir = tmp_path / "gone-wt"
+    gone_source = replace(source, source_execution_cwd=gone_dir.as_posix())
+    gone_result = inherit_launch(
+        gone_source,
+        LaunchFlags(),
+        "fork",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert gone_result.task_dir is None
+    assert any("no longer exists" in w for w in gone_result.warnings)

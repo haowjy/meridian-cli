@@ -352,9 +352,11 @@ def _spawn_create(
         Parameter(
             name=["--from"],
             help=(
-                "Inherit context from a prior spawn or chat/session (repeatable). "
-                "Also inherits the source's work item when neither --work nor the "
-                "ambient session provides one."
+                "Start a fresh spawn with context from a prior spawn or chat/session "
+                "(repeatable). Inherits what the first local source requested (agent, "
+                "explicit model/effort/approval/sandbox, --skills; any flag overrides), "
+                "and inherits the source's work item when neither --work nor the ambient "
+                "session provides one."
             ),
             negative_iterable=(),
         ),
@@ -760,6 +762,7 @@ def _spawn_create(
                     skills=parsed_skills if fork_is_fresh else (),
                     goal=resolved_goal,
                     inherit_source_skills=True if not fork_is_fresh else skills is None,
+                    fork_fresh=fork_is_fresh,
                     desc=desc,
                     work=work,
                     task_dir=normalized_task_dir,

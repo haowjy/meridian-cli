@@ -117,6 +117,7 @@ class SurfacePolicyInput:
     config_overrides: RuntimeOverrides
     config: MeridianConfig
     harness_registry: HarnessRegistry
+    inherited_overrides: RuntimeOverrides = field(default_factory=RuntimeOverrides)
     models_readonly: bool = False
     requested_skills: tuple[str, ...] = ()
     network_overrides: NetworkOverrides = field(default_factory=NetworkOverrides)
@@ -309,6 +310,7 @@ _EXECUTION_POLICY_PROVENANCE_KEYS: dict[ExecutionPolicyField, str] = {
 _BUNDLE_ROUTING_PRECEDENCE: tuple[ProvenanceLevel, ...] = (
     ProvenanceLevel.CLI,
     ProvenanceLevel.ENV,
+    ProvenanceLevel.INHERITED,
     ProvenanceLevel.AGENT_CONFIG,
 )
 
@@ -338,7 +340,12 @@ def _resolve_bundle_routing(
     surface: SurfacePolicyInput,
     agent_routing: RuntimeOverrides,
 ) -> _BundleRouting:
-    tiers = (surface.cli_overrides, surface.env_overrides, agent_routing)
+    tiers = (
+        surface.cli_overrides,
+        surface.env_overrides,
+        surface.inherited_overrides,
+        agent_routing,
+    )
     model_candidate = _first_routing_candidate(tuple(tier.model for tier in tiers))
     harness_candidate = _first_routing_candidate(tuple(tier.harness for tier in tiers))
     effort_candidate = _first_routing_candidate(tuple(tier.effort for tier in tiers))
@@ -357,17 +364,18 @@ def _resolve_bundle_routing(
         provenance_overrides["model_source"] = model_candidate[0].value
     if harness_candidate is not None:
         provenance_overrides["harness_source"] = harness_candidate[0].value
-    effort_from_config = (
-        effort_candidate is not None and effort_candidate[0] is ProvenanceLevel.AGENT_CONFIG
+    effort_not_typed = effort_candidate is not None and effort_candidate[0] in (
+        ProvenanceLevel.INHERITED,
+        ProvenanceLevel.AGENT_CONFIG,
     )
-    if effort_from_config:
-        provenance_overrides["effort_source"] = ProvenanceLevel.AGENT_CONFIG.value
+    if effort_not_typed and effort_candidate is not None:
+        provenance_overrides["effort_source"] = effort_candidate[0].value
 
     return _BundleRouting(
         model=model_candidate[1] if model_candidate is not None else None,
         harness=harness_candidate[1] if harness_candidate is not None else None,
         effort=effort_candidate[1] if effort_candidate is not None else None,
-        effort_typed=False if effort_from_config else None,
+        effort_typed=False if effort_not_typed else None,
         provenance_overrides=provenance_overrides,
     )
 
@@ -385,6 +393,7 @@ def _resolve_bundle_execution_policy(
     policy_layers: tuple[tuple[str, RuntimeOverrides], ...] = (
         ("cli", surface.cli_overrides.execution_policy_scope(fields)),
         ("env", surface.env_overrides.execution_policy_scope(fields)),
+        ("inherited", surface.inherited_overrides.execution_policy_scope(fields)),
         ("bundle", bundle_execution_policy),
         ("profile-default", profile_overrides.execution_policy_scope(fields)),
         ("config-default", config_policy),
@@ -409,12 +418,21 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     pre_profile_resolved = resolve(*surface.layers, surface.config_overrides)
     explicit_user_overrides = resolve(*surface.layers)
     requested_agent = (explicit_user_overrides.agent or "").strip() or None
-    configured_default_agent = (
+    inherited_agent = (
         None
         if requested_agent is not None or surface.agent_opt_out
+        else (surface.inherited_overrides.agent or "").strip() or None
+    )
+    configured_default_agent = (
+        None
+        if requested_agent is not None or inherited_agent is not None or surface.agent_opt_out
         else (pre_profile_resolved.agent or "").strip() or None
     )
-    agent = None if surface.agent_opt_out else requested_agent or configured_default_agent
+    agent = (
+        None
+        if surface.agent_opt_out
+        else requested_agent or inherited_agent or configured_default_agent
+    )
     requested_skill_names = dedupe_skill_names(surface.requested_skills)
 
     def ask_for_bundle(
@@ -436,8 +454,12 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             excluded_harnesses=_excluded_harnesses_for_surface(surface),
             effort_override=routing.effort,
             config_effort=surface.config_overrides.effort,
-            approval_override=explicit_user_overrides.approval,
-            sandbox_override=explicit_user_overrides.sandbox,
+            approval_override=(
+                explicit_user_overrides.approval or surface.inherited_overrides.approval
+            ),
+            sandbox_override=(
+                explicit_user_overrides.sandbox or surface.inherited_overrides.sandbox
+            ),
             network_overrides=surface.network_overrides,
             extra_skills=requested_skill_names,
             no_refresh_models=surface.models_readonly,

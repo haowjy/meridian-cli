@@ -117,7 +117,8 @@ def launch_primary(
     inherited_task_dir = (
         None
         if request.session_mode.value == "resume"
-        else inheritable_task_dir(
+        else request.inherited_task_dir
+        or inheritable_task_dir(
             resolved_project_root,
             str(runtime_context.spawn_id) if runtime_context.spawn_id is not None else None,
         )

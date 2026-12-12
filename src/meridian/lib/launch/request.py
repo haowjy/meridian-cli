@@ -125,6 +125,8 @@ class SpawnRequest(BaseModel):
 
     # Execution policy carrier (replaces flat effort/sandbox/approval/autocompact/autocompact_pct)
     execution_policy: ResolvedExecutionPolicy = Field(default_factory=ResolvedExecutionPolicy)
+    # Launch defaults inherited from a --fork / --fork-fresh / --from source (own provenance tier).
+    inherited_overrides: RuntimeOverrides = Field(default_factory=RuntimeOverrides)
 
     session: SessionRequest = Field(default_factory=SessionRequest)
 

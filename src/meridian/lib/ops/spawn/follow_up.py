@@ -1,6 +1,7 @@
 """`spawn --fork` and `--continue`: launch from an existing spawn."""
 
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 from meridian.lib.context.runtime import RuntimeContext
@@ -15,7 +16,7 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
-from meridian.lib.launch.fork import require_replayed_agent
+from meridian.lib.launch.inherit import InheritedLaunch, LaunchFlags, inherit_launch
 from meridian.lib.launch.request import SessionRequest, cross_harness_continue_error
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
 from meridian.lib.ops.relocate_gate import copy_checkout_note, relocate_hint
@@ -194,28 +195,14 @@ def _with_command(result: SpawnActionOutput, command: str) -> SpawnActionOutput:
     return result.model_copy(update={"command": command})
 
 
-def _resolve_fork_agent(
-    *,
-    payload: SpawnForkInput,
-    requested_agent: str | None,
-    source_agent: str | None,
-) -> str | None:
-    if payload.agent_opt_out:
-        return None
-    if requested_agent is not None:
-        return requested_agent
-    return source_agent
-
-
 def _build_fork_create_input(
     *,
     payload: SpawnForkInput,
     normalized_source_ref: str,
     resolved_reference: ResolvedSessionReference,
+    inherited: InheritedLaunch,
     requested_model: str,
     requested_agent: str | None,
-    skills_inherited: bool,
-    requested_work: str,
     requested_task_dir: str | None,
     requested_goal: str | None,
     harness: str | None,
@@ -224,24 +211,20 @@ def _build_fork_create_input(
     launch_options["harness"] = harness
     return SpawnCreateInput(
         prompt=payload.prompt,
-        model=requested_model or (resolved_reference.source_model or ""),
+        model=requested_model,
         files=payload.files,
         template_vars=payload.template_vars,
-        agent=_resolve_fork_agent(
-            payload=payload,
-            requested_agent=requested_agent,
-            source_agent=resolved_reference.source_agent,
-        ),
+        agent=requested_agent,
         agent_opt_out=payload.agent_opt_out,
-        skills=resolved_reference.source_skills if skills_inherited else payload.skills,
-        skills_inherited=skills_inherited,
+        skills=payload.skills or inherited.skills,
+        skills_inherited=inherited.skills_inherited,
         desc=payload.desc,
-        work=requested_work or (resolved_reference.source_work_id or ""),
-        # A fork keeps the source's checkout the way an exact continue does: without
-        # it the child silently edits the control root instead of the source's worktree.
-        task_dir=requested_task_dir or resolved_reference.source_execution_cwd,
+        work=inherited.work_id or "",
+        # A child spawn works in its parent's task dir unless --task-dir is passed.
+        task_dir=requested_task_dir,
         caller_cwd=payload.caller_cwd,
         goal=requested_goal,
+        inherited_overrides=inherited.overrides,
         session=SessionRequest(
             requested_harness_session_id=resolved_reference.authoritative_harness_session_id,
             continue_harness=resolved_reference.harness,
@@ -303,18 +286,59 @@ def spawn_fork_sync(
     requested_harness = (payload.harness or "").strip() or None
     source_harness = (resolved_reference.harness or "").strip() or None
 
-    skills_inherited = (
-        payload.inherit_source_skills and requested_agent is None and not payload.agent_opt_out
+    fork_is_fresh = (
+        payload.fork_fresh
+        or requested_agent is not None
+        or payload.agent_opt_out
+        or bool(requested_model)
+        or bool(payload.skills)
     )
+    fork_flags = LaunchFlags(
+        agent=requested_agent,
+        agent_opt_out=payload.agent_opt_out,
+        harness=requested_harness,
+        model=requested_model or None,
+        effort=payload.effort,
+        skills=payload.skills,
+        approval=payload.approval,
+        sandbox=payload.sandbox,
+        task_dir=requested_task_dir,
+        work=requested_work or None,
+    )
+    try:
+        inherited = inherit_launch(
+            resolved_reference,
+            fork_flags,
+            "fork-fresh" if fork_is_fresh else "fork",
+            project_root=project_root,
+            source_ref=normalized_source_ref,
+            surface="spawn",
+        )
+    except FileNotFoundError as exc:
+        failure_input = SpawnCreateInput(
+            prompt=payload.prompt,
+            model=requested_model,
+            files=payload.files,
+            template_vars=payload.template_vars,
+            agent=requested_agent,
+            agent_opt_out=payload.agent_opt_out,
+            skills=payload.skills,
+            desc=payload.desc,
+            work=requested_work,
+            task_dir=requested_task_dir,
+            caller_cwd=payload.caller_cwd,
+            goal=requested_goal,
+            **payload.launch_option_updates(),
+        ).model_copy(update={"project_root": project_root.as_posix()})
+        return pre_init_failed_output(payload=failure_input, exc=exc)
 
     unresolved_create_input = _build_fork_create_input(
         payload=payload,
         normalized_source_ref=normalized_source_ref,
         resolved_reference=resolved_reference,
+        inherited=inherited,
         requested_model=requested_model,
         requested_agent=requested_agent,
-        skills_inherited=skills_inherited,
-        requested_work=requested_work,
         requested_task_dir=requested_task_dir,
         requested_goal=requested_goal,
         harness=requested_harness,
@@ -322,28 +346,6 @@ def spawn_fork_sync(
     create_input = unresolved_create_input.model_copy(
         update={"project_root": project_root.as_posix()},
     )
-    gone = (
-        _gone_source_task_dir(
-            create_input,
-            runtime_root=runtime_root,
-            project_root=project_root,
-            chat_id=resolved_reference.source_chat_id,
-        )
-        if requested_task_dir is None
-        else None
-    )
-    if gone is not None:
-        return gone
-    if requested_agent is None and not payload.agent_opt_out and resolved_reference.source_agent:
-        try:
-            require_replayed_agent(
-                project_root=project_root,
-                agent=resolved_reference.source_agent,
-                source_ref=normalized_source_ref,
-                command="meridian spawn",
-            )
-        except (FileNotFoundError, ValueError) as exc:
-            return pre_init_failed_output(payload=create_input, exc=exc)
     preparation = run_spawn_create_preparation(
         create_input,
         ctx=ctx,
@@ -363,6 +365,16 @@ def spawn_fork_sync(
             "Cannot fork across harnesses: "
             f"source is '{source_harness}', target is '{target_harness}'."
         )
+    if inherited.warnings:
+        artifacts = replace(
+            artifacts,
+            request=artifacts.request.model_copy(
+                update={
+                    "warning": merge_warnings(artifacts.request.warning, *inherited.warnings),
+                }
+            ),
+        )
+        preparation = replace(preparation, artifacts=artifacts)
 
     return execute_prepared_spawn_create(
         preparation,

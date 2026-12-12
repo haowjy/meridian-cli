@@ -15,6 +15,7 @@ from meridian.lib.launch.composition_spawn import (
 )
 from meridian.lib.launch.context import LaunchContext, PreparedLaunchSurface, RuntimeBindings
 from meridian.lib.launch.cwd import inheritable_task_dir
+from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
 from meridian.lib.launch.plan import build_spawn_mars_runtime
 from meridian.lib.launch.reference import parse_template_assignments
 from meridian.lib.launch.request import (
@@ -25,6 +26,7 @@ from meridian.lib.launch.request import (
 )
 from meridian.lib.launch.resolution import resolve_launch_inputs
 from meridian.lib.launch.resolve import parse_duration_seconds
+from meridian.lib.ops.reference import resolve_session_reference
 from meridian.lib.ops.spawn.context_ref import resolve_context_ref
 from meridian.lib.ops.work_attachment import resolve_current_work_alias
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
@@ -153,6 +155,43 @@ def build_create_payload(
         )
         # The one place a spawn's ``--from`` is resolved; launch only carries the refs.
         context_refs = tuple(resolve_context_ref(project_root, ref) for ref in payload.context_from)
+        inherited_overrides = payload.inherited_overrides
+        effective_skills = payload.skills
+        inherited_warnings: list[str] = []
+        if context_refs and context_refs[0].machine is None:
+            from_ref_str = payload.context_from[0]
+            from_source = resolve_session_reference(
+                project_root,
+                from_ref_str,
+                runtime_root=runtime_root,
+                launching="from",
+            )
+            inherited = inherit_launch(
+                from_source,
+                LaunchFlags(
+                    agent=payload.agent,
+                    agent_opt_out=payload.agent_opt_out,
+                    harness=payload.harness,
+                    model=payload.model,
+                    effort=payload.effort,
+                    skills=payload.skills,
+                    approval=payload.approval,
+                    sandbox=payload.sandbox,
+                    task_dir=payload.task_dir,
+                    work=explicit_work_id,
+                ),
+                "from",
+                project_root=project_root,
+                source_ref=from_ref_str,
+                surface="spawn",
+                deny_headless_harnesses=config.deny_headless_harnesses,
+            )
+            inherited_overrides = inherited.overrides
+            if not effective_skills and inherited.skills:
+                effective_skills = inherited.skills
+            inherited_warnings.extend(inherited.warnings)
+            if inherited.note:
+                inherited_warnings.append(inherited.note)
         from meridian.lib.machines.caller import carried_reference_files
 
         copies = carried_reference_files()
@@ -178,7 +217,7 @@ def build_create_payload(
             harness=payload.harness,
             agent=payload.agent,
             agent_opt_out=payload.agent_opt_out,
-            skills=payload.skills,
+            skills=effective_skills,
             extra_args=payload.passthrough_args,
             network_overrides=payload.network,
             execution_policy=ResolvedExecutionPolicy(
@@ -190,6 +229,7 @@ def build_create_payload(
                 timeout=payload.timeout,
                 resident_rearm_budget=payload.resident_rearm_budget,
             ),
+            inherited_overrides=inherited_overrides,
             session=payload.session.model_copy(
                 update={
                     "requested_harness_session_id": (
@@ -208,6 +248,7 @@ def build_create_payload(
                 warning
                 for warning in (
                     preflight_warning.strip() if preflight_warning is not None else None,
+                    *inherited_warnings,
                     launch_resolution.task_cwd_resolution.warning,
                     *launch_resolution.warnings,
                 )
