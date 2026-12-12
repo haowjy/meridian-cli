@@ -41,9 +41,6 @@ class InheritedOverrides(RuntimeOverrides):
     """Launch settings defaulted from another session, not current user input."""
 
     skills: tuple[str, ...] = ()
-    # True when -a names a different agent (or -a ""): the new agent's profile ranks
-    # above inherited values, which remain above config defaults.
-    below_profile: bool = False
 
 
 class NetworkOverrides(BaseModel):

@@ -98,11 +98,45 @@ def _parse_skills(value: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return load, available
 
 
+class ProfileLaunchDefaults(BaseModel):
+    """Launch-setting fields explicitly declared in an agent profile's frontmatter."""
+
+    model_config = ConfigDict(frozen=True)
+
+    has_model: bool = False
+    harness: str | None = None
+    has_effort: bool = False
+    has_approval: bool = False
+    has_sandbox: bool = False
+
+
 def profile_load_skills(markdown: str) -> tuple[str, ...]:
     """The skills an agent profile's ``skills:`` frontmatter loads."""
 
     frontmatter, _ = _split_markdown_frontmatter(markdown)
     return _parse_skills(frontmatter.get("skills"))[0]
+
+
+def _non_empty_str(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def profile_launch_defaults(path: Path) -> ProfileLaunchDefaults:
+    """Read which launch-setting fields an agent profile's frontmatter declares."""
+
+    frontmatter, _ = _split_markdown_frontmatter(path.read_text(encoding="utf-8"))
+    models_value = frontmatter.get("models")
+    has_models_list = isinstance(models_value, list) and bool(cast("list[object]", models_value))
+    return ProfileLaunchDefaults(
+        has_model=_non_empty_str(frontmatter.get("model")) is not None or has_models_list,
+        harness=_non_empty_str(frontmatter.get("harness")),
+        has_effort=_non_empty_str(frontmatter.get("effort")) is not None,
+        has_approval=_non_empty_str(frontmatter.get("approval")) is not None,
+        has_sandbox=_non_empty_str(frontmatter.get("sandbox")) is not None,
+    )
 
 
 def parse_agent_profile(path: Path) -> AgentProfile:

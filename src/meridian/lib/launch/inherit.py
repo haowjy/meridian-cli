@@ -7,7 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
-from meridian.lib.catalog.agent import profile_load_skills
+from meridian.lib.catalog.agent import (
+    ProfileLaunchDefaults,
+    profile_launch_defaults,
+    profile_load_skills,
+)
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.launch.fork import require_replayed_agent
@@ -125,9 +129,19 @@ def inherit_launch(
     has_provenance = bool(provenance)
 
     agent_overridden = norm_agent is not None or flags.agent_opt_out
-    agent_changed = (norm_agent is not None and norm_agent != source_agent) or flags.agent_opt_out
     warnings: list[str] = []
     inherited_items: list[str] = []
+
+    # When -a names a different agent, its profile sits above --from defaults: drop any
+    # field that profile declares so the normal resolver applies the new profile cleanly.
+    new_profile: ProfileLaunchDefaults | None = None
+    if norm_agent is not None and norm_agent != source_agent:
+        try:
+            new_profile = profile_launch_defaults(mars_resolve_agent(project_root, norm_agent))
+        except (MarsAgentNotFoundError, ValueError, OSError):
+            new_profile = None
+    profile_has_model = new_profile is not None and new_profile.has_model
+    profile_harness = new_profile.harness if new_profile is not None else None
 
     # 1. Agent
     inherited_agent: str | None = None
@@ -172,6 +186,8 @@ def inherit_launch(
     elif (
         norm_harness is None
         and norm_model is None
+        and profile_harness is None
+        and not profile_has_model
         and has_provenance
         and provenance.get("harness_source") in _EXPLICIT_PROVENANCE
         and source_harness is not None
@@ -184,7 +200,7 @@ def inherit_launch(
             inherited_harness = source_harness
             inherited_items.append(f"harness {inherited_harness}")
 
-    # 3. Model (requested token; with a new -a, below_profile ranks it under the new profile)
+    # 3. Model (skipped when a new -a profile declares its own model or another harness)
     source_model = (
         _present(snapshot.model_selection_requested_token)
         or _present(snapshot.model_selection_selected_token)
@@ -193,19 +209,31 @@ def inherit_launch(
         else _present(source.source_model)
     )
     inherited_model: str | None = None
-    if norm_model is None and source_model is not None:
+    if norm_model is None and not profile_has_model and source_model is not None:
         harness_conflict = (
             norm_harness is not None
             and source_harness is not None
             and norm_harness != source_harness
         )
-        if not harness_conflict and (
+        should_inherit_model = not harness_conflict and (
             path == "fork"
             or not has_provenance
             or provenance.get("model_source") in _EXPLICIT_PROVENANCE
-        ):
-            inherited_model = source_model
-            inherited_items.append(f"model {inherited_model}")
+        )
+        if should_inherit_model:
+            if (
+                profile_harness is not None
+                and source_harness is not None
+                and profile_harness != source_harness
+            ):
+                warnings.append(
+                    f"--{path} {source_label}: skipped inherited model '{source_model}' "
+                    f"(from harness '{source_harness}'): agent '{norm_agent}' uses "
+                    f"harness '{profile_harness}'."
+                )
+            else:
+                inherited_model = source_model
+                inherited_items.append(f"model {inherited_model}")
 
     # 4. Requested --skills (never re-pin profile skills; additive with a new agent's profile)
     inherited_skills: tuple[str, ...] = ()
@@ -225,6 +253,7 @@ def inherit_launch(
         policy = snapshot.execution_policy
         if (
             norm_effort is None
+            and not (new_profile is not None and new_profile.has_effort)
             and provenance.get("effort_source") in _EXPLICIT_PROVENANCE
             and (src_effort := _present(policy.effort)) is not None
         ):
@@ -232,6 +261,7 @@ def inherit_launch(
             inherited_items.append(f"effort {inherited_effort}")
         if (
             norm_approval is None
+            and not (new_profile is not None and new_profile.has_approval)
             and provenance.get("approval_source") in _EXPLICIT_PROVENANCE
             and (src_approval := _present(policy.approval)) is not None
             and src_approval != "default"
@@ -240,6 +270,7 @@ def inherit_launch(
             inherited_items.append(f"approval {inherited_approval}")
         if (
             norm_sandbox is None
+            and not (new_profile is not None and new_profile.has_sandbox)
             and provenance.get("sandbox_source") in _EXPLICIT_PROVENANCE
             and (src_sandbox := _present(policy.sandbox)) is not None
         ):
@@ -292,7 +323,6 @@ def inherit_launch(
             approval=inherited_approval,
             sandbox=inherited_sandbox,
             skills=inherited_skills,
-            below_profile=agent_changed,
         ),
         task_dir=inherited_task_dir,
         work_id=work_id,

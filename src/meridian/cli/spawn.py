@@ -354,10 +354,9 @@ def _spawn_create(
             help=(
                 "Start a fresh spawn with context from a prior spawn or chat/session "
                 "(repeatable). Inherits what the first local source requested (agent, "
-                "explicit model/effort/approval/sandbox, --skills; typed flags win, "
-                "and a new -a ranks its profile above inherited defaults), and inherits "
-                "the source's work item when neither --work nor the ambient session "
-                "provides one."
+                "explicit model/effort/approval/sandbox, --skills; any flag overrides), "
+                "and inherits the source's work item when neither --work nor the ambient "
+                "session provides one."
             ),
             negative_iterable=(),
         ),

@@ -260,9 +260,13 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     ).chat_id
     spawn_store.update_spawn(root_a, spawn_id, chat_id=chat_id)
 
+    coder_profile = proj_a / ".mars" / "agents" / "coder.md"
+    coder_profile.parent.mkdir(parents=True, exist_ok=True)
+    coder_profile.write_text("---\nname: coder\nmodel: haiku\neffort: low\n---\n", encoding="utf-8")
+
     def _fake_resolve(project_root: Path, name: str) -> Path:
-        if name == "explorer":
-            return project_root / ".mars" / "agents" / "explorer.md"
+        if name in ("explorer", "coder"):
+            return project_root / ".mars" / "agents" / f"{name}.md"
         raise MarsAgentNotFoundError(
             "agent_not_found", f"agent `{name}` not found", project=project_root
         )
@@ -330,8 +334,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert default_approval.overrides.approval is None
 
-    # 3. Explicit -a naming a different agent ranks all inherited defaults below the new
-    #    agent's profile (`below_profile=True`) rather than dropping per-field overrides.
+    # 3. Explicit -a naming a different agent drops fields declared by the new agent's profile
+    #    (coder sets model and effort) while keeping unset ones (approval) and additive skills.
     overridden_agent = inherit_launch(
         source,
         LaunchFlags(agent="coder"),
@@ -341,13 +345,11 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         surface="primary",
     )
     assert overridden_agent.overrides.agent is None
-    assert overridden_agent.overrides.model == "sonnet"
-    assert overridden_agent.overrides.effort == "high"
+    assert overridden_agent.overrides.model is None
+    assert overridden_agent.overrides.effort is None
     assert overridden_agent.overrides.approval == "never"
     assert overridden_agent.overrides.skills == ("testing",)
-    assert overridden_agent.overrides.below_profile is True
     assert overridden_agent.task_dir == wt.resolve().as_posix()
-    assert inherited.overrides.below_profile is False
 
     # 4. --fork-fresh carries the same set as --from (plus required fork harness).
     fork_fresh = inherit_launch(
