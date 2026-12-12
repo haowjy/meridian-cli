@@ -39,6 +39,7 @@ from meridian.lib.harness.agy.state import (
     APPROVAL_ENV,
     PROJECT_ENV,
     RUNNER_ENV,
+    format_adopt_handle,
     native_store,
     process_dir,
     read_json,
@@ -436,7 +437,7 @@ _PLUGIN_PRIMARY = PluginPrimaryPorts(
         "--append-system-prompt": "agy has no system-prompt flag to carry it",
     },
     resume_chats=_resume_chats,
-    adopt_row_env=ADOPT_ENV,
+    adopt_row_env=lambda spawn_id: {ADOPT_ENV: format_adopt_handle(spawn_id)},
 )
 
 register_harness(

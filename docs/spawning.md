@@ -364,14 +364,17 @@ Four flags start a session from earlier work. Each takes a spawn ID (`p12`), a c
 `--fork`, `--fork-fresh` and `--from` default to your own spawn ID.
 
 **The inheritance rule:** `--fork`, `--fork-fresh` and `--from` default each launch setting to
-what the first local source chose explicitly (agent, explicit model, requested `--skills`, and
-explicit effort/approval/sandbox). Precedence is typed flags > a new `-a` agent's profile
+what the first local source chose explicitly (agent, explicit model, and explicit
+effort/approval/sandbox). Precedence is typed flags > a new `-a` agent's profile
 (including any `[agents.NAME]` config in Mars) > inherited defaults > config defaults. With
-`-a ""` there is no profile, so every explicit source setting carries. Requested `--skills` add
-to the new agent's skills unless `--skills` is passed (and are skipped with a warning on agy
-primaries, which load primary skills from their synced plugin). If the source has no per-field
-provenance record (older snapshots or plugin-held rows), Meridian carries agent and model only.
-Meridian prints an `Inherited from <ref>:` note listing what actually came from the source.
+`-a ""` there is no profile, so every explicit source setting carries. `--from` does not carry
+`--skills` — the new session gets its agent's profile skills plus any `--skills` typed now.
+`--fork` and `--fork-fresh` with the same agent keep the source's full resolved skill list from
+its launch snapshot (the conversation was built with those skills loaded); `--fork-fresh` with a
+different `-a` uses the new agent's skills only, plus any `--skills` typed now. If the source
+has no per-field provenance record (older snapshots or plugin-held rows), Meridian carries agent
+and model only, and a fork still keeps its harness, checkout and recorded skills. Meridian prints an `Inherited from <ref>:` note listing what actually came from
+the source.
 
 **The three differences between the branching flags:**
 
@@ -391,9 +394,9 @@ Meridian prints an `Inherited from <ref>:` note listing what actually came from 
 | Flag | What you get | Use it when |
 | --- | --- | --- |
 | `--continue p12 -p "..."` | The same transcript and the same spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
-| `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, keeping its harness, checkout, agent, model, requested `--skills`, and explicit effort/approval/sandbox | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
-| `--fork-fresh p12 -a reviewer -p "..."` | A branch keeping `p12`'s harness and checkout, with `--from` inheritance and `-m`, `-a`, and `--skills` allowed to override | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
-| `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` requested (and for a new primary, its same-project task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
+| `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, keeping its harness, checkout, agent, model, resolved skills, and explicit effort/approval/sandbox | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
+| `--fork-fresh p12 -a reviewer -p "..."` | A branch keeping `p12`'s harness and checkout, with `--from` inheritance and `-m`, `-a`, and `--skills` allowed to override (keeping the source's resolved skills only when the agent stays the same) | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
+| `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` requested except skills (and for a new primary, its same-project task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
 
 `--continue` needs a prompt; without one it exits 1, because resending the original prompt
 would redo the task. If you type `--fork p12 -a reviewer` (or supply `-m` or `--skills`),

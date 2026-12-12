@@ -49,6 +49,7 @@ from meridian.lib.harness.agy.state import (
     read_json,
     read_seen_offset,
     request_path,
+    resolve_adopt_spawn_id,
     row_path,
     runs_print_mode,
     write_private_json,
@@ -108,7 +109,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         with turn_queue.hold(conversation, wait=turn_queue.HOOK_LOCK_WAIT_SECONDS) as acquired:
             if not acquired:
                 return None
-            request = _register(proc_dir, conversation, payload, registration)
+            request = _register(proc_dir, conversation, payload, registration, agy_pid=agy_pid)
         for warning in ensure_user_settings(agy_user_settings()):
             _log_error(warning)
     if request.get("role") == "subagent":
@@ -333,6 +334,8 @@ def _register(
     conversation: str,
     payload: dict[str, Any],
     segment: Segment,
+    *,
+    agy_pid: int,
 ) -> dict[str, Any]:
     """Write this conversation's request file: its marker, and what the server will adopt."""
 
@@ -342,7 +345,7 @@ def _register(
         approval = None
     role = "subagent" if _is_subagent(proc_dir, conversation, payload) else "primary"
     adopt_spawn_id = (
-        (os.environ.get(ADOPT_ENV) or None)
+        resolve_adopt_spawn_id(os.environ.get(ADOPT_ENV), agy_pid)
         if role == "primary" and not _has_primary_request(proc_dir)
         else None
     )

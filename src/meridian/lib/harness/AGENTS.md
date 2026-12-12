@@ -89,12 +89,14 @@ launch, `launch_primary` validates unreachable options and terminal availability
 the same `run_harness_process` row-creation and `primary_hold` path as runner-owned primaries
 (with `runner_pid=None`), so work attachment, task-dir pins, chat links, prompt, `--from`
 lineage, and policy snapshot are recorded once by the launcher. The launcher runs the TUI in
-its directory with the adapter's environment overlay and `_MERIDIAN_AGY_ADOPT=<spawn_id>` as a
-child in the shell's foreground job, waits for it to exit (`launch/plugin_primary.py`), and
-completes the row on exit.
-The plugin's hook copies `_MERIDIAN_AGY_ADOPT` onto the process's initial primary conversation
-request, and `holds._attach_launched_row` binds agy's conversation ID to that live row and
-serves its control socket, idle sidecar and child-result watcher. Plain `agy` runs without a
+its directory with the adapter's environment overlay and
+`_MERIDIAN_AGY_ADOPT=<spawn_id>:<pid>:<birth>` as a child in the shell's foreground job, waits
+for it to exit (`launch/plugin_primary.py`), and completes the row on exit.
+The plugin's hook copies the spawn ID onto the process's initial primary conversation
+request only when `agy`'s parent process matches the launcher's PID and birth token (so a
+nested `agy` that inherits the variable cannot claim the parent's row), and
+`holds._attach_launched_row` binds agy's conversation ID to that live row and serves its
+control socket, idle sidecar and child-result watcher. Plain `agy` runs without a
 Meridian launcher, and later conversations from `/clear`, carry no adopt handle and still
 create and hold their own rows in `holds.py`.
 The MCP memory watcher uses only rows this server owns, never rows borrowed from

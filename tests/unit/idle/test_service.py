@@ -101,7 +101,32 @@ def test_arm_opens_reanchors_and_never_reenables_a_done_stage() -> None:
     assert fired.decision == "act"
     assert sender.notices[0].body.splitlines()[0] == "Your turn"
     assert (second.stretch, second.anchor, second.push_at) == (1, 2, None)
-    assert store.read("example", "s1").done == {"push": "sent"}  # type: ignore[union-attr]
+    saved = store.read("example", "s1")
+    assert saved is not None
+    assert saved.done == {"push": "sent"}
+    assert saved.schedule.push_at is None
+    assert saved.schedule.warn_at is not None
+
+    clock.value = saved.schedule.warn_at
+    warn_fired = idle.fire("warn", harness="example", session="s1", stretch=1, anchor=2)
+    assert warn_fired.decision == "act"
+
+    clock.value += 1000
+    third = idle.arm(harness="example", session="s1", ttl_seconds=3600)
+    assert (third.stretch, third.anchor, third.warn_at) == (1, 3, None)
+    after_warn_rearm = store.read("example", "s1")
+    assert after_warn_rearm is not None
+    assert after_warn_rearm.schedule.push_at is None
+    assert after_warn_rearm.schedule.warn_at is None
+
+    # A user return opens a fresh stretch and arms warn_at again.
+    clock.value += 1000
+    fourth = idle.arm(harness="example", session="s1", ttl_seconds=3600, implies_return=True)
+    assert (fourth.stretch, fourth.anchor) == (2, 1)
+    assert fourth.warn_at is not None
+    new_cycle = store.read("example", "s1")
+    assert new_cycle is not None
+    assert new_cycle.schedule.warn_at == fourth.warn_at
 
 
 def test_replacing_a_scheduled_push_keeps_the_original_owed_time() -> None:
