@@ -17,6 +17,7 @@ stateDiagram-v2
   running --> timed_out: runner's deadline or rearm window
   running --> cancelled: cancel intent or runner signal, launch ends
   running --> failed: reaper, lock free and no report ("crashed")
+  running --> [*]: plugin-hosted primary exits unadopted (row removed)
   succeeded --> running: continue reopens (launch n+1)
   failed --> running: continue reopens (launch n+1)
   cancelled --> running: continue reopens (launch n+1)
@@ -33,7 +34,10 @@ stateDiagram-v2
   (`spawn/service.py`, `cancel`). A row that says `unknown` is read for compatibility.
 - **Who writes the end.** Every terminal write goes through `SpawnApplicationService`
   (`lib/spawn/service.py`). The process holding the launch lock writes it through
-  `complete_spawn` (a runner through `complete_execution`), under the per-spawn mutation lock. When
+  `complete_spawn` (a runner through `complete_execution`), under the per-spawn mutation lock.
+  A freshly created plugin-hosted primary row that exits without a bound native session is
+  instead removed under its held launch lock (`PrimaryHold.discard_unadopted` ->
+  `delete_published_spawn`). When
   the runner died, the launch lock is free. Readers then *derive* a terminal status without
   storing it (`state/spawn_status.py:derive`): `succeeded` if the report shows a durable
   completion, `cancelled` if a cancel intent exists, otherwise `failed` with error `crashed`.

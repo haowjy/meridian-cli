@@ -1063,22 +1063,26 @@ def run_harness_process(
                             cancelled = True
                         if identity_error is not None:
                             exit_code = 1
-                        exit_code = primary.complete(
-                            exit_code=exit_code,
-                            extraction=(
-                                primary.extract(
-                                    harness_adapter.id,
-                                    facts=facts,
-                                    policy=runtime_context.resolved_request.launch_policy_snapshot,
-                                )
-                                if primary.launch is not None and plugin_ports is None
-                                else None
-                            ),
-                            started_monotonic=primary_started,
-                            cancellation_observed=cancelled,
-                            identity_error=identity_error,
-                            launch_failure=launch_failure,
-                        )
+                        # A plugin-held row nothing adopted never held a conversation:
+                        # remove it instead of finishing it.
+                        discarded = plugin_ports is not None and primary.discard_unadopted()
+                        if not discarded:
+                            exit_code = primary.complete(
+                                exit_code=exit_code,
+                                extraction=(
+                                    primary.extract(
+                                        harness_adapter.id,
+                                        facts=facts,
+                                        policy=runtime_context.resolved_request.launch_policy_snapshot,
+                                    )
+                                    if primary.launch is not None and plugin_ports is None
+                                    else None
+                                ),
+                                started_monotonic=primary_started,
+                                cancellation_observed=cancelled,
+                                identity_error=identity_error,
+                                launch_failure=launch_failure,
+                            )
                         if write_native_primary_metadata and launch is not None:
                             _write_native_primary_metadata(
                                 launch=launch,

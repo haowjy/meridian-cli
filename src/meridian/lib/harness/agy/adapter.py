@@ -399,7 +399,6 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
 
 
 # Options without a channel or runner mechanism in a plugin-held interactive session.
-_FORK_REASON = "a fork starts a conversation Meridian would have to create"
 _REFERENCE_REASON = "reference files are not passed to the launch command"
 _NO_NETWORK_REASON = "agy has no network flag Meridian can set"
 _NO_COMPACTION_REASON = "agy has no compaction flag"
@@ -420,8 +419,6 @@ def _resume_chats(pid: int) -> tuple[str, ...]:
 
 _PLUGIN_PRIMARY = PluginPrimaryPorts(
     refused_options={
-        "--fork": _FORK_REASON,
-        "--fork-fresh": _FORK_REASON,
         "-f": _REFERENCE_REASON,
         "--skills": "agy loads skills from the project's synced plugin, not from the command",
         "--goal": "a goal is a completion contract Meridian's runner enforces",

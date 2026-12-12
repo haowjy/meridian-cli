@@ -72,7 +72,7 @@ row and serves its control socket, idle sidecar and child-result watcher. A nest
 inherits the variable but its parent is the outer `agy`, so it gets its own row. The plugin
 binds under the launcher's session generation and startup attempt, so the model selection the launcher recorded belongs to the
 conversation. A conversation another chat already owns is not adopted: the plugin reopens
-that chat's row as for plain `agy`, the launcher's row ends without a conversation, and the
+that chat's row as for plain `agy`, the launcher's unadopted row is removed on exit, and the
 resume line names the reopened chat.
 
 For plain `agy` (no launcher), the plugin creates and holds its own row, and its reopen calls
