@@ -306,6 +306,29 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert child.overrides.model == "sonnet"
     assert child.task_dir is None
 
+    # 2b. A forked child keeps the source's checkout: its transcript names that checkout's paths.
+    forked_child = inherit_launch(
+        source,
+        LaunchFlags(),
+        "fork",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    assert forked_child.task_dir is not None
+    assert Path(forked_child.task_dir).resolve() == wt.resolve()
+
+    # 2c. A passed `--approval default` stops the source's approval.
+    default_approval = inherit_launch(
+        source,
+        LaunchFlags(approval="default"),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    assert default_approval.overrides.approval is None
+
     # 3. Explicit -a drops source model (new profile picks it) while explicit effort/approval carry.
     overridden_agent = inherit_launch(
         source,

@@ -544,10 +544,13 @@ def run_primary_launch(
         if not requested_skills and inherited.skills:
             requested_skills = inherited.skills
         continue_warning = _merge_warnings(continue_warning, *inherited.warnings, inherited.note)
-    requested_harness = continue_harness if resume_target is not None else harness
-    requested_effort = effort
-    requested_sandbox = sandbox
-    requested_approval = explicit_approval
+    # A fork names its source's harness the way `--harness` would: the transcript lives
+    # there, so a new `-m` must not route the fork to another harness.
+    requested_harness = (
+        continue_harness
+        if (resume_target is not None or selected_fork_target is not None)
+        else harness
+    )
     resolved_goal = normalize_goal(goal) or normalize_goal(source_goal)
 
     hold: ContinueHold | None = None
@@ -601,9 +604,9 @@ def run_primary_launch(
                     deny=network_deny,
                 ),
                 execution_policy=ResolvedExecutionPolicy(
-                    approval=requested_approval,
-                    effort=requested_effort,
-                    sandbox=requested_sandbox,
+                    approval=explicit_approval,
+                    effort=effort,
+                    sandbox=sandbox,
                     timeout=timeout,
                     autocompact=autocompact,
                     autocompact_pct=autocompact_pct,

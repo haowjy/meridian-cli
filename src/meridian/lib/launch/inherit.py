@@ -247,10 +247,16 @@ def inherit_launch(
             inherited_sandbox = src_sandbox
             inherited_items.append(f"sandbox {inherited_sandbox}")
 
-    # 6. Task dir: inherited only by a new primary (children use their parent's task dir).
+    # 6. Task dir. A forked child keeps the source's checkout: its transcript is full of
+    # that checkout's paths, so in its parent's task dir it would edit one tree and run
+    # commands in another. The caller refuses a gone one with the relocate hint. A
+    # `spawn --from` child works in its parent's task dir; a new primary takes the source's.
     inherited_task_dir: str | None = None
     source_cwd = _present(source.source_execution_cwd)
-    if (
+    if surface == "spawn" and path != "from":
+        if norm_task_dir is None and source_cwd is not None:
+            inherited_task_dir = source_cwd
+    elif (
         surface == "primary"
         and norm_task_dir is None
         and norm_work is None

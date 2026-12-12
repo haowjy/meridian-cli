@@ -220,8 +220,7 @@ def _build_fork_create_input(
         skills_inherited=inherited.skills_inherited,
         desc=payload.desc,
         work=inherited.work_id or "",
-        # A child spawn works in its parent's task dir unless --task-dir is passed.
-        task_dir=requested_task_dir,
+        task_dir=requested_task_dir or inherited.task_dir,
         caller_cwd=payload.caller_cwd,
         goal=requested_goal,
         inherited_overrides=inherited.overrides,
@@ -341,11 +340,25 @@ def spawn_fork_sync(
         requested_agent=requested_agent,
         requested_task_dir=requested_task_dir,
         requested_goal=requested_goal,
-        harness=requested_harness,
+        # The transcript lives in the source's harness: a fork names it the way `-m`
+        # would, so a new model can't route the fork to another harness.
+        harness=requested_harness or inherited.overrides.harness,
     )
     create_input = unresolved_create_input.model_copy(
         update={"project_root": project_root.as_posix()},
     )
+    gone = (
+        _gone_source_task_dir(
+            create_input,
+            runtime_root=runtime_root,
+            project_root=project_root,
+            chat_id=resolved_reference.source_chat_id,
+        )
+        if requested_task_dir is None
+        else None
+    )
+    if gone is not None:
+        return gone
     preparation = run_spawn_create_preparation(
         create_input,
         ctx=ctx,

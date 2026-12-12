@@ -366,8 +366,8 @@ Four flags start a spawn from earlier work. Each takes a spawn ID (`p12`), a cha
 | Flag | What you get | Use it when |
 | --- | --- | --- |
 | `--continue p12 -p "..."` | The same transcript and the same spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
-| `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, keeping its agent, model, requested `--skills`, and explicit effort/approval/sandbox (and for a new primary, its task dir) | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
-| `--fork-fresh p12 -a reviewer -p "..."` | A branch inheriting what `p12` requested (same set as `--from`), with `-m`, `-a` and `--skills` allowed to override | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
+| `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, keeping its agent, model, requested `--skills`, explicit effort/approval/sandbox, and task dir | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
+| `--fork-fresh p12 -a reviewer -p "..."` | A branch inheriting what `p12` requested (same set as `--from`) and its task dir, with `-m`, `-a` and `--skills` allowed to override | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
 | `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` requested (agent, explicit model, requested `--skills`, explicit effort/approval/sandbox, and for a new primary, its task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
 
 `--continue` needs a prompt; without one it exits 1, because resending the original prompt
@@ -392,12 +392,14 @@ Any flag you pass with `--from` (or `--fork-fresh`) overrides that setting. Pass
 (or `-a ""`) picks that agent instead and lets its profile pick the model unless you also pass
 `-m`; effort, approval and sandbox carry only when the source set them explicitly, so profile
 defaults still resolve from the current profile. If the source's agent profile is not available
-in the target project (for example, across projects or after a profile is deleted), Meridian
-warns and falls back to the normal default agent instead of failing. A remote `<machine>/<id>`
+in the target project (for example, across projects or after a profile is deleted), `--from` and
+`--fork-fresh` warn and fall back to the normal default agent instead of failing. A remote `<machine>/<id>`
 source carries only the prompt reference and its work folder by path, not launch settings. A
 new primary inherits the source's same-project task directory (warning and falling back if it
-no longer exists); a child `meridian spawn` keeps its parent's task directory unless you pass
-`--task-dir`. Meridian prints a note listing which settings `--from` inherited.
+no longer exists); a child `meridian spawn --from` keeps its parent's task directory unless you
+pass `--task-dir`. A forked spawn (`--fork`, `--fork-fresh`) works in the source's task directory,
+because its transcript names that checkout's paths; if the directory is gone it fails and says
+how to relocate the session. Meridian prints a note listing which settings `--from` inherited.
 
 A source's work item and task directory attach only in its own project; when you start in
 another project, the new session gets that item's folder by path instead:
