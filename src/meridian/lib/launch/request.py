@@ -62,6 +62,7 @@ class InheritedOverrides(BaseModel):
 
     path: InheritPath | None = None
     agent: str | None = None
+    agent_opt_out: bool = False
     model: str | None = None
     harness: str | None = None
     effort: EffortValue = None

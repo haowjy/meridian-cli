@@ -2,6 +2,32 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.39.0
+
+### `--from` inheritance follows the project, and `-a ""` carries
+
+No action is needed unless a script relies on cross-project `--from` carrying the other
+project's agent or model, or on `--from`/`--fork` of a profile-less session picking up your
+configured default agent.
+
+- **What changed.**
+  - **Project-based `--from` inheritance:** `--from` now carries launch settings (agent, model,
+    harness, and explicit effort, approval and sandbox) whenever the source belongs to the same
+    project — locally or on a saved remote machine (`--from <machine>/<id>`) with the same
+    committed project ID — and carries only the prompt reference when the source is in a
+    different project (locally or remotely). Previously, local cross-project `--from` still
+    inherited launch settings while remote `--from` carried none.
+  - **`-a ""` carries:** a session started with `-a ""` (no agent profile) now keeps that
+    choice on `--from`, `--fork` and `--fork-fresh` instead of picking up `[primary] agent` or
+    another configured default agent. Passing `-a <name>` still overrides it.
+- **What to do.** Pass `-a`, `-m` or other launch flags explicitly when starting from another
+  project's session, or pass `-a <name>` when branching from a `-a ""` session and you want an
+  agent profile.
+- **Why.** Inheritance depends on whether two sessions are in the same project, not which
+  machine ran them, and an explicit `-a ""` is a launch choice like any other agent selection.
+
+See [Pick up earlier work](spawning.md#pick-up-earlier-work).
+
 ## 0.38.0
 
 ### `--from` and forks inherit the source's launch settings

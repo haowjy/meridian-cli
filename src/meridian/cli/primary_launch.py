@@ -49,7 +49,11 @@ from meridian.lib.launch.request import (
 )
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
+from meridian.lib.ops.reference import (
+    ResolvedSessionReference,
+    resolve_from_source,
+    resolve_session_reference,
+)
 from meridian.lib.ops.relocate_gate import (
     copy_checkout_note,
     needs_relocate,
@@ -545,20 +549,21 @@ def run_primary_launch(
     context_source = (
         context_sources[0] if context_sources and context_sources[0].machine is None else None
     )
-    if context_source is not None:
+    if context_sources:
         from_ref_str = fork_resolution.resolved_context_from[0]
-        from_source = resolve_session_reference(project_root, from_ref_str, launching="from")
-        inherited = inherit_launch(
-            from_source,
-            launch_flags,
-            "from",
-            project_root=project_root,
-            source_ref=from_ref_str,
-            surface="primary",
-        )
-        inherited_overrides = inherited.overrides
-        inherited_task_dir = inherited.task_dir
-        continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
+        from_source = resolve_from_source(project_root, from_ref_str, context_sources[0])
+        if from_source is not None:
+            inherited = inherit_launch(
+                from_source,
+                launch_flags,
+                "from",
+                project_root=project_root,
+                source_ref=from_ref_str,
+                surface="primary",
+            )
+            inherited_overrides = inherited.overrides
+            inherited_task_dir = inherited.task_dir
+            continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
     # A fork names its source's harness the way `--harness` would: the transcript lives
     # there, so a new `-m` must not route the fork to another harness.
     requested_harness = (

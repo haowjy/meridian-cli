@@ -17,9 +17,9 @@ from meridian.lib.launch import bundle_adapter
 from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
 from meridian.lib.launch.launch_types import ProvenanceLevel
 from meridian.lib.launch.policies import SurfacePolicyInput, resolve_launch_policy
-from meridian.lib.launch.request import LaunchCompositionSurface
+from meridian.lib.launch.request import InheritedOverrides, LaunchCompositionSurface
 from meridian.lib.launch.resolution import resolve_launch_inputs
-from meridian.lib.ops.reference import resolve_session_reference
+from meridian.lib.ops.reference import resolve_from_source, resolve_session_reference
 from meridian.lib.ops.spawn.context_ref import context_for_machine, resolve_context_ref
 from meridian.lib.state import session_store, spawn_store, work_repository
 from meridian.lib.state.paths import resolve_project_paths
@@ -422,7 +422,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert any("ultra" in w and chat_id in w for w in sanitized.warnings)
     assert any("galactic" in w and chat_id in w for w in sanitized.warnings)
 
-    # 7. Cross-project skips task_dir; gone task_dir warns on --from and preserves path on --fork.
+    # 7. Cross-project carries no launch settings or task_dir; gone task_dir warns on --from and
+    #    preserves path on --fork.
     cross_source = resolve_session_reference(proj_b, chat_id, launching="from")
     cross_from = inherit_launch(
         cross_source,
@@ -432,7 +433,104 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         source_ref=chat_id,
         surface="primary",
     )
+    assert cross_from.overrides == InheritedOverrides()
     assert cross_from.task_dir is None
+    assert cross_from.warnings == ()
+
+    # 8. Remote --from: same committed project carries explicit launch settings (no task_dir);
+    #    different committed project, ad-hoc project, and older remote (launch_settings=None)
+    #    carry nothing.
+    proj_c = tmp_path / "proj-c"
+    proj_c.mkdir()
+    (proj_c / "meridian.toml").write_text("[project]\nid = 'shared-proj'\n", encoding="utf-8")
+    root_c = runtime_root_for(proj_c)
+    spawn_c = str(
+        spawn_store.start_spawn(
+            root_c,
+            chat_id=None,
+            model="claude-sonnet-5-5",
+            agent="explorer",
+            harness="claude",
+            skills=("code", "testing"),
+            prompt="lead",
+            kind="primary",
+            control_root=proj_c.as_posix(),
+            task_cwd=wt.as_posix(),
+            launch_policy_snapshot=snap,
+        ).spawn_id
+    )
+    chat_c = session_store.start_session(
+        root_c,
+        "claude",
+        "native-remote-1",
+        "claude-sonnet-5-5",
+        agent="explorer",
+        skills=("code", "testing"),
+        kind="primary",
+        spawn_id=spawn_c,
+        control_root=proj_c.as_posix(),
+        task_cwd=wt.as_posix(),
+    ).chat_id
+    spawn_store.update_spawn(root_c, spawn_c, chat_id=chat_c)
+    machine_ref = context_for_machine(proj_c, chat_c)
+    assert machine_ref.launch_settings is not None
+    assert machine_ref.launch_settings.agent == "explorer"
+    assert machine_ref.launch_settings.model == "sonnet"
+    assert machine_ref.launch_settings.effort == "high"
+    assert machine_ref.launch_settings.approval == "never"
+    assert machine_ref.launch_settings.sandbox is None
+    assert "field_provenance" not in machine_ref.model_dump(mode="json")["launch_settings"]
+
+    remote_ref = machine_ref.model_copy(update={"machine": "box-b"})
+    same_remote_src = resolve_from_source(proj_c, f"box-b/{chat_c}", remote_ref)
+    assert same_remote_src is not None
+    same_remote = inherit_launch(
+        same_remote_src,
+        LaunchFlags(),
+        "from",
+        project_root=proj_c,
+        source_ref=f"box-b/{chat_c}",
+        surface="primary",
+    )
+    assert same_remote.overrides.agent == "explorer"
+    assert same_remote.overrides.model == "sonnet"
+    assert same_remote.overrides.effort == "high"
+    assert same_remote.overrides.approval == "never"
+    assert same_remote.overrides.sandbox is None
+    assert same_remote.task_dir is None
+
+    diff_remote_src = resolve_from_source(proj_b, f"box-b/{chat_c}", remote_ref)
+    assert diff_remote_src is not None
+    assert (
+        inherit_launch(
+            diff_remote_src,
+            LaunchFlags(),
+            "from",
+            project_root=proj_b,
+            source_ref=f"box-b/{chat_c}",
+            surface="primary",
+        ).overrides
+        == InheritedOverrides()
+    )
+
+    adhoc_remote_ref = context_for_machine(proj_a, chat_id).model_copy(update={"machine": "box-b"})
+    adhoc_remote_src = resolve_from_source(proj_a, f"box-b/{chat_id}", adhoc_remote_ref)
+    assert adhoc_remote_src is not None
+    assert adhoc_remote_src.same_project is False
+    assert (
+        inherit_launch(
+            adhoc_remote_src,
+            LaunchFlags(),
+            "from",
+            project_root=proj_a,
+            source_ref=f"box-b/{chat_id}",
+            surface="primary",
+        ).overrides
+        == InheritedOverrides()
+    )
+
+    older_remote_ref = remote_ref.model_copy(update={"launch_settings": None})
+    assert resolve_from_source(proj_c, f"box-b/{chat_c}", older_remote_ref) is None
 
     gone_dir = tmp_path / "gone-wt"
     gone_source = replace(source, source_execution_cwd=gone_dir.as_posix())
@@ -831,3 +929,64 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert reqs[-1].model_override == "gpt-5"
     assert reqs[-1].harness_override == "codex"
     assert reqs[-1].effort_override == "low"
+
+    # 6. Source with -a "" (agent_opt_out) carries no-profile on --from and --fork despite
+    #    configured default agent; typed -a still overrides it.
+    from dataclasses import replace
+
+    opt_out_snap = snap.model_copy(update={"agent": None, "agent_opt_out": True})
+    opt_out_source = replace(source, source_agent=None, source_launch_policy_snapshot=opt_out_snap)
+    for path in ("from", "fork", "fork-fresh"):
+        inh_opt_out = inherit_launch(
+            opt_out_source,
+            LaunchFlags(),
+            path,
+            project_root=proj,
+            source_ref=chat_id,
+            surface="primary",
+        )
+        assert inh_opt_out.overrides.agent is None
+        assert inh_opt_out.overrides.agent_opt_out is True
+        reqs = stub_bundle_request_and_resolve(
+            monkeypatch,
+            model="claude-sonnet-5-5",
+            harness=HarnessId.CLAUDE,
+            provenance={"model_source": "inherited"},
+        )
+        resolved_opt_out = resolve_launch_policy(
+            SurfacePolicyInput(
+                surface=LaunchCompositionSurface.PRIMARY,
+                catalog=catalog,
+                mars_agents=None,
+                layers=(RuntimeOverrides(), RuntimeOverrides()),
+                config_overrides=RuntimeOverrides(agent="default-agent"),
+                config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
+                harness_registry=registry,
+                inherited_overrides=inh_opt_out.overrides,
+            )
+        )
+        assert reqs[-1].agent is None
+        assert resolved_opt_out.agent_opt_out is True
+        assert any("agent none" in w.message for w in resolved_opt_out.warnings)
+
+        # Typed -a wins over inherited agent_opt_out.
+        reqs = stub_bundle_request_and_resolve(
+            monkeypatch,
+            model="claude-sonnet-5-5",
+            harness=HarnessId.CLAUDE,
+            provenance={"model_source": "inherited"},
+        )
+        resolved_override = resolve_launch_policy(
+            SurfacePolicyInput(
+                surface=LaunchCompositionSurface.PRIMARY,
+                catalog=catalog,
+                mars_agents=None,
+                layers=(RuntimeOverrides(agent="reviewer"), RuntimeOverrides()),
+                config_overrides=RuntimeOverrides(agent="default-agent"),
+                config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
+                harness_registry=registry,
+                inherited_overrides=inh_opt_out.overrides,
+            )
+        )
+        assert reqs[-1].agent == "reviewer"
+        assert resolved_override.agent_opt_out is False
