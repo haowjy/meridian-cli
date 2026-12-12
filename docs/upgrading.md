@@ -11,10 +11,13 @@ starting with your configured defaults instead of the source's choices.
 
 - **What changed.** `meridian --from REF`, `meridian spawn --from REF`, `--fork` and
   `--fork-fresh` now default each setting you leave unset to what the source session chose
-  explicitly: its agent, its explicit model, its requested `--skills`, and its explicit effort,
-  approval and sandbox. Settings the source took from a profile or config default are resolved
-  fresh. Before, `--from` carried only references to the source, and the new session took your
-  config defaults.
+  explicitly: its agent, its explicit model, and its explicit effort, approval and sandbox.
+  `--from` does not carry `--skills` (the new session uses its agent's profile skills plus any
+  `--skills` typed now); `--fork` and `--fork-fresh` with the same agent keep the source's full
+  resolved skill list from its launch snapshot, while `--fork-fresh -a OTHER` uses the new
+  agent's skills. Settings the source took from a profile or config default are resolved fresh.
+  Before, `--from` carried only references to the source, and the new session took your config
+  defaults.
 - **What to do.** Pass the setting you want (`-a`, `-m`, `--effort`, `--approval`, `--sandbox`,
   `--skills`): a typed flag always wins. With `-a` naming a different agent, that agent's
   profile wins over the inherited values for every field it sets. `-a ""` launches with no

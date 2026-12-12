@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal
 
-from meridian.lib.catalog.agent import profile_load_skills
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.launch.fork import require_replayed_agent
@@ -26,30 +25,6 @@ InheritSurface = Literal["primary", "spawn"]
 
 # Provenance levels that represent an explicit request (not a profile or config default).
 _EXPLICIT_PROVENANCE: frozenset[str] = frozenset({"cli", "env", "inherited"})
-
-
-def _source_requested_skills(source: ResolvedSessionReference) -> tuple[str, ...]:
-    """Return only the ad-hoc ``--skills`` requested on *source*, excluding profile skills."""
-
-    snapshot = source.source_launch_policy_snapshot
-    if snapshot is None or not snapshot.skills:
-        return ()
-    profile_skills: set[str] = set()
-    if isinstance(snapshot.agent_profile, dict):
-        # The recorded profile text, not its parsed fields: snapshots written between
-        # the profile's `skills` and `load_skills` fields carry neither.
-        raw_content = snapshot.agent_profile.get("raw_content")
-        if isinstance(raw_content, str):
-            profile_skills.update(profile_load_skills(raw_content))
-        raw_profile = snapshot.agent_profile.get("load_skills")
-        if isinstance(raw_profile, (list, tuple)):
-            raw_items = cast("Sequence[object]", raw_profile)
-            profile_skills.update(str(item).strip() for item in raw_items if str(item).strip())
-    return tuple(
-        skill.strip()
-        for skill in snapshot.skills
-        if skill.strip() and skill.strip() not in profile_skills
-    )
 
 
 @dataclass(frozen=True)
@@ -86,10 +61,12 @@ def inherit_launch(
     """Resolve inherited launch defaults from *source* under *flags* for *path*.
 
     Defaults are what *source* explicitly requested (agent, requested model token,
-    ``--skills``, and effort/approval/sandbox where ``field_provenance`` marks them as
-    flag/env/inherited; with no per-field record, agent and model only, plus fork's fixed
-    harness and checkout). Policy resolution ranks typed flags above the returned
-    ``overrides`` and builds the ``Inherited from ...`` note from final provenance.
+    and effort/approval/sandbox where ``field_provenance`` marks them as flag/env/inherited;
+    with no per-field record, agent and model only, plus fork's fixed harness and checkout).
+    ``--from`` does not carry skills; ``--fork`` and ``--fork-fresh`` with the same agent
+    keep the source's full resolved skill list from its launch snapshot so the forked
+    transcript's system prompt stays intact. Policy resolution ranks typed flags above the
+    returned ``overrides`` and builds the ``Inherited from ...`` note from final provenance.
     """
 
     norm_agent = present(flags.agent)
@@ -216,11 +193,20 @@ def inherit_launch(
             else:
                 inherited_model = source_model
 
-    # 4. Requested --skills (never re-pin profile skills; additive with a new agent's profile;
-    #    with no per-field record, carry agent and model only)
-    inherited_skills = (
-        _source_requested_skills(source) if has_provenance and not agent_fell_back else ()
+    # 4. Skills: --from never carries skills; forks with the same agent keep the source's full
+    #    resolved skill list from its launch snapshot (the conversation was built with them).
+    same_agent = not agent_fell_back and (
+        not agent_overridden
+        or (
+            not flags.agent_opt_out
+            and norm_agent is not None
+            and source_agent is not None
+            and norm_agent.casefold() == source_agent.casefold()
+        )
     )
+    inherited_skills: tuple[str, ...] = ()
+    if path in ("fork", "fork-fresh") and same_agent and snapshot is not None and snapshot.skills:
+        inherited_skills = tuple(skill.strip() for skill in snapshot.skills if skill.strip())
 
     # 5. Effort, approval, sandbox (only when explicitly requested on source)
     inherited_effort: str | None = None

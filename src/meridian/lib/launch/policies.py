@@ -31,7 +31,6 @@ from meridian.lib.core.permission_policy import (
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
-from meridian.lib.harness.bundle import get_launch_ports
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.ops.mars import MarsAgentInventory
 from meridian.plugin_api.types import SpawnKind
@@ -436,9 +435,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         else requested_agent or inherited_agent or configured_default_agent
     )
     explicit_skills = dedupe_skill_names(surface.requested_skills)
-    inherited_skills = (
-        () if explicit_skills else dedupe_skill_names(surface.inherited_overrides.skills)
-    )
+    inherited_skills = dedupe_skill_names(surface.inherited_overrides.skills)
 
     def ask_for_bundle(
         agent: str | None,
@@ -446,7 +443,6 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         _BundleRouting,
         dict[str, AliasEntry],
         bundle_adapter.BundleResult,
-        CompositionWarning | None,
     ]:
         routing = _resolve_bundle_routing(
             surface=surface, agent_routing=configured_agent_routing(agent)
@@ -471,37 +467,20 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                 explicit_user_overrides.sandbox or surface.inherited_overrides.sandbox
             ),
             network_overrides=surface.network_overrides,
-            extra_skills=explicit_skills or inherited_skills,
+            extra_skills=dedupe_skill_names((*inherited_skills, *explicit_skills)),
             no_refresh_models=surface.models_readonly,
         )
         bundle = bundle_adapter.request_and_resolve(
             bundle_request,
             harness_registry=surface.harness_registry,
         )
-        warning: CompositionWarning | None = None
-        if inherited_skills and surface.surface == LaunchCompositionSurface.PRIMARY:
-            ports = get_launch_ports(bundle.harness).plugin_primary
-            reason = ports.refused_options.get("--skills") if ports is not None else None
-            if reason is not None:
-                # Recompile without the extra requests: Mars decides what the profile
-                # loads or offers on demand, including any overlap with those requests.
-                bundle = bundle_adapter.request_and_resolve(
-                    replace(bundle_request, extra_skills=()),
-                    harness_registry=surface.harness_registry,
-                )
-                warning = CompositionWarning(
-                    code="inherited_skills_dropped",
-                    message=(
-                        f"Skipped inherited --skills ({', '.join(inherited_skills)}): {reason}."
-                    ),
-                )
-        return routing, alias_catalog, bundle, warning
+        return routing, alias_catalog, bundle
 
     # Mars resolves the agent by name and the profile read here is the file it chose, so the
     # two never disagree about which profile runs.
     profile_warning: str | None = None
     try:
-        routing, alias_catalog, bundle_result, skill_warning = ask_for_bundle(agent)
+        routing, alias_catalog, bundle_result = ask_for_bundle(agent)
     except MarsAgentNotFoundError:
         if configured_default_agent is None:
             raise
@@ -509,7 +488,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             f"Configured agent profile '{agent}' is unavailable; running without an agent profile."
         )
         agent = None
-        routing, alias_catalog, bundle_result, skill_warning = ask_for_bundle(agent)
+        routing, alias_catalog, bundle_result = ask_for_bundle(agent)
     profile = (
         parse_agent_profile(Path(bundle_result.agent_source_path).expanduser())
         if bundle_result.agent_source_path is not None
@@ -608,8 +587,6 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             model_warning=bundle_model_warning,
         )
     )
-    if skill_warning is not None:
-        policy_warnings.append(skill_warning)
     if inherited:
         policy_warnings.append(
             CompositionWarning(
@@ -693,7 +670,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     inherited_note = _format_inherited_note(
         source_label=surface.inherited_overrides.source_label,
         inherited_agent=inherited_agent if agent == inherited_agent else None,
-        inherited_skills=inherited_skills if skill_warning is None else (),
+        inherited_skills=inherited_skills,
         inherited_task_dir=surface.inherited_overrides.task_dir,
         policy=resolved,
     )
