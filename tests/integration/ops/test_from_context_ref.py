@@ -366,6 +366,29 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert legacy.overrides.approval is None
     assert legacy.skills == ()
 
+    # 5b. A snapshot whose profile dict predates `load_skills`: the recorded profile text
+    # names the profile's skills, so only the requested one carries.
+    pre_load_skills_snap = source.source_launch_policy_snapshot
+    assert pre_load_skills_snap is not None
+    pre_load_skills_snap = pre_load_skills_snap.model_copy(
+        update={
+            "skills": ("code", "testing"),
+            "agent_profile": {
+                "name": "explorer",
+                "raw_content": "---\nname: explorer\nskills: [code]\n---\nbody\n",
+            },
+        }
+    )
+    pre_load_skills = inherit_launch(
+        replace(source, source_launch_policy_snapshot=pre_load_skills_snap),
+        LaunchFlags(),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="spawn",
+    )
+    assert pre_load_skills.skills == ("testing",)
+
     # 6. Missing profile warns and falls back; cross-project skips task_dir; gone task_dir warns.
     cross_source = replace(
         resolve_session_reference(proj_b, chat_id, launching="from"),

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
+from meridian.lib.catalog.agent import profile_load_skills
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
@@ -38,12 +39,15 @@ def _source_requested_skills(source: ResolvedSessionReference) -> tuple[str, ...
         return ()
     profile_skills: set[str] = set()
     if isinstance(snapshot.agent_profile, dict):
+        # The recorded profile text, not its parsed fields: snapshots written between
+        # the profile's `skills` and `load_skills` fields carry neither.
+        raw_content = snapshot.agent_profile.get("raw_content")
+        if isinstance(raw_content, str):
+            profile_skills.update(profile_load_skills(raw_content))
         raw_profile = snapshot.agent_profile.get("load_skills")
-        if raw_profile is None:
-            raw_profile = snapshot.agent_profile.get("skills")
         if isinstance(raw_profile, (list, tuple)):
             raw_items = cast("Sequence[object]", raw_profile)
-            profile_skills = {str(item).strip() for item in raw_items if str(item).strip()}
+            profile_skills.update(str(item).strip() for item in raw_items if str(item).strip())
     return tuple(
         skill.strip()
         for skill in snapshot.skills
