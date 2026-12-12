@@ -60,10 +60,12 @@ The CLI uses a single candidate for the normal resume line and returns the harne
 status. Primary output is skipped if its original stdout terminal hung up. Startup and
 row creation are shared with runner-owned primaries (`run_harness_process` with
 `runner_pid=None`): `--work`, `--from`, `--task-dir`, prompt, lineage, and policy snapshot
-are recorded once on the launcher-held row, and `_MERIDIAN_AGY_ADOPT` hands that spawn ID to
-the plugin so it binds agy's first conversation to the existing row and serves its control
-socket, idle sidecar and child-result watcher. The plugin binds under the launcher's session
-generation and startup attempt, so the model selection the launcher recorded belongs to the
+are recorded once on the launcher-held row, and `_MERIDIAN_AGY_ADOPT` hands that spawn ID
+with the launcher's PID and birth token (`<spawn_id>:<pid>:<birth>`) to the plugin so only
+the `agy` process whose parent is that launcher binds its first conversation to the existing
+row and serves its control socket, idle sidecar and child-result watcher. A nested `agy`
+inherits the variable but its parent is the outer `agy`, so it gets its own row. The plugin
+binds under the launcher's session generation and startup attempt, so the model selection the launcher recorded belongs to the
 conversation. A conversation another chat already owns is not adopted: the plugin reopens
 that chat's row as for plain `agy`, the launcher's row ends without a conversation, and the
 resume line names the reopened chat.

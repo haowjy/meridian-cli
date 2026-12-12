@@ -347,8 +347,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _internal_handle(
         "_MERIDIAN_AGY_ADOPT",
-        "Primary spawn ID created and held by a `meridian agy` launcher; the agy plugin "
-        "binds its first conversation to that row instead of creating a new one.",
+        "Primary spawn ID and launcher PID/birth (`<spawn_id>:<pid>:<birth>`) held by a "
+        "`meridian agy` launcher; only an agy process whose parent matches that launcher "
+        "adopts the row.",
         child=False,
     ),
     _public_handle("MERIDIAN_SESSION_ROLE", "Meridian launch role: primary or spawn."),

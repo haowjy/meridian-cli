@@ -15,10 +15,13 @@ from meridian.lib.harness.agy.hook import run_hook
 from meridian.lib.harness.agy.mcp_server import root_conversation
 from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
+    ADOPT_ENV,
     agy_root,
     asked_path,
     busy_path,
+    format_adopt_handle,
     inflight_path,
+    is_safe_id,
     process_dir,
     read_json,
     request_path,
@@ -695,3 +698,70 @@ def test_hook_warns_without_overwriting_a_conflicting_mcp_server(
         'expected command "meridian" with args ["harness-mcp", "agy"]'
         in (agy_root() / "hook-errors.log").read_text()
     )
+
+
+def test_adopt_handle_requires_matching_launcher_parent(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handle = format_adopt_handle("p1", launcher_pid=os.getppid())
+    assert not is_safe_id(handle)
+    monkeypatch.setenv(ADOPT_ENV, handle)
+
+    run_hook("SessionStart", os.getpid(), _payload("c1", agy_home, cwd=str(agy_home)))
+
+    proc_dir = process_dir(os.getpid())
+    assert proc_dir is not None
+    request = read_json(request_path(proc_dir, "c1"))
+    assert request is not None
+    assert request.get("adopt_spawn_id") == "p1"
+
+
+@pytest.mark.parametrize(
+    "handle",
+    [
+        "nonexistent:notapid:birth",
+        "../bad:1:2",
+        "p1:{ppid}:wrongbirth",
+    ],
+)
+def test_adopt_handle_ignores_non_matching_or_malformed_handles(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch, handle: str
+) -> None:
+    monkeypatch.setenv(ADOPT_ENV, handle.format(ppid=os.getppid()))
+
+    run_hook("SessionStart", os.getpid(), _payload("c1", agy_home, cwd=str(agy_home)))
+
+    proc_dir = process_dir(os.getpid())
+    assert proc_dir is not None
+    request = read_json(request_path(proc_dir, "c1"))
+    assert request is not None
+    assert "adopt_spawn_id" not in request
+
+
+def test_adopt_handle_rejects_nested_agy_parent(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate a nested agy whose parent is not the launcher that issued the handle.
+    monkeypatch.setenv(ADOPT_ENV, format_adopt_handle("p1", launcher_pid=os.getpid()))
+
+    run_hook("SessionStart", os.getpid(), _payload("c1", agy_home, cwd=str(agy_home)))
+
+    proc_dir = process_dir(os.getpid())
+    assert proc_dir is not None
+    request = read_json(request_path(proc_dir, "c1"))
+    assert request is not None
+    assert "adopt_spawn_id" not in request
+
+
+def test_adopt_handle_falls_back_for_plain_spawn_id(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ADOPT_ENV, "p1")
+
+    run_hook("SessionStart", os.getpid(), _payload("c1", agy_home, cwd=str(agy_home)))
+
+    proc_dir = process_dir(os.getpid())
+    assert proc_dir is not None
+    request = read_json(request_path(proc_dir, "c1"))
+    assert request is not None
+    assert request.get("adopt_spawn_id") == "p1"

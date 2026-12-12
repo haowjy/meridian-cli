@@ -135,9 +135,9 @@ class PluginPrimaryPorts:
     refused_passthrough: Mapping[str, str]
     # Read the candidate chats while the exited harness PID still belongs to this launch.
     resume_chats: Callable[[int], tuple[str, ...]]
-    # Primary spawn ID created and held by the launcher for the plugin to bind its first
-    # conversation to.
-    adopt_row_env: str
+    # The environment that hands the launcher-held primary spawn ID to the plugin, so it binds
+    # the launched process's first conversation to that row. Called in the launcher process.
+    adopt_row_env: Callable[[str], Mapping[str, str]]
 
 
 @dataclass(frozen=True)
