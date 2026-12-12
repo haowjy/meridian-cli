@@ -297,8 +297,9 @@ same transcript reader as interactive sessions.
   `primary_meta.json` (`activity` only: an agy row has no runner and no other field); a failed
   write is logged to stderr and retried at the next poll. On each turn end the sensor reads the
   transcript past the persisted offset in `proc_dir/sensor/<conversation>.json` (initialized from
-  `requests/<conversation>.json`'s `initial_offset`—`segment.end` on `SessionStart`,
-  `segment.open_turn_offset` on `PreInvocation`—or `after_last_complete_turn` if absent; a
+  `requests/<conversation>.json`'s `initial_offset` (`segment.open_turn_offset`, because
+  `agy` fires `SessionStart` after writing the launch turn's `USER_INPUT` step) or
+  `after_last_complete_turn` if absent; a
   transcript that shrank resets to `after_last_complete_turn` and fast-forwards the injection
   journal instead of replaying from byte 0). A step with `type` `USER_INPUT` and `source`
   `USER_EXPLICIT` is a typed prompt: a return, with its `created_at` as `returned_at_ms`. A

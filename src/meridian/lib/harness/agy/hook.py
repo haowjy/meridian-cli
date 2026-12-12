@@ -108,7 +108,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
         with turn_queue.hold(conversation, wait=turn_queue.HOOK_LOCK_WAIT_SECONDS) as acquired:
             if not acquired:
                 return None
-            request = _register(proc_dir, conversation, payload, registration, event=event)
+            request = _register(proc_dir, conversation, payload, registration)
         for warning in ensure_user_settings(agy_user_settings()):
             _log_error(warning)
     if request.get("role") == "subagent":
@@ -333,8 +333,6 @@ def _register(
     conversation: str,
     payload: dict[str, Any],
     segment: Segment,
-    *,
-    event: str = "PreInvocation",
 ) -> dict[str, Any]:
     """Write this conversation's request file: its marker, and what the server will adopt."""
 
@@ -363,7 +361,7 @@ def _register(
         "agent": _conversation_agent(segment),
         "approval": approval,
         "continue_spawn_id": os.environ.get(CONTINUE_ENV),
-        "initial_offset": segment.end if event == "SessionStart" else segment.open_turn_offset,
+        "initial_offset": segment.open_turn_offset,
         "registered_at": time.time(),
     }
     if adopt_spawn_id is not None:
