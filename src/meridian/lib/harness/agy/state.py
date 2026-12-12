@@ -383,6 +383,46 @@ def is_safe_id(value: object) -> bool:
     return isinstance(value, str) and _is_safe_id(value)
 
 
+def format_adopt_handle(spawn_id: str, launcher_pid: int | None = None) -> str:
+    """Encode ``spawn_id`` with the launcher's PID and birth token for ``ADOPT_ENV``."""
+
+    pid = os.getpid() if launcher_pid is None else launcher_pid
+    birth = process_birth(pid)
+    return spawn_id if birth is None else f"{spawn_id}:{pid}:{birth}"
+
+
+def resolve_adopt_spawn_id(raw: str | None, agy_pid: int) -> str | None:
+    """Decode ``ADOPT_ENV`` and verify ``agy_pid`` is a direct child of that launcher.
+
+    A plain spawn ID without launcher identity falls back to today's behavior; malformed
+    values return ``None`` without raising.
+    """
+
+    if not raw:
+        return None
+    if ":" not in raw:
+        return raw if is_safe_id(raw) else None
+    parts = raw.split(":")
+    if len(parts) != 3:
+        return None
+    spawn_id, pid_text, launcher_birth = parts
+    if not is_safe_id(spawn_id) or not launcher_birth:
+        return None
+    try:
+        launcher_pid = int(pid_text)
+    except ValueError:
+        return None
+    if launcher_pid <= 0:
+        return None
+    identity = process_parent_and_birth(agy_pid)
+    if identity is None:
+        return None
+    parent_pid, _ = identity
+    if parent_pid != launcher_pid or process_birth(parent_pid) != launcher_birth:
+        return None
+    return spawn_id
+
+
 __all__ = [
     "ADOPT_ENV",
     "AGENT_ENV",
@@ -403,6 +443,7 @@ __all__ = [
     "child_stamp_path",
     "conversation_present",
     "delivers_agents",
+    "format_adopt_handle",
     "inbox_path",
     "inbox_stamp_path",
     "inflight_path",
@@ -421,6 +462,7 @@ __all__ = [
     "read_seen_offset",
     "read_sensor_state",
     "request_path",
+    "resolve_adopt_spawn_id",
     "row_path",
     "seen_path",
     "sensor_state_path",

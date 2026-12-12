@@ -122,6 +122,10 @@ def _no_event_sinks(launch: LaunchPaths) -> tuple[Callable[[RawHarnessEvent], No
     return ()
 
 
+def _plain_adopt_handle(spawn_id: str) -> str:
+    return spawn_id
+
+
 @dataclass(frozen=True)
 class PluginPrimaryPorts:
     """Preparation and exit attribution for a plugin-held primary.
@@ -138,6 +142,8 @@ class PluginPrimaryPorts:
     # Primary spawn ID created and held by the launcher for the plugin to bind its first
     # conversation to.
     adopt_row_env: str
+    # Format the adopt-row env value for the current launcher process.
+    adopt_handle: Callable[[str], str] = _plain_adopt_handle
 
 
 @dataclass(frozen=True)
