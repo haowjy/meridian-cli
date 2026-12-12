@@ -106,7 +106,7 @@ def _run(
     script: list[Step],
     *,
     keepwarm_on: bool = True,
-    work_item: bool = False,
+    reminder: bool = False,
     pings: int = 3,
     warn_minutes: int = 3,
 ) -> Sender:
@@ -115,10 +115,10 @@ def _run(
         "warn_minutes": warn_minutes,
         "keepwarm": keepwarm_on,
         "keepwarm_pings": pings,
+        "state_reminder": reminder,
     }
     config = MeridianConfig.model_validate({"harness": {"agy": {"idle": idle_config}}})
     svc, clock, _, sender = service(config=config, clock=IdleClock(start=1_000))
-    svc._has_work_item = lambda: work_item  # type: ignore[method-assign]
     ctx = SimpleNamespace(
         harness_id="agy",
         harness_session_id=SESSION,
@@ -200,7 +200,7 @@ def test_compaction_reports_its_outcome(
 ) -> None:
     sensor = Sensor(outcome)
     sensor.busy_after_send = busy
-    _run(sensor, [TYPED, WARN, _COMPACT_REPLY, COMPACT, TURN], work_item=True)
+    _run(sensor, [TYPED, WARN, _COMPACT_REPLY, COMPACT, TURN], reminder=True)
 
     assert sensor.sent == [("reminder", True)]
     assert sensor.compactions == (0 if busy else 1)
@@ -226,13 +226,13 @@ def test_cancelled_compaction_notifies_only_if_the_user_did_not_return(
             raise AssertionError("compaction not cancelled")
 
     sensor = Interrupted()
-    _run(sensor, [TYPED, WARN, _COMPACT_REPLY, (10, "event")], work_item=True)
+    _run(sensor, [TYPED, WARN, _COMPACT_REPLY, (10, "event")], reminder=True)
     assert sensor.compactions == 1
     assert sensor.notices == notices
 
 
 class PromptOptions(TypedDict, total=False):
-    work_item: bool
+    reminder: bool
     keepwarm_on: bool
     warn_minutes: int
     busy: bool
@@ -266,14 +266,14 @@ _WAIT_REPLY = _turn(replies=("Still waiting.",))
             [TYPED, WARN, TURN, PING, TURN, PING, TURN],
             [_REMINDER, _PING, _PING],
             None,
-            {"work_item": True},
+            {"reminder": True},
             id="reminder-first-slot",
         ),
         pytest.param(
             [TYPED, WARN, _WAIT_REPLY, TURN],
             [("reminder", False)],
             EXHAUSTED,
-            {"work_item": True, "keepwarm_on": False},
+            {"reminder": True, "keepwarm_on": False},
             id="reminder-only",
         ),
         pytest.param(
@@ -287,7 +287,7 @@ _WAIT_REPLY = _turn(replies=("Still waiting.",))
             [TYPED, WARN, TURN, PING, TURN, PING, TURN, PING, TURN],
             [_REMINDER, _REMINDER, _PING, _PING],
             None,
-            {"work_item": True, "refuse_first": True},
+            {"reminder": True, "refuse_first": True},
             id="refused-reminder-owed",
         ),
         pytest.param(
@@ -301,7 +301,7 @@ _WAIT_REPLY = _turn(replies=("Still waiting.",))
             [TYPED, (540, "stage"), TURN],
             [],
             "It is too late to send an idle prompt before the cache goes cold.",
-            {"work_item": True, "warn_minutes": 1},
+            {"reminder": True, "warn_minutes": 1},
             id="too-late",
         ),
     ],
@@ -315,7 +315,7 @@ def test_idle_prompt_order_and_budget(
     _run(
         sensor,
         script,
-        work_item=options.get("work_item", False),
+        reminder=options.get("reminder", False),
         keepwarm_on=options.get("keepwarm_on", True),
         warn_minutes=options.get("warn_minutes", 3),
     )

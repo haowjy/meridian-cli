@@ -44,7 +44,6 @@ def test_env_values_meet_the_constraints_file_values_do() -> None:
 def test_a_warning_that_acts_answers_the_push_for_the_rest_of_the_stretch() -> None:
     config = MeridianConfig.model_validate({"harness": {"agy": {"idle": {"ttl_seconds": 1200}}}})
     idle, clock, store, sender = service(config=config)
-    idle._has_work_item = lambda: False  # type: ignore[method-assign]
     clock.value = 1_000_000
     armed = idle.arm(
         harness="agy", session="c1", implies_return=True, turn_id="1", returned_at_ms=970_000

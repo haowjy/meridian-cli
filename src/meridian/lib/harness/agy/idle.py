@@ -58,9 +58,10 @@ _KEEPWARM_PING = (
 )
 _STATE_REMINDER = (
     "[Meridian] State reminder. This turn keeps your prompt cache warm while the user is "
-    "away; it is about to expire. Run `meridian work show` and update the work item's "
-    "recorded state in place: status, decisions with their reasons, open questions, promises "
-    "to other sessions, where you stopped. If nothing changed, write nothing to the work item. "
+    "away; it is about to expire. Run `meridian work show`. If this session has a work item, "
+    "update its recorded state in place: status, decisions with their reasons, open questions, "
+    "promises to other sessions, where you stopped. If nothing changed, or there is no work "
+    "item, write nothing. "
     f"{_RESTART_WATCHER}"
 )
 
@@ -79,9 +80,9 @@ def prompt_text(
     choices: list[str] = []
     if compact_offered:
         choices.append(
-            "- compact-now: the work item now holds what you need to resume. Meridian compacts "
-            "the conversation now, while the cache is warm, and the user returns to a small "
-            "context. Choose it only after the update above."
+            "- compact-now: what you need to resume is recorded, or fits in the compaction "
+            "summary. Meridian compacts the conversation now, while the cache is warm, and the "
+            "user returns to a small context. Choose it only after the update above."
         )
     if stop_offered:
         choices.append(

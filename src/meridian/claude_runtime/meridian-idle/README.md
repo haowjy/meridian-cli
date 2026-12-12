@@ -32,7 +32,7 @@ table omits that common flag for readability.
 | `classic.Notification` with `notification_type = "permission_prompt"` | `meridian idle needs-permission --harness claude --message <text>` | Claude reports that a main-loop or background-subagent permission prompt is still unanswered. Meridian forwards one stateless `notify.needs_permission` notice; other notification types are ignored. |
 | `prompt.submit` or `command.run` with origin `composer` (or `bridge`, the user's phone) | `meridian idle return --harness claude --session <id> --user-prompt` | The user is back. Timers are cancelled first, synchronously. |
 | timer: push, warn | `meridian idle fire push\|warn …` | Core sends the notification itself. The mod only reports that the timer fired. |
-| `fire warn` answers `act` with `remind: true` | `$.prompt.submit` (state reminder) | The cache warning fired and core wants the work item's state brought up to date. See State reminder. |
+| `fire warn` answers `act` with `remind: true` | `$.prompt.submit` (state reminder) | The cache warning fired and core wants the session's recorded state brought up to date. See State reminder. |
 | `fire warn` answers `act` without `remind`, keepwarm on | `$.prompt.submit` (ping 1) | The cache warning fired and the user opted in: keep the cache warm. See Keepwarm. |
 | `turn.start`, `turn.complete`, `tool.check` (main loop) | none beyond the above | Find the ping's or reminder's turn by its nonce, read its reply, and deny tools that change anything while a ping runs. |
 | `prompt.edit`, `prompt.change`, `turn.complete` (main loop) | none | Remember when the prompt box was last touched or a turn last ended, so every injected prompt waits for a quiet box. |
@@ -63,11 +63,13 @@ it. It does not count as a return.
 A lead that sits idle until its cache expires may leave its work item behind the
 conversation. When the cache warning acts, core answers `fire warn` with
 `remind: true` if `[idle] state_reminder` (default on; `[harness.claude.idle]`
-overrides it) is on and the session has a work item. Core owns that decision, so
+overrides it) is on, whether or not the session has a work item. Core owns that decision, so
 the mod reads no setting for it and takes `remind` as it comes. The mod then submits one
 plugin prompt, `[meridian-idle state-reminder <nonce>]`, that asks the model to
-update the work item's recorded state in place (`meridian work show`
-lists it), replacing what is stale and writing nothing if it is current, and end its turn. Non-interactive and subagent sessions
+update its work item's recorded state in place (`meridian work show`
+lists it), replacing what is stale and writing nothing if it is current or there is no work
+item, and end its turn. Without a work item the reminder still offers `compact-now`: the
+compaction summary then carries what resuming needs. Non-interactive and subagent sessions
 never reach it.
 
 It is sent like a ping, with the same guards: a quiet prompt box, the cold-cache
@@ -105,7 +107,6 @@ offers a choice, the reply's last line selects it:
 
 Pings do not offer `compact-now` and ignore it: they change nothing, so the
 state the model weighed at the reminder is the state it would weigh again.
-Without a work item core sends no reminder, so there is no compaction either.
 
 On `turn.complete` of the reminder's turn (reason `answer`) with `compact-now`
 the mod ends the stretch's prompts first (so no ping or chained timer races the
@@ -117,7 +118,7 @@ turns. The reminder's turn has just warmed the cache, so the wait ends a chained
 and another compaction pauses it. It gives up, with the reason in the log, when the
 user came back (also during the reminder's turn), a main-loop turn is running (a task
 notification woke the session), or another compaction landed meanwhile. Then it calls
-`$.session.compact` with instructions to keep what the work item does not
+`$.session.compact` with instructions to keep what the work item, if any, does not
 hold (the user's latest requests, what is not yet recorded, where the
 conversation stopped). The call runs outside the CLI queue, since it can take a
 minute. The log ends `compacted`, `compaction skipped: <why>` (a hook vetoed it)

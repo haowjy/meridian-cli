@@ -570,11 +570,10 @@ another harness. Meridian uses only agy's supported CLI; it does not read its cr
 
 ### Idle notices and keepwarm
 
-When agy's cache warning fires, the state reminder asks the model to update the attached
-work item. To turn off the reminder and its `compact-now` choice, set
+When agy's cache warning fires, the state reminder asks the model to update its work item,
+if it has one, and can offer `compact-now`. To turn off the reminder and its `compact-now` choice, set
 `state_reminder = false` under `[harness.agy.idle]`.
 
-To try it, ask agy to run `meridian work start "Track this fix"` through its Meridian tool.
 Whether you start with `meridian agy` or plain `agy` with the Meridian plugin, the reminder
 offers `compact-now` only if the latest response's input reaches `compact_min_tokens`
 (100,000 by default). Set `compact_min_tokens = 50000` under `[harness.agy.idle]` to
@@ -623,7 +622,7 @@ warning inside 300 s):
 enabled = true        # false turns off the push and the warning
 ttl_seconds = 1800    # optional: fixed override for all models instead of per-model detection
 warn_minutes = 3      # warn this long before it ends (overrides [idle] warn_minutes)
-state_reminder = true # at the warning, ask the model to update the work item
+state_reminder = true # at the warning, ask the model to update its work item and offer compaction
 keepwarm = false      # true: keep the cache warm with Meridian messages after the warning
 keepwarm_pings = 3    # at most this many per stretch (the reminder takes the first)
 ```

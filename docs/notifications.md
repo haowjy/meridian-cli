@@ -173,7 +173,7 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `late_fire_tolerance_seconds` | `120` | `MERIDIAN_IDLE_LATE_FIRE_TOLERANCE_SECONDS` | Skip a timer that fires this late |
 | `keepwarm` | `false` | `MERIDIAN_IDLE_KEEPWARM` | Start an interactive primary with keepwarm on |
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
-| `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state in its work item |
+| `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state and offer compaction (Claude and agy) |
 | `compact_min_tokens` | `100000` | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
 
 Per harness, seven keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
@@ -219,13 +219,13 @@ can still wake the session.
 
 `state_reminder` makes the warning ask the model to bring its work item up to date (status,
 decisions with reasons, open questions, promises, where it stopped), so a resume days later
-starts from current records. It is sent once per stretch, only when the session has a work
-item. Claude waits for an empty prompt box; agy relies on the same background watcher
+starts from current records. It is sent once per stretch. A session without a work item
+gets it too: it writes nothing, but can still choose `compact-now`. Claude waits for an empty prompt box; agy relies on the same background watcher
 that wakes it for messages and child results. With keepwarm on, the reminder counts as
 the first of `keepwarm_pings`. With keepwarm off, the reminder is the only idle prompt.
 
 If the reminder offers a choice, the model answers with it on the last line after updating
-the work item:
+the work item, if it has one:
 
 - `compact-now` ends the stretch's prompts and asks the harness to compact while the cache
   is warm. Claude and agy offer it when the latest response reports at least
@@ -238,7 +238,7 @@ the work item:
 
 When agy's idle prompts end, Meridian tells the model why the watcher is stopping, even
 if its `compact-now` attempt was skipped, the last prompt's turn had no text reply,
-or the warning couldn't send a reminder or ping. Messages and finished spawns no longer
+or the warning had no reminder or ping to send. Messages and finished spawns no longer
 wake that session. Type another prompt to restart the watcher.
 See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an example.
 
