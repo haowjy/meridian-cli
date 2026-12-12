@@ -307,12 +307,13 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
     assert inherited.overrides.skills == ("testing",)
+    assert inherited.overrides.source_label == chat_id
+    assert inherited.overrides.task_dir == wt.resolve().as_posix()
     assert inherited.task_dir == wt.resolve().as_posix()
     assert inherited.warnings == ()
-    assert inherited.note is not None and f"Inherited from {chat_id}:" in inherited.note
 
     # 2. Child spawn --from: does NOT inherit source task_dir (uses parent's task dir),
-    #    and names the ref the caller typed (spawn_id) in the note.
+    #    and records the ref the caller typed (spawn_id) as source_label.
     child = inherit_launch(
         source,
         LaunchFlags(),
@@ -323,10 +324,11 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert child.overrides.agent == "explorer"
     assert child.overrides.model == "sonnet"
+    assert child.overrides.source_label == spawn_id
+    assert child.overrides.task_dir is None
     assert child.task_dir is None
-    assert child.note is not None and f"Inherited from {spawn_id}:" in child.note
 
-    # 2b. A forked child keeps the source's checkout: its transcript names that checkout's paths.
+    # 2b. Both primary and spawn forks keep the source's checkout as task_dir.
     forked_child = inherit_launch(
         source,
         LaunchFlags(),
@@ -338,16 +340,16 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert forked_child.task_dir is not None
     assert Path(forked_child.task_dir).resolve() == wt.resolve()
 
-    # 2c. A passed `--approval default` stops the source's approval.
-    default_approval = inherit_launch(
+    forked_primary = inherit_launch(
         source,
-        LaunchFlags(approval="default"),
-        "from",
+        LaunchFlags(),
+        "fork",
         project_root=proj_a,
         source_ref=chat_id,
-        surface="spawn",
+        surface="primary",
     )
-    assert default_approval.overrides.approval is None
+    assert forked_primary.task_dir is not None
+    assert Path(forked_primary.task_dir).resolve() == wt.resolve()
 
     # 3. Explicit -a naming a different agent drops fields declared by the new agent's profile
     #    (coder sets model and effort) while keeping unset ones (approval) and additive skills.
@@ -479,7 +481,18 @@ def test_from_inherits_launch_settings_and_respects_overrides(
 
     gone_dir = tmp_path / "gone-wt"
     gone_source = replace(source, source_execution_cwd=gone_dir.as_posix())
-    gone_result = inherit_launch(
+    gone_from = inherit_launch(
+        gone_source,
+        LaunchFlags(),
+        "from",
+        project_root=proj_a,
+        source_ref=chat_id,
+        surface="primary",
+    )
+    assert gone_from.task_dir is None
+    assert any("no longer exists" in w for w in gone_from.warnings)
+
+    gone_fork = inherit_launch(
         gone_source,
         LaunchFlags(),
         "fork",
@@ -487,5 +500,5 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         source_ref=chat_id,
         surface="primary",
     )
-    assert gone_result.task_dir is None
-    assert any("no longer exists" in w for w in gone_result.warnings)
+    assert gone_fork.task_dir == gone_dir.as_posix()
+    assert gone_fork.warnings == ()

@@ -671,7 +671,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     provenance_overrides = dict(routing.provenance_overrides)
     provenance_overrides.update(execution_policy_provenance_overrides)
 
-    return bundle_adapter.bundle_to_resolved_policy(
+    resolved = bundle_adapter.bundle_to_resolved_policy(
         bundle=bundle_result,
         profile=profile,
         resolved_skills=resolved_skills,
@@ -690,6 +690,59 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         skill_delivery=surface.config.experimental.skill_delivery,
         provenance_overrides=provenance_overrides or None,
     )
+    inherited_note = _format_inherited_note(
+        source_label=surface.inherited_overrides.source_label,
+        inherited_agent=inherited_agent if agent == inherited_agent else None,
+        inherited_skills=inherited_skills if skill_warning is None else (),
+        inherited_task_dir=surface.inherited_overrides.task_dir,
+        policy=resolved,
+    )
+    if inherited_note is not None:
+        resolved = replace(
+            resolved,
+            warnings=(
+                *resolved.warnings,
+                CompositionWarning(code="inherited_launch_settings", message=inherited_note),
+            ),
+        )
+    return resolved
+
+
+def _format_inherited_note(
+    *,
+    source_label: str | None,
+    inherited_agent: str | None,
+    inherited_skills: tuple[str, ...],
+    inherited_task_dir: str | None,
+    policy: ResolvedLaunchPolicy,
+) -> str | None:
+    if not source_label:
+        return None
+    fp = policy.field_provenance
+    items: list[str] = []
+    if inherited_agent is not None:
+        items.append(f"agent {inherited_agent}")
+    if fp.harness_source == ProvenanceLevel.INHERITED:
+        items.append(f"harness {policy.harness.value}")
+    if fp.model_source == ProvenanceLevel.INHERITED:
+        model_label = (
+            policy.model_selection.requested_token if policy.model_selection else None
+        ) or policy.model
+        if model_label:
+            items.append(f"model {model_label}")
+    if inherited_skills:
+        items.append(f"skills {', '.join(inherited_skills)}")
+    if fp.effort_source == ProvenanceLevel.INHERITED and policy.execution_policy.effort:
+        items.append(f"effort {policy.execution_policy.effort}")
+    if fp.approval_source == ProvenanceLevel.INHERITED and policy.execution_policy.approval:
+        items.append(f"approval {policy.execution_policy.approval}")
+    if fp.sandbox_source == ProvenanceLevel.INHERITED and policy.execution_policy.sandbox:
+        items.append(f"sandbox {policy.execution_policy.sandbox}")
+    if inherited_task_dir:
+        items.append(f"task-dir {inherited_task_dir}")
+    if not items:
+        return None
+    return f"Inherited from {source_label}: {', '.join(items)}."
 
 
 def _resolve_policy_from_snapshot(

@@ -171,11 +171,6 @@ def build_create_payload(
                     agent=payload.agent,
                     agent_opt_out=payload.agent_opt_out,
                     harness=payload.harness,
-                    model=payload.model,
-                    effort=payload.effort,
-                    skills=payload.skills,
-                    approval=payload.approval,
-                    sandbox=payload.sandbox,
                     task_dir=payload.task_dir,
                     work=explicit_work_id,
                 ),
@@ -187,8 +182,6 @@ def build_create_payload(
             )
             inherited_overrides = inherited.overrides
             inherited_warnings.extend(inherited.warnings)
-            if inherited.note:
-                inherited_warnings.append(inherited.note)
         from meridian.lib.machines.caller import carried_reference_files
 
         copies = carried_reference_files()

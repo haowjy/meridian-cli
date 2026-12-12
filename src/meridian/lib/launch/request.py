@@ -37,10 +37,21 @@ def _empty_config_snapshot() -> dict[str, object]:
     return {}
 
 
+def present(value: str | None) -> str | None:
+    """Return *value* stripped, or ``None`` when blank."""
+
+    if value is None:
+        return None
+    normalized = value.strip()
+    return normalized or None
+
+
 class InheritedOverrides(RuntimeOverrides):
     """Launch settings defaulted from another session, not current user input."""
 
     skills: tuple[str, ...] = ()
+    source_label: str | None = None
+    task_dir: str | None = None
 
 
 class NetworkOverrides(BaseModel):

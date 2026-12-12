@@ -138,7 +138,6 @@ def _build_continue_create_input(
         explicit_harness=(payload.harness or "").strip() or None,
         requested_agent=payload.agent,
         agent_opt_out=payload.agent_opt_out,
-        fork=payload.fork,
         requested_model_override=payload.model,
         runtime_root=runtime_root,
     )
@@ -280,7 +279,6 @@ def spawn_fork_sync(
     requested_task_dir = (payload.task_dir or "").strip() or None
     requested_goal = payload.goal if payload.goal is not None else resolved_reference.source_goal
     requested_harness = (payload.harness or "").strip() or None
-    source_harness = (resolved_reference.harness or "").strip() or None
 
     fork_is_fresh = (
         payload.fork_fresh
@@ -293,11 +291,6 @@ def spawn_fork_sync(
         agent=requested_agent,
         agent_opt_out=payload.agent_opt_out,
         harness=requested_harness,
-        model=requested_model or None,
-        effort=payload.effort,
-        skills=payload.skills,
-        approval=payload.approval,
-        sandbox=payload.sandbox,
         task_dir=requested_task_dir,
         work=requested_work or None,
     )
@@ -367,14 +360,6 @@ def spawn_fork_sync(
     artifacts = preparation.artifacts
     if artifacts is None:
         raise RuntimeError("Fork preparation did not produce launch artifacts.")
-    target_harness = (artifacts.request.harness or "").strip()
-    if not target_harness:
-        raise ValueError("Fork target harness could not be resolved.")
-    if source_harness is not None and source_harness != target_harness:
-        raise ValueError(
-            "Cannot fork across harnesses: "
-            f"source is '{source_harness}', target is '{target_harness}'."
-        )
     if inherited.warnings:
         artifacts = replace(
             artifacts,
@@ -398,6 +383,24 @@ def spawn_continue_sync(
     *,
     sink: OutputSink | None = None,
 ) -> SpawnActionOutput:
+    if payload.fork:
+        fork_input = SpawnForkInput(
+            source_ref=payload.spawn_id,
+            prompt=payload.prompt,
+            model=payload.model or "",
+            files=payload.files,
+            template_vars=payload.template_vars,
+            agent=payload.agent,
+            agent_opt_out=payload.agent_opt_out,
+            skills=payload.skills,
+            goal=payload.goal,
+            desc=payload.desc,
+            work=payload.work,
+            task_dir=payload.task_dir,
+            caller_cwd=payload.caller_cwd,
+            **payload.launch_option_updates(),
+        )
+        return _with_command(spawn_fork_sync(fork_input, ctx=ctx, sink=sink), "spawn.continue")
     # Resending the source's original prompt would redo its task, so a continue states
     # what to do next. Checked first so no launch work happens for a bare continue.
     if not payload.prompt.strip():

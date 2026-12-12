@@ -303,7 +303,6 @@ def run_primary_launch(
     fork_fresh_target_requested = raw_fork_fresh_target or None
     context_from_requested = tuple(ref.strip() for ref in from_refs if ref.strip())
     normalized_task_dir = (task_dir or "").strip() or None
-    resolved_approval = approval if approval is not None else ("never" if yolo else "default")
 
     fork_resolution = validate_fork_mode(
         fork_from=fork_target_requested,
@@ -346,16 +345,11 @@ def run_primary_launch(
     launch_task_dir = normalized_task_dir
     inherited_overrides = InheritedOverrides()
     inherited_task_dir: str | None = None
-    explicit_approval = resolved_approval if resolved_approval != "default" else None
+    explicit_approval = approval if approval is not None else ("never" if yolo else None)
     launch_flags = LaunchFlags(
         agent=requested_agent,
         agent_opt_out=agent_opt_out,
         harness=explicit_harness,
-        model=model.strip() or None,
-        effort=effort,
-        skills=requested_skills,
-        approval=approval if approval is not None else ("never" if yolo else None),
-        sandbox=sandbox,
         task_dir=normalized_task_dir,
         work=requested_work_id,
     )
@@ -496,7 +490,7 @@ def run_primary_launch(
                 "Use --harness to specify which harness owns this session."
             )
         continue_warning = _merge_warnings(
-            fork_resolution.note, resolved_fork.warning, *inherited.warnings, inherited.note
+            fork_resolution.note, resolved_fork.warning, *inherited.warnings
         )
         continue_fork = True
         forked_from_chat_id = resolved_fork.source_chat_id
@@ -510,7 +504,24 @@ def run_primary_launch(
         session_mode = SessionMode.FORK
 
         inherited_overrides = inherited.overrides
-        inherited_task_dir = inherited.task_dir
+        if launch_task_dir is None:
+            launch_task_dir = inherited.task_dir
+        if not launch_anyway and normalized_task_dir is None:
+            _refuse_if_harness_directory_gone(
+                project_root, forked_from_chat_id, continue_harness, selected_fork_target
+            )
+            if launch_task_dir is not None and not Path(launch_task_dir).is_dir():
+                task_dir_hint = (
+                    relocate_hint(
+                        runtime_root=resolve_project_runtime_root(project_root),
+                        chat_id=forked_from_chat_id,
+                        target=project_root,
+                    )
+                    if forked_from_chat_id is not None
+                    else None
+                )
+                message = f"task_dir does not exist: {launch_task_dir}"
+                raise ValueError(f"{message}\n{task_dir_hint}" if task_dir_hint else message)
         if requested_work_id is None and inherited.work_id is not None:
             requested_work_id = inherited.work_id
         source_goal = resolved_fork.source_goal
@@ -537,7 +548,7 @@ def run_primary_launch(
         )
         inherited_overrides = inherited.overrides
         inherited_task_dir = inherited.task_dir
-        continue_warning = _merge_warnings(continue_warning, *inherited.warnings, inherited.note)
+        continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
     # A fork names its source's harness the way `--harness` would: the transcript lives
     # there, so a new `-m` must not route the fork to another harness.
     requested_harness = (
