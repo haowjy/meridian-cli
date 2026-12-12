@@ -306,10 +306,10 @@ def _result_for_state(
     )
 
 
-def _persisted_schedule(value: Schedule) -> IdleSchedule:
+def _persisted_schedule(value: Schedule, *, done: Mapping[Stage, str]) -> IdleSchedule:
     return IdleSchedule(
-        push_at=value.push_at,
-        warn_at=value.warn_at,
+        push_at=None if "push" in done else value.push_at,
+        warn_at=None if "warn" in done else value.warn_at,
     )
 
 
@@ -474,7 +474,7 @@ class IdleService:
                 push_owed_since_ms=owed_since_ms,
                 ttl_seconds=resolved_ttl,
                 ttl_estimated=ttl_estimated,
-                schedule=_persisted_schedule(placed),
+                schedule=_persisted_schedule(placed, done=done),
                 done=done,
                 updated_at_ms=now_ms,
             )
