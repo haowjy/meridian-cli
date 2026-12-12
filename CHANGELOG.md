@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-12
+
+### Fixed
+- `meridian agy` no longer leaves a `succeeded` session record with no conversation when you quit before the first message, open a conversation another session already owns, or run an older agy plugin. The record is removed when agy exits, as before 0.37. Closes #1348.
+
 ## [0.39.0] - 2026-12-12
 
 ### Upgrade notes
