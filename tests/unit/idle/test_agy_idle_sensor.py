@@ -291,3 +291,26 @@ def test_agy_after_last_complete_turn_and_shrink_recovery(
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "back"})
     (event,) = sensor._turn_end()
     assert event.implies_return and event.turn_id == "2"
+
+
+def test_agy_session_start_registration_keeps_the_launch_turn(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MERIDIAN_HOME", str(tmp_path))
+    proc_dir = tmp_path / "agy" / "300-1"
+    proc_dir.mkdir(parents=True)
+    conv = "conv-launch"
+    transcript = transcript_path(tmp_path / ".gemini" / "antigravity-cli" / "brain", conv)
+    monkeypatch.setattr(hook, "process_dir", lambda _pid: proc_dir)
+    monkeypatch.setattr(hook, "_guidance", lambda *_a, **_kw: [])
+
+    # agy 1.5.30 writes the launch prompt's USER_INPUT before it fires SessionStart.
+    _append_step(transcript, {"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 0})
+    hook.run_hook(
+        "SessionStart", 300, json.dumps({"conversationId": conv, "transcriptPath": str(transcript)})
+    )
+    sensor = AgyIdleSensor(proc_dir, conv, stored_turn_id=None, report_activity=lambda _: None)
+    _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "READY"})
+    (event,) = sensor._turn_end()
+    assert event.implies_return and event.turn_id == "0"
