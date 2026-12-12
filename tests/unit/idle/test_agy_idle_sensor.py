@@ -44,8 +44,10 @@ def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPat
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "I checked the result."})
     _append_step(transcript, checkpoint)
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "The task is complete."})
-    event = sensor._turn_end()
-    assert event is not None and event.kind == "turn_end"
+    # agy compacted mid-turn on its own: that ends the stretch's prompts, then the turn ends.
+    compacted, event = sensor._turn_end()
+    assert compacted.kind == "compaction"
+    assert event.kind == "turn_end"
     assert not event.implies_return
     assert event.last_assistant_text == "The task is complete."
 
@@ -59,12 +61,12 @@ def test_agy_sensor_classifies_compaction(tmp_path: Path, monkeypatch: MonkeyPat
     monkeypatch.setattr(sensor, "_submitted_at", int(submitted.timestamp() * 1000))
     _append_step(transcript, {**compact_input, "step_index": 20})
     _append_step(transcript, checkpoint)
-    assert sensor._turn_end() is None  # compact() alone reports this outcome.
+    assert sensor._turn_end() == ()  # compact() alone reports this outcome.
 
     _append_step(transcript, {**compact_input, "step_index": 22})
     _append_step(transcript, checkpoint)
-    event = sensor._turn_end(checkpoint_only=True)
-    assert event is not None and event.kind == "user_prompt" and event.implies_return
+    (event,) = sensor._turn_end(checkpoint_only=True)
+    assert event.kind == "user_prompt" and event.implies_return
 
 
 def test_agy_idle_checkpoint_leaves_typed_prompt_to_its_turn_end(
@@ -84,10 +86,10 @@ def test_agy_idle_checkpoint_leaves_typed_prompt_to_its_turn_end(
     }
     _append_step(transcript, typed)
     _append_step(transcript, {"type": "CHECKPOINT"})
-    assert sensor._turn_end(idle_peek=True) is None
+    assert sensor._turn_end(idle_peek=True) == ()
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "answer"})
-    event = sensor._turn_end()
-    assert event is not None and event.implies_return and event.turn_id == "4"
+    (event,) = sensor._turn_end()
+    assert event.implies_return and event.turn_id == "4"
 
 
 def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
@@ -168,8 +170,7 @@ def test_agy_hook_journal_classifies_prompts_peers_children_and_end_notices(
             _append_step(transcript, _injected(text))
         for step in extra:
             _append_step(transcript, step)
-        event = sensor._turn_end()
-        assert event is not None
+        (event,) = sensor._turn_end()
         return event
 
     # 1. Idle prompt turn (with agy's watcher exit and Stop-hook messages) -> not a wake.
@@ -270,8 +271,8 @@ def test_agy_after_last_complete_turn_and_shrink_recovery(
 
     # Complete turn 2 and verify idle_peek catches a turn completed while the MCP server was down.
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "turn 2 done"})
-    event = sensor._turn_end(idle_peek=True)
-    assert event is not None and event.implies_return and event.turn_id == "3"
+    (event,) = sensor._turn_end(idle_peek=True)
+    assert event.implies_return and event.turn_id == "3"
 
     # Shrinking transcript does not replay history from byte 0.
     _write_injection(proc_dir, conv, {"offset": 999999, "kind": "wake"})
@@ -280,7 +281,7 @@ def test_agy_after_last_complete_turn_and_shrink_recovery(
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "old"})
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "fresh"})
     # after_last_complete_turn lands at EOF after "fresh", so nothing stale is replayed.
-    assert sensor._turn_end(idle_peek=True) is None
+    assert sensor._turn_end(idle_peek=True) == ()
 
     # The rebase sticks: the next turn's typed return and journal record are not skipped.
     typed = _append_step(
@@ -288,5 +289,5 @@ def test_agy_after_last_complete_turn_and_shrink_recovery(
     )
     _write_injection(proc_dir, conv, {"offset": typed, "kind": "wake"})
     _append_step(transcript, {"type": "PLANNER_RESPONSE", "content": "back"})
-    event = sensor._turn_end()
-    assert event is not None and event.implies_return and event.turn_id == "2"
+    (event,) = sensor._turn_end()
+    assert event.implies_return and event.turn_id == "2"

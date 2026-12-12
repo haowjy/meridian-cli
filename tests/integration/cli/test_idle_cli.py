@@ -537,4 +537,4 @@ def test_idle_keepwarm_cli_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         "2",
         "--reason=compaction (auto)",
     )
-    assert ended == {"ended": True, "notify_end": True, "reason": "compaction (auto)"}
+    assert ended == {"ended": True, "notify_end": False, "reason": "compaction (auto)"}

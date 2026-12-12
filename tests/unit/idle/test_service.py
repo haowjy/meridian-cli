@@ -260,3 +260,56 @@ def test_effective_env_level_beats_more_specific_file_in_both_directions() -> No
     assert effective("enabled", "codex", specific_true, {"MERIDIAN_IDLE_ENABLED": "0"}) is False
     assert effective("enabled", "codex", specific_false, {"MERIDIAN_IDLE_ENABLED": "1"}) is True
     assert effective("enabled", "codex", specific_true, {}) is True
+
+
+def test_wake_after_acted_warning_starts_a_new_cycle_but_skipped_or_failed_does_not() -> None:
+    config = MeridianConfig.model_validate(
+        {"harness": {"claude": {"idle": {"ttl_seconds": 1200, "keepwarm": True}}}}
+    )
+    idle, clock, store, _ = service(config=config)
+    clock.value = 1_000_000
+    first = idle.arm(harness="claude", session="s1", implies_return=True, turn_id="t1")
+    assert first.stretch == 1 and first.warn_at is not None
+
+    # Warning acts ("sent"): a wake after it opens a fresh cycle (even after stop-waiting).
+    clock.value = first.warn_at
+    fired = idle.fire("warn", harness="claude", session="s1", stretch=1, anchor=1)
+    assert fired.decision == "act"
+    claimed = idle.claim_prompt(harness="claude", session="s1", stretch=1, context_tokens=50_000)
+    assert claimed.action == "send" and claimed.compact_offered is False
+    stopped = idle.arm(
+        harness="claude",
+        session="s1",
+        prompt_nonce=claimed.nonce,
+        prompt_replies=("stop-waiting",),
+    )
+    assert stopped.stretch == 1 and stopped.prompt_action == "end"
+
+    # Legacy caller (wake=False) does not open a new stretch.
+    legacy = idle.arm(harness="claude", session="s1")
+    assert legacy.stretch == 1
+
+    # Non-return wake (wake=True) opens stretch 2 with fresh schedule and keepwarm budget.
+    clock.value += 10_000
+    woken = idle.arm(harness="claude", session="s1", wake=True)
+    assert (woken.stretch, woken.anchor) == (2, 1)
+    assert woken.warn_at is not None
+    assert store.read("claude", "s1").last_turn_id == "t1"  # type: ignore[union-attr]
+    assert idle.keepwarm_control(harness="claude", session="s1").sent == 0
+
+    # A skipped warning (late-fire) does NOT open a new stretch on a subsequent wake.
+    clock.value = woken.warn_at + 600_000
+    skipped = idle.fire("warn", harness="claude", session="s1", stretch=2, anchor=1)
+    assert skipped.decision == "skip"
+    after_skip = idle.arm(harness="claude", session="s1", wake=True)
+    assert after_skip.stretch == 2
+
+    # A failed warning does NOT open a new stretch on a subsequent wake.
+    failed_idle, failed_clock, _, _ = service(config=config, sender=Sender(ok=False))
+    failed_clock.value = 1_000_000
+    f1 = failed_idle.arm(harness="claude", session="s2", implies_return=True, turn_id="t1")
+    assert f1.warn_at is not None
+    failed_clock.value = f1.warn_at
+    failed_idle.fire("warn", harness="claude", session="s2", stretch=1, anchor=1)
+    after_fail = failed_idle.arm(harness="claude", session="s2", wake=True)
+    assert after_fail.stretch == 1

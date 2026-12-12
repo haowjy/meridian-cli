@@ -157,6 +157,11 @@ cost a ping but never add one. Pings send no notification.
 - **Tools.** While the ping's turn runs, main-loop tool calls that are not
   `isReadOnly` are denied. Subagent loops and the rest of the session are not
   touched.
+- **Wake after warning.** A non-return, non-prompt wake turn (such as a task
+  notification or peer message) after a warning that acted passes `--wake` on
+  `idle arm` and opens a fresh warning cycle (new stretch, push, warning, state
+  reminder, and fresh keepwarm budget, even after `stop-waiting`). A skipped or
+  failed warning does not open a new cycle.
 - **Stop.** A reply whose last non-empty line is `stop-waiting` (alone or in one
   pair of quotes or backticks; a reply that is only that word counts) ends this
   stretch's prompts; keepwarm stays on. The reminder's reply is read the same way. The ping

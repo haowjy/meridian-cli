@@ -375,7 +375,6 @@ class IdleService:
         prompt_nonce: str | None = None,
         prompt_replies: Sequence[str] = (),
     ) -> ArmResult:
-        _ = wake  # Used in PR 2 for wake-after-warning cycle resets.
         config_result = self.config_for(harness)
         if not config_result.enabled:
             return ArmResult(None, None, reason=config_result.reason)
@@ -425,7 +424,18 @@ class IdleService:
                 next_state = current.model_copy(update={"last_input_count": kept_input})
                 return next_state, _result_for_state(next_state, reason="duplicate-turn")
 
-            opens_new = current is None or not current.stretch_open or implies_return
+            # Only a warning that acted ("sent") opens a fresh cycle on a subsequent wake;
+            # skipped (late-fire, early-fire) and failed warnings do not.
+            wake_after_warn = (
+                wake
+                and not implies_return
+                and current is not None
+                and current.stretch_open
+                and current.done.get("warn") == "sent"
+            )
+            opens_new = (
+                current is None or not current.stretch_open or implies_return or wake_after_warn
+            )
             if current is None or current.idle_since_ms is None:
                 stretch = 1
                 anchor = 1

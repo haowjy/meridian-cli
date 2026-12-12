@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -325,14 +326,14 @@ _WAIT_REPLY = _prompt_turn("Still waiting.")
         pytest.param(
             [TYPED, WARN, _WAIT_REPLY, TURN],
             [("reminder", False)],
-            EXHAUSTED,
+            None,
             {"reminder": True, "keepwarm_on": False},
             id="reminder-only",
         ),
         pytest.param(
             [TYPED, WARN, TURN],
             [],
-            EXHAUSTED,
+            None,
             {"keepwarm_on": False},
             id="no-idle-prompts",
         ),
@@ -353,7 +354,7 @@ _WAIT_REPLY = _prompt_turn("Still waiting.")
         pytest.param(
             [TYPED, (540, "stage"), TURN],
             [],
-            "It is too late to send an idle prompt before the cache goes cold.",
+            None,
             {"reminder": True, "warn_minutes": 1},
             id="too-late",
         ),
@@ -429,7 +430,7 @@ def _agy_turn(
     steps: list[dict[str, object]],
     *,
     injection: dict[str, object] | None = None,
-) -> IdleEvent:
+) -> tuple[IdleEvent, ...]:
     import json
 
     from meridian.lib.harness.agy.state import injections_path
@@ -442,27 +443,28 @@ def _agy_turn(
     indexed = [(i * 10, step) for i, step in enumerate(steps)]
     end = len(steps) * 10 if steps else 1
     monkeypatch.setattr(sensor, "_read_tail", lambda *_args, **_kwargs: (indexed, 0, end))
-    event = sensor._turn_end()
-    assert event is not None
-    return event
+    return sensor._turn_end()
 
 
-def test_auto_compaction_during_a_child_result_turn_leaves_idle_prompts_owed(
+def test_auto_compaction_stops_keepwarm_pings_on_agy(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    child_turn = _agy_turn(
+    # agy compacts mid-turn on its own, then the ping's turn goes on to answer.
+    compacted, ended = _agy_turn(
         tmp_path,
         monkeypatch,
-        [{"type": "SYSTEM_MESSAGE", "content": "A child finished."}, {"type": "CHECKPOINT"}],
+        [
+            {"type": "GENERIC", "content": "watcher restarted"},
+            {"type": "CHECKPOINT"},
+            {"type": "PLANNER_RESPONSE", "content": "Warm."},
+        ],
     )
+    assert compacted.kind == "compaction" and ended.kind == "turn_end"
     sensor = Sensor()
-    _run(
-        sensor,
-        [TYPED, WARN, child_turn, PING, _prompt_turn("Still waiting."), PING, child_turn],
-    )
+    _run(sensor, [TYPED, WARN, compacted, replace(ended, prompt_nonce=_LAST_NONCE)])
 
-    assert sensor.sent == [("ping", True)] * 3
-    assert sensor.notices == []
+    assert sensor.sent == [("ping", True)]
+    assert sensor.notices == [(1, "The conversation was compacted automatically.")]
 
 
 def test_the_last_idle_prompt_ends_waiting_even_without_a_text_reply(
@@ -474,12 +476,13 @@ def test_the_last_idle_prompt_ends_waiting_even_without_a_text_reply(
     class NonceCapture(Sensor):
         def agy_ping_turn(self) -> IdleEvent:
             assert self.last_nonce is not None
-            return _agy_turn(
+            (event,) = _agy_turn(
                 tmp_path,
                 monkeypatch,
                 [{"type": "SYSTEM_MESSAGE", "content": f"[meridian:{self.last_nonce}]"}],
                 injection={"offset": 0, "kind": "prompt", "nonce": self.last_nonce},
             )
+            return event
 
     sensor = NonceCapture()
     # _prompt_turn() resolves to sensor.last_nonce; also verify AgyIdleSensor extracts it.
@@ -496,7 +499,7 @@ def test_a_failed_end_notice_does_not_drop_the_turns_notification_schedule() -> 
             raise OSError("inbox unavailable")
 
     sensor = CannotNotify()
-    sender = _run(sensor, [TYPED, WARN], keepwarm_on=False)
+    sender = _run(sensor, [TYPED, WARN, _STOP_REPLY], keepwarm_on=True)
 
     assert [str(error) for error in sensor.errors] == ["inbox unavailable"]
     assert sender.notices  # the cache warning still fired

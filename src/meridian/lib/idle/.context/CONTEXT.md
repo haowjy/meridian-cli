@@ -77,6 +77,24 @@ without polling past it; a turn end or close cancels the retry. A stage timer in
 `sidecar._drive` that lands while `busy()` is true records `idle.stage_skipped`
 (`reason: "busy"`) and doesn't fire: that turn's end arms the stretch again and
 places the stage anew. Waiting for busy to clear would fire the old stage instead,
-before a hook-armed harness (Codex) records the new turn end. Automatic compaction
-on agy is currently an ordinary turn end and doesn't stop prompts on its own.
+before a hook-armed harness (Codex) records the new turn end.
+
+**End notices and keepwarm off:** Non-compaction endings set `notify_end = kw.sent > 0`.
+With keepwarm off (`sent == 0`), the state reminder's own turn is the last idle turn with
+no end notice and no quiet marker, so `agy` stays listening for messages and finished spawns.
+The end notice and quiet marker happen only when Meridian stops something it was doing
+(keepwarm pings that were running, or a `compact-now` outcome the model has to relay).
+
+**Wake after warning:** A non-return, non-prompt wake turn (`wake=True`) arriving after a
+warning that acted (`done["warn"] == "sent"`) opens a fresh stretch (`stretch + 1`,
+`anchor = 1`, `done` cleared, `last_turn_id` preserved, fresh `KeepwarmState` cycle),
+including after `stop-waiting`. Skipped (`skipped:late-fire`, `skipped:early-fire`) and
+failed warnings do not count as warned, so a laptop that slept does not set off extra
+cycles. Legacy callers that omit `--wake` do not trigger the reset.
+
+**Auto-compaction on `agy`:** An auto-compaction `CHECKPOINT` (not Meridian's or the user's
+`/compact`) yields `IdleEvent(kind="compaction")`, which calls `end_prompts` and stops
+keepwarm pings on `agy` just like Claude (`notify_end = kw.sent > 0`). agy usually compacts
+mid-turn and the turn goes on to answer, so the sensor reports the compaction and then that
+turn's end.
 Core's `done["warn"]` persists, so an acted warning is not replayed.

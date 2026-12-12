@@ -93,7 +93,8 @@ def render_prompt(
         choices.append(
             f"- {COMPACT}: what you need to resume is recorded, or fits in the compaction "
             "summary. Meridian compacts the conversation now, while the cache is warm, and the "
-            "user returns to a small context. Choose it only after the update above."
+            "user returns to a small context. With a work item, update it first; without one, "
+            "nothing needs updating."
         )
     if stop_offered:
         choices.append(
@@ -327,13 +328,13 @@ def on_arm(
                 return _ended(kw, clear_cold=True), ArmPromptOutcome(
                     prompt_action="end",
                     end_reason=STOP_REASON,
-                    notify_end=True,
+                    notify_end=kw.sent > 0,
                 )
             if next_kind(kw) is None:
                 return _ended(kw, clear_cold=True), ArmPromptOutcome(
                     prompt_action="end",
                     end_reason=NO_PROMPTS_REASON,
-                    notify_end=True,
+                    notify_end=kw.sent > 0,
                 )
 
     due_kind = next_kind(kw)
@@ -396,11 +397,7 @@ def on_warn(
             prompt_cold_at=cold_at,
         )
     kw = kw.model_copy(update={"ended": True, "reminder_owed": False})
-    return kw, WarnPromptOutcome(
-        prompt_action="end",
-        end_reason=NO_PROMPTS_REASON,
-        notify_end=True,
-    )
+    return kw, WarnPromptOutcome()
 
 
 def claim(
@@ -428,7 +425,9 @@ def claim(
     if warn_minutes * 60_000 <= EXPIRY_MARGIN_MS or (
         current.cold_at_ms is not None and now_ms >= current.cold_at_ms
     ):
-        return _ended(current), ClaimResult(action="end", reason=COLD_REASON, notify_end=True)
+        return _ended(current), ClaimResult(
+            action="end", reason=COLD_REASON, notify_end=current.sent > 0
+        )
 
     compact_offered = False
     compact_skip_reason: str | None = None
@@ -499,7 +498,7 @@ def end(
     ):
         return None, EndPromptsResult(ended=False, notify_end=False)
     return _ended(current, clear_pending=True), EndPromptsResult(
-        ended=True, notify_end=True, reason=reason
+        ended=True, notify_end=current.sent > 0, reason=reason
     )
 
 

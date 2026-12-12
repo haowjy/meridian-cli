@@ -211,18 +211,22 @@ warning, so the cache stays warm while you are away. Claude and agy support keep
 harnesses accept the keys and ignore them. On a one-hour Anthropic cache one ping keeps it
 warm about 50 minutes longer and costs about a twentieth of rebuilding it, so more than
 about 19 pings costs more than a cold cache. In Claude, `/keepwarm on|off` changes it
-until `/clear`, a restart or a resume; the model can't change it. A ping reply ending in
-`stop-waiting` stops the pings. Compaction of the main conversation also stops
-Claude's pings. In agy, automatic compaction during a turn leaves
-the watcher running and doesn't cancel any remaining prompts, so finished spawns
-can still wake the session.
+for the session (persisting across restarts and resumes, and resetting on `/clear`); the model
+can't change it. A ping reply ending in `stop-waiting` stops the pings. Automatic compaction
+of the main conversation stops keepwarm pings on both Claude and agy.
 
 `state_reminder` makes the warning ask the model to bring its work item up to date (status,
 decisions with reasons, open questions, promises, where it stopped), so a resume days later
-starts from current records. It is sent once per stretch. A session without a work item
+starts from current records. It is sent once per warning cycle. A session without a work item
 gets it too: it writes nothing, but can still choose `compact-now`. Claude waits for an empty prompt box; agy relies on the same background watcher
 that wakes it for messages and child results. With keepwarm on, the reminder counts as
-the first of `keepwarm_pings`. With keepwarm off, the reminder is the only idle prompt.
+the first of `keepwarm_pings`. With keepwarm off, the reminder is the only idle prompt and
+leaves agy's watcher running so messages and finished spawns can still wake the session.
+
+If a message or finished spawn wakes the session after a warning that acted, that turn
+re-warms the cache and starts a fresh warning cycle (push, cache warning, state reminder,
+`compact-now` if context meets `compact_min_tokens`, and a fresh keepwarm budget, even after
+`stop-waiting`). A skipped or failed warning does not start a new cycle.
 
 If the reminder offers a choice, the model answers with it on the last line after updating
 the work item, if it has one:
@@ -236,10 +240,11 @@ the work item, if it has one:
   offers it only with keepwarm on.
 - Any other reply keeps waiting if there are prompts left.
 
-When agy's idle prompts end, Meridian tells the model why the watcher is stopping, even
-if its `compact-now` attempt was skipped, the last prompt's turn had no text reply,
-or the warning had no reminder or ping to send. Messages and finished spawns no longer
-wake that session. Type another prompt to restart the watcher.
+On agy, Meridian sends the final notice and stops the watcher only when it stops something it
+was doing: keepwarm pings that were running (after `stop-waiting`, the last ping, a cold
+deadline, or auto-compaction), or a `compact-now` attempt (even if skipped). With keepwarm off
+and no `compact-now`, there is no end notice and the watcher stays running. Once the watcher
+stops, messages and finished spawns wait until you type another prompt.
 See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an example.
 
 A small or unknown context doesn't need a compaction offer: the reminder still asks for the

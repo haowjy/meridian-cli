@@ -12,6 +12,7 @@ KB `spawns/idle-notifications.md`.
 stateDiagram-v2
   [*] --> open: arm (stretch + 1, stages scheduled, done cleared)
   open --> open: arm again in the same stretch (anchor + 1, rescheduled)
+  open --> open: arm with wake=true after done["warn"]=="sent" (stretch + 1, fresh cycle)
   open --> open: fire push / warn (stage marked sent, failed or skipped)
   open --> closed: return_ (the person or the model came back)
   closed --> open: arm (a new stretch)
