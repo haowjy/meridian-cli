@@ -395,10 +395,10 @@ listing what actually came from the source.
   reference. A primary takes a local same-project source's task directory (warning and falling
   back if it is gone; a remote path is never used as a local task directory); a child
   `meridian spawn --from` keeps its parent's task directory unless `--task-dir` is passed. An
-  inherited model or harness that cannot run here (for example an `agy` session on a headless
-  `spawn --from`, an unknown alias, or a model incompatible with a new `-a` agent's harness) is
-  skipped with a warning, and the agent's own model list or the harness's default model runs
-  instead.
+  inherited model or harness that cannot run here (for example a harness excluded by
+  `[spawn] deny_headless_harnesses`, an unknown alias, or a model incompatible with a new `-a`
+  agent's harness) is skipped with a warning, and the agent's own model list or the harness's
+  default model runs instead.
 
 | Flag | What you get | Use it when |
 | --- | --- | --- |
