@@ -6,11 +6,16 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 ### `--from` inheritance follows the project, and `-a ""` carries
 
-No action is needed unless a script relies on cross-project `--from` carrying the other
-project's agent or model, or on `--from`/`--fork` of a profile-less session picking up your
-configured default agent.
+No action is needed unless a script relies on `--from` carrying the source's `--skills`, on
+cross-project `--from` carrying the other project's agent or model, or on `--from`/`--fork` of a
+profile-less session picking up your configured default agent.
 
 - **What changed.**
+  - **`--from` no longer carries `--skills`:** `meridian --from REF` and
+    `meridian spawn --from REF` load the new session's agent profile skills plus any `--skills`
+    passed now, instead of carrying the source's `--skills`. `--fork` and `--fork-fresh` with the
+    same agent still keep the source's resolved skills; `--fork-fresh -a OTHER` uses the new
+    agent's skills only.
   - **Project-based `--from` inheritance:** `--from` now carries launch settings (the agent,
     and the model, harness, effort, approval and sandbox it chose) whenever the source belongs to the same
     project — locally or on a saved remote machine (`--from <machine>/<id>`) with the same
@@ -20,11 +25,14 @@ configured default agent.
   - **`-a ""` carries:** a session started with `-a ""` (no agent profile) now keeps that
     choice on `--from`, `--fork` and `--fork-fresh` instead of picking up `[primary] agent` or
     another configured default agent. Passing `-a <name>` still overrides it.
-- **What to do.** Pass `-a`, `-m` or other launch flags explicitly when starting from another
+- **What to do.** Pass `--skills` explicitly on `--from` when you want the same ad-hoc skills as
+  the source, pass `-a`, `-m` or other launch flags explicitly when starting from another
   project's session, or pass `-a <name>` when branching from a `-a ""` session and you want an
   agent profile.
-- **Why.** Inheritance depends on whether two sessions are in the same project, not which
-  machine ran them, and an explicit `-a ""` is a launch choice like any other agent selection.
+- **Why.** `--from` starts a fresh session without the source's transcript, so carrying ad-hoc
+  skills from an earlier task was unwanted on follow-ups. Inheritance also depends on whether two
+  sessions are in the same project, not which machine ran them, and an explicit `-a ""` is a
+  launch choice like any other agent selection.
 
 See [Pick up earlier work](spawning.md#pick-up-earlier-work).
 

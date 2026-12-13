@@ -374,7 +374,7 @@ profile skills plus any `--skills` typed now. `--fork` and `--fork-fresh` with t
 keep the source's full resolved skill list from its launch snapshot (the conversation was built
 with those skills loaded); `--fork-fresh` with a different `-a` uses the new agent's skills
 only, plus any `--skills` typed now. If the source has no per-field provenance record (older
-snapshots or plugin-held rows), Meridian carries agent and model only, and a fork still keeps
+snapshots or plain `agy` sessions), Meridian carries agent and model only, and a fork still keeps
 its harness, checkout and recorded skills. Meridian prints an `Inherited from <ref>:` note
 listing what actually came from the source.
 
@@ -392,8 +392,9 @@ listing what actually came from the source.
   `<machine>/<id>`, approval and sandbox included, or the same ad-hoc directory on this
   machine); a source in another project, an ad-hoc project on another machine, a remote source
   whose checkout was moved or deleted, or an older remote Meridian carries only the prompt
-  reference. A primary takes a local same-project source's task directory (warning and falling
-  back if it is gone; a remote path is never used as a local task directory); a child
+  reference. A primary takes a local same-project source's task directory unless `--task-dir` or
+  `--work` is passed (warning and falling back if it is gone; a remote path is never used as a
+  local task directory); a child
   `meridian spawn --from` keeps its parent's task directory unless `--task-dir` is passed. An
   inherited model or harness that cannot run here (for example a harness excluded by
   `[spawn] deny_headless_harnesses`, an unknown alias, or a model incompatible with a new `-a`
