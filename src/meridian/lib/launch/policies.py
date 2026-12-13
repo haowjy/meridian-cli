@@ -29,7 +29,7 @@ from meridian.lib.core.permission_policy import (
     resolve_network_policy,
 )
 from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
-from meridian.lib.core.types import PLUGIN_HOSTED, HarnessId
+from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.ops.mars import MarsAgentInventory
@@ -512,9 +512,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             model_override=routing.model,
             spawner_model=surface.spawner_model,
             harness_override=routing.harness,
-            excluded_harnesses=_excluded_harnesses_for_surface(
-                surface, explicit_harness=routing.harness
-            ),
+            excluded_harnesses=_excluded_harnesses_for_surface(surface),
             effort_override=routing.effort,
             config_effort=surface.config_overrides.effort,
             approval_override=explicit_user_overrides.approval,
@@ -999,18 +997,10 @@ def _model_selection_from_replayed_snapshot(
     )
 
 
-def _excluded_harnesses_for_surface(
-    surface: SurfacePolicyInput,
-    *,
-    explicit_harness: str | None = None,
-) -> tuple[HarnessId, ...]:
+def _excluded_harnesses_for_surface(surface: SurfacePolicyInput) -> tuple[HarnessId, ...]:
     if surface.surface != LaunchCompositionSurface.SPAWN_PREPARE:
         return ()
-    # Spawns exclude plugin-hosted harnesses (agy) unless the caller explicitly pinned one
-    # with --harness, so inherited defaults from an agy primary skip cleanly (#1351).
-    plugin_excluded = (name for name in sorted(PLUGIN_HOSTED) if name != explicit_harness)
-    denied = (*surface.config.deny_headless_harnesses, *plugin_excluded)
-    return tuple(HarnessId(name) for name in dict.fromkeys(denied))
+    return tuple(HarnessId(name) for name in dict.fromkeys(surface.config.deny_headless_harnesses))
 
 
 def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
@@ -1049,9 +1039,7 @@ def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
                     intent.literal_model or not model if intent is not None else not model
                 ),
                 harness_override=session.continue_harness,
-                excluded_harnesses=_excluded_harnesses_for_surface(
-                    surface, explicit_harness=session.continue_harness
-                ),
+                excluded_harnesses=_excluded_harnesses_for_surface(surface),
                 effort_override=execution_policy.effort,
                 approval_override=execution_policy.approval,
                 sandbox_override=execution_policy.sandbox,

@@ -806,7 +806,8 @@ def test_policy_delegates_inherited_ranking_to_mars(
             )
         )
 
-    # 4. #1351: spawn --from <agy> excludes agy via --exclude-harness so Mars skips it.
+    # 4. spawn --from <agy> leaves agy eligible by default, and passes --exclude-harness agy
+    #    when [spawn] deny_headless_harnesses excludes it (#1351).
     agy_snap = snap.model_copy(update={"harness": "agy"})
     agy_source = replace(source, source_launch_policy_snapshot=agy_snap, harness="agy")
     inh_agy = inherit_launch(
@@ -817,6 +818,29 @@ def test_policy_delegates_inherited_ranking_to_mars(
         source_ref=chat_id,
         surface="spawn",
     )
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch,
+        model="gemini-4-neon",
+        harness=HarnessId.AGY,
+        provenance={"model_source": "inherited", "harness_source": "inherited"},
+    )
+    resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.SPAWN_PREPARE,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_agy.overrides,
+        )
+    )
+    args = _mars_args(reqs[-1])
+    assert "--exclude-harness" not in args
+    assert "--inherited-harness" in args
+    assert args[args.index("--inherited-harness") + 1] == "agy"
+
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-sonnet-5-5",
@@ -830,7 +854,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(),
-            config=MeridianConfig(),
+            config=MeridianConfig(deny_headless_harnesses=("agy",)),
             harness_registry=registry,
             inherited_overrides=inh_agy.overrides,
         )
