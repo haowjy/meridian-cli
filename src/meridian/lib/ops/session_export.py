@@ -137,7 +137,7 @@ def _session_metadata(subject: Located | None) -> list[str]:
 def _session_scope(subject: Located | None, ref: str) -> tuple[str | None, str | None, str | None]:
 
     if subject is None:
-        # An archived spawn is gone locally, but its children are not.
+        # A pruned or deleted spawn is gone locally, but its children may remain.
         return None, None, ref if parse_ref(ref).kind == "spawn" else None
     if isinstance(subject, SpawnHit):
         return (

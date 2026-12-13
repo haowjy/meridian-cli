@@ -186,8 +186,8 @@ def _discover_pending_spawns(
     walks every primary generation of its chat, so background work started before a
     continue is found; anyone else walks its own subtree. Peers that merely share the
     chat are not under any root. The index selects membership; lifecycle decisions
-    re-read authority. Recursive traversal retains terminal and archived ancestry so
-    it cannot lose grandchildren.
+    re-read authority. Recursive traversal retains terminal ancestry so it cannot
+    lose grandchildren.
     """
     selected = history_index.HistoryIndex(runtime_root).descendant_projection(
         roots,
