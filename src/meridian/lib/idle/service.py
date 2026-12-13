@@ -17,6 +17,7 @@ from meridian.lib.config.schema import ConfigOptionDescriptor, parse_env_scalar
 from meridian.lib.harness.idle_types import (
     BackgroundTask,
     DetectIdleTtl,
+    FormatIdlePrompt,
     IdleEvent,
     NativeIdleHook,
     PinnedIdleSession,
@@ -331,6 +332,7 @@ class IdleService:
         project_root: Path | None = None,
         interactive: bool = False,
         detect_ttl: DetectIdleTtl | None = None,
+        format_idle_prompt: FormatIdlePrompt | None = None,
         native_idle_hook: NativeIdleHook | None = None,
     ) -> None:
         self.env = dict(os.environ if env is None else env)
@@ -345,6 +347,7 @@ class IdleService:
         )
         self._notify_sender = notify_sender or self._emit
         self._detect_ttl = detect_ttl
+        self._format_idle_prompt = format_idle_prompt
         self._native_idle_hook = native_idle_hook
 
     def config_for(self, harness: str) -> ConfigResult:
@@ -670,6 +673,7 @@ class IdleService:
                 context_tokens=context_tokens,
                 can_compact=can_compact,
                 compact_unavailable_reason=compact_unavailable_reason,
+                format_prompt=self._format_idle_prompt,
             ),
         )
 

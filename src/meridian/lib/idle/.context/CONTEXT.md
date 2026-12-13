@@ -29,8 +29,11 @@ unchanged for older builds while persisting prompt state and `/keepwarm` overrid
 across restarts and resumes. Active cycle fields on `KeepwarmState` apply only
 while `IdleState.stretch_open` is true and `KeepwarmState.stretch == IdleState.stretch`;
 closing `IdleState` invalidates the cycle automatically without touching keepwarm
-state. Whenever an operation touches both files, it acquires the `IdleState` lock
-before the `KeepwarmState` lock.
+state. `IdleStore.gc()` deletes stale `idle/keepwarm/` files with no override after seven
+days, and trims stale files whose `keepwarm_override` is set down to the override alone
+(clearing `stretch` and cycle counters so a session resumed after `IdleState` is collected
+keeps its override without matching a fresh `stretch = 1`). Whenever an operation touches
+both files, it acquires the `IdleState` lock before the `KeepwarmState` lock.
 
 The state reminder (`[idle] state_reminder`, default on, overridable under
 `[harness.<h>.idle]`) is decided here: when `fire warn` acts, core marks the
@@ -47,7 +50,9 @@ CLI polling during the hold) and the agy sensor returns `PromptFacts`
 `claim_prompt()` compares `context_tokens` against `policy.compact_min_tokens`,
 computes `compact_offered` and `compact_skip_reason`, reserves the slot and writes
 `PendingPrompt` with a core-generated nonce before the adapter submits or queues
-the prompt, and renders the prompt text. On turn end, Claude extracts the nonce from `[meridian-idle ... <nonce>]` in `turn.start` and
+the prompt, and renders the prompt text from core policy content (`IdlePromptContent`)
+through the harness's `ProcessPorts.format_idle_prompt` (Claude and `agy` add their own
+headers and protocol lines; harnesses without one get neutral policy text). On turn end, Claude extracts the nonce from `[meridian-idle ... <nonce>]` in `turn.start` and
 `agy` looks up the turn's origin (wake vs prompt nonce) from `hook.py`'s per-process injection
 journal (`proc_dir/injections/<conversation>.jsonl`) keyed by transcript byte offset, passing
 the result to `arm`, which parses `prompt_replies` and returns `prompt_action` (`schedule`,

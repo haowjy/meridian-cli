@@ -182,6 +182,7 @@ def _service(harness: str | None = None, *, interactive: bool = False) -> IdleSe
         env=os.environ,
         interactive=interactive,
         detect_ttl=bundle.detect_ttl,
+        format_idle_prompt=bundle.format_idle_prompt,
         native_idle_hook=bundle.native_idle_hook,
         now_ms=now_ms,
     )

@@ -19,6 +19,7 @@ from meridian.lib.harness.connections.base import HarnessConnection, RawHarnessE
 from meridian.lib.harness.extractors.base import HarnessExtractor
 from meridian.lib.harness.idle_types import (
     DetectIdleTtl,
+    FormatIdlePrompt,
     IdleSensor,
     IdleSensorContext,
     NativeIdleHook,
@@ -170,6 +171,7 @@ class ProcessPorts(Generic[SpecT]):
     primary_idle_sensor: PrimaryIdleSensor | None = None
     native_idle_hook: NativeIdleHook | None = None
     detect_ttl: DetectIdleTtl | None = None
+    format_idle_prompt: FormatIdlePrompt | None = None
 
 
 _LAUNCH: dict[HarnessId, LaunchPorts[Any]] = {}

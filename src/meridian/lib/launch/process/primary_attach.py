@@ -292,6 +292,7 @@ class PrimaryAttachLauncher:
                 ctx,
                 error_reporter=error_reporter,
                 detect_ttl=self._process_ports.detect_ttl,
+                format_idle_prompt=self._process_ports.format_idle_prompt,
             )
         )
 

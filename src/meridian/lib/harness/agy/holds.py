@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from meridian.env_registry import session_free_env
 from meridian.lib.core.delivery import DeliveryKind, MessageRoute, MessageSender
 from meridian.lib.harness.agy import turn_queue
-from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl
+from meridian.lib.harness.agy.idle import AgyIdleSensor, detect_ttl, format_idle_prompt
 from meridian.lib.harness.agy.state import (
     agy_root,
     is_safe_id,
@@ -719,6 +719,7 @@ async def _run_idle(
             ctx,
             reattach=bool(existing is not None and existing.armed),
             detect_ttl=detect_ttl,
+            format_idle_prompt=format_idle_prompt,
         )
     except Exception:
         logger.warning("agy conversation %s has no idle notices", conversation, exc_info=True)
