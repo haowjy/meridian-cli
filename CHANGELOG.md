@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.2] - 2026-12-13
+
+### Fixed
+- `meridian spawn` can run models that only agy serves again, such as `-m neon` or an agent whose configured model is neon, without `--harness agy`. Since 0.39.0 these failed with `model_candidates_exhausted`. To keep spawns off agy, set `[spawn] deny_headless_harnesses = ["agy"]`.
+
 ## [0.39.1] - 2026-12-12
 
 ### Fixed
