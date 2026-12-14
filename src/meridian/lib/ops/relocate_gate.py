@@ -4,8 +4,10 @@ The launch and read paths ask them; ``meridian session relocate`` is the one thi
 acts. ``needs_relocate`` asks whether the next launch would fail because the harness's
 own record points at a gone directory (a moved store is finalize's check, not this
 one); ``moved_root`` asks where the chat moved from; ``relocate_hint`` turns the answer
-into the line a user runs. A missing Meridian task dir (spawn ``--continue``) is not a
-gate reason: it fails before launch on every harness and gets a hint instead.
+into the line a user runs; ``refuse_if_harness_directory_gone`` raises ``RelocateStop``,
+which a terminal launch turns into an offer to relocate. A missing Meridian task dir (spawn
+``--continue``) is not a gate reason: it fails before launch on every harness and gets a hint
+instead.
 """
 
 from __future__ import annotations
@@ -26,8 +28,25 @@ from meridian.lib.state.native_identity import (
     NativeSessionUnavailable,
     NativeStoreMove,
 )
-from meridian.lib.state.paths import rebase_path
+from meridian.lib.state.paths import rebase_path, resolve_project_runtime_root
 from meridian.lib.state.session_fold import PathMove, SessionRecord, SessionRelocateEvent
+
+
+class RelocateStop(ValueError):
+    """A continue or fork stopped before launch on a moved directory.
+
+    ``error`` is the refusal to raise when nothing can be offered. ``refused`` says the
+    chat was already relocated and its harness refused its own change.
+    """
+
+    def __init__(
+        self, error: ValueError, *, chat_id: str, project_root: Path, refused: bool
+    ) -> None:
+        super().__init__(str(error))
+        self.error = error
+        self.chat_id = chat_id
+        self.project_root = project_root
+        self.refused = refused
 
 
 def adapter_for(harness: str) -> SubprocessHarness | None:
@@ -299,3 +318,32 @@ def with_read_hint(
         runtime_root=runtime_root, chat_id=exc.ref, target=project_root, only_if_gone=True
     )
     return exc.with_hint(hint) if hint else exc
+
+
+def refuse_if_harness_directory_gone(
+    project_root: Path,
+    chat_id: str | None,
+    harness_id: str | None,
+    ref: str,
+    *,
+    runtime_root: Path | None = None,
+) -> None:
+    """Stop before launch when the harness's own record of *chat_id*'s directory is gone."""
+
+    if chat_id is None or harness_id is None:
+        return
+    resolved_runtime = runtime_root or resolve_project_runtime_root(project_root)
+    generations = indexed_chat_generations(resolved_runtime, chat_id)
+    gone = needs_relocate(generations)
+    if gone is None:
+        return
+    hint = relocate_hint(runtime_root=resolved_runtime, chat_id=chat_id, target=project_root)
+    raise RelocateStop(
+        ValueError(
+            f"{ref}: {harness_id} records the directory {gone}, which no longer exists."
+            + (f"\n{hint}" if hint else "")
+        ),
+        chat_id=chat_id,
+        project_root=project_root,
+        refused=refused_relocation(resolved_runtime, generations, target=project_root) is not None,
+    )

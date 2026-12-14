@@ -448,39 +448,27 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     requested_agent = cli_agent or env_agent
     from_source = surface.inherited_overrides
     source_agent = (from_source.agent or "").strip() or None
-    inherited_agent_opt_out = (
-        requested_agent is None and not surface.agent_opt_out and from_source.agent_opt_out
-    )
-    effective_agent_opt_out = surface.agent_opt_out or inherited_agent_opt_out
-    inherited_agent = (
-        None if requested_agent is not None or effective_agent_opt_out else source_agent
-    )
-    configured_default_agent = (
-        None
-        if requested_agent is not None or effective_agent_opt_out
-        else (surface.config_overrides.agent or "").strip() or None
-    )
+    configured_default_agent = (surface.config_overrides.agent or "").strip() or None
+    # Typed flags, then the source's choice, then the configured default.
+    agent: str | None = None
+    agent_source = ProvenanceLevel.UNSET
+    inherited_agent: str | None = None
+    inherited_agent_opt_out = False
     if surface.agent_opt_out:
-        agent: str | None = None
         agent_source = ProvenanceLevel.CLI
-    elif cli_agent is not None:
-        agent = cli_agent
-        agent_source = ProvenanceLevel.CLI
-    elif env_agent is not None:
-        agent = env_agent
-        agent_source = ProvenanceLevel.ENV
-    elif inherited_agent_opt_out:
-        agent = None
+    elif requested_agent is not None:
+        agent = requested_agent
+        agent_source = ProvenanceLevel.CLI if cli_agent is not None else ProvenanceLevel.ENV
+    elif from_source.agent_opt_out:
+        inherited_agent_opt_out = True
         agent_source = ProvenanceLevel.INHERITED
-    elif inherited_agent is not None:
-        agent = inherited_agent
+    elif source_agent is not None:
+        agent = inherited_agent = source_agent
         agent_source = ProvenanceLevel.INHERITED
     elif configured_default_agent is not None:
         agent = configured_default_agent
         agent_source = ProvenanceLevel.CONFIG_DEFAULT
-    else:
-        agent = None
-        agent_source = ProvenanceLevel.UNSET
+    effective_agent_opt_out = surface.agent_opt_out or inherited_agent_opt_out
     explicit_skills = dedupe_skill_names(surface.requested_skills)
 
     # One rank criterion, computed before agent resolution: a typed -a naming an agent other

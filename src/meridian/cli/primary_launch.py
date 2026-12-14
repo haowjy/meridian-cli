@@ -15,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.invocation import current_output_sink, emit
-from meridian.cli.relocate_prompt import RelocateStop
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
@@ -36,12 +35,7 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
-from meridian.lib.launch.inherit import (
-    GoneHarnessDirectoryError,
-    check_harness_directory_gone,
-    resolve_fork_launch,
-    resolve_from_launch,
-)
+from meridian.lib.launch.inherit import resolve_fork_launch, resolve_from_launch
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
@@ -57,7 +51,9 @@ from meridian.lib.ops.reference import (
     resolve_session_reference,
 )
 from meridian.lib.ops.relocate_gate import (
+    RelocateStop,
     copy_checkout_note,
+    refuse_if_harness_directory_gone,
     refused_relocation,
     relocate_hint,
     with_relocate_hint,
@@ -181,23 +177,6 @@ def resolve_session_target(
     return resolve_session_reference(
         project_root, normalized, harness_hint=harness_hint, launching=launching
     )
-
-
-def _refuse_if_harness_directory_gone(
-    project_root: Path, chat_id: str | None, harness_id: str | None, ref: str
-) -> None:
-    """The gate: stop before the launch slot when the harness's own record of the chat's
-    directory is gone. A moved store is not checked here: the launch preview refuses it
-    with the final child env (``_stop_on_store_moved``)."""
-    try:
-        check_harness_directory_gone(project_root, chat_id, harness_id, ref)
-    except GoneHarnessDirectoryError as exc:
-        raise RelocateStop(
-            ValueError(str(exc)),
-            chat_id=exc.chat_id,
-            project_root=exc.project_root,
-            refused=exc.refused,
-        ) from exc
 
 
 @contextmanager
@@ -346,7 +325,7 @@ def run_primary_launch(
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
     inherited_overrides = InheritedOverrides()
-    inherited_task_dir: str | None = None
+    from_task_dir: str | None = None
     explicit_approval = approval if approval is not None else ("never" if yolo else None)
     # A continued conversation keeps the goal it launched with, the way a continued
     # spawn does: `--goal` overrides, its absence inherits.
@@ -420,7 +399,7 @@ def run_primary_launch(
             requested_work_id = continue_contract.work_id
         launch_task_dir = continue_contract.task_dir
         if not launch_anyway:
-            _refuse_if_harness_directory_gone(
+            refuse_if_harness_directory_gone(
                 project_root, continue_chat_id, continue_harness, resume_target
             )
         if launch_task_dir is not None and not Path(launch_task_dir).is_dir():
@@ -458,27 +437,19 @@ def run_primary_launch(
         source_goal = resolved_continue.source_goal
         session_mode = SessionMode.RESUME
     elif selected_fork_target is not None:
-        try:
-            fork = resolve_fork_launch(
-                project_root,
-                selected_fork_target,
-                fork_fresh=fork_resolution.is_fresh,
-                agent=requested_agent,
-                agent_opt_out=agent_opt_out,
-                model=requested_model,
-                skills=requested_skills,
-                explicit_harness=explicit_harness,
-                explicit_task_dir=normalized_task_dir,
-                explicit_work_id=requested_work_id,
-                launch_anyway=launch_anyway,
-            )
-        except GoneHarnessDirectoryError as exc:
-            raise RelocateStop(
-                ValueError(str(exc)),
-                chat_id=exc.chat_id,
-                project_root=exc.project_root,
-                refused=exc.refused,
-            ) from exc
+        fork = resolve_fork_launch(
+            project_root,
+            selected_fork_target,
+            fork_fresh=fork_resolution.is_fresh,
+            agent=requested_agent,
+            agent_opt_out=agent_opt_out,
+            model=requested_model,
+            skills=requested_skills,
+            explicit_harness=explicit_harness,
+            explicit_task_dir=normalized_task_dir,
+            explicit_work_id=requested_work_id,
+            launch_anyway=launch_anyway,
+        )
         continue_harness_session_id = fork.session.requested_harness_session_id
         continue_harness = fork.harness
         continue_warning = _merge_warnings(*fork.warnings)
@@ -513,7 +484,7 @@ def run_primary_launch(
         inherited = resolve_from_launch(project_root, from_ref_str, context_sources[0])
         if inherited is not None:
             inherited_overrides = inherited.overrides
-            inherited_task_dir = inherited.task_dir
+            from_task_dir = inherited.task_dir
             continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
     # A fork names its source's harness the way `--harness` would: the transcript lives
     # there, so a new `-m` must not route the fork to another harness.
@@ -553,7 +524,7 @@ def run_primary_launch(
                 agent_opt_out=agent_opt_out,
                 work_id=requested_work_id,
                 task_dir=launch_task_dir,
-                inherited_task_dir=inherited_task_dir,
+                from_task_dir=from_task_dir,
                 inherited_overrides=inherited_overrides,
                 passthrough_args=(
                     continue_passthrough_args if resume_target is not None else passthrough

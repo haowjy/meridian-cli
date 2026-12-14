@@ -30,53 +30,16 @@ _KNOWN_VALUES: dict[str, frozenset[str]] = {
 }
 
 
-class GoneHarnessDirectoryError(ValueError):
-    """The harness's own record of a session's directory no longer exists."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        chat_id: str,
-        project_root: Path,
-        refused: bool,
-    ) -> None:
-        super().__init__(message)
-        self.chat_id = chat_id
-        self.project_root = project_root
-        self.refused = refused
-
-
 class GoneTaskDirError(ValueError):
     """A forked session's recorded checkout no longer exists."""
 
 
 @dataclass(frozen=True)
-class InheritSource:
-    """One projection of a source session for ``--from``, ``--fork-fresh``, or ``--fork``.
-
-    ``settings`` holds the provenance-filtered choices (plus any-model/agent on ``--fork``);
-    the remaining fields are the fork-only pins (``fork_harness``, ``skills``, ``work_id``)
-    and the source's ``execution_cwd`` (fork checkout or local ``--from`` task dir).
-    """
-
-    path: InheritPath
-    source_label: str
-    settings: SourceLaunchSettings
-    fork_harness: str | None = None
-    skills: tuple[str, ...] = ()
-    execution_cwd: str | None = None
-    work_id: str | None = None
-
-
-@dataclass(frozen=True)
 class InheritedLaunch:
-    """Resolved inherited defaults to feed into the normal launch policy resolver."""
+    """A ``--from`` source's inherited defaults and the directory it ran in."""
 
     overrides: InheritedOverrides
-    fork_harness: str | None = None
     task_dir: str | None = None
-    work_id: str | None = None
     warnings: tuple[str, ...] = ()
 
 
@@ -135,36 +98,22 @@ def source_launch_settings(
     )
 
 
-def inherit_launch(
-    source: InheritSource,
+def inherited_overrides(
+    path: InheritPath,
+    source_label: str,
+    settings: SourceLaunchSettings,
     *,
-    explicit_harness: str | None = None,
-) -> InheritedLaunch:
-    """Validate and filter *source* into inherited launch defaults.
+    skills: tuple[str, ...] = (),
+) -> tuple[InheritedOverrides, tuple[str, ...]]:
+    """The source's *settings* as inherited defaults, with a warning per value dropped.
 
-    Mars ranks the settings once via ``--inherited-*`` and ``--inherited-rank``;
-    ``resolution.py`` and ``cwd.py`` own task-dir and work-item precedence.
+    Mars ranks them once via ``--inherited-*`` and ``--inherited-rank``. A fork pins its
+    harness at the typed tier instead, so only ``--from`` carries one here.
     """
 
-    norm_harness = present(explicit_harness)
-    source_label = present(source.source_label) or source.source_label
-    settings = source.settings
     warnings: list[str] = []
-
-    # Forks pin the source harness (the transcript lives there) in fork_harness, never in
-    # overrides.harness; --from carries an explicit harness as a default Mars may skip.
-    fork_harness: str | None = None
-    if source.fork_harness is not None:
-        if norm_harness is not None and norm_harness != source.fork_harness:
-            raise ValueError(
-                "Cannot fork across harnesses: "
-                f"source is '{source.fork_harness}', target is '{norm_harness}'."
-            )
-        fork_harness = source.fork_harness if norm_harness is None else None
-
-    source_agent = present(settings.agent)
     ranked = {
-        "harness": present(settings.harness) if source.path == "from" else None,
+        "harness": present(settings.harness) if path == "from" else None,
         "effort": present(settings.effort),
         "approval": present(settings.approval),
         "sandbox": present(settings.sandbox),
@@ -173,54 +122,17 @@ def inherit_launch(
         if value is not None and value not in _KNOWN_VALUES[name]:
             warnings.append(f"Ignored unknown inherited {name} '{value}' from {source_label}.")
             ranked[name] = None
-
+    source_agent = present(settings.agent)
     overrides = InheritedOverrides(
-        path=source.path,
+        path=path,
         agent=source_agent,
         agent_opt_out=settings.agent_opt_out and source_agent is None,
         model=present(settings.model),
-        skills=source.skills,
+        skills=skills,
         source_label=source_label,
         **ranked,
     )
-    return InheritedLaunch(
-        overrides=overrides,
-        fork_harness=fork_harness,
-        task_dir=present(source.execution_cwd),
-        work_id=present(source.work_id),
-        warnings=tuple(warnings),
-    )
-
-
-def check_harness_directory_gone(
-    project_root: Path,
-    chat_id: str | None,
-    harness_id: str | None,
-    ref: str,
-    *,
-    runtime_root: Path | None = None,
-) -> None:
-    """Refuse when the harness's own record of *chat_id*'s directory no longer exists."""
-
-    if chat_id is None or harness_id is None:
-        return
-    from meridian.lib.ops.relocate_gate import needs_relocate, refused_relocation, relocate_hint
-    from meridian.lib.state.history_index import indexed_chat_generations
-    from meridian.lib.state.paths import resolve_project_runtime_root
-
-    resolved_runtime = runtime_root or resolve_project_runtime_root(project_root)
-    generations = indexed_chat_generations(resolved_runtime, chat_id)
-    gone = needs_relocate(generations)
-    if gone is None:
-        return
-    hint = relocate_hint(runtime_root=resolved_runtime, chat_id=chat_id, target=project_root)
-    raise GoneHarnessDirectoryError(
-        f"{ref}: {harness_id} records the directory {gone}, which no longer exists."
-        + (f"\n{hint}" if hint else ""),
-        chat_id=chat_id,
-        project_root=project_root,
-        refused=refused_relocation(resolved_runtime, generations, target=project_root) is not None,
-    )
+    return overrides, tuple(warnings)
 
 
 def resolve_from_launch(
@@ -241,24 +153,19 @@ def resolve_from_launch(
         )
         if not resolved.source_same_project:
             return None
-        source = InheritSource(
-            path="from",
-            source_label=label,
-            settings=source_launch_settings(resolved),
-            execution_cwd=present(resolved.source_execution_cwd),
+        overrides, warnings = inherited_overrides("from", label, source_launch_settings(resolved))
+        return InheritedLaunch(
+            overrides=overrides,
+            task_dir=present(resolved.source_execution_cwd),
+            warnings=warnings,
         )
-        return inherit_launch(source)
     if context_ref.launch_settings is None or not matches_committed_project_id(
         project_root, context_ref.project_id
     ):
         return None
     # A path on the other machine is never a task directory here.
-    source = InheritSource(
-        path="from",
-        source_label=label,
-        settings=context_ref.launch_settings,
-    )
-    return inherit_launch(source)
+    overrides, warnings = inherited_overrides("from", label, context_ref.launch_settings)
+    return InheritedLaunch(overrides=overrides, warnings=warnings)
 
 
 def resolve_fork_launch(
@@ -279,7 +186,7 @@ def resolve_fork_launch(
     """Resolve ``--fork`` / ``--fork-fresh`` identically for primary and spawn surfaces."""
 
     from meridian.lib.ops.reference import resolve_session_reference
-    from meridian.lib.ops.relocate_gate import relocate_hint
+    from meridian.lib.ops.relocate_gate import refuse_if_harness_directory_gone, relocate_hint
     from meridian.lib.state.paths import resolve_project_runtime_root
 
     resolved = resolve_session_reference(
@@ -296,23 +203,28 @@ def resolve_fork_launch(
         skills=skills,
     )
     fork_path: InheritPath = "fork-fresh" if fork_is_fresh else "fork"
+    source_label = present(source_ref) or source_ref
     snapshot = resolved.source_launch_policy_snapshot
     fork_skills = tuple(
         skill.strip() for skill in (snapshot.skills if snapshot else ()) if skill.strip()
     )
-    source = InheritSource(
-        path=fork_path,
-        source_label=present(source_ref) or source_ref,
-        settings=source_launch_settings(resolved, pin_identity=fork_path == "fork"),
-        fork_harness=present(resolved.harness),
+    overrides, inherit_warnings = inherited_overrides(
+        fork_path,
+        source_label,
+        source_launch_settings(resolved, pin_identity=fork_path == "fork"),
         skills=fork_skills,
-        execution_cwd=present(resolved.source_execution_cwd),
-        work_id=present(resolved.source_work_id),
     )
-    inherited = inherit_launch(source, explicit_harness=explicit_harness)
 
-    pinned_harness = present(explicit_harness) or inherited.fork_harness
-    if pinned_harness is None:
+    # The transcript lives in the source's harness, so the fork runs there.
+    source_harness = present(resolved.harness)
+    typed_harness = present(explicit_harness)
+    if typed_harness is not None and source_harness is not None and typed_harness != source_harness:
+        raise ValueError(
+            f"Cannot fork across harnesses: source is '{source_harness}', target is "
+            f"'{typed_harness}'."
+        )
+    harness = typed_harness or source_harness
+    if harness is None:
         missing_session_ref = resolved.authoritative_harness_session_id or source_ref
         raise ValueError(
             f"Session '{missing_session_ref}' "
@@ -320,15 +232,13 @@ def resolve_fork_launch(
             "Use --harness to specify which harness owns this session."
         )
 
-    norm_task_dir = present(explicit_task_dir)
-    fork_task_dir = inherited.task_dir if norm_task_dir is None else None
-    if not launch_anyway and norm_task_dir is None:
-        check_harness_directory_gone(
-            project_root,
-            resolved.source_chat_id,
-            pinned_harness,
-            source_ref,
-            runtime_root=runtime_root,
+    # The fork keeps the source's checkout: its transcript is full of that checkout's paths.
+    fork_task_dir = (
+        present(resolved.source_execution_cwd) if present(explicit_task_dir) is None else None
+    )
+    if not launch_anyway and present(explicit_task_dir) is None:
+        refuse_if_harness_directory_gone(
+            project_root, resolved.source_chat_id, harness, source_ref, runtime_root=runtime_root
         )
         if fork_task_dir is not None and not Path(fork_task_dir).is_dir():
             resolved_runtime = runtime_root or resolve_project_runtime_root(project_root)
@@ -344,16 +254,15 @@ def resolve_fork_launch(
             message = f"task_dir does not exist: {fork_task_dir}"
             raise GoneTaskDirError(f"{message}\n{hint}" if hint else message)
 
-    overrides = inherited.overrides
     if fork_task_dir is not None:
         resolved_fork_dir = Path(fork_task_dir).expanduser().resolve()
         if resolved_fork_dir != project_root.expanduser().resolve():
             overrides = overrides.model_copy(update={"task_dir": resolved_fork_dir.as_posix()})
 
-    warnings = tuple(w for w in (fork_fresh_note, resolved.warning, *inherited.warnings) if w)
+    warnings = tuple(w for w in (fork_fresh_note, resolved.warning, *inherit_warnings) if w)
     session = SessionRequest(
         requested_harness_session_id=resolved.authoritative_harness_session_id,
-        continue_harness=pinned_harness,
+        continue_harness=harness,
         continue_fork=True,
         forked_from_chat_id=resolved.source_chat_id,
         forked_from_history_id=resolved.source_history_id,
@@ -366,23 +275,20 @@ def resolve_fork_launch(
     return ResolvedForkLaunch(
         resolved=resolved,
         overrides=overrides,
-        harness=pinned_harness,
+        harness=harness,
         task_dir=fork_task_dir,
-        work_id=present(explicit_work_id) or inherited.work_id,
+        work_id=present(explicit_work_id) or present(resolved.source_work_id),
         session=session,
         warnings=warnings,
     )
 
 
 __all__ = [
-    "GoneHarnessDirectoryError",
     "GoneTaskDirError",
     "InheritPath",
-    "InheritSource",
     "InheritedLaunch",
     "ResolvedForkLaunch",
-    "check_harness_directory_gone",
-    "inherit_launch",
+    "inherited_overrides",
     "resolve_fork_launch",
     "resolve_from_launch",
     "source_launch_settings",

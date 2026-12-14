@@ -15,15 +15,16 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch import bundle_adapter
 from meridian.lib.launch.inherit import (
+    GoneTaskDirError,
     InheritPath,
-    InheritSource,
-    inherit_launch,
+    inherited_overrides,
+    resolve_fork_launch,
     resolve_from_launch,
     source_launch_settings,
 )
 from meridian.lib.launch.launch_types import ProvenanceLevel
 from meridian.lib.launch.policies import SurfacePolicyInput, resolve_launch_policy
-from meridian.lib.launch.request import LaunchCompositionSurface
+from meridian.lib.launch.request import InheritedOverrides, LaunchCompositionSurface
 from meridian.lib.launch.resolution import resolve_launch_inputs
 from meridian.lib.ops.reference import (
     ResolvedSessionReference,
@@ -266,6 +267,11 @@ def test_from_inherits_launch_settings_and_respects_overrides(
             launch_policy_snapshot=snap,
         ).spawn_id
     )
+    native_store = root_a / "native-claude"
+    native_store.mkdir(parents=True)
+    (native_store / "rollout-native-inherit-1.jsonl").write_text(
+        '{"type": "agent-setting", "sessionId": "native-inherit-1"}\n'
+    )
     chat_id = session_store.start_session(
         root_a,
         "claude",
@@ -277,6 +283,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         spawn_id=spawn_id,
         control_root=proj_a.as_posix(),
         task_cwd=wt.as_posix(),
+        native_store=native_store.as_posix(),
     ).chat_id
     spawn_store.update_spawn(root_a, spawn_id, chat_id=chat_id)
 
@@ -286,14 +293,14 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     #    and carries no skills; only requested model token "sonnet" and explicit effort/approval).
     #    Task-dir existence and precedence live in resolve_launch_inputs (primary passes
     #    from_task_dir; spawn omits it so it keeps its parent's task dir).
-    inherited = inherit_launch(_inherit_source(source, "from", chat_id))
+    inherited = resolve_from_launch(proj_a, chat_id, resolve_context_ref(proj_a, chat_id))
+    assert inherited is not None
     assert inherited.overrides.agent == "explorer"
     assert inherited.overrides.model == "sonnet"
     assert inherited.overrides.harness is None
     assert inherited.overrides.effort == "high"
     assert inherited.overrides.approval == "never"
     assert inherited.overrides.sandbox is None
-    assert inherited.fork_harness is None
     assert inherited.overrides.source_label == chat_id
     assert inherited.overrides.path == "from"
     assert inherited.overrides.skills == ()
@@ -314,25 +321,30 @@ def test_from_inherits_launch_settings_and_respects_overrides(
 
     # 2. Child spawn --from records the ref the caller typed (spawn_id) as source_label;
     #    spawn does not pass from_task_dir to resolve_launch_inputs.
-    child = inherit_launch(_inherit_source(source, "from", spawn_id))
+    child = resolve_from_launch(proj_a, spawn_id, resolve_context_ref(proj_a, spawn_id))
+    assert child is not None
     assert child.overrides.agent == "explorer"
     assert child.overrides.model == "sonnet"
     assert child.overrides.source_label == spawn_id
 
-    # 2b. Forks keep the source's checkout, pin fork_harness (never in overrides.harness),
+    # 2b. Forks keep the source's checkout, pin its harness (never in overrides.harness),
     #     and record the source's skills.
-    forked = inherit_launch(_inherit_source(source, "fork", chat_id))
+    forked = resolve_fork_launch(proj_a, chat_id)
     assert forked.task_dir is not None
     assert Path(forked.task_dir).resolve() == wt.resolve()
-    assert forked.fork_harness == "claude"
+    assert forked.harness == "claude"
+    assert forked.session.continue_harness == "claude"
     assert forked.overrides.harness is None
     assert forked.overrides.skills == ("code", "testing")
+    with pytest.raises(ValueError, match="Cannot fork across harnesses"):
+        resolve_fork_launch(proj_a, chat_id, explicit_harness="codex")
 
     # 4. --fork-fresh records the skills too; policies.py loads them only for the same agent.
-    fork_fresh = inherit_launch(_inherit_source(source, "fork-fresh", chat_id))
+    fork_fresh = resolve_fork_launch(proj_a, chat_id, fork_fresh=True)
+    assert fork_fresh.overrides.path == "fork-fresh"
     assert fork_fresh.overrides.agent == "explorer"
     assert fork_fresh.overrides.model == "sonnet"
-    assert fork_fresh.fork_harness == "claude"
+    assert fork_fresh.harness == "claude"
     assert fork_fresh.overrides.harness is None
     assert fork_fresh.overrides.effort == "high"
     assert fork_fresh.overrides.approval == "never"
@@ -352,13 +364,13 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     from dataclasses import replace
 
     no_prov_source = replace(source, source_launch_policy_snapshot=no_prov_snap, harness="agy")
-    legacy = inherit_launch(_inherit_source(no_prov_source, "from", chat_id))
-    assert legacy.overrides.agent is None
-    assert legacy.overrides.model is None
-    assert legacy.overrides.harness is None
-    assert legacy.overrides.effort is None
-    assert legacy.overrides.approval is None
-    assert legacy.overrides.skills == ()
+    legacy = _inherited(no_prov_source, "from", chat_id)
+    assert legacy.agent is None
+    assert legacy.model is None
+    assert legacy.harness is None
+    assert legacy.effort is None
+    assert legacy.approval is None
+    assert legacy.skills == ()
 
     # 6. Unknown inherited values in snapshots are dropped with warnings; yolo normalizes to never.
     unknown_snap = LaunchPolicySnapshot(
@@ -380,14 +392,16 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     unknown_source = replace(
         source, source_launch_policy_snapshot=unknown_snap, harness="future-harness"
     )
-    sanitized = inherit_launch(_inherit_source(unknown_source, "from", chat_id))
-    assert sanitized.overrides.harness is None
-    assert sanitized.overrides.effort is None
-    assert sanitized.overrides.approval == "never"
-    assert sanitized.overrides.sandbox is None
-    assert any("future-harness" in w and chat_id in w for w in sanitized.warnings)
-    assert any("ultra" in w and chat_id in w for w in sanitized.warnings)
-    assert any("galactic" in w and chat_id in w for w in sanitized.warnings)
+    sanitized, sanitized_warnings = inherited_overrides(
+        "from", chat_id, source_launch_settings(unknown_source)
+    )
+    assert sanitized.harness is None
+    assert sanitized.effort is None
+    assert sanitized.approval == "never"
+    assert sanitized.sandbox is None
+    assert any("future-harness" in w and chat_id in w for w in sanitized_warnings)
+    assert any("ultra" in w and chat_id in w for w in sanitized_warnings)
+    assert any("galactic" in w and chat_id in w for w in sanitized_warnings)
 
     # 7. Cross-project carries nothing; gone task_dir warns in resolve_launch_inputs on --from
     #    and preserves path on --fork.
@@ -454,44 +468,38 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     older_remote_ref = remote_ref.model_copy(update={"launch_settings": None})
     assert resolve_from_launch(proj_c, f"box-b/{chat_c}", older_remote_ref) is None
 
-    gone_dir = tmp_path / "gone-wt"
-    gone_source = replace(source, source_execution_cwd=gone_dir.as_posix())
-    gone_from = inherit_launch(_inherit_source(gone_source, "from", chat_id))
+    # A gone source checkout: --from warns and uses the default; --fork refuses.
+    wt.rmdir()
     gone_inputs = resolve_launch_inputs(
         authority_root=proj_a,
         project_state_dir=resolve_project_paths(proj_a).root_dir,
         context_refs=(),
         reference_files=(),
-        from_task_dir=gone_from.task_dir,
+        from_task_dir=wt.as_posix(),
         from_source_label=chat_id,
     )
     assert gone_inputs.inherited_from_task_dir is None
     assert any("no longer exists" in w for w in gone_inputs.warnings)
+    with pytest.raises(GoneTaskDirError, match="task_dir does not exist"):
+        resolve_fork_launch(proj_a, chat_id)
+    assert (
+        resolve_fork_launch(proj_a, chat_id, explicit_task_dir=proj_a.as_posix()).task_dir is None
+    )
 
-    gone_fork = inherit_launch(_inherit_source(gone_source, "fork", chat_id))
-    assert gone_fork.task_dir == gone_dir.as_posix()
-    assert gone_fork.warnings == ()
 
-
-def _inherit_source(
+def _inherited(
     source: ResolvedSessionReference, path: InheritPath, source_label: str
-) -> InheritSource:
-    """Project *source* the same way ``resolve_from_launch`` / ``resolve_fork_launch`` do."""
+) -> InheritedOverrides:
+    """The overrides ``resolve_from_launch`` or ``resolve_fork_launch`` build for *source*."""
     snapshot = source.source_launch_policy_snapshot
-    fork_skills = (
-        tuple(skill.strip() for skill in (snapshot.skills if snapshot else ()) if skill.strip())
-        if path != "from"
-        else ()
+    skills = snapshot.skills if path != "from" and snapshot is not None else ()
+    overrides, _ = inherited_overrides(
+        path,
+        source_label,
+        source_launch_settings(source, pin_identity=path == "fork"),
+        skills=skills,
     )
-    return InheritSource(
-        path=path,
-        source_label=source_label,
-        settings=source_launch_settings(source, pin_identity=path == "fork"),
-        fork_harness=source.harness if path != "from" else None,
-        skills=fork_skills,
-        execution_cwd=source.source_execution_cwd,
-        work_id=source.source_work_id if path != "from" else None,
-    )
+    return overrides
 
 
 def _write_agent(project_root: Path, name: str) -> None:
@@ -570,7 +578,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
 
     # 1. New -a reviewer: Mars receives below-profile rank, and Mars's profile sandbox/approval
     #    are NOT overwritten by inherited danger-full-access/never.
-    inh_new = inherit_launch(_inherit_source(source, "from", chat_id))
+    inh_new = _inherited(source, "from", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-opus-5",
@@ -596,7 +604,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
             harness_registry=registry,
-            inherited_overrides=inh_new.overrides,
+            inherited_overrides=inh_new,
         )
     )
     assert resolved.execution_policy.sandbox == "read-only"
@@ -612,7 +620,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert "--model" not in args
 
     # 2. Same-agent --from: Mars receives above-profile rank and inherited provenance flows through.
-    inh_same = inherit_launch(_inherit_source(source, "from", chat_id))
+    inh_same = _inherited(source, "from", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-sonnet-5-5",
@@ -638,7 +646,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
             harness_registry=registry,
-            inherited_overrides=inh_same.overrides,
+            inherited_overrides=inh_same,
         )
     )
     assert resolved_same.field_provenance.model_source == ProvenanceLevel.INHERITED
@@ -656,9 +664,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     #     config, not a new -a, so the source's choices stay above its profile and skills carry.
     from dataclasses import replace
 
-    inh_agentless = inherit_launch(
-        _inherit_source(replace(source, source_agent=None), "fork", chat_id)
-    )
+    inh_agentless = _inherited(replace(source, source_agent=None), "fork", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch, model="claude-sonnet-5-5", harness=HarnessId.CLAUDE
     )
@@ -671,7 +677,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(agent="default-agent"),
             config=MeridianConfig(),
             harness_registry=registry,
-            inherited_overrides=inh_agentless.overrides,
+            inherited_overrides=inh_agentless,
         )
     )
     args = _mars_args(reqs[-1])
@@ -684,7 +690,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     #    the --fork-fresh hint.
 
     missing_source = replace(source, source_agent="gone-agent")
-    inh_missing_from = inherit_launch(_inherit_source(missing_source, "from", chat_id))
+    inh_missing_from = _inherited(missing_source, "from", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-opus-5",
@@ -700,7 +706,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(agent="default-agent"),
             config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
             harness_registry=registry,
-            inherited_overrides=inh_missing_from.overrides,
+            inherited_overrides=inh_missing_from,
         )
     )
     assert len(reqs) == 2
@@ -713,7 +719,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
         for w in resolved_fallback.warnings
     )
 
-    inh_missing_fork = inherit_launch(_inherit_source(missing_source, "fork", chat_id))
+    inh_missing_fork = _inherited(missing_source, "fork", chat_id)
     with pytest.raises(FileNotFoundError, match=r"--fork-fresh .* -a <agent>"):
         resolve_launch_policy(
             SurfacePolicyInput(
@@ -721,13 +727,13 @@ def test_policy_delegates_inherited_ranking_to_mars(
                 catalog=catalog,
                 mars_agents=None,
                 layers=(
-                    RuntimeOverrides(harness=inh_missing_fork.fork_harness),
+                    RuntimeOverrides(harness=missing_source.harness),
                     RuntimeOverrides(),
                 ),
                 config_overrides=RuntimeOverrides(agent="default-agent"),
                 config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
                 harness_registry=registry,
-                inherited_overrides=inh_missing_fork.overrides,
+                inherited_overrides=inh_missing_fork,
             )
         )
 
@@ -735,7 +741,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     #    when [spawn] deny_headless_harnesses excludes it (#1351).
     agy_snap = snap.model_copy(update={"harness": "agy"})
     agy_source = replace(source, source_launch_policy_snapshot=agy_snap, harness="agy")
-    inh_agy = inherit_launch(_inherit_source(agy_source, "from", chat_id))
+    inh_agy = _inherited(agy_source, "from", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="gemini-4-neon",
@@ -751,7 +757,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
             harness_registry=registry,
-            inherited_overrides=inh_agy.overrides,
+            inherited_overrides=inh_agy,
         )
     )
     args = _mars_args(reqs[-1])
@@ -774,7 +780,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(deny_headless_harnesses=("agy",)),
             harness_registry=registry,
-            inherited_overrides=inh_agy.overrides,
+            inherited_overrides=inh_agy,
         )
     )
     args = _mars_args(reqs[-1])
@@ -794,7 +800,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
         ),
     )
     router_source = replace(source, source_agent="inbox-router")
-    inh_router_same = inherit_launch(_inherit_source(router_source, "from", chat_id))
+    inh_router_same = _inherited(router_source, "from", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-sonnet-5-5",
@@ -810,7 +816,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
             harness_registry=registry,
-            inherited_overrides=inh_router_same.overrides,
+            inherited_overrides=inh_router_same,
         )
     )
     assert reqs[-1].inherited_rank == "above-profile"
@@ -818,7 +824,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert reqs[-1].harness_override is None
     assert reqs[-1].effort_override is None
 
-    inh_router_switch = inherit_launch(_inherit_source(source, "from", chat_id))
+    inh_router_switch = _inherited(source, "from", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="gpt-5",
@@ -834,7 +840,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
             harness_registry=registry,
-            inherited_overrides=inh_router_switch.overrides,
+            inherited_overrides=inh_router_switch,
         )
     )
     assert reqs[-1].inherited_rank == "below-profile"
@@ -849,9 +855,9 @@ def test_policy_delegates_inherited_ranking_to_mars(
     opt_out_snap = snap.model_copy(update={"agent": None, "agent_opt_out": True})
     opt_out_source = replace(source, source_agent=None, source_launch_policy_snapshot=opt_out_snap)
     for path in ("from", "fork", "fork-fresh"):
-        inh_opt_out = inherit_launch(_inherit_source(opt_out_source, path, chat_id))
-        assert inh_opt_out.overrides.agent is None
-        assert inh_opt_out.overrides.agent_opt_out is True
+        inh_opt_out = _inherited(opt_out_source, path, chat_id)
+        assert inh_opt_out.agent is None
+        assert inh_opt_out.agent_opt_out is True
         reqs = stub_bundle_request_and_resolve(
             monkeypatch,
             model="claude-sonnet-5-5",
@@ -867,7 +873,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
                 config_overrides=RuntimeOverrides(agent="default-agent"),
                 config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
                 harness_registry=registry,
-                inherited_overrides=inh_opt_out.overrides,
+                inherited_overrides=inh_opt_out,
             )
         )
         assert reqs[-1].agent is None
@@ -890,7 +896,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
                 config_overrides=RuntimeOverrides(agent="default-agent"),
                 config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
                 harness_registry=registry,
-                inherited_overrides=inh_opt_out.overrides,
+                inherited_overrides=inh_opt_out,
             )
         )
         assert reqs[-1].agent == "reviewer"
@@ -909,10 +915,8 @@ def test_policy_delegates_inherited_ranking_to_mars(
     )
     default_approval_source = replace(source, source_launch_policy_snapshot=default_approval_snap)
     for path in ("from", "fork", "fork-fresh"):
-        inh_default_approval = inherit_launch(
-            _inherit_source(default_approval_source, path, chat_id)
-        )
-        assert inh_default_approval.overrides.approval == "default"
+        inh_default_approval = _inherited(default_approval_source, path, chat_id)
+        assert inh_default_approval.approval == "default"
         reqs = stub_bundle_request_and_resolve(
             monkeypatch,
             model="claude-sonnet-5-5",
@@ -929,7 +933,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
                 config_overrides=RuntimeOverrides(approval="never"),
                 config=MeridianConfig(primary=PrimaryConfig(approval="never")),
                 harness_registry=registry,
-                inherited_overrides=inh_default_approval.overrides,
+                inherited_overrides=inh_default_approval,
             )
         )
         args = _mars_args(reqs[-1])

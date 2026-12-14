@@ -16,15 +16,10 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
-from meridian.lib.launch.inherit import (
-    GoneHarnessDirectoryError,
-    GoneTaskDirError,
-    ResolvedForkLaunch,
-    resolve_fork_launch,
-)
+from meridian.lib.launch.inherit import GoneTaskDirError, ResolvedForkLaunch, resolve_fork_launch
 from meridian.lib.launch.request import cross_harness_continue_error
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
-from meridian.lib.ops.relocate_gate import copy_checkout_note, relocate_hint
+from meridian.lib.ops.relocate_gate import RelocateStop, copy_checkout_note, relocate_hint
 from meridian.lib.ops.runtime import (
     runtime_context,
 )
@@ -265,7 +260,7 @@ def spawn_fork_sync(
             explicit_task_dir=requested_task_dir,
             explicit_work_id=requested_work or None,
         )
-    except (GoneHarnessDirectoryError, GoneTaskDirError) as exc:
+    except (RelocateStop, GoneTaskDirError) as exc:
         return pre_init_failed_output(
             payload=SpawnCreateInput(
                 prompt=payload.prompt,

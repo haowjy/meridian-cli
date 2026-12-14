@@ -55,7 +55,7 @@ class LaunchRequest(BaseModel):
     agent_opt_out: bool = False
     work_id: str | None = None
     task_dir: str | None = None
-    inherited_task_dir: str | None = None
+    from_task_dir: str | None = None
     inherited_overrides: InheritedOverrides = Field(default_factory=InheritedOverrides)
     session_mode: SessionMode = SessionMode.FRESH
     passthrough_args: tuple[str, ...] = ()

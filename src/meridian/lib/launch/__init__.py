@@ -114,14 +114,10 @@ def launch_primary(
         runtime_root=runtime_root_for_context,
     )
     inherit_ambient_work = request.session_mode.value != "resume"
-    from_task_dir = (
-        request.inherited_task_dir if request.inherited_overrides.path == "from" else None
-    )
     inherited_task_dir = (
         None
         if request.session_mode.value == "resume"
-        else (None if from_task_dir is not None else request.inherited_task_dir)
-        or inheritable_task_dir(
+        else inheritable_task_dir(
             resolved_project_root,
             str(runtime_context.spawn_id) if runtime_context.spawn_id is not None else None,
         )
@@ -144,7 +140,7 @@ def launch_primary(
         explicit_task_dir=request.task_dir,
         explicit_work_id=explicit_work_id,
         inherited_task_dir=inherited_task_dir,
-        from_task_dir=from_task_dir,
+        from_task_dir=request.from_task_dir,
         from_source_label=request.inherited_overrides.source_label,
         ambient_work_id=ambient_work_id,
         caller_cwd=Path.cwd(),
