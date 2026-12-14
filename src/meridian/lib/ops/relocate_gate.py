@@ -320,6 +320,10 @@ def with_read_hint(
     return exc.with_hint(hint) if hint else exc
 
 
+class GoneTaskDirError(ValueError):
+    """A continued or forked session's recorded checkout no longer exists."""
+
+
 def refuse_if_harness_directory_gone(
     project_root: Path,
     chat_id: str | None,
@@ -347,3 +351,32 @@ def refuse_if_harness_directory_gone(
         project_root=project_root,
         refused=refused_relocation(resolved_runtime, generations, target=project_root) is not None,
     )
+
+
+def refuse_if_session_directory_gone(
+    project_root: Path,
+    chat_id: str | None,
+    harness_id: str | None,
+    ref: str,
+    task_dir: str | None,
+    *,
+    runtime_root: Path | None = None,
+) -> None:
+    """Stop before launch when a continued or forked session's harness dir or checkout is gone."""
+
+    refuse_if_harness_directory_gone(
+        project_root, chat_id, harness_id, ref, runtime_root=runtime_root
+    )
+    if task_dir is not None and not Path(task_dir).is_dir():
+        resolved_runtime = runtime_root or resolve_project_runtime_root(project_root)
+        hint = (
+            relocate_hint(
+                runtime_root=resolved_runtime,
+                chat_id=chat_id,
+                target=project_root,
+            )
+            if chat_id is not None
+            else None
+        )
+        message = f"task_dir does not exist: {task_dir}"
+        raise GoneTaskDirError(f"{message}\n{hint}" if hint else message)

@@ -16,10 +16,19 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
-from meridian.lib.launch.inherit import GoneTaskDirError, ResolvedForkLaunch, resolve_fork_launch
-from meridian.lib.launch.request import cross_harness_continue_error
+from meridian.lib.launch.inherit import ResolvedForkLaunch, resolve_fork_launch
+from meridian.lib.launch.request import (
+    InheritedOverrides,
+    SessionRequest,
+    cross_harness_continue_error,
+)
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
-from meridian.lib.ops.relocate_gate import RelocateStop, copy_checkout_note, relocate_hint
+from meridian.lib.ops.relocate_gate import (
+    GoneTaskDirError,
+    RelocateStop,
+    copy_checkout_note,
+    refuse_if_session_directory_gone,
+)
 from meridian.lib.ops.runtime import (
     runtime_context,
 )
@@ -169,25 +178,6 @@ def _build_continue_create_input(
     )
 
 
-def _gone_source_task_dir(
-    create_input: SpawnCreateInput,
-    *,
-    runtime_root: Path,
-    project_root: Path,
-    chat_id: str | None,
-) -> SpawnActionOutput | None:
-    """The refusal for a continue or fork whose source's task dir is gone, with the way
-    to relocate. It is the failure the launch would raise, reached before preparation."""
-    task_dir = create_input.task_dir
-    if not task_dir or chat_id is None or Path(task_dir).is_dir():
-        return None
-    message = f"task_dir does not exist: {task_dir}"
-    hint = relocate_hint(runtime_root=runtime_root, chat_id=chat_id, target=project_root)
-    return pre_init_failed_output(
-        payload=create_input, exc=ValueError(f"{message}\n{hint}" if hint else message)
-    )
-
-
 def _with_command(result: SpawnActionOutput, command: str) -> SpawnActionOutput:
     return result.model_copy(update={"command": command})
 
@@ -195,14 +185,15 @@ def _with_command(result: SpawnActionOutput, command: str) -> SpawnActionOutput:
 def _build_fork_create_input(
     *,
     payload: SpawnForkInput,
-    fork: ResolvedForkLaunch,
+    fork: ResolvedForkLaunch | None,
     requested_model: str,
     requested_agent: str | None,
     requested_task_dir: str | None,
     requested_goal: str | None,
 ) -> SpawnCreateInput:
     launch_options = payload.launch_option_updates()
-    launch_options["harness"] = fork.harness
+    if fork is not None:
+        launch_options["harness"] = fork.harness
     return SpawnCreateInput(
         prompt=payload.prompt,
         model=requested_model,
@@ -212,12 +203,12 @@ def _build_fork_create_input(
         agent_opt_out=payload.agent_opt_out,
         skills=payload.skills,
         desc=payload.desc,
-        work=fork.work_id or "",
-        task_dir=requested_task_dir or fork.task_dir,
+        work=(fork.work_id if fork is not None else payload.work.strip()) or "",
+        task_dir=requested_task_dir or (fork.task_dir if fork is not None else None),
         caller_cwd=payload.caller_cwd,
         goal=requested_goal,
-        inherited_overrides=fork.overrides,
-        session=fork.session,
+        inherited_overrides=fork.overrides if fork is not None else InheritedOverrides(),
+        session=fork.session if fork is not None else SessionRequest(),
         **launch_options,
     )
 
@@ -262,20 +253,13 @@ def spawn_fork_sync(
         )
     except (RelocateStop, GoneTaskDirError) as exc:
         return pre_init_failed_output(
-            payload=SpawnCreateInput(
-                prompt=payload.prompt,
-                model=requested_model,
-                files=payload.files,
-                template_vars=payload.template_vars,
-                agent=requested_agent,
-                agent_opt_out=payload.agent_opt_out,
-                skills=payload.skills,
-                desc=payload.desc,
-                work=requested_work,
-                task_dir=requested_task_dir,
-                caller_cwd=payload.caller_cwd,
-                goal=payload.goal,
-                **payload.launch_option_updates(),
+            payload=_build_fork_create_input(
+                payload=payload,
+                fork=None,
+                requested_model=requested_model,
+                requested_agent=requested_agent,
+                requested_task_dir=requested_task_dir,
+                requested_goal=payload.goal,
             ),
             exc=exc,
         )
@@ -420,14 +404,19 @@ def spawn_continue_sync(
         resolved_reference=resolved_reference,
         runtime_root=runtime_root,
     )
-    gone = _gone_source_task_dir(
-        create_input,
-        runtime_root=runtime_root,
-        project_root=project_root,
-        chat_id=resolved_reference.source_chat_id,
-    )
-    if gone is not None:
-        return _with_command(gone, "spawn.continue")
+    try:
+        refuse_if_session_directory_gone(
+            project_root,
+            resolved_reference.source_chat_id,
+            create_input.harness,
+            resolved_spawn_id,
+            create_input.task_dir,
+            runtime_root=runtime_root,
+        )
+    except (RelocateStop, GoneTaskDirError) as exc:
+        return _with_command(
+            pre_init_failed_output(payload=create_input, exc=exc), "spawn.continue"
+        )
     redirect_notice = merge_warnings(
         redirect_notice,
         copy_checkout_note(

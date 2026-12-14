@@ -134,9 +134,11 @@ path serves a route this way; a managed-attach primary binds its connection's ro
 
 Primary and spawn continue retain the spawn ID and replay the source task directory,
 work attachment, session identity and policy snapshot, including an absent work
-attachment. Ambient caller work or task state must not fill that absence. The
-launch lock covers ending the previous launch, checking the next launch, reopening
-and execution. Dry-run does not write a new launch.
+attachment. Both surfaces refuse through `relocate_gate.refuse_if_session_directory_gone`
+when the harness directory or recorded checkout is gone (with a relocate hint), rather
+than falling back to the project root. Ambient caller work or task state must not fill
+an absent work attachment. The launch lock covers ending the previous launch, checking
+the next launch, reopening and execution. Dry-run does not write a new launch.
 
 Mars revalidates the recorded model and pinned harness against current restrictions.
 An explicit model override is allowed with a cache/cost warning; agent, skills,
@@ -187,12 +189,15 @@ body. The snapshot preserves the delivery mode on continue.
 
 Inherited skills come only from `--fork` / `--fork-fresh` when the agent that runs matches the
 source's (carrying the source's full resolved skill list from its launch snapshot, never onto a
-fallback agent); `--from` and `--fork-fresh` with a different `-a` do not carry skills. A source's
-explicit `-a ""` (`agent_opt_out` with explicit `agent_source`) carries on `--fork`, `--fork-fresh`
-and same-project `--from` unless a typed `-a` overrides it, and is persisted on the new session's
-`LaunchPolicySnapshot`. Typed `--skills` add on top of any inherited skills. An explicit `--skills`
-on a plugin-held primary is an error; such a primary never gets inherited skills because it refuses
-forks, so a plugin harness that learns to fork must drop or refuse them.
+different or fallback agent); `--from` and `--fork-fresh` with a different `-a` do not carry
+skills. `--fork` pins the source's agent identity whatever chose it, including no agent (so a
+fork of an agentless session stays agentless even when `[primary] agent` is configured). A
+source's explicit `-a ""` (`agent_opt_out` with explicit `agent_source`) also carries on
+`--fork-fresh` and same-project `--from` unless a typed `-a` overrides it, and is persisted on
+the new session's `LaunchPolicySnapshot`. Typed `--skills` add on top of any inherited skills. An
+explicit `--skills` on a plugin-held primary is an error; such a primary never gets inherited
+skills because it refuses forks, so a plugin harness that learns to fork must drop or refuse
+them.
 
 The Meridian skills block is a trigger index, not loaded content. It omits a skill
 already loaded with nonblank content so the trigger cannot point to a different copy.

@@ -53,9 +53,8 @@ from meridian.lib.ops.reference import (
 from meridian.lib.ops.relocate_gate import (
     RelocateStop,
     copy_checkout_note,
-    refuse_if_harness_directory_gone,
+    refuse_if_session_directory_gone,
     refused_relocation,
-    relocate_hint,
     with_relocate_hint,
 )
 from meridian.lib.ops.run_boundary import run_boundary_summary
@@ -399,34 +398,19 @@ def run_primary_launch(
             requested_work_id = continue_contract.work_id
         launch_task_dir = continue_contract.task_dir
         if not launch_anyway:
-            refuse_if_harness_directory_gone(
-                project_root, continue_chat_id, continue_harness, resume_target
+            refuse_if_session_directory_gone(
+                project_root, continue_chat_id, continue_harness, resume_target, launch_task_dir
             )
-        if launch_task_dir is not None and not Path(launch_task_dir).is_dir():
-            task_dir_hint = (
-                relocate_hint(
-                    runtime_root=resolve_project_runtime_root(project_root),
-                    chat_id=continue_chat_id,
-                    target=project_root,
-                )
-                if continue_chat_id is not None
-                else None
-            )
-            continue_warning = _merge_warnings(
-                continue_warning,
-                f"Continued session's task_dir is unavailable: {launch_task_dir}; "
-                f"using {project_root}. {task_dir_hint or ''}",
-            )
+        elif launch_task_dir is not None and not Path(launch_task_dir).is_dir():
             launch_task_dir = project_root.as_posix()
-        else:
-            continue_warning = _merge_warnings(
-                continue_warning,
-                copy_checkout_note(
-                    runtime_root=resolve_project_runtime_root(project_root),
-                    chat_id=continue_chat_id,
-                    project_root=project_root,
-                ),
-            )
+        continue_warning = _merge_warnings(
+            continue_warning,
+            copy_checkout_note(
+                runtime_root=resolve_project_runtime_root(project_root),
+                chat_id=continue_chat_id,
+                project_root=project_root,
+            ),
+        )
         continue_source_tracked = continue_contract.session.continue_source_tracked
         continue_source_ref = continue_contract.session.continue_source_ref
         continue_launch_policy_snapshot = continue_contract.launch_policy_snapshot

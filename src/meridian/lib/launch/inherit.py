@@ -30,10 +30,6 @@ _KNOWN_VALUES: dict[str, frozenset[str]] = {
 }
 
 
-class GoneTaskDirError(ValueError):
-    """A forked session's recorded checkout no longer exists."""
-
-
 @dataclass(frozen=True)
 class InheritedLaunch:
     """A ``--from`` source's inherited defaults and the directory it ran in."""
@@ -82,12 +78,15 @@ def source_launch_settings(
         else None
     ) or present(source.source_model)
     policy = snapshot.execution_policy if snapshot is not None else None
+    source_agent = present(source.source_agent)
     agent_explicit = explicit("agent")
     return SourceLaunchSettings(
-        agent=present(source.source_agent) if pin_identity or agent_explicit else None,
+        agent=source_agent if pin_identity or agent_explicit else None,
         agent_opt_out=(
-            bool(snapshot.agent_opt_out)
-            if snapshot is not None and (pin_identity or agent_explicit)
+            source_agent is None
+            if pin_identity
+            else bool(snapshot.agent_opt_out)
+            if snapshot is not None and agent_explicit
             else False
         ),
         harness=present(source.harness) if explicit("harness") else None,
@@ -186,8 +185,7 @@ def resolve_fork_launch(
     """Resolve ``--fork`` / ``--fork-fresh`` identically for primary and spawn surfaces."""
 
     from meridian.lib.ops.reference import resolve_session_reference
-    from meridian.lib.ops.relocate_gate import refuse_if_harness_directory_gone, relocate_hint
-    from meridian.lib.state.paths import resolve_project_runtime_root
+    from meridian.lib.ops.relocate_gate import refuse_if_session_directory_gone
 
     resolved = resolve_session_reference(
         project_root, source_ref, runtime_root=runtime_root, launching="fork"
@@ -237,22 +235,14 @@ def resolve_fork_launch(
         present(resolved.source_execution_cwd) if present(explicit_task_dir) is None else None
     )
     if not launch_anyway and present(explicit_task_dir) is None:
-        refuse_if_harness_directory_gone(
-            project_root, resolved.source_chat_id, harness, source_ref, runtime_root=runtime_root
+        refuse_if_session_directory_gone(
+            project_root,
+            resolved.source_chat_id,
+            harness,
+            source_ref,
+            fork_task_dir,
+            runtime_root=runtime_root,
         )
-        if fork_task_dir is not None and not Path(fork_task_dir).is_dir():
-            resolved_runtime = runtime_root or resolve_project_runtime_root(project_root)
-            hint = (
-                relocate_hint(
-                    runtime_root=resolved_runtime,
-                    chat_id=resolved.source_chat_id,
-                    target=project_root,
-                )
-                if resolved.source_chat_id is not None
-                else None
-            )
-            message = f"task_dir does not exist: {fork_task_dir}"
-            raise GoneTaskDirError(f"{message}\n{hint}" if hint else message)
 
     if fork_task_dir is not None:
         resolved_fork_dir = Path(fork_task_dir).expanduser().resolve()
@@ -284,7 +274,6 @@ def resolve_fork_launch(
 
 
 __all__ = [
-    "GoneTaskDirError",
     "InheritPath",
     "InheritedLaunch",
     "ResolvedForkLaunch",

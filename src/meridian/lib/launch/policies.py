@@ -482,7 +482,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     def _carried_skills(bundle_agent: str | None) -> tuple[str, ...]:
         if not from_source.skills:
             return ()
-        same_agent = (source_agent is None and requested_agent is None) or (
+        same_agent = (bundle_agent is None and source_agent is None) or (
             bundle_agent is not None
             and source_agent is not None
             and bundle_agent.casefold() == source_agent.casefold()

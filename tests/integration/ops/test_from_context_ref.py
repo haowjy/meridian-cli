@@ -15,7 +15,6 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch import bundle_adapter
 from meridian.lib.launch.inherit import (
-    GoneTaskDirError,
     InheritPath,
     inherited_overrides,
     resolve_fork_launch,
@@ -30,6 +29,7 @@ from meridian.lib.ops.reference import (
     ResolvedSessionReference,
     resolve_session_reference,
 )
+from meridian.lib.ops.relocate_gate import GoneTaskDirError
 from meridian.lib.ops.spawn.context_ref import context_for_machine, resolve_context_ref
 from meridian.lib.state import session_store, spawn_store, work_repository
 from meridian.lib.state.paths import resolve_project_paths
@@ -660,15 +660,16 @@ def test_policy_delegates_inherited_ranking_to_mars(
         for w in resolved_same.warnings
     )
 
-    # 2b. An agent-less source forked where a default agent is configured: the default agent is
-    #     config, not a new -a, so the source's choices stay above its profile and skills carry.
+    # 2b. An agent-less source forked where a default agent is configured keeps "no agent"
+    #     (continuing a conversation built without an agent) and keeps its skills; --fork-fresh
+    #     on the same source picks up the configured default agent without carrying skills onto it.
     from dataclasses import replace
 
     inh_agentless = _inherited(replace(source, source_agent=None), "fork", chat_id)
     reqs = stub_bundle_request_and_resolve(
         monkeypatch, model="claude-sonnet-5-5", harness=HarnessId.CLAUDE
     )
-    resolve_launch_policy(
+    resolved_agentless = resolve_launch_policy(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.PRIMARY,
             catalog=catalog,
@@ -681,9 +682,30 @@ def test_policy_delegates_inherited_ranking_to_mars(
         )
     )
     args = _mars_args(reqs[-1])
-    assert args[args.index("--agent") + 1] == "default-agent"
+    assert "--agent" not in args
+    assert reqs[-1].agent is None
+    assert resolved_agentless.agent_opt_out is True
     assert args[args.index("--inherited-rank") + 1] == "above-profile"
     assert "code" in reqs[-1].extra_skills
+
+    inh_agentless_fresh = _inherited(replace(source, source_agent=None), "fork-fresh", chat_id)
+    reqs = stub_bundle_request_and_resolve(
+        monkeypatch, model="claude-sonnet-5-5", harness=HarnessId.CLAUDE
+    )
+    resolve_launch_policy(
+        SurfacePolicyInput(
+            surface=LaunchCompositionSurface.PRIMARY,
+            catalog=catalog,
+            mars_agents=None,
+            layers=(RuntimeOverrides(), RuntimeOverrides()),
+            config_overrides=RuntimeOverrides(agent="default-agent"),
+            config=MeridianConfig(),
+            harness_registry=registry,
+            inherited_overrides=inh_agentless_fresh,
+        )
+    )
+    assert reqs[-1].agent == "default-agent"
+    assert reqs[-1].extra_skills == ()
 
     # 3. Missing source agent: --from warns and retries with configured default, keeping the
     #    single above-profile rank (no -a was typed) and dropping fork skills; --fork fails with
