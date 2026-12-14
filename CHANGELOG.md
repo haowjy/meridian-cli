@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.5] - 2026-12-14
+
+### Fixed
+- `--from` carries only what you chose for the source session: the flags you typed, `-a` and `-a ""` included. A default from config no longer travels with it, so `meridian spawn --from` a primary whose agent came from `[primary] agent` gets an ordinary spawn instead of a second copy of that agent. Everything you didn't choose comes from your current config and profiles.
+- A typed `-a` naming a different agent puts that agent's profile above the source's choices; otherwise the source's choices win. This now holds the same way whether or not the source's agent still exists and whether or not `[primary] agent` is set.
+- `--fork` keeps the session's agent, and a session that ran with no agent stays agent-less instead of picking up `[primary] agent` with the old skills attached.
+- With a typed `--harness`, `--from` no longer silently drops the inherited model: it runs if that harness can run it, and otherwise you get a warning.
+- A plain `agy` session's agent and approval now carry on `--from` like any other session's.
+- `--continue` or `--fork` on a session whose worktree was deleted (for example after merging) offers, in a terminal, to relocate the chat to the project root and continue. Spawns and scripts stop with the relocate command to run. Before, a primary `--continue` silently ran from the project root, and spawns failed with a hint that only said `--to <where it is now>`.
+
 ## [0.39.4] - 2026-12-14
 
 ### Fixed
