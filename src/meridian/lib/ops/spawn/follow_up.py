@@ -16,11 +16,18 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
-from meridian.lib.launch.fork import resolve_fork_fresh
-from meridian.lib.launch.inherit import InheritedLaunch, LaunchFlags, inherit_launch
-from meridian.lib.launch.request import SessionRequest, cross_harness_continue_error
+from meridian.lib.launch.inherit import ResolvedForkLaunch, resolve_fork_launch
+from meridian.lib.launch.request import (
+    InheritedOverrides,
+    SessionRequest,
+    cross_harness_continue_error,
+)
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
-from meridian.lib.ops.relocate_gate import copy_checkout_note, relocate_hint
+from meridian.lib.ops.relocate_gate import (
+    RelocateStop,
+    copy_checkout_note,
+    refuse_if_session_directory_gone,
+)
 from meridian.lib.ops.runtime import (
     runtime_context,
 )
@@ -170,25 +177,6 @@ def _build_continue_create_input(
     )
 
 
-def _gone_source_task_dir(
-    create_input: SpawnCreateInput,
-    *,
-    runtime_root: Path,
-    project_root: Path,
-    chat_id: str | None,
-) -> SpawnActionOutput | None:
-    """The refusal for a continue or fork whose source's task dir is gone, with the way
-    to relocate. It is the failure the launch would raise, reached before preparation."""
-    task_dir = create_input.task_dir
-    if not task_dir or chat_id is None or Path(task_dir).is_dir():
-        return None
-    message = f"task_dir does not exist: {task_dir}"
-    hint = relocate_hint(runtime_root=runtime_root, chat_id=chat_id, target=project_root)
-    return pre_init_failed_output(
-        payload=create_input, exc=ValueError(f"{message}\n{hint}" if hint else message)
-    )
-
-
 def _with_command(result: SpawnActionOutput, command: str) -> SpawnActionOutput:
     return result.model_copy(update={"command": command})
 
@@ -196,17 +184,15 @@ def _with_command(result: SpawnActionOutput, command: str) -> SpawnActionOutput:
 def _build_fork_create_input(
     *,
     payload: SpawnForkInput,
-    normalized_source_ref: str,
-    resolved_reference: ResolvedSessionReference,
-    inherited: InheritedLaunch,
+    fork: ResolvedForkLaunch | None,
     requested_model: str,
     requested_agent: str | None,
     requested_task_dir: str | None,
     requested_goal: str | None,
-    harness: str | None,
 ) -> SpawnCreateInput:
     launch_options = payload.launch_option_updates()
-    launch_options["harness"] = harness
+    if fork is not None:
+        launch_options["harness"] = fork.harness
     return SpawnCreateInput(
         prompt=payload.prompt,
         model=requested_model,
@@ -216,22 +202,12 @@ def _build_fork_create_input(
         agent_opt_out=payload.agent_opt_out,
         skills=payload.skills,
         desc=payload.desc,
-        work=inherited.work_id or "",
-        task_dir=requested_task_dir or inherited.task_dir,
+        work=(fork.work_id if fork is not None else payload.work.strip()) or "",
+        task_dir=requested_task_dir or (fork.task_dir if fork is not None else None),
         caller_cwd=payload.caller_cwd,
         goal=requested_goal,
-        inherited_overrides=inherited.overrides,
-        session=SessionRequest(
-            requested_harness_session_id=resolved_reference.authoritative_harness_session_id,
-            continue_harness=resolved_reference.harness,
-            continue_source_tracked=resolved_reference.tracked,
-            continue_source_ref=normalized_source_ref,
-            continue_fork=True,
-            forked_from_chat_id=resolved_reference.source_chat_id,
-            source_control_root=resolved_reference.source_control_root,
-            source_execution_cwd=resolved_reference.source_execution_cwd,
-            source_native_store=resolved_reference.source_native_store,
-        ),
+        inherited_overrides=fork.overrides if fork is not None else InheritedOverrides(),
+        session=fork.session if fork is not None else SessionRequest(),
         **launch_options,
     )
 
@@ -254,13 +230,40 @@ def spawn_fork_sync(
     if runtime_root is None:
         raise ValueError(f"Session reference '{normalized_source_ref}' not found")
 
-    resolved_reference = resolve_session_reference(
-        project_root,
-        normalized_source_ref,
-        runtime_root=runtime_root,
-        launching="fork",
-    )
-    source_snapshot = resolved_reference.source_launch_policy_snapshot
+    requested_model = payload.model.strip()
+    requested_agent = payload.agent
+    requested_work = payload.work.strip()
+    requested_task_dir = (payload.task_dir or "").strip() or None
+    requested_harness = (payload.harness or "").strip() or None
+
+    try:
+        fork = resolve_fork_launch(
+            project_root,
+            normalized_source_ref,
+            runtime_root=runtime_root,
+            fork_fresh=payload.fork_fresh,
+            agent=requested_agent,
+            agent_opt_out=payload.agent_opt_out,
+            model=requested_model,
+            skills=payload.skills,
+            explicit_harness=requested_harness,
+            explicit_task_dir=requested_task_dir,
+            explicit_work_id=requested_work or None,
+        )
+    except RelocateStop as exc:
+        return pre_init_failed_output(
+            payload=_build_fork_create_input(
+                payload=payload,
+                fork=None,
+                requested_model=requested_model,
+                requested_agent=requested_agent,
+                requested_task_dir=requested_task_dir,
+                requested_goal=payload.goal,
+            ),
+            exc=exc,
+        )
+
+    source_snapshot = fork.resolved.source_launch_policy_snapshot
     source_check = run_spawn_creation_boundary(
         payload,
         existing_check=floor_check,
@@ -271,65 +274,19 @@ def spawn_fork_sync(
     if isinstance(source_check, SpawnActionOutput):
         return source_check
     floor_check = source_check
-    if resolved_reference.missing_harness_session_id:
-        raise NativeSessionUnavailable(normalized_source_ref, "unbound")
 
-    requested_model = payload.model.strip()
-    requested_agent = payload.agent
-    requested_work = payload.work.strip()
-    requested_task_dir = (payload.task_dir or "").strip() or None
-    requested_goal = payload.goal if payload.goal is not None else resolved_reference.source_goal
-    requested_harness = (payload.harness or "").strip() or None
-
-    fork_is_fresh, fork_fresh_note = resolve_fork_fresh(
-        fork_fresh=payload.fork_fresh,
-        agent=requested_agent,
-        agent_opt_out=payload.agent_opt_out,
-        model=requested_model,
-        skills=payload.skills,
-    )
-    fork_flags = LaunchFlags(
-        harness=requested_harness,
-        task_dir=requested_task_dir,
-        work=requested_work or None,
-    )
-    inherited = inherit_launch(
-        resolved_reference,
-        fork_flags,
-        "fork-fresh" if fork_is_fresh else "fork",
-        project_root=project_root,
-        source_ref=normalized_source_ref,
-        surface="spawn",
-    )
-
+    requested_goal = payload.goal if payload.goal is not None else fork.resolved.source_goal
     unresolved_create_input = _build_fork_create_input(
         payload=payload,
-        normalized_source_ref=normalized_source_ref,
-        resolved_reference=resolved_reference,
-        inherited=inherited,
+        fork=fork,
         requested_model=requested_model,
         requested_agent=requested_agent,
         requested_task_dir=requested_task_dir,
         requested_goal=requested_goal,
-        # The transcript lives in the source's harness: a fork names it the way `-m`
-        # would, so a new model can't route the fork to another harness.
-        harness=requested_harness or inherited.fork_harness,
     )
     create_input = unresolved_create_input.model_copy(
         update={"project_root": project_root.as_posix()},
     )
-    gone = (
-        _gone_source_task_dir(
-            create_input,
-            runtime_root=runtime_root,
-            project_root=project_root,
-            chat_id=resolved_reference.source_chat_id,
-        )
-        if requested_task_dir is None
-        else None
-    )
-    if gone is not None:
-        return gone
     preparation = run_spawn_create_preparation(
         create_input,
         ctx=ctx,
@@ -341,13 +298,12 @@ def spawn_fork_sync(
     artifacts = preparation.artifacts
     if artifacts is None:
         raise RuntimeError("Fork preparation did not produce launch artifacts.")
-    extra_warnings = tuple(warning for warning in (fork_fresh_note, *inherited.warnings) if warning)
-    if extra_warnings:
+    if fork.warnings:
         artifacts = replace(
             artifacts,
             request=artifacts.request.model_copy(
                 update={
-                    "warning": merge_warnings(artifacts.request.warning, *extra_warnings),
+                    "warning": merge_warnings(artifacts.request.warning, *fork.warnings),
                 }
             ),
         )
@@ -447,14 +403,19 @@ def spawn_continue_sync(
         resolved_reference=resolved_reference,
         runtime_root=runtime_root,
     )
-    gone = _gone_source_task_dir(
-        create_input,
-        runtime_root=runtime_root,
-        project_root=project_root,
-        chat_id=resolved_reference.source_chat_id,
-    )
-    if gone is not None:
-        return _with_command(gone, "spawn.continue")
+    try:
+        refuse_if_session_directory_gone(
+            project_root,
+            resolved_reference.source_chat_id,
+            create_input.harness,
+            resolved_spawn_id,
+            create_input.task_dir,
+            runtime_root=runtime_root,
+        )
+    except RelocateStop as exc:
+        return _with_command(
+            pre_init_failed_output(payload=create_input, exc=exc), "spawn.continue"
+        )
     redirect_notice = merge_warnings(
         redirect_notice,
         copy_checkout_note(

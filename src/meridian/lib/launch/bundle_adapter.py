@@ -949,6 +949,7 @@ def bundle_to_resolved_policy(
         platform_tool_rules=bundle.platform_tool_rules,
         terminal_surface_mode=terminal_surface_mode,
         field_provenance=FieldProvenance(
+            agent_source=_map_provenance_level(_provenance_value(effective_provenance, "agent")),
             model_source=_map_provenance_level(_provenance_value(effective_provenance, "model")),
             harness_source=_map_provenance_level(
                 _provenance_value(effective_provenance, "harness")

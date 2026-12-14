@@ -462,15 +462,22 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     conversation = hold.conversation
     agent = str(request.get("agent") or "")
     model = str(request.get("model") or "")
+    approval = request.get("approval") or None
     # The command the person ran named this agent and approval; the snapshot is what a
     # continue replays, so ``meridian agy --continue`` restores them.
+    provenance: dict[str, str] = {}
+    if agent:
+        provenance["agent_source"] = "cli"
+    if approval:
+        provenance["approval_source"] = "cli"
     policy = LaunchPolicySnapshot(
         model=model,
         harness="agy",
         agent=agent or None,
         # The plugin records no rules: a continue asks Mars for the agent's current ones.
         tool_rules_recorded=False,
-        execution_policy=ResolvedExecutionPolicy(approval=request.get("approval") or None),
+        execution_policy=ResolvedExecutionPolicy(approval=approval),
+        field_provenance=provenance,
     )
     cwd = Path(str(request.get("cwd") or Path.home()))
     project_root = resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root

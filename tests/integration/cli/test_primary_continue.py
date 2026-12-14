@@ -356,16 +356,17 @@ def test_primary_continue_with_stale_work_task_dir_falls_back_without_mutating_w
 
     monkeypatch.setattr(launch_context, "bind_launch_context", bind_launch_context)
 
-    output = _run_primary_continue(project_root, "p46", dry_run=True)
+    from meridian.lib.ops.relocate_gate import RelocateStop
 
-    assert output.warning is not None
-    assert source_task_dir.as_posix() in output.warning
-    assert "using " in output.warning
-    context = contexts[0]
-    assert context.execution_cwd == project_root.resolve()
-    assert context.task_cwd is None
-    assert context.work_id == "source-work"
-    assert context.binding.work_id == "source-work"
+    with pytest.raises(RelocateStop, match="task_dir does not exist") as exc_info:
+        _run_primary_continue(project_root, "p46", dry_run=True)
+
+    message = str(exc_info.value)
+    assert source_task_dir.as_posix() in message
+    assert "meridian session relocate" in message
+    assert project_root.resolve().as_posix() in message
+    assert "<where it is now>" in message
+    assert contexts == []
     work_after = work_store.get_work_item(project_state_dir, "source-work")
     assert work_after == work_before
     assert work_after is not None

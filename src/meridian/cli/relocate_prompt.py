@@ -1,6 +1,6 @@
-"""The terminal prompt for a continue that stopped because the chat's directory moved.
+"""The terminal prompt for a continue or fork that stopped because the chat's directory moved.
 
-``primary_launch`` raises ``RelocateStop`` where a continue would fail on a moved
+The primary launch raises ``RelocateStop`` where a continue or fork would fail on a moved
 directory; ``launch_or_offer_relocate`` catches it outside the launch slot (the continue
 holds its spawn's lock there, and relocate must not find its own chat busy) and, on a
 terminal, offers to relocate. Without one, it re-raises the refusal, whose text carries
@@ -11,32 +11,14 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from pathlib import Path
 from typing import TypeVar
 
-from meridian.lib.ops.relocate_gate import adapter_for, moved_root
+from meridian.lib.ops.relocate_gate import RelocateStop, adapter_for, moved_root
 from meridian.lib.ops.session_relocate import SessionRelocateInput, session_relocate_sync
 from meridian.lib.state.history_index import indexed_chat_generations
 from meridian.lib.state.paths import resolve_project_runtime_root
 
 _T = TypeVar("_T")
-
-
-class RelocateStop(ValueError):
-    """A continue stopped before launch on a moved directory.
-
-    ``error`` is the refusal to raise when nothing can be offered. ``refused`` says the
-    chat was already relocated and its harness refused its own change.
-    """
-
-    def __init__(
-        self, error: ValueError, *, chat_id: str, project_root: Path, refused: bool
-    ) -> None:
-        super().__init__(str(error))
-        self.error = error
-        self.chat_id = chat_id
-        self.project_root = project_root
-        self.refused = refused
 
 
 def _ask(options: dict[str, str]) -> str | None:

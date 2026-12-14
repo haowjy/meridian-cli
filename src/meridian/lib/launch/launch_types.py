@@ -59,6 +59,7 @@ class ProvenanceLevel(Enum):
 class FieldProvenance:
     """Records where each effective field value came from."""
 
+    agent_source: ProvenanceLevel = ProvenanceLevel.UNSET
     model_source: ProvenanceLevel = ProvenanceLevel.UNSET
     harness_source: ProvenanceLevel = ProvenanceLevel.UNSET
     effort_source: ProvenanceLevel = ProvenanceLevel.UNSET

@@ -15,7 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.invocation import current_output_sink, emit
-from meridian.cli.relocate_prompt import RelocateStop
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
@@ -36,14 +35,12 @@ from meridian.lib.launch.continue_replay import (
     continue_replay_source_from_reference,
     reject_continue_policy_overrides,
 )
-from meridian.lib.launch.fork import resolve_fork_fresh
-from meridian.lib.launch.inherit import LaunchFlags, inherit_launch
+from meridian.lib.launch.inherit import resolve_fork_launch, resolve_from_launch
 from meridian.lib.launch.process.terminal_ownership import (
     format_launcher_diagnostics_pointer,
 )
 from meridian.lib.launch.request import (
     InheritedOverrides,
-    InheritPath,
     NetworkOverrides,
     SessionRequest,
 )
@@ -51,14 +48,13 @@ from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.reference import (
     ResolvedSessionReference,
-    resolve_from_source,
     resolve_session_reference,
 )
 from meridian.lib.ops.relocate_gate import (
+    RelocateStop,
     copy_checkout_note,
-    needs_relocate,
+    refuse_if_session_directory_gone,
     refused_relocation,
-    relocate_hint,
     with_relocate_hint,
 )
 from meridian.lib.ops.run_boundary import run_boundary_summary
@@ -179,31 +175,6 @@ def resolve_session_target(
         raise ValueError("--continue requires a non-empty session reference.")
     return resolve_session_reference(
         project_root, normalized, harness_hint=harness_hint, launching=launching
-    )
-
-
-def _refuse_if_harness_directory_gone(
-    project_root: Path, chat_id: str | None, harness_id: str | None, ref: str
-) -> None:
-    """The gate: stop before the launch slot when the harness's own record of the chat's
-    directory is gone. A moved store is not checked here: the launch preview refuses it
-    with the final child env (``_stop_on_store_moved``)."""
-    if chat_id is None or harness_id is None:
-        return
-    runtime_root = resolve_project_runtime_root(project_root)
-    generations = indexed_chat_generations(runtime_root, chat_id)
-    gone = needs_relocate(generations)
-    if gone is None:
-        return
-    hint = relocate_hint(runtime_root=runtime_root, chat_id=chat_id, target=project_root)
-    raise RelocateStop(
-        ValueError(
-            f"{ref}: {harness_id} records the directory {gone}, which no longer exists."
-            + (f"\n{hint}" if hint else "")
-        ),
-        chat_id=chat_id,
-        project_root=project_root,
-        refused=refused_relocation(runtime_root, generations, target=project_root) is not None,
     )
 
 
@@ -353,13 +324,8 @@ def run_primary_launch(
     requested_work_id = work.strip() or None
     launch_task_dir = normalized_task_dir
     inherited_overrides = InheritedOverrides()
-    inherited_task_dir: str | None = None
+    from_task_dir: str | None = None
     explicit_approval = approval if approval is not None else ("never" if yolo else None)
-    launch_flags = LaunchFlags(
-        harness=explicit_harness,
-        task_dir=normalized_task_dir,
-        work=requested_work_id,
-    )
     # A continued conversation keeps the goal it launched with, the way a continued
     # spawn does: `--goal` overrides, its absence inherits.
     source_goal: str | None = None
@@ -432,34 +398,19 @@ def run_primary_launch(
             requested_work_id = continue_contract.work_id
         launch_task_dir = continue_contract.task_dir
         if not launch_anyway:
-            _refuse_if_harness_directory_gone(
-                project_root, continue_chat_id, continue_harness, resume_target
+            refuse_if_session_directory_gone(
+                project_root, continue_chat_id, continue_harness, resume_target, launch_task_dir
             )
-        if launch_task_dir is not None and not Path(launch_task_dir).is_dir():
-            task_dir_hint = (
-                relocate_hint(
-                    runtime_root=resolve_project_runtime_root(project_root),
-                    chat_id=continue_chat_id,
-                    target=project_root,
-                )
-                if continue_chat_id is not None
-                else None
-            )
-            continue_warning = _merge_warnings(
-                continue_warning,
-                f"Continued session's task_dir is unavailable: {launch_task_dir}; "
-                f"using {project_root}. {task_dir_hint or ''}",
-            )
+        elif launch_task_dir is not None and not Path(launch_task_dir).is_dir():
             launch_task_dir = project_root.as_posix()
-        else:
-            continue_warning = _merge_warnings(
-                continue_warning,
-                copy_checkout_note(
-                    runtime_root=resolve_project_runtime_root(project_root),
-                    chat_id=continue_chat_id,
-                    project_root=project_root,
-                ),
-            )
+        continue_warning = _merge_warnings(
+            continue_warning,
+            copy_checkout_note(
+                runtime_root=resolve_project_runtime_root(project_root),
+                chat_id=continue_chat_id,
+                project_root=project_root,
+            ),
+        )
         continue_source_tracked = continue_contract.session.continue_source_tracked
         continue_source_ref = continue_contract.session.continue_source_ref
         continue_launch_policy_snapshot = continue_contract.launch_policy_snapshot
@@ -470,75 +421,38 @@ def run_primary_launch(
         source_goal = resolved_continue.source_goal
         session_mode = SessionMode.RESUME
     elif selected_fork_target is not None:
-        resolved_fork = resolve_session_target(
-            project_root=project_root, continue_ref=selected_fork_target, launching="fork"
-        )
-        if resolved_fork.missing_harness_session_id:
-            raise NativeSessionUnavailable(selected_fork_target, "unbound")
-
-        fork_is_fresh, fork_fresh_note = resolve_fork_fresh(
+        fork = resolve_fork_launch(
+            project_root,
+            selected_fork_target,
             fork_fresh=fork_resolution.is_fresh,
             agent=requested_agent,
             agent_opt_out=agent_opt_out,
             model=requested_model,
             skills=requested_skills,
+            explicit_harness=explicit_harness,
+            explicit_task_dir=normalized_task_dir,
+            explicit_work_id=requested_work_id,
+            launch_anyway=launch_anyway,
         )
-        fork_path: InheritPath = "fork-fresh" if fork_is_fresh else "fork"
-        inherited = inherit_launch(
-            resolved_fork,
-            launch_flags,
-            fork_path,
-            project_root=project_root,
-            source_ref=selected_fork_target,
-            surface="primary",
-        )
-        continue_harness_session_id = resolved_fork.authoritative_harness_session_id
-        continue_harness = explicit_harness or inherited.fork_harness
-        if continue_harness is None:
-            missing_session_ref = (
-                resolved_fork.authoritative_harness_session_id or selected_fork_target
-            )
-            raise ValueError(
-                f"Session '{missing_session_ref}' "
-                "not recognized by any harness. "
-                "Use --harness to specify which harness owns this session."
-            )
-        continue_warning = _merge_warnings(
-            fork_fresh_note, resolved_fork.warning, *inherited.warnings
-        )
+        continue_harness_session_id = fork.session.requested_harness_session_id
+        continue_harness = fork.harness
+        continue_warning = _merge_warnings(*fork.warnings)
         continue_fork = True
-        forked_from_chat_id = resolved_fork.source_chat_id
-        forked_from_history_id = resolved_fork.source_history_id
-        source_control_root = resolved_fork.source_control_root
-        source_execution_cwd = resolved_fork.source_execution_cwd
-        source_native_store = resolved_fork.source_native_store
-        continue_source_tracked = resolved_fork.tracked
-        continue_source_ref = selected_fork_target
-        output_forked_from = resolved_fork.source_chat_id or selected_fork_target
+        forked_from_chat_id = fork.session.forked_from_chat_id
+        forked_from_history_id = fork.session.forked_from_history_id
+        source_control_root = fork.session.source_control_root
+        source_execution_cwd = fork.session.source_execution_cwd
+        source_native_store = fork.session.source_native_store
+        continue_source_tracked = fork.session.continue_source_tracked
+        continue_source_ref = fork.session.continue_source_ref
+        output_forked_from = fork.resolved.source_chat_id or selected_fork_target
         session_mode = SessionMode.FORK
-
-        inherited_overrides = inherited.overrides
+        inherited_overrides = fork.overrides
         if launch_task_dir is None:
-            launch_task_dir = inherited.task_dir
-        if not launch_anyway and normalized_task_dir is None:
-            _refuse_if_harness_directory_gone(
-                project_root, forked_from_chat_id, continue_harness, selected_fork_target
-            )
-            if launch_task_dir is not None and not Path(launch_task_dir).is_dir():
-                task_dir_hint = (
-                    relocate_hint(
-                        runtime_root=resolve_project_runtime_root(project_root),
-                        chat_id=forked_from_chat_id,
-                        target=project_root,
-                    )
-                    if forked_from_chat_id is not None
-                    else None
-                )
-                message = f"task_dir does not exist: {launch_task_dir}"
-                raise ValueError(f"{message}\n{task_dir_hint}" if task_dir_hint else message)
-        if requested_work_id is None and inherited.work_id is not None:
-            requested_work_id = inherited.work_id
-        source_goal = resolved_fork.source_goal
+            launch_task_dir = fork.task_dir
+        if requested_work_id is None and fork.work_id is not None:
+            requested_work_id = fork.work_id
+        source_goal = fork.resolved.source_goal
 
     # Same resolver as the prompt context, so the persisted identity is the one the writer read.
     # (the bare-`--from` sentinel is already resolved to a spawn id in ``resolved_context_from``)
@@ -551,18 +465,10 @@ def run_primary_launch(
     )
     if context_sources:
         from_ref_str = fork_resolution.resolved_context_from[0]
-        from_source = resolve_from_source(project_root, from_ref_str, context_sources[0])
-        if from_source is not None:
-            inherited = inherit_launch(
-                from_source,
-                launch_flags,
-                "from",
-                project_root=project_root,
-                source_ref=from_ref_str,
-                surface="primary",
-            )
+        inherited = resolve_from_launch(project_root, from_ref_str, context_sources[0])
+        if inherited is not None:
             inherited_overrides = inherited.overrides
-            inherited_task_dir = inherited.task_dir
+            from_task_dir = inherited.task_dir
             continue_warning = _merge_warnings(continue_warning, *inherited.warnings)
     # A fork names its source's harness the way `--harness` would: the transcript lives
     # there, so a new `-m` must not route the fork to another harness.
@@ -602,7 +508,7 @@ def run_primary_launch(
                 agent_opt_out=agent_opt_out,
                 work_id=requested_work_id,
                 task_dir=launch_task_dir,
-                inherited_task_dir=inherited_task_dir,
+                from_task_dir=from_task_dir,
                 inherited_overrides=inherited_overrides,
                 passthrough_args=(
                     continue_passthrough_args if resume_target is not None else passthrough

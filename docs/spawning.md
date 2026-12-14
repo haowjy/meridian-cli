@@ -363,50 +363,45 @@ Four flags start a session from earlier work. Each takes a spawn ID (`p12`), a c
 (`c123`), a raw harness session ID or a symbolic reference (below). Inside a Meridian session
 `--fork`, `--fork-fresh` and `--from` default to your own spawn ID.
 
-**The inheritance rule:** `--fork`, `--fork-fresh` and `--from` default each launch setting to
-what the first source chose explicitly: its agent (including `-a ""` to run with no profile),
-its explicit model, and its explicit harness, effort, approval and sandbox (`--from` only from
-a source in the same project, below). Precedence is
-typed flags > a new `-a` agent's profile (including any `[agents.NAME]` config in Mars) >
-inherited defaults > config defaults. With `-a ""` there is no profile, so every explicit
-source setting carries. `--from` does not carry `--skills` — the new session gets its agent's
-profile skills plus any `--skills` typed now. `--fork` and `--fork-fresh` with the same agent
-keep the source's full resolved skill list from its launch snapshot (the conversation was built
-with those skills loaded); `--fork-fresh` with a different `-a` uses the new agent's skills
-only, plus any `--skills` typed now. If the source has no per-field provenance record (older
-snapshots or plain `agy` sessions), Meridian carries agent and model only, and a fork still keeps
-its harness, checkout and recorded skills. Meridian prints an `Inherited from <ref>:` note
-listing what actually came from the source.
+```bash
+meridian --from c123                  # fresh primary carrying c123's typed flags and local task dir
+meridian spawn --from c123 -p "..."   # fresh child carrying c123's typed flags (not [primary] agent)
+meridian --from c123 -a reviewer      # reviewer's profile outranks c123's choices
+meridian --fork c123                  # branch c123's transcript with its agent, model, skills and checkout
+```
 
-**The three differences between the branching flags:**
+**The inheritance rule:** `--from` carries only what was chosen explicitly for the first source
+session — the flags typed for it (`-a`, `-a ""`, `-m`, `--harness`, `--effort`, `--approval`,
+`--sandbox`) when it belongs to the same project (same committed project ID locally or on a
+saved remote `<machine>/<id>`, or the same ad-hoc directory locally). Everything else comes from
+current config and profiles. Typed flags always win. A typed `-a` naming an agent other than the
+source's chosen agent puts that agent's profile above the source's choices; otherwise the
+source's choices sit above the profile. `--from` carries no skills. Meridian prints an
+`Inherited from <ref>:` note listing what came from the source.
 
-- **`--fork`:** continues a native transcript, so its harness is fixed, its agent profile must
-  exist (failing and naming `--fork-fresh REF -a <agent>` if missing), its model carries even
-  when it came from the profile (to keep the prompt cache warm), and it works in the source's
-  checkout (failing with a relocate hint if that directory is gone).
-- **`--fork-fresh`:** keeps the fork's fixed harness and source-checkout rules, and otherwise
-  follows `--from` (a missing source agent profile warns and falls back to the default agent,
-  whose profile then outranks the inherited settings as a new `-a` would).
-- **`--from`:** starts a fresh session with no transcript. Launch settings carry when the first
-  source is in the same project (same committed project ID on this machine or a saved remote
-  `<machine>/<id>`, approval and sandbox included, or the same ad-hoc directory on this
-  machine); a source in another project, an ad-hoc project on another machine, a remote source
-  whose checkout was moved or deleted, or an older remote Meridian carries only the prompt
-  reference. A primary takes a local same-project source's task directory unless `--task-dir` or
-  `--work` is passed (warning and falling back if it is gone; a remote path is never used as a
-  local task directory); a child
-  `meridian spawn --from` keeps its parent's task directory unless `--task-dir` is passed. An
-  inherited model or harness that cannot run here (for example a harness excluded by
-  `[spawn] deny_headless_harnesses`, an unknown alias, or a model incompatible with a new `-a`
-  agent's harness) is skipped with a warning, and the agent's own model list or the harness's
-  default model runs instead.
+- **`--fork`:** continues a native transcript, so it additionally pins the source's harness,
+  checkout (offering to relocate to the project root in a terminal, or failing with a relocate
+  command otherwise), agent (including no agent if it ran without one, and failing with a
+  `--fork-fresh REF -a <agent>` hint if a named profile is missing), model (whatever chose it, to
+  keep the prompt cache warm) and resolved skills (only when the running agent is the source's).
+- **`--fork-fresh`:** keeps the fork's pinned harness, checkout and same-agent skills, and
+  otherwise follows `--from`. If the source's agent is missing, it warns and falls back to the
+  default agent without carrying the fork's skills onto the fallback.
+- **`--from`:** starts fresh with no transcript. A primary also takes a local same-project
+  source's task directory unless `--task-dir` or `--work` is passed (warning and falling back if
+  it is gone; a remote path is never used locally); a child `meridian spawn --from` keeps its
+  parent's task directory unless `--task-dir` is passed. A source in another project, an ad-hoc
+  project on another machine, or a remote source whose checkout moved carries only the prompt
+  reference. An inherited model or harness that cannot run here (for example a harness excluded
+  by `[spawn] deny_headless_harnesses`, an unknown alias, or a model incompatible with a typed
+  `--harness` or `-a`) is skipped by Mars with a warning.
 
 | Flag | What you get | Use it when |
 | --- | --- | --- |
-| `--continue p12 -p "..."` | The same transcript and the same spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
-| `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, keeping its harness, checkout, agent, model, resolved skills, and explicit effort/approval/sandbox | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
-| `--fork-fresh p12 -a reviewer -p "..."` | A branch keeping `p12`'s harness and checkout, with `--from` inheritance and `-m`, `-a`, and `--skills` allowed to override (keeping the source's resolved skills only when the agent stays the same) | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
-| `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` requested except skills when it is in the same project (and for a new primary, its local task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
+| `--continue p12 -p "..."` | The same transcript, checkout (offering to relocate in a terminal, or failing with a relocate command if gone) and spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
+| `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, pinning its harness, checkout, agent, model, resolved skills, and explicit effort/approval/sandbox | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
+| `--fork-fresh p12 -a reviewer -p "..."` | A branch pinning `p12`'s harness and checkout, with `--from` inheritance and `-a`, `-m`, and `--skills` allowed to override (keeping the source's resolved skills only when the agent stays the same) | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
+| `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` chose explicitly (not skills) when in the same project (and for a primary, its local task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |
 
 `--continue` needs a prompt; without one it exits 1, because resending the original prompt
 would redo the task. If you type `--fork p12 -a reviewer` (or supply `-m` or `--skills`),

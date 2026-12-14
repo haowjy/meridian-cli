@@ -25,6 +25,7 @@ class LaunchInputResolution:
     reference_files: tuple[Path, ...]
     reference_copies: dict[str, dict[str, str]]
     context_refs: tuple[ContextRef, ...]
+    inherited_from_task_dir: Path | None = None
     warnings: tuple[str, ...] = ()
 
     @property
@@ -60,6 +61,8 @@ def resolve_launch_inputs(
     explicit_task_dir: str | Path | None = None,
     explicit_work_id: str | None = None,
     inherited_task_dir: str | Path | None = None,
+    from_task_dir: str | Path | None = None,
+    from_source_label: str | None = None,
     ambient_work_id: str | None = None,
     caller_cwd: str | Path | None = None,
     inherit_context_work: bool = True,
@@ -137,6 +140,30 @@ def resolve_launch_inputs(
                 ),
             )
 
+    # The one place a `--from` source's task directory is taken or warned on.
+    # Precedence matches cwd.py: explicit --task-dir > explicit --work > --from task dir >
+    # inherited task dir > ambient/context work.
+    effective_inherited_task_dir = inherited_task_dir
+    inherited_from_task_dir: Path | None = None
+    normalized_from_task_dir = str(from_task_dir).strip() if from_task_dir is not None else ""
+    has_explicit_task_dir = bool(explicit_task_dir and str(explicit_task_dir).strip())
+    if (
+        normalized_from_task_dir
+        and not has_explicit_task_dir
+        and normalized_explicit_work_id is None
+    ):
+        candidate = Path(normalized_from_task_dir).expanduser().resolve()
+        if candidate.is_dir():
+            if candidate != resolved_authority_root:
+                effective_inherited_task_dir = candidate
+                inherited_from_task_dir = candidate
+        else:
+            label = (from_source_label or "").strip() or "source"
+            warnings.append(
+                f"--from {label}: task directory '{normalized_from_task_dir}' no longer exists; "
+                "using default."
+            )
+
     effective_work_id = normalized_explicit_work_id or normalized_ambient_work_id or context_work_id
     task_explicit_work_id = normalized_explicit_work_id
     task_ambient_work_id = normalized_ambient_work_id
@@ -148,7 +175,7 @@ def resolve_launch_inputs(
         project_state_dir=project_state_dir,
         explicit_task_dir=explicit_task_dir,
         explicit_work_id=task_explicit_work_id,
-        inherited_task_dir=inherited_task_dir,
+        inherited_task_dir=effective_inherited_task_dir,
         ambient_work_id=task_ambient_work_id,
         caller_cwd=caller_cwd,
     )
@@ -194,6 +221,7 @@ def resolve_launch_inputs(
             ref.model_copy(update={"work_here": ref is joined_ref}) if ref.machine else ref
             for ref in context_refs
         ),
+        inherited_from_task_dir=inherited_from_task_dir,
         warnings=tuple(warnings),
     )
 

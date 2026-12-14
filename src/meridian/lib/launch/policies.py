@@ -443,27 +443,51 @@ def _resolve_bundle_execution_policy(
 def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
     project_root = surface.catalog.project_root
     explicit_user_overrides = resolve(*surface.layers)
-    requested_agent = (explicit_user_overrides.agent or "").strip() or None
+    cli_agent = (surface.cli_overrides.agent or "").strip() or None
+    env_agent = (surface.env_overrides.agent or "").strip() or None
+    requested_agent = cli_agent or env_agent
     from_source = surface.inherited_overrides
     source_agent = (from_source.agent or "").strip() or None
-    inherited_agent_opt_out = (
-        requested_agent is None and not surface.agent_opt_out and from_source.agent_opt_out
-    )
+    configured_default_agent = (surface.config_overrides.agent or "").strip() or None
+    # Typed flags, then the source's choice, then the configured default.
+    agent: str | None = None
+    agent_source = ProvenanceLevel.UNSET
+    inherited_agent: str | None = None
+    inherited_agent_opt_out = False
+    if surface.agent_opt_out:
+        agent_source = ProvenanceLevel.CLI
+    elif requested_agent is not None:
+        agent = requested_agent
+        agent_source = ProvenanceLevel.CLI if cli_agent is not None else ProvenanceLevel.ENV
+    elif from_source.agent_opt_out:
+        inherited_agent_opt_out = True
+        agent_source = ProvenanceLevel.INHERITED
+    elif source_agent is not None:
+        agent = inherited_agent = source_agent
+        agent_source = ProvenanceLevel.INHERITED
+    elif configured_default_agent is not None:
+        agent = configured_default_agent
+        agent_source = ProvenanceLevel.CONFIG_DEFAULT
     effective_agent_opt_out = surface.agent_opt_out or inherited_agent_opt_out
-    inherited_agent = (
-        None if requested_agent is not None or effective_agent_opt_out else source_agent
-    )
-    configured_default_agent = (
-        None
-        if requested_agent is not None or effective_agent_opt_out
-        else (surface.config_overrides.agent or "").strip() or None
-    )
-    agent = (
-        None
-        if effective_agent_opt_out
-        else requested_agent or inherited_agent or configured_default_agent
-    )
     explicit_skills = dedupe_skill_names(surface.requested_skills)
+
+    # One rank criterion, computed before agent resolution: a typed -a naming an agent other
+    # than the source's chosen agent puts that agent's profile above the source's choices;
+    # otherwise the source's choices sit above the profile.
+    switched_agent = requested_agent is not None and (
+        source_agent is None or requested_agent.casefold() != source_agent.casefold()
+    )
+    inherited_rank: InheritedRank = "below-profile" if switched_agent else "above-profile"
+
+    def _carried_skills(bundle_agent: str | None) -> tuple[str, ...]:
+        if not from_source.skills:
+            return ()
+        same_agent = (bundle_agent is None and source_agent is None) or (
+            bundle_agent is not None
+            and source_agent is not None
+            and bundle_agent.casefold() == source_agent.casefold()
+        )
+        return dedupe_skill_names(from_source.skills) if same_agent else ()
 
     def ask_for_bundle(
         bundle_agent: str | None,
@@ -471,23 +495,8 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         _BundleRouting,
         dict[str, AliasEntry],
         bundle_adapter.BundleResult,
-        tuple[str, ...],
     ]:
-        # The source's own agent (or, for an agent-less source, no typed -a) keeps its
-        # explicit choices above the profile and its fork skills; another agent's profile
-        # outranks them. With no agent there is no profile to rank against.
-        same_agent = from_source.path is not None and (
-            (source_agent is None and requested_agent is None)
-            or (
-                bundle_agent is not None
-                and source_agent is not None
-                and bundle_agent.casefold() == source_agent.casefold()
-            )
-        )
-        inherited_rank: InheritedRank = (
-            "above-profile" if same_agent or bundle_agent is None else "below-profile"
-        )
-        carried_skills = dedupe_skill_names(from_source.skills) if same_agent else ()
+        carried_skills = _carried_skills(bundle_agent)
         agent_routing = configured_agent_routing(bundle_agent)
         if inherited_rank == "above-profile":
             # Agent routing rides Mars's command-line tier; drop what the source set so its
@@ -527,7 +536,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             bundle_request,
             harness_registry=surface.harness_registry,
         )
-        return routing, alias_catalog, bundle, carried_skills
+        return routing, alias_catalog, bundle
 
     # Mars resolves the agent by name and the profile read here is the file it chose, so the
     # two never disagree about which profile runs. A missing inherited agent fails a --fork
@@ -535,7 +544,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     profile_warnings: list[str] = []
     while True:
         try:
-            routing, alias_catalog, bundle_result, carried_skills = ask_for_bundle(agent)
+            routing, alias_catalog, bundle_result = ask_for_bundle(agent)
             break
         except MarsAgentNotFoundError as exc:
             if agent is None or requested_agent is not None:
@@ -547,6 +556,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                     "agent profile."
                 )
                 agent = None
+                agent_source = ProvenanceLevel.UNSET
             elif from_source.path == "fork":
                 command = (
                     "meridian"
@@ -564,6 +574,12 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                     "not available here; falling back to default agent."
                 )
                 agent, inherited_agent = configured_default_agent, None
+                agent_source = (
+                    ProvenanceLevel.CONFIG_DEFAULT
+                    if configured_default_agent is not None
+                    else ProvenanceLevel.UNSET
+                )
+    carried_skills = _carried_skills(agent)
     profile_warning = "\n".join(profile_warnings) or None
     profile = (
         parse_agent_profile(Path(bundle_result.agent_source_path).expanduser())
@@ -723,6 +739,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
 
     provenance_overrides = dict(routing.provenance_overrides)
     provenance_overrides.update(execution_policy_provenance_overrides)
+    provenance_overrides["agent_source"] = agent_source.value
 
     resolved = bundle_adapter.bundle_to_resolved_policy(
         bundle=bundle_result,

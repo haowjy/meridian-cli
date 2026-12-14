@@ -117,8 +117,7 @@ def launch_primary(
     inherited_task_dir = (
         None
         if request.session_mode.value == "resume"
-        else request.inherited_task_dir
-        or inheritable_task_dir(
+        else inheritable_task_dir(
             resolved_project_root,
             str(runtime_context.spawn_id) if runtime_context.spawn_id is not None else None,
         )
@@ -141,6 +140,8 @@ def launch_primary(
         explicit_task_dir=request.task_dir,
         explicit_work_id=explicit_work_id,
         inherited_task_dir=inherited_task_dir,
+        from_task_dir=request.from_task_dir,
+        from_source_label=request.inherited_overrides.source_label,
         ambient_work_id=ambient_work_id,
         caller_cwd=Path.cwd(),
     )
@@ -179,6 +180,10 @@ def launch_primary(
     request_updates = dict(launch_resolution.request_updates)
     request_updates["work_id_hint"] = effective_work_id
     spawn_request = build_primary_spawn_request(request=request)
+    if launch_resolution.inherited_from_task_dir is not None:
+        request_updates["inherited_overrides"] = spawn_request.inherited_overrides.model_copy(
+            update={"task_dir": launch_resolution.inherited_from_task_dir.as_posix()}
+        )
     request_updates["warning"] = (
         "\n".join(
             warning
