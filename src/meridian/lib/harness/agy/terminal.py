@@ -21,6 +21,9 @@ _SCREEN_POLL_SECONDS = 0.05
 _MORE_ABOVE = re.compile(r"↑ (\d+) more lines")
 _MORE_BELOW = re.compile(r"↓ (\d+) more lines")
 _COMPACTING = re.compile(r"^[⠀-⣿] +Compacting conversation… \(.*esc to cancel\)$", re.M)
+# An empty box shows the permission mode (`Auto mode: …`, `Plan mode: …`), cut to `...` when
+# narrow. Ctrl-U can't clear it, so reading it as text would refuse every empty box.
+_MODE_PLACEHOLDER = re.compile(r"[A-Z][\w-]* mode: .*")
 
 
 @dataclass(frozen=True)
@@ -109,7 +112,7 @@ def _draft(screen: str) -> Draft:
 
 
 def _parse_draft(box: tuple[str, ...]) -> Draft:
-    if box == ("",):
+    if box == ("",) or (len(box) == 1 and _MODE_PLACEHOLDER.fullmatch(box[0])):
         return Draft()
     above = _MORE_ABOVE.fullmatch(box[0])
     below = _MORE_BELOW.fullmatch(box[-1])

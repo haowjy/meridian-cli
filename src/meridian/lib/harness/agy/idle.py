@@ -541,24 +541,20 @@ class AgyIdleSensor:
         except TimeoutError as exc:
             raise TerminalUnavailable("agy did not confirm compaction") from exc
 
-    def _require_present(self) -> None:
-        if not conversation_present(self._conversation, unknown=False):
-            raise CompactionInterrupted("the conversation is no longer confirmed in this terminal")
-
     def _require_idle(self, offset: int) -> None:
-        if not self._still_idle(offset):
-            raise CompactionInterrupted("another turn is running or just ended")
-
-    def _still_idle(self, offset: int) -> bool:
         with self._observe_lock:
-            self._require_present()
+            if not conversation_present(self._conversation, unknown=False):
+                raise CompactionInterrupted(
+                    "the conversation is no longer confirmed in this terminal"
+                )
             try:
                 size = self._transcript.stat().st_size
             except OSError as exc:
                 raise TerminalUnavailable("agy's transcript could not be read") from exc
             if size != offset:
                 raise CompactionInterrupted("the transcript changed during the compaction attempt")
-            return self._turn.state() == "idle" and not self._unreported
+            if self._turn.state() != "idle" or self._unreported:
+                raise CompactionInterrupted("another turn is running or just ended")
 
     def _wake_blocker(self) -> tuple[str, bool] | None:
         """Why the session cannot be woken right now, and whether retrying before cache expiry

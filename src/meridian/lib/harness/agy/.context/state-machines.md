@@ -71,7 +71,10 @@ the live screen regardless of a viewer's scroll position. `clear_box()` sends Ct
 (leaving agy's own scrollback and moving to the bottom of the input box), reads the lowest
 box bounded by horizontal rules, and if it is non-empty repeats End and Ctrl-U in a bounded
 loop until the box is empty (raising `TerminalUnavailable` if it stops making progress).
-Any draft in the box is cleared and not restored.
+An empty box can show the permission-mode placeholder (`Auto mode: …`, the default, or
+`Plan mode: …`, cut to `...` when narrow); a single-line `<Name> mode: ` box reads as empty,
+since Ctrl-U can't remove it. Any draft in the box is cleared and not restored. A skip after
+`/compact` was typed leaves it in the box.
 
 The sensor then rechecks idle and cache warmth, types `/compact` without Enter, verifies
 the terminal again, and checks the exact box text and the active slash suggestion below it

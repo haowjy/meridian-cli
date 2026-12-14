@@ -37,6 +37,16 @@ def test_compaction_reads_the_lowest_agy_input_box() -> None:
         _draft(f"{RULE}\n> a clipped box\n{STATUSLINE}")
 
 
+def test_compaction_reads_the_permission_mode_placeholder_as_empty() -> None:
+    # Seen on agy 1.5.30; Auto mode is the default, and a narrow box cuts the text.
+    for placeholder in (
+        "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        "Plan mode: research & plan only (shift+tab to cycle)",
+        "Accept-edits mode: file ...",
+    ):
+        assert _draft(f"{RULE}\n> {placeholder}\n{RULE}\n{STATUSLINE}") == Draft()
+
+
 def test_compaction_requires_the_exact_command_before_enter() -> None:
     for footer in ("esc to cancel", STATUSLINE):
         _require_compact_box(f"{RULE}\n> /compact\n{RULE}\n{MENU}\n{footer}")
