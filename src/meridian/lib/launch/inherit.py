@@ -60,14 +60,14 @@ class InheritedLaunch:
 
 
 def source_launch_settings(
-    source: ResolvedSessionReference, *, any_model: bool = False
+    source: ResolvedSessionReference, *, pin_identity: bool = False
 ) -> SourceLaunchSettings:
     """Project the explicit launch settings *source* carries.
 
     The one reading of a source's ``field_provenance``: local ``--from``, forks and the
     ``spawn context`` reply another machine reads all go through it, so the wire carries
-    values, never provenance. With no per-field record, agent and model only.
-    *any_model* carries the source's model whatever chose it (``--fork``).
+    values, never provenance. Missing provenance means nothing was chosen explicitly.
+    *pin_identity* (``--fork``) carries the source's agent and model whatever chose them.
     """
 
     snapshot = source.source_launch_policy_snapshot
@@ -76,24 +76,28 @@ def source_launch_settings(
     def explicit(field: str) -> bool:
         return provenance.get(f"{field}_source") in _EXPLICIT_PROVENANCE
 
-    if snapshot is None:
-        return SourceLaunchSettings(
-            agent=present(source.source_agent), model=present(source.source_model)
-        )
     model = (
-        present(snapshot.model_selection_requested_token)
-        or present(snapshot.model_selection_selected_token)
-        or present(source.source_model)
-    )
-    policy = snapshot.execution_policy
+        (
+            present(snapshot.model_selection_requested_token)
+            or present(snapshot.model_selection_selected_token)
+        )
+        if snapshot is not None
+        else None
+    ) or present(source.source_model)
+    policy = snapshot.execution_policy if snapshot is not None else None
+    agent_explicit = explicit("agent")
     return SourceLaunchSettings(
-        agent=present(source.source_agent),
-        agent_opt_out=bool(snapshot.agent_opt_out),
+        agent=present(source.source_agent) if pin_identity or agent_explicit else None,
+        agent_opt_out=(
+            bool(snapshot.agent_opt_out)
+            if snapshot is not None and (pin_identity or agent_explicit)
+            else False
+        ),
         harness=present(source.harness) if explicit("harness") else None,
-        model=model if any_model or not provenance or explicit("model") else None,
-        effort=present(policy.effort) if explicit("effort") else None,
-        approval=present(policy.approval) if explicit("approval") else None,
-        sandbox=present(policy.sandbox) if explicit("sandbox") else None,
+        model=model if pin_identity or explicit("model") else None,
+        effort=present(policy.effort) if policy is not None and explicit("effort") else None,
+        approval=present(policy.approval) if policy is not None and explicit("approval") else None,
+        sandbox=present(policy.sandbox) if policy is not None and explicit("sandbox") else None,
     )
 
 
@@ -128,7 +132,7 @@ def inherit_launch(
         fork_skills: tuple[str, ...] = ()
         work_id = norm_work
     else:
-        settings = source_launch_settings(source, any_model=path == "fork")
+        settings = source_launch_settings(source, pin_identity=path == "fork")
         source_harness = present(source.harness)
         source_cwd = present(source.source_execution_cwd)
         snapshot = source.source_launch_policy_snapshot
@@ -198,7 +202,7 @@ def inherit_launch(
         path=path,
         agent=source_agent,
         agent_opt_out=settings.agent_opt_out and source_agent is None,
-        model=None if harness_conflict else present(settings.model),
+        model=present(settings.model),
         skills=fork_skills,
         source_label=source_label,
         task_dir=note_task_dir,

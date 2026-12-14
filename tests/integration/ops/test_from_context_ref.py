@@ -243,6 +243,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         ),
         model_selection_requested_token="sonnet",
         field_provenance={
+            "agent_source": "cli",
             "model_source": "cli",
             "harness_source": "profile-default",
             "effort_source": "cli",
@@ -369,7 +370,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert fork_fresh.overrides.skills == ("code", "testing")
     assert fork_fresh.task_dir == wt.resolve().as_posix()
 
-    # 5. Missing provenance (older snapshot / agy plugin row): carries agent and model only.
+    # 5. Missing provenance (older snapshot): one reader rule means nothing was chosen
+    #    explicitly, so --from carries nothing.
     no_prov_snap = LaunchPolicySnapshot(
         model="claude-sonnet-5-5",
         harness="agy",
@@ -388,8 +390,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
         source_ref=chat_id,
         surface="spawn",
     )
-    assert legacy.overrides.agent == "explorer"
-    assert legacy.overrides.model == "claude-sonnet-5-5"
+    assert legacy.overrides.agent is None
+    assert legacy.overrides.model is None
     assert legacy.overrides.harness is None
     assert legacy.overrides.effort is None
     assert legacy.overrides.approval is None
@@ -572,6 +574,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
         ),
         model_selection_requested_token="sonnet",
         field_provenance={
+            "agent_source": "cli",
             "model_source": "cli",
             "harness_source": "cli",
             "effort_source": "cli",
@@ -741,8 +744,9 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert args[args.index("--inherited-rank") + 1] == "above-profile"
     assert "code" in reqs[-1].extra_skills
 
-    # 3. Missing source agent: --from warns and retries with configured default at below-profile;
-    #    --fork fails with the --fork-fresh hint.
+    # 3. Missing source agent: --from warns and retries with configured default, keeping the
+    #    single above-profile rank (no -a was typed) and dropping fork skills; --fork fails with
+    #    the --fork-fresh hint.
 
     missing_source = replace(source, source_agent="gone-agent")
     inh_missing_from = inherit_launch(
@@ -774,7 +778,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert len(reqs) == 2
     assert reqs[0].agent == "gone-agent"
     assert reqs[1].agent == "default-agent"
-    assert reqs[1].inherited_rank == "below-profile"
+    assert reqs[1].inherited_rank == "above-profile"
     assert reqs[1].extra_skills == ()
     assert any(
         "gone-agent" in w.message and "falling back" in w.message
