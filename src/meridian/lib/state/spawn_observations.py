@@ -233,8 +233,8 @@ def record(
             None,
         )
 
-    # The file lives in the parent's spawn directory, which pruning and archiving
-    # delete: write only while the published row exists, never recreate the directory.
+    # The file lives in the parent's spawn directory, which pruning deletes:
+    # write only while the published row exists, never recreate the directory.
     try:
         mutate_model(
             path,

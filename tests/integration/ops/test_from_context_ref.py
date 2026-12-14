@@ -998,3 +998,52 @@ def test_policy_delegates_inherited_ranking_to_mars(
         )
         assert reqs[-1].agent == "reviewer"
         assert resolved_override.agent_opt_out is False
+
+    # 7. Explicit --approval default carries on --from, --fork and --fork-fresh so a
+    #    profile, overlay or [primary] approval cannot silently lower prompt safety.
+    default_approval_snap = snap.model_copy(
+        update={
+            "execution_policy": ResolvedExecutionPolicy(
+                effort="high",
+                approval="default",
+                sandbox="danger-full-access",
+            ),
+        }
+    )
+    default_approval_source = replace(source, source_launch_policy_snapshot=default_approval_snap)
+    for path in ("from", "fork", "fork-fresh"):
+        inh_input = (
+            _from_source(default_approval_source) if path == "from" else default_approval_source
+        )
+        inh_default_approval = inherit_launch(
+            inh_input,
+            LaunchFlags(),
+            path,
+            project_root=proj,
+            source_ref=chat_id,
+            surface="primary",
+        )
+        assert inh_default_approval.overrides.approval == "default"
+        reqs = stub_bundle_request_and_resolve(
+            monkeypatch,
+            model="claude-sonnet-5-5",
+            harness=HarnessId.CLAUDE,
+            execution_policy=ResolvedExecutionPolicy(approval="default"),
+            provenance={"model_source": "inherited", "approval_source": "inherited"},
+        )
+        resolved_default_approval = resolve_launch_policy(
+            SurfacePolicyInput(
+                surface=LaunchCompositionSurface.PRIMARY,
+                catalog=catalog,
+                mars_agents=None,
+                layers=(RuntimeOverrides(), RuntimeOverrides()),
+                config_overrides=RuntimeOverrides(approval="never"),
+                config=MeridianConfig(primary=PrimaryConfig(approval="never")),
+                harness_registry=registry,
+                inherited_overrides=inh_default_approval.overrides,
+            )
+        )
+        args = _mars_args(reqs[-1])
+        assert "--inherited-approval" in args
+        assert args[args.index("--inherited-approval") + 1] == "default"
+        assert resolved_default_approval.execution_policy.approval == "default"

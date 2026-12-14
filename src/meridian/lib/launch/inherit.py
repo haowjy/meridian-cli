@@ -162,8 +162,6 @@ def inherit_launch(
         if value is not None and value not in _KNOWN_VALUES[name]:
             warnings.append(f"Ignored unknown inherited {name} '{value}' from {source_label}.")
             ranked[name] = None
-    if ranked["approval"] == "default":
-        ranked["approval"] = None
 
     # Task dir. Forks (primary and spawn) keep the source's checkout: their transcript is
     # full of that checkout's paths, and callers refuse a gone one with the relocate hint.

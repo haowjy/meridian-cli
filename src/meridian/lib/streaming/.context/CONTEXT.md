@@ -4,7 +4,7 @@
 
 A hold combines native task evidence with persisted descendants; an unreadable descendant
 assessment is `unknown`, not an empty tree. Pi uses the same transitive descendant
-assessment. Archived rows remain traversal edges so a live descendant below an archived
+assessment. Terminal rows remain traversal edges so a live descendant below a finished
 intermediate is found. See [state history](../../state/.context/history.md) for the
 projection contract.
 

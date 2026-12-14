@@ -662,8 +662,8 @@ def _collect_context_projection_roots(resolved: ResolvedContextPaths) -> tuple[P
     ]
     candidates.extend((name, path) for name, (path, _source) in resolved.extra.items())
 
-    # Codex bind-mounts projected roots and aborts if one is missing; an archive
-    # directory may not exist yet, so skip it without a warning.
+    # Context directories such as work_archive may not exist yet; skip missing paths without
+    # warning.
     roots: list[Path] = []
     for name, path in candidates:
         if path.exists():

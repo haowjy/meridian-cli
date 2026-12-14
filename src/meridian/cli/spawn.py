@@ -353,8 +353,9 @@ def _spawn_create(
             name=["--from"],
             help=(
                 "Start a fresh spawn with context from a prior spawn or chat/session "
-                "(repeatable). Inherits what the first local source requested (agent, "
-                "explicit model/effort/approval/sandbox, --skills; any flag overrides), "
+                "(repeatable). When the first source is in the same project (local or "
+                "<machine>/<id>), inherits its agent and explicit "
+                "model/harness/effort/approval/sandbox (not --skills; any flag overrides), "
                 "and inherits the source's work item when neither --work nor the ambient "
                 "session provides one."
             ),
