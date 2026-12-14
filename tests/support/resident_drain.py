@@ -344,7 +344,7 @@ async def wait_until(predicate: Callable[[], bool], *, description: str = "condi
     try:
         async with asyncio.timeout(10):
             while not predicate():
-                await asyncio.sleep(0)
+                await asyncio.sleep(0.001)
     except TimeoutError:
         raise AssertionError(f"timed out waiting for {description}") from None
 
