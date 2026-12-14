@@ -366,14 +366,29 @@ def test_idle_prompt_order_and_budget(
         ('"compact-now"', "compact-now"),
         ("ok\n\n`compact-now`", "compact-now"),
         ("“stop-waiting”", "stop-waiting"),
-        ("stop-waiting.", None),
+        ("stop-waiting.", "stop-waiting"),
+        ("**compact-now**", "compact-now"),
+        ("**`compact-now`**.", "compact-now"),
+        ("**compact-now.**", "compact-now"),
+        ("- compact-now", "compact-now"),
+        ("Compact-now", "compact-now"),
+        ("Updated.\n\ncompact-now: state recorded in STATE.md and dashboard t2y", "compact-now"),
+        ("`compact-now`: state recorded", "compact-now"),
+        ("**compact-now:** state recorded", "compact-now"),
+        ("compact-now \u2014 state recorded", "compact-now"),
+        ("compact-now \u2013 state recorded", "compact-now"),
+        ("compact-now - state recorded", "compact-now"),
+        ("- stop-waiting: cache can go cold", "stop-waiting"),
         ("I will compact-now", None),
-        ('""stop-waiting""', None),
+        ("I will not compact-now", None),
+        ("compact-now is not needed", None),
+        ("compact-now-later", None),
+        ("compact-now. No, keep waiting", None),
         ("", None),
         ("compact-now\nok", None),
     ],
 )
-def test_reply_choices_match_the_claude_mod(reply: str, expected: str | None) -> None:
+def test_reply_choice_parsing(reply: str, expected: str | None) -> None:
     assert keepwarm.reply_choice(reply) == expected
 
 
