@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.8] - 2026-12-14
+
+### Fixed
+- Idle prompt reply parsing now recognizes `compact-now` and `stop-waiting` when a model adds markdown formatting, a bullet, a trailing period, or a short note after a colon or dash on the last line (for example, `compact-now: state recorded in STATE.md`), instead of silently ignoring the choice.
+
 ## [0.39.7] - 2026-12-14
 
 ### Changed
