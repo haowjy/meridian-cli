@@ -29,7 +29,7 @@ from meridian.lib.ops.reference import (
     ResolvedSessionReference,
     resolve_session_reference,
 )
-from meridian.lib.ops.relocate_gate import GoneTaskDirError
+from meridian.lib.ops.relocate_gate import RelocateStop
 from meridian.lib.ops.spawn.context_ref import context_for_machine, resolve_context_ref
 from meridian.lib.state import session_store, spawn_store, work_repository
 from meridian.lib.state.paths import resolve_project_paths
@@ -480,7 +480,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     )
     assert gone_inputs.inherited_from_task_dir is None
     assert any("no longer exists" in w for w in gone_inputs.warnings)
-    with pytest.raises(GoneTaskDirError, match="task_dir does not exist"):
+    with pytest.raises(RelocateStop, match="task_dir does not exist"):
         resolve_fork_launch(proj_a, chat_id)
     assert (
         resolve_fork_launch(proj_a, chat_id, explicit_task_dir=proj_a.as_posix()).task_dir is None

@@ -4,10 +4,10 @@ The launch and read paths ask them; ``meridian session relocate`` is the one thi
 acts. ``needs_relocate`` asks whether the next launch would fail because the harness's
 own record points at a gone directory (a moved store is finalize's check, not this
 one); ``moved_root`` asks where the chat moved from; ``relocate_hint`` turns the answer
-into the line a user runs; ``refuse_if_harness_directory_gone`` raises ``RelocateStop``,
-which a terminal launch turns into an offer to relocate. A missing Meridian task dir (spawn
-``--continue``) is not a gate reason: it fails before launch on every harness and gets a hint
-instead.
+into the line a user runs; ``refuse_if_session_directory_gone`` raises ``RelocateStop``
+when a continued or forked session's harness directory or checkout is gone, which a
+terminal launch turns into an offer to relocate and non-interactive paths surface as an
+error with the hint.
 """
 
 from __future__ import annotations
@@ -163,15 +163,13 @@ def moved_root(
 ) -> Path | None:
     """The directory this chat moved from to ``target``: relocate's default ``--from``.
 
-    Candidates are the harness's own record, then the recorded ``control_root``s, newest
-    first. ``task_cwd`` and ``execution_cwd`` are never candidates, and neither is the
-    directory a worktree chat is pinned to, which the harness records too: ``target`` is
-    the invocation's project root, never where a worktree went, so a worktree that itself
-    moved needs an explicit ``--from`` and ``--to``. A candidate equal to
-    ``target`` is skipped (a ``--continue`` from the new
-    directory, by a build without the gate, appended a start that records it), and so is
-    one a relocate row already moved to a directory holding ``target``: that move is
-    applied, and a stale harness record still naming it is not a new one.
+    Candidates are the harness's own record, then the recorded ``control_root``s (newest
+    first), then a gone pinned worktree. A live worktree a chat is pinned to is skipped
+    (the worktree is still in use where it is), while a gone pinned worktree (deleted
+    after merge) is a candidate so relocate can move the chat to ``target``. A candidate
+    equal to ``target`` is skipped, and so is one a relocate row already moved to a
+    directory holding ``target``: that move is applied, and a stale harness record still
+    naming it is not a new one.
     """
     if not generations:
         return None
@@ -179,12 +177,16 @@ def moved_root(
         moves = _relocations(runtime_root, generations[-1].chat_id)
     applied = [move for move in moves if target.is_relative_to(move.new)]
     pinned = _pinned_dir(generations)
+    live_pinned = pinned if pinned is not None and pinned.is_dir() else None
+    newest_task = Path(generations[-1].task_cwd) if generations[-1].task_cwd else None
+    gone_task = newest_task if newest_task is not None and not newest_task.is_dir() else None
     candidates = (
         harness_cwd(generations, skip=target),
         *_control_roots(generations),
+        gone_task,
     )
     for candidate in candidates:
-        if candidate is None or candidate in (target, pinned):
+        if candidate is None or candidate in (target, live_pinned):
             continue
         if any(rebase_path(str(candidate), move.olds, move.new) is not None for move in applied):
             continue
@@ -239,21 +241,42 @@ def relocate_hint(
     if only_if_gone and ((recorded := _recorded_dir(generations)) is None or recorded.exists()):
         return None
     old = moved_root(runtime_root, generations, target=target, moves=moves)
-    if old is not None and old.exists():
+    newest_task = Path(generations[-1].task_cwd) if generations[-1].task_cwd else None
+    if old is not None and old.is_dir():
         lines.append(
             f"{chat_id} is recorded in {old}, you're in {target}: continue from there, or "
             f"run `{_relocate(chat_id, target)}` to move it here."
         )
     elif old is not None:
-        lines.append(
-            f"{old} is gone: "
-            + _relocate(f"--from {shlex.quote(str(old))} --to {shlex.quote(str(target))}", target)
-        )
+        if newest_task is not None and old == newest_task:
+            to_root = _relocate(
+                f"{chat_id} --from {shlex.quote(str(old))} --to {shlex.quote(str(target))}",
+                target,
+            )
+            elsewhere = _relocate(
+                f"{chat_id} --from {shlex.quote(str(old))} --to <where it is now>", target
+            )
+            lines.append(
+                f"{old} is gone. Relocate {chat_id} to {target}: `{to_root}`, "
+                f"or if it moved elsewhere: `{elsewhere}`"
+            )
+        else:
+            lines.append(
+                f"{old} is gone: "
+                + _relocate(
+                    f"--from {shlex.quote(str(old))} --to {shlex.quote(str(target))}", target
+                )
+            )
     elif (gone := _gone_dir(generations)) is not None:
-        # Only one end is known, so print the explicit form with a blank for the other.
+        to_root = _relocate(
+            f"{chat_id} --from {shlex.quote(str(gone))} --to {shlex.quote(str(target))}", target
+        )
+        elsewhere = _relocate(
+            f"{chat_id} --from {shlex.quote(str(gone))} --to <where it is now>", target
+        )
         lines.append(
-            f"{chat_id}'s directory {gone} is gone; if it moved: "
-            + _relocate(f"{chat_id} --from {shlex.quote(str(gone))} --to <where it is now>", target)
+            f"{chat_id}'s directory {gone} is gone. Relocate to {target}: `{to_root}`, "
+            f"or if it moved elsewhere: `{elsewhere}`"
         )
     elif store_move is not None and store_move.fix is not None:
         lines.pop()  # the header promised a move this hint cannot name
@@ -320,10 +343,6 @@ def with_read_hint(
     return exc.with_hint(hint) if hint else exc
 
 
-class GoneTaskDirError(ValueError):
-    """A continued or forked session's recorded checkout no longer exists."""
-
-
 def refuse_if_harness_directory_gone(
     project_root: Path,
     chat_id: str | None,
@@ -369,6 +388,9 @@ def refuse_if_session_directory_gone(
     )
     if task_dir is not None and not Path(task_dir).is_dir():
         resolved_runtime = runtime_root or resolve_project_runtime_root(project_root)
+        generations = (
+            indexed_chat_generations(resolved_runtime, chat_id) if chat_id is not None else ()
+        )
         hint = (
             relocate_hint(
                 runtime_root=resolved_runtime,
@@ -379,4 +401,13 @@ def refuse_if_session_directory_gone(
             else None
         )
         message = f"task_dir does not exist: {task_dir}"
-        raise GoneTaskDirError(f"{message}\n{hint}" if hint else message)
+        error = ValueError(f"{message}\n{hint}" if hint else message)
+        if chat_id is None:
+            raise error
+        raise RelocateStop(
+            error,
+            chat_id=chat_id,
+            project_root=project_root,
+            refused=refused_relocation(resolved_runtime, generations, target=project_root)
+            is not None,
+        )

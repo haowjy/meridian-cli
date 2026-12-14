@@ -24,7 +24,6 @@ from meridian.lib.launch.request import (
 )
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
 from meridian.lib.ops.relocate_gate import (
-    GoneTaskDirError,
     RelocateStop,
     copy_checkout_note,
     refuse_if_session_directory_gone,
@@ -251,7 +250,7 @@ def spawn_fork_sync(
             explicit_task_dir=requested_task_dir,
             explicit_work_id=requested_work or None,
         )
-    except (RelocateStop, GoneTaskDirError) as exc:
+    except RelocateStop as exc:
         return pre_init_failed_output(
             payload=_build_fork_create_input(
                 payload=payload,
@@ -413,7 +412,7 @@ def spawn_continue_sync(
             create_input.task_dir,
             runtime_root=runtime_root,
         )
-    except (RelocateStop, GoneTaskDirError) as exc:
+    except RelocateStop as exc:
         return _with_command(
             pre_init_failed_output(payload=create_input, exc=exc), "spawn.continue"
         )

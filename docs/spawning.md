@@ -380,10 +380,10 @@ source's choices sit above the profile. `--from` carries no skills. Meridian pri
 `Inherited from <ref>:` note listing what came from the source.
 
 - **`--fork`:** continues a native transcript, so it additionally pins the source's harness,
-  checkout (failing with a relocate hint if gone), agent (including no agent if it ran without
-  one, and failing with a `--fork-fresh REF -a <agent>` hint if a named profile is missing),
-  model (whatever chose it, to keep the prompt cache warm) and resolved skills (only when the
-  running agent is the source's).
+  checkout (offering to relocate to the project root in a terminal, or failing with a relocate
+  command otherwise), agent (including no agent if it ran without one, and failing with a
+  `--fork-fresh REF -a <agent>` hint if a named profile is missing), model (whatever chose it, to
+  keep the prompt cache warm) and resolved skills (only when the running agent is the source's).
 - **`--fork-fresh`:** keeps the fork's pinned harness, checkout and same-agent skills, and
   otherwise follows `--from`. If the source's agent is missing, it warns and falls back to the
   default agent without carrying the fork's skills onto the fallback.
@@ -398,7 +398,7 @@ source's choices sit above the profile. `--from` carries no skills. Meridian pri
 
 | Flag | What you get | Use it when |
 | --- | --- | --- |
-| `--continue p12 -p "..."` | The same transcript, checkout (failing with a relocate hint if gone) and spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
+| `--continue p12 -p "..."` | The same transcript, checkout (offering to relocate in a terminal, or failing with a relocate command if gone) and spawn ID (`p12` stays `p12`) | The agent has more to do on the same task. Its prompt cache is still warm, so it is the cheapest and fastest way back |
 | `--fork p12 -p "..."` | A new session branched from `p12`'s transcript, pinning its harness, checkout, agent, model, resolved skills, and explicit effort/approval/sandbox | You want to try a second approach, or ask a different question of the same context, without changing what `p12` knows |
 | `--fork-fresh p12 -a reviewer -p "..."` | A branch pinning `p12`'s harness and checkout, with `--from` inheritance and `-a`, `-m`, and `--skills` allowed to override (keeping the source's resolved skills only when the agent stays the same) | The context is right but the agent or model should differ. The system prompt changes, so the cache is colder |
 | `--from p12 -p "..."` | An independent session whose prompt carries references to `p12`, not its transcript, inheriting what `p12` chose explicitly (not skills) when in the same project (and for a primary, its local task dir) | The transcript grew too long, or the new task needs a clean start. The agent reads what it needs with `session log` |

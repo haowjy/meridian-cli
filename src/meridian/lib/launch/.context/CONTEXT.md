@@ -134,11 +134,13 @@ path serves a route this way; a managed-attach primary binds its connection's ro
 
 Primary and spawn continue retain the spawn ID and replay the source task directory,
 work attachment, session identity and policy snapshot, including an absent work
-attachment. Both surfaces refuse through `relocate_gate.refuse_if_session_directory_gone`
-when the harness directory or recorded checkout is gone (with a relocate hint), rather
-than falling back to the project root. Ambient caller work or task state must not fill
-an absent work attachment. The launch lock covers ending the previous launch, checking
-the next launch, reopening and execution. Dry-run does not write a new launch.
+attachment. Both surfaces raise `RelocateStop` through
+`relocate_gate.refuse_if_session_directory_gone` when the harness directory or recorded
+checkout is gone (offering to relocate to the project root in an interactive terminal,
+or failing with a working relocate command otherwise), rather than falling back to the
+project root. Ambient caller work or task state must not fill an absent work attachment.
+The launch lock covers ending the previous launch, checking the next launch, reopening
+and execution. Dry-run does not write a new launch.
 
 Mars revalidates the recorded model and pinned harness against current restrictions.
 An explicit model override is allowed with a cache/cost warning; agent, skills,
