@@ -138,8 +138,8 @@ def root(
         Parameter(
             name="--fork",
             help=(
-                "Fork from a chat ID, spawn ID, or native session ID and keep its agent, "
-                "model and skills. With -a, -m or --skills, acts as --fork-fresh."
+                "Fork from a chat ID, spawn ID, or native session ID, pinning its harness, "
+                "checkout, agent, model and skills. With -a, -m or --skills, acts as --fork-fresh."
             ),
         ),
     ] = None,
@@ -149,8 +149,8 @@ def root(
         Parameter(
             name="--fork-fresh",
             help=(
-                "Fork from a session ref and allow launch identity changes "
-                "(agent/model/skills). This may reduce prompt-cache locality."
+                "Fork from a session ref, pinning its harness and checkout while applying "
+                "--from inheritance (allowing -a, -m or --skills changes)."
             ),
         ),
     ] = None,
@@ -161,10 +161,11 @@ def root(
             help=(
                 "Start a fresh primary session with context from a prior spawn or "
                 "session ref (repeatable). When the first source is in the same project "
-                "(local or <machine>/<id>), inherits its agent, explicit "
-                "model/harness/effort/approval/sandbox (not --skills), and for a local "
-                "source its task dir (unless --task-dir or --work is passed); any flag "
-                "overrides. Does not fork lineage."
+                "(local or <machine>/<id>), inherits its explicit "
+                "agent/model/harness/effort/approval/sandbox (not --skills), and for a local "
+                "source its task dir (unless --task-dir or --work is passed); typed flags "
+                "win and a different -a puts its profile above inherited choices. Does not "
+                "fork lineage."
             ),
             negative_iterable=(),
         ),
