@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.6] - 2026-12-14
+
+### Fixed
+- A Pi spawn could stall in its final check before reporting that its turn had finished. This happened when a disk check finished at the moment its wait expired. The spawn now finishes as soon as that wait has run out. Closes #1363.
+
 ## [0.39.5] - 2026-12-14
 
 ### Fixed
