@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.4] - 2026-12-14
+
+### Fixed
+- A session's `/keepwarm on|off` choice now lasts as long as the session, as documented. Before, Meridian deleted it after 7 days, so resuming an older session fell back to the configured keepwarm setting (pinging again if you had turned it off).
+- The keepwarm and state-reminder docs no longer say the model can't change keepwarm: the model can run `meridian idle keepwarm on|off` like `/keepwarm` does.
+
 ## [0.39.3] - 2026-12-14
 
 ### Fixed
