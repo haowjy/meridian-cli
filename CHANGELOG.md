@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.3] - 2026-12-14
+
+### Fixed
+- An explicit `--approval default` on a source session now carries on `--from`, `--fork` and `--fork-fresh`, instead of being dropped and letting a profile, overlay or `[primary] approval = "never"` lower prompt safety silently.
+- `meridian --from` and `meridian spawn --from` help text now matches 0.39.0 behavior (same-project local or `<machine>/<id>` sources, no `--skills` inheritance, and `--work` skips primary task-dir inheritance).
+
 ## [0.39.2] - 2026-12-13
 
 ### Fixed
