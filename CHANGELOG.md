@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.7] - 2026-12-14
+
+### Changed
+- **Antigravity (`agy`):** idle stretch endings (`compact-now`, `stop-waiting`, exhausted keepwarm pings, and cold-cache skips) no longer queue an end-of-stretch notice or put the session into a `quiet` state; the daemon watcher stays running silently so peer messages and finished spawns still wake the session, matching Claude Code.
+- **Antigravity (`agy`):** idle `/compact` now clears any text in the input box directly without saving or restoring a draft; compaction outcomes continue to log to `debug.jsonl`.
+
 ## [0.39.6] - 2026-12-14
 
 ### Fixed
