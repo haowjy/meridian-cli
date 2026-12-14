@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from meridian.lib.harness.idle_types import FormatIdlePrompt, IdlePromptContent
 from meridian.lib.state.idle_store import IdleState, KeepwarmState, PendingPrompt, PromptKind
 
 STOP = "stop-waiting"
@@ -36,7 +37,7 @@ _REMINDER_TASK = (
     "place: status, decisions with their reasons, open questions, promises to other sessions, "
     "where you stopped. If nothing changed, or there is no work item, write nothing."
 )
-_RESTART_WATCHER = "Restart the watcher as a daemon before ending this turn."
+_CHOICES_INTRO = "Then end your reply with a last line that is exactly one of:"
 
 
 def reply_choice(reply: str) -> Choice | None:
@@ -51,43 +52,7 @@ def reply_choice(reply: str) -> Choice | None:
     return line if line in (STOP, COMPACT) else None
 
 
-def render_prompt(
-    kind: PromptKind,
-    *,
-    harness: str,
-    nonce: str,
-    stop_offered: bool,
-    compact_offered: bool,
-) -> str:
-    """Render one idle prompt (keepwarm ping or state reminder) for the target harness."""
-
-    if harness == "claude":
-        if kind == "ping":
-            return (
-                f"[meridian-idle keepwarm {nonce}]\n\n"
-                "Waiting for the user, keeping warm. To stop, reply with exactly stop-waiting "
-                "and nothing else: that ends this stretch's pings, so you stop waiting for the "
-                "user and accept the cache going cold before they return."
-            )
-        base = f"[meridian-idle state-reminder {nonce}]\n\n{_REMINDER_TASK}"
-        anything_else = "- anything else: keep waiting with the conversation as it is."
-    else:
-        if kind == "ping":
-            body = (
-                "[Meridian] Keepwarm ping. Waiting for the user, keeping warm. "
-                f"{_RESTART_WATCHER} Reply briefly and do no other work this turn."
-            )
-            if stop_offered:
-                body += (
-                    " To end this stretch's pings, end your reply with a last line that is "
-                    "exactly stop-waiting: you then accept the cache going cold before the "
-                    "user returns. Otherwise reply briefly; Meridian may send another ping "
-                    "if any are left."
-                )
-            return body
-        base = f"[Meridian] State reminder. {_REMINDER_TASK} {_RESTART_WATCHER}"
-        anything_else = "- anything else: leave the conversation as it is."
-
+def _prompt_choices(*, stop_offered: bool, compact_offered: bool) -> tuple[str, ...]:
     choices: list[str] = []
     if compact_offered:
         choices.append(
@@ -101,13 +66,49 @@ def render_prompt(
             f"- {STOP}: ends this stretch's pings; you accept the cache going cold "
             "before the user returns."
         )
-    if not choices:
+    return tuple(choices)
+
+
+def _default_format_prompt(prompt: IdlePromptContent) -> str:
+    """Neutral harness-free prompt text when a harness provides no formatter."""
+
+    if prompt.kind == "ping":
+        body = "Keepwarm ping. Waiting for the user, keeping warm."
+        if prompt.stop_offered:
+            body += (
+                f" To end this stretch's pings, end your reply with a last line that is "
+                f"exactly {STOP}: you then accept the cache going cold before the user returns."
+            )
+        return body
+    base = f"State reminder. {prompt.reminder_task}"
+    if not prompt.choices:
         return base
-    return (
-        base
-        + " Then end your reply with a last line that is exactly one of:\n"
-        + "\n".join([*choices, anything_else])
+    return f"{base} {prompt.choices_intro}\n" + "\n".join(
+        [*prompt.choices, "- anything else: keep waiting with the conversation as it is."]
     )
+
+
+def render_prompt(
+    kind: PromptKind,
+    *,
+    nonce: str,
+    stop_offered: bool,
+    compact_offered: bool,
+    format_prompt: FormatIdlePrompt | None = None,
+) -> str:
+    """Render one idle prompt (keepwarm ping or state reminder) using core policy text."""
+
+    content = IdlePromptContent(
+        kind=kind,
+        nonce=nonce,
+        stop_offered=stop_offered,
+        stop_word=STOP,
+        reminder_task=_REMINDER_TASK,
+        choices=_prompt_choices(stop_offered=stop_offered, compact_offered=compact_offered),
+        choices_intro=_CHOICES_INTRO,
+    )
+    formatter = format_prompt if format_prompt is not None else _default_format_prompt
+    return formatter(content)
 
 
 def next_kind(kw: KeepwarmState) -> PromptKind | None:
@@ -411,6 +412,7 @@ def claim(
     context_tokens: int | None = None,
     can_compact: bool = True,
     compact_unavailable_reason: str | None = None,
+    format_prompt: FormatIdlePrompt | None = None,
 ) -> tuple[KeepwarmState | None, ClaimResult]:
     """Reserve and render the next due idle prompt, or skip/end if no longer eligible."""
 
@@ -448,10 +450,10 @@ def claim(
     nonce = uuid.uuid4().hex[:12]
     text = render_prompt(
         kind,
-        harness=idle_state.harness,
         nonce=nonce,
         stop_offered=current.on,
         compact_offered=compact_offered,
+        format_prompt=format_prompt,
     )
     updated = current.model_copy(
         update={

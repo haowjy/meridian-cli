@@ -10,7 +10,12 @@ import asyncio
 from collections.abc import Callable
 
 from meridian.lib.core.clock import Clock, RealClock
-from meridian.lib.harness.idle_types import DetectIdleTtl, IdleSensor, SidecarContext
+from meridian.lib.harness.idle_types import (
+    DetectIdleTtl,
+    FormatIdlePrompt,
+    IdleSensor,
+    SidecarContext,
+)
 from meridian.lib.idle import sidecar
 from meridian.lib.idle.service import IdleService, close_on_launch
 from meridian.lib.idle.timeline import epoch_ms
@@ -23,6 +28,7 @@ async def run_hold_idle(
     reattach: bool = False,
     clock: Clock | None = None,
     detect_ttl: DetectIdleTtl | None = None,
+    format_idle_prompt: FormatIdlePrompt | None = None,
 ) -> None:
     """Close the session's previous stretch on reopen, then drive idle policy until cancelled.
 
@@ -41,6 +47,7 @@ async def run_hold_idle(
         interactive=True,
         now_ms=lambda: epoch_ms(resolved_clock),
         detect_ttl=detect_ttl,
+        format_idle_prompt=format_idle_prompt,
     )
     state = await asyncio.to_thread(service.store.read, harness, ctx.harness_session_id)
     if not reattach:

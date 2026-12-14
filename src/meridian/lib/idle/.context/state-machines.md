@@ -28,7 +28,9 @@ stateDiagram-v2
   prompt-cycle state lives in `~/.meridian/idle/keepwarm/<harness>-<session>.json`
   (`state/idle_store.py:KeepwarmState`), separate from `IdleState` so older builds never open
   it. Active cycle fields apply only while `IdleState.stretch_open` is true and `stretch`
-  matches; `keepwarm_override` carries across stretches, restarts, and resumes.
+  matches; `keepwarm_override` carries across stretches, restarts, and resumes (7-day GC
+  trims stale files with an override down to the override instead of deleting them, and
+  deletes stale files without one).
 - Change this diagram with `service.py` (`arm`, `return_`, `fire`, `claim_prompt`, `end_prompts`).
 
 **What a rewrite could drop.** Five fields stand in for one stretch state across `IdleState`

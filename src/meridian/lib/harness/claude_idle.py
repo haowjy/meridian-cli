@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from meridian.lib.harness.claude_sessions import resolve_claude_native_session_file
-from meridian.lib.harness.idle_types import CacheTtl
+from meridian.lib.harness.idle_types import CacheTtl, IdlePromptContent
 from meridian.lib.state.native_identity import NativeIdentityError
 from meridian.lib.utils.json_shapes import json_object
 from meridian.lib.utils.jsonl import SeekableBinaryReader, reverse_json_objects
@@ -59,4 +59,22 @@ def detect_ttl(
         return None
 
 
-__all__ = ["detect_ttl"]
+def format_idle_prompt(prompt: IdlePromptContent) -> str:
+    """Wrap core's idle prompt policy text with Claude's plugin-prompt header."""
+
+    if prompt.kind == "ping":
+        return (
+            f"[meridian-idle keepwarm {prompt.nonce}]\n\n"
+            f"Waiting for the user, keeping warm. To stop, reply with exactly {prompt.stop_word} "
+            "and nothing else: that ends this stretch's pings, so you stop waiting for the "
+            "user and accept the cache going cold before they return."
+        )
+    base = f"[meridian-idle state-reminder {prompt.nonce}]\n\n{prompt.reminder_task}"
+    if not prompt.choices:
+        return base
+    return f"{base} {prompt.choices_intro}\n" + "\n".join(
+        [*prompt.choices, "- anything else: keep waiting with the conversation as it is."]
+    )
+
+
+__all__ = ["detect_ttl", "format_idle_prompt"]

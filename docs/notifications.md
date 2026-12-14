@@ -211,8 +211,9 @@ warning, so the cache stays warm while you are away. Claude and agy support keep
 harnesses accept the keys and ignore them. On a one-hour Anthropic cache one ping keeps it
 warm about 50 minutes longer and costs about a twentieth of rebuilding it, so more than
 about 19 pings costs more than a cold cache. In Claude, `/keepwarm on|off` changes it
-for the session (persisting across restarts and resumes, and resetting on `/clear`); the model
-can't change it. A ping reply ending in `stop-waiting` stops the pings. Automatic compaction
+for the session (persisting across restarts and resumes, and resetting on `/clear`); it calls
+`meridian idle keepwarm on|off`, which a primary session's shell can also run. A ping reply
+ending in `stop-waiting` stops the pings. Automatic compaction
 of the main conversation stops keepwarm pings on both Claude and agy.
 
 `state_reminder` makes the warning ask the model to bring its work item up to date (status,

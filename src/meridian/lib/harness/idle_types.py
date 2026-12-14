@@ -204,13 +204,34 @@ class DetectIdleTtl(Protocol):
     ) -> CacheTtl | None: ...
 
 
+@dataclass(frozen=True)
+class IdlePromptContent:
+    """Policy text core supplies for one idle prompt; harnesses add framing and protocol lines."""
+
+    kind: Literal["reminder", "ping"]
+    nonce: str
+    stop_offered: bool
+    stop_word: str
+    reminder_task: str
+    choices: tuple[str, ...]
+    choices_intro: str
+
+
+class FormatIdlePrompt(Protocol):
+    """Render core's idle prompt policy content with harness-specific framing."""
+
+    def __call__(self, prompt: IdlePromptContent) -> str: ...
+
+
 __all__ = [
     "BackgroundTask",
     "CacheTtl",
     "CompactSink",
     "CompactionOutcome",
     "DetectIdleTtl",
+    "FormatIdlePrompt",
     "IdleEvent",
+    "IdlePromptContent",
     "IdleSensor",
     "IdleSensorContext",
     "NativeIdleHook",

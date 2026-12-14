@@ -125,9 +125,10 @@ already ended either way. `state_reminder = false` turns all of this off.
 Runs only in an interactive primary session. Starts at `[idle] keepwarm` (default
 off; `[harness.claude.idle] keepwarm` overrides it). `/keepwarm on|off` (or a
 toggle) calls `meridian idle keepwarm` to persist the override for this session
-in `~/.meridian/idle/keepwarm/`; the model cannot turn it on. The override
-persists across restarts and `--continue`/resumes of the same session, and
-resets to the configured default on `/clear` (which starts a new session id).
+in `~/.meridian/idle/keepwarm/` (a primary session's shell can call the same
+command). The override persists across restarts and `--continue`/resumes of the
+same session, and resets to the configured default on `/clear` (which starts a
+new session id).
 
 With it on, the cache warning (core's `warn` stage, `idle.warn_minutes` before
 the cache expires) is followed by a prompt that keeps the cache warm: ping 1

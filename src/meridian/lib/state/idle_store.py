@@ -12,7 +12,7 @@ from typing import Literal, Protocol, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from meridian.lib.platform.locking import lock_file
-from meridian.lib.state.json_doc import mutate_model
+from meridian.lib.state.json_doc import mutate_model, write_model
 from meridian.lib.state.user_paths import get_user_home
 from meridian.lib.utils.json_shapes import loads_json_object
 
@@ -231,10 +231,20 @@ def _stamped_mutate(
     )
 
 
+def _override_only(state: KeepwarmState) -> KeepwarmState:
+    return KeepwarmState(
+        harness=state.harness,
+        session=state.session,
+        keepwarm_override=state.keepwarm_override,
+        on=bool(state.keepwarm_override),
+        updated_at_ms=state.updated_at_ms,
+    )
+
+
 def _gc_dir(
     directory: Path,
     lock_for: Callable[[Path], Path],
-    read_fn: Callable[[Path], IdleState | KeepwarmState | None],
+    read_fn: Callable[[Path], IdleState | None],
     cutoff: int,
 ) -> None:
     if not directory.is_dir():
@@ -244,6 +254,37 @@ def _gc_dir(
             state = read_fn(path)
             if state is not None:
                 stale = state.updated_at_ms < cutoff
+            else:
+                try:
+                    stale = int(path.stat().st_mtime * 1000) < cutoff
+                except OSError:
+                    stale = False
+            if stale:
+                with suppress(FileNotFoundError):
+                    path.unlink()
+
+
+def _gc_keepwarm_dir(
+    directory: Path,
+    lock_for: Callable[[Path], Path],
+    cutoff: int,
+) -> None:
+    """Sweep stale keepwarm files, keeping ``keepwarm_override`` and dropping old stretch state."""
+
+    if not directory.is_dir():
+        return
+    for path in directory.glob("*.json"):
+        with lock_file(lock_for(path)):
+            state = _read_keepwarm_path(path)
+            if state is not None:
+                if state.updated_at_ms >= cutoff:
+                    continue
+                if state.keepwarm_override is not None:
+                    pruned = _override_only(state)
+                    if pruned != state:
+                        write_model(path, pruned, indent=2)
+                    continue
+                stale = True
             else:
                 try:
                     stale = int(path.stat().st_mtime * 1000) < cutoff
@@ -357,10 +398,9 @@ class IdleStore:
 
         cutoff = now_ms - _RETENTION_MS
         _gc_dir(self.root, self._lock_path, self._read_path, cutoff)
-        _gc_dir(
+        _gc_keepwarm_dir(
             self.root / "keepwarm",
             lambda p: self.root / ".locks" / f"keepwarm-{p.name}.lock",
-            _read_keepwarm_path,
             cutoff,
         )
 

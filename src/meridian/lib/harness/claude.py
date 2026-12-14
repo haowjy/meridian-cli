@@ -43,7 +43,7 @@ from meridian.lib.harness.claude_boundary import (
     claude_boundary_journal_path,
     read_observations,
 )
-from meridian.lib.harness.claude_idle import detect_ttl
+from meridian.lib.harness.claude_idle import detect_ttl, format_idle_prompt
 from meridian.lib.harness.claude_mcp import CLAUDE_MCP_ARGS, MERIDIAN_MCP_TOOL
 from meridian.lib.harness.claude_peer_socket import claude_primary_message_route
 from meridian.lib.harness.claude_runtime_resolver import resolve_claude_runtime
@@ -925,5 +925,6 @@ register_harness(
         connections={TransportId.STREAMING: ClaudeConnection},
         primary_message_route=claude_primary_message_route,
         detect_ttl=detect_ttl,
+        format_idle_prompt=format_idle_prompt,
     ),
 )

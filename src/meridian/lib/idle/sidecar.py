@@ -9,6 +9,7 @@ from typing import Literal
 from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.idle_types import (
     DetectIdleTtl,
+    FormatIdlePrompt,
     IdleEvent,
     IdleSensor,
     PromptSink,
@@ -288,6 +289,7 @@ async def run(
     poll_seconds: float = 5.0,
     error_reporter: SensorErrorReporter | None = None,
     detect_ttl: DetectIdleTtl | None = None,
+    format_idle_prompt: FormatIdlePrompt | None = None,
     step_handled: StepHandled = _ignore_step,
     reattach: bool = False,
 ) -> None:
@@ -301,6 +303,7 @@ async def run(
         env=ctx.env,
         now_ms=lambda: epoch_ms(resolved_clock),
         detect_ttl=detect_ttl,
+        format_idle_prompt=format_idle_prompt,
     )
     resolved_error_reporter = error_reporter or SensorErrorReporter(ctx)
     coordinator = _Coordinator(
