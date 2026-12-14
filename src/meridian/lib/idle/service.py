@@ -143,7 +143,6 @@ class ArmResult:
     compact_deadline_ms: int | None = None
     compact_instructions: str | None = None
     end_reason: str | None = None
-    notify_end: bool | None = None
 
     def to_wire(self) -> dict[str, object]:
         payload: dict[str, object] = {"stretch": self.stretch, "anchor": self.anchor}
@@ -172,7 +171,6 @@ class FireResult:
     prompt_kind: PromptKind | None = None
     prompt_cold_at: int | None = None
     end_reason: str | None = None
-    notify_end: bool | None = None
 
     def to_wire(self) -> dict[str, object]:
         payload: dict[str, object] = {"decision": self.decision, "reason": self.reason}
@@ -838,7 +836,7 @@ class IdleService:
         if event.kind == "compaction":
             current = self.store.read(harness, event.harness_session_id)
             if current is None or not current.stretch_open:
-                return EndPromptsResult(ended=False, notify_end=False)
+                return EndPromptsResult(ended=False)
             return self.end_prompts(
                 harness=harness,
                 session=event.harness_session_id,

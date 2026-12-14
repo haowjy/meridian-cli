@@ -155,23 +155,10 @@ class PromptSink(Protocol):
         expires_at: int,
     ) -> SendOutcome: ...
 
-    async def end_waiting(
-        self, reason: str, *, last_turn_id: str | None, notice_offset: int | None = None
-    ) -> None:
-        """Tell the idle conversation why Meridian stopped keeping its cache warm.
-
-        The open stretch last saw ``last_turn_id``; a newer user turn must not get this notice.
-        """
-        ...
-
 
 @dataclass(frozen=True)
 class CompactionOutcome:
     skip_reason: str | None = None
-    # A submitted /compact is not a user return. Start the notice's return check after it.
-    notice_offset: int | None = None
-    draft_note: str = ""
-    draft_error: str | None = None
 
 
 @runtime_checkable

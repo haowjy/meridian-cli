@@ -227,9 +227,7 @@ same transcript reader as interactive sessions.
   per turn (`asked`) to start one; it never asks for a subagent, a cancelled turn or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
   which exits instead of waiting for a wake. When it
-  doesn't ask, it removes `busy` and `asked`. After a notice ending idle prompts, it
-  doesn't ask again until the user types. The quiet marker lives with the conversation in the private
-  process directory, never in `watch/`. After two asks in a row end with no watcher, it
+  doesn't ask, it removes `busy` and `asked`. After two asks in a row end with no watcher, it
   skips 2 turn ends before asking again, then 4, 8, up to 32 (`backoff/<conversation>`); a
   `Stop` that sees a watcher running deletes that back-off file.
   agy 1.5.15 fires no `Stop` on Esc, so a cancelled turn leaves the `busy` file, and after any
@@ -324,27 +322,28 @@ same transcript reader as interactive sessions.
   running turn or an Esc's leftover mark) and, for reminders, reads the latest response's context
   tokens and verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
   claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,
-  and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc
-  or while quiet). Otherwise core claims the slot in `KeepwarmState` (`idle/keepwarm/`), compares
+  and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc).
+  Otherwise core claims the slot in `KeepwarmState` (`idle/keepwarm/`), compares
   context tokens against `compact_min_tokens`, renders the prompt text, and calls
   `AgyIdleSensor.send(nonce=..., text=..., expires_at=...)`, which queues the text through
   `turn_queue.enqueue` with `entry_id=nonce`, `origin_process=proc_dir.name`, no sender (so no
   notice is owed if it is never shown), and `expires_at` (`claim` and `confirm` drop an expired
   or foreign-process prompt instead of injecting or re-queueing it, and its render has no
-  peer-message framing). Compaction-not-offered and draft-restore errors travel to `debug.jsonl`
-  (`idle.compaction`). Turn origin is recorded at injection time, never parsed from message
+  peer-message framing). Compaction outcomes and compaction-not-offered reasons travel to
+  `debug.jsonl` (`idle.compaction`). Turn origin is recorded at injection time, never parsed from message
   bodies: `hook.py` appends compact JSONL records (`{"offset": ..., "kind": "wake"}` for peer
   messages and finished-spawn `child_results`, `{"offset": ..., "kind": "prompt", "nonce": ...}`
-  for idle prompts; nothing for end notices or guidance) in one `O_APPEND` write to
+  for idle prompts; nothing for guidance) in one `O_APPEND` write to
   `proc_dir/injections/<conversation>.jsonl`. On turn end, the sensor consumes records up to
   the tail's end offset: any `"wake"` makes the turn a wake (even beside a prompt); otherwise a
   `"prompt"` supplies `prompt_nonce` and `prompt_replies` (non-tool `PLANNER_RESPONSE` steps at
-  or after `prompt.offset`); end notices and `agy`'s own system messages are neither. Ping
-  turns can use tools: `PreToolUse` carries no read-only flag. Idle core decides when to send the
-  ending notice (`sidecar_keepwarm.py` drives timers, retries, and compaction). The sensor recovers
-  the draft and reports the outcome of an idle compaction attempt to core.
-  See [agy's state machines](agy/.context/state-machines.md) for the terminal checks,
-  compaction turn accounting and quiet notices.
+  or after `prompt.offset`); `agy`'s own system messages are neither. Ping
+  turns can use tools: `PreToolUse` carries no read-only flag. `sidecar_keepwarm.py` drives
+  timers, retries, and compaction; when prompts end, the watcher stays up silently without an
+  extra wake turn. The sensor clears the input box without restoring any draft and reports the
+  outcome of an idle compaction attempt to core.
+  See [agy's state machines](agy/.context/state-machines.md) for the terminal checks and
+  compaction turn accounting.
   `/clear` writes nothing to the old conversation and starts another, so the sensor reads
   the TUI's `flock` on
   `~/.gemini/antigravity-cli/presence/<conversation>.lock` (dropped on `/clear` and on exit; a

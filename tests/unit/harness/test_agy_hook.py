@@ -261,45 +261,42 @@ def test_stop_asks_for_the_watcher_once_a_turn_then_ends_the_turn(agy_home: Path
     assert not asked_path(proc, "c1").exists()
 
 
-@pytest.mark.parametrize("outcome", ["delivered", "cold", "user_returned"])
-def test_failed_compaction_retires_only_its_watcher_until_typed_input(
-    agy_home: Path, outcome: str
-) -> None:
+def test_turn_queue_skips_legacy_quiet_process_entries(agy_home: Path) -> None:
     pid = os.getpid()
     payload = _payload("c1", agy_home)
-    transcript = Path(json.loads(payload)["transcriptPath"])
-    transcript.parent.mkdir(parents=True)
-    transcript.write_text("")
     run_hook("SessionStart", pid, payload)
-    run_hook("SessionStart", pid, _payload("c2", agy_home))
     proc = process_dir(pid)
     assert proc is not None
 
-    with _held_watch_lock(proc, "c1"):
-        entry = turn_queue.enqueue(
-            "c1",
-            "compaction skipped",
-            None,
-            expires_at=0 if outcome == "cold" else None,
-            quiet=(proc, 0),
+    # Write a legacy quiet_process entry alongside a normal peer message.
+    inbox = turn_queue.inbox_path("c1")
+    inbox.parent.mkdir(parents=True, exist_ok=True)
+    inbox.write_text(
+        json.dumps(
+            {
+                "id": "legacy-quiet",
+                "text": "[Meridian] old end notice",
+                "sender": None,
+                "attempts": 0,
+                "quiet_process": proc.name,
+            }
         )
-        # A separate background task can call the model before the watcher polls.
-        assert run_hook("PreInvocation", pid, payload) is None
+        + "\n"
+        + json.dumps(
+            {
+                "id": "peer-msg",
+                "text": "hello peer",
+                "sender": None,
+                "attempts": 0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
-    assert _stop_after_turn(agy_home, "c2") is not None
-    if outcome == "user_returned":
-        transcript.write_text('{"type":"USER_INPUT","source":"USER_EXPLICIT"}\n')
-    reply = run_hook("PreInvocation", pid, payload)
-    if outcome != "user_returned":
-        assert _messages(reply) == [f"[meridian:{entry.id}] compaction skipped"]
-    else:
-        assert reply is None
-    if outcome != "user_returned":
-        assert _stop_after_turn(agy_home, "c1") is None
-        # No re-injection even if the transcript didn't show the notice.
-        assert run_hook("PreInvocation", pid, payload) is None
-        transcript.write_text('{"type":"USER_INPUT","source":"USER_EXPLICIT"}\n')
-    assert _stop_after_turn(agy_home, "c1") is not None
+    entries = turn_queue.claim("c1", None, proc_dir=proc)
+    assert [e.id for e in entries] == ["peer-msg"]
+    assert entries[0].kind == "peer"
 
 
 @pytest.mark.parametrize("reason", ["watcher", "cancelled", "subagent", "print-mode"])

@@ -1,3 +1,6 @@
 - Delete the `_MERIDIAN_AGY_CONTINUE` read (`CONTINUE_ENV` in `state.py`, `continue_spawn_id` in the hook's request and
   `holds.py`) one minor release after the launcher started adopting rows through `_MERIDIAN_AGY_ADOPT`. No current
   launcher sets it. It stays only so an older `meridian agy` launcher still resumes against a newer plugin.
+- Delete the legacy `quiet_process` line-skip in `turn_queue._read_entries` one minor release after quiet end-notices
+  were removed. It stays only so a queued notice written by an older build is skipped instead of delivered as a peer
+  message.

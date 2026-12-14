@@ -68,9 +68,8 @@ and compaction through `Keepwarm` (`sidecar_keepwarm.py`), calling `IdleService`
 directly. The sensor queues prompts through `PromptSink` (`prompt_facts` before
 claiming, `send` with core's nonce and text) and executes compaction through
 `CompactSink`. A separate task waits ten seconds after the reminder's turn, within
-the cache deadline core computed. The sink returns `CompactionOutcome` (including
-`notice_offset` and `draft_error`); core's sidecar driver sends the outcome through
-the same `end_waiting` path, and logs `compact_skip_reason` and `draft_error` to
+the cache deadline core computed. The sink returns `CompactionOutcome` (`skip_reason`);
+core's sidecar driver logs the outcome and any `compact_skip_reason` to
 `debug.jsonl` (`idle.compaction`). See
 [agy's state machines](../../harness/agy/.context/state-machines.md) for terminal
 checks and compaction turn accounting.
@@ -84,11 +83,10 @@ without polling past it; a turn end or close cancels the retry. A stage timer in
 places the stage anew. Waiting for busy to clear would fire the old stage instead,
 before a hook-armed harness (Codex) records the new turn end.
 
-**End notices and keepwarm off:** Non-compaction endings set `notify_end = kw.sent > 0`.
-With keepwarm off (`sent == 0`), the state reminder's own turn is the last idle turn with
-no end notice and no quiet marker, so `agy` stays listening for messages and finished spawns.
-The end notice and quiet marker happen only when Meridian stops something it was doing
-(keepwarm pings that were running, or a `compact-now` outcome the model has to relay).
+**Silent endings on `agy`:** Like Claude Code, ending prompts on `agy` (after `compact-now`,
+`stop-waiting`, the last ping, a cold deadline, or auto-compaction) stops scheduling further
+prompts without an extra end-notice wake turn; the daemon watcher stays running so messages
+and finished spawns can still wake the session.
 
 **Wake after warning:** A non-return, non-prompt wake turn (`wake=True`) arriving after a
 warning that acted (`done["warn"] == "sent"`) opens a fresh stretch (`stretch + 1`,
@@ -99,7 +97,7 @@ cycles. Legacy callers that omit `--wake` do not trigger the reset.
 
 **Auto-compaction on `agy`:** An auto-compaction `CHECKPOINT` (not Meridian's or the user's
 `/compact`) yields `IdleEvent(kind="compaction")`, which calls `end_prompts` and stops
-keepwarm pings on `agy` just like Claude (`notify_end = kw.sent > 0`). agy usually compacts
+keepwarm pings on `agy` just like Claude. agy usually compacts
 mid-turn and the turn goes on to answer, so the sensor reports the compaction and then that
 turn's end.
 Core's `done["warn"]` persists, so an acted warning is not replayed.

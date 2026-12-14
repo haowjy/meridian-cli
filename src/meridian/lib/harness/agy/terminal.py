@@ -37,10 +37,6 @@ class TerminalUnavailable(Exception):
     """A terminal operation that cannot be proved safe or did not complete."""
 
 
-class DraftChanged(TerminalUnavailable):
-    """The person may be typing. Stop touching the box or waking the model."""
-
-
 async def _run(*argv: str, timeout: float = 2) -> str:
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -124,14 +120,6 @@ def _parse_draft(box: tuple[str, ...]) -> Draft:
     )
 
 
-def _introduces_text(before: Draft, after: Draft) -> bool:
-    # Ignore rows the box had to scroll to reveal: the previous capture couldn't see them.
-    start = max(0, before.above - after.above)
-    end = len(after.lines) - max(0, before.below - after.below)
-    remaining = iter("".join(before.lines))
-    return not all(char in remaining for char in "".join(after.lines[start:end]))
-
-
 def _require_compact_box(screen: str) -> None:
     lines = _screen_lines(screen)
     if (prompt := _prompt_lines(lines)) is not None:
@@ -146,19 +134,7 @@ def _require_compact_box(screen: str) -> None:
                 ):
                     return
                 break
-        if _introduces_text(Draft(("/compact",)), _parse_draft(box)):
-            raise DraftChanged("the input box changed before pressing Enter")
     raise TerminalUnavailable("agy did not show exactly /compact before Enter")
-
-
-def _herdr_keys(text: str) -> list[str]:
-    """Named printable keys are all hc supports without submitting the input."""
-
-    return [
-        "space" if char == " " else f"shift+{char.lower()}" if char.isupper() else char
-        for char in text
-        if char.isascii() and (char.isalnum() or char in " `\\[],=-.';/")
-    ]
 
 
 @dataclass(frozen=True)
@@ -248,28 +224,8 @@ class Terminal:
             )
         ).partition("\n")
         if mode != "0":
-            raise DraftChanged("tmux is no longer showing the live pane")
+            raise TerminalUnavailable("tmux is no longer showing the live pane")
         return screen
-
-    async def move_to_draft_end(self) -> None:
-        # agy's Ctrl-End returns from its own scrollback and moves inside a clipped draft.
-        await self._keys("ctrl+end", tmux_keys=("C-End",))
-
-    async def probe_draft(self, before: Draft) -> tuple[Draft, Draft]:
-        # Both terminal captures trim trailing spaces; a space would not prove focus.
-        await self._keys(".", tmux_keys=(".",))
-        after = await self.read_settled_draft(before=before)
-        if after == before:
-            raise TerminalUnavailable("the input box did not accept the focus probe")
-        if after == Draft((".",)):
-            # One keystroke can replace a hint, but cannot replace a draft.
-            return Draft(), after
-        if not before.lines or after not in (
-            Draft((*before.lines[:-1], before.lines[-1] + ".")),
-            Draft((*before.lines, ".")),
-        ):
-            raise DraftChanged("the input box changed during the focus probe")
-        return before, after
 
     async def read_draft(self) -> Draft:
         screen = await self._screen()
@@ -282,8 +238,6 @@ class Terminal:
         for _ in range(_SCREEN_SETTLE_POLLS - 1):
             try:
                 after = await self.read_draft()
-            except DraftChanged:
-                raise
             except TerminalUnavailable:
                 pass
             else:
@@ -292,79 +246,29 @@ class Terminal:
             await asyncio.sleep(_SCREEN_POLL_SECONDS)
         return await self.read_draft()
 
-    async def clear_draft(self, progress: list[Draft]) -> None:
-        current = progress[-1]
+    async def clear_box(self) -> None:
+        # agy's Ctrl-End returns from its own scrollback and moves to the end of any draft.
+        await self._keys("ctrl+end", tmux_keys=("C-End",))
+        current = await self.read_settled_draft()
+        if not current:
+            return
         # Ctrl-U removes one logical line, then its newline on a second press.
         # Captured rows include wrapping, so they overcount the needed presses.
         for _ in range(2 * (len(current.lines) + current.above + current.below) + 4):
             await self._keys("end", "ctrl+u", tmux_keys=("End", "C-u"))
             after = await self.read_settled_draft(before=current)
-            if after == current:
-                break
-            if _introduces_text(current, after):
-                raise DraftChanged("new text appeared while clearing the draft")
-            progress.append(after)
             if not after:
                 return
+            if after == current:
+                break
             current = after
-        raise TerminalUnavailable("agy did not clear the draft")
-
-    async def recover_draft(
-        self,
-        original: Draft,
-        progress: list[Draft],
-        *,
-        remove_compact: bool,
-        enter_attempted: bool,
-    ) -> bool:
-        box = await self.read_settled_draft()
-        if not box and enter_attempted:
-            # agy discards the Undo history on submission.
-            if not original:
-                return False
-            await self._type_draft(original)
-            return bool(await self.read_settled_draft(before=box))
-        # Typing /compact into the cleared box creates no Undo entry.
-        pending_compact = remove_compact and box == Draft(("/compact",))
-        if box != progress[-1] and not pending_compact:
-            if not progress[-1] or _introduces_text(progress[-1], box):
-                raise DraftChanged("the input box changed before the draft could be restored")
-            # The last Ctrl-U can land before its subprocess or screen read fails.
-            progress = [*progress, box]
-        # Undo the known clears, including a complete clear if Enter hasn't emptied the box.
-        for expected in reversed(progress[:-1]):
-            await self._keys("ctrl+shift+-", tmux_keys=("C-_",))
-            after = await self.read_settled_draft(before=box)
-            if after == box:
-                raise TerminalUnavailable("agy did not undo the draft clear")
-            if after != expected:
-                raise DraftChanged("the input box changed while undoing the draft clear")
-            box = after
-        # Undo reaches the draft with the focus probe still in it.
-        await self._keys("end", "backspace", tmux_keys=("End", "BSpace"))
-        if await self.read_settled_draft(before=box) != original:
-            raise DraftChanged("the input box changed while removing the focus probe")
-        return bool(original)
+        raise TerminalUnavailable("agy did not clear the input box")
 
     async def type_compact(self) -> None:
         if self.mux.kind == "herdr":
             await _run("hc", "keys", self.mux.id, *"/compact")
         else:
             await self._tmux("send-keys", "-t", self.mux.id, "-l", "--", "/compact")
-
-    async def _type_draft(self, draft: Draft) -> None:
-        # Captured control characters are not keystrokes. The capture cannot
-        # distinguish a wrapped row from a deliberate line break.
-        lines = ["".join(char for char in line if char.isprintable()) for line in draft.lines]
-        if self.mux.kind == "herdr":
-            keys = [key for line in lines for key in (*_herdr_keys(line), "ctrl+j")][:-1]
-            if keys:
-                # herdr paces named keys at 30 ms each; a fixed timeout cuts off long drafts.
-                await _run("hc", "keys", self.mux.id, *keys, timeout=2 + 0.05 * len(keys))
-        elif text := "\n".join(lines):
-            # Bracketed paste keeps a leading question mark from opening agy's help.
-            paste = b"\x1b[200~" + text.encode() + b"\x1b[201~"
-            await self._tmux("send-keys", "-t", self.mux.id, "-H", *paste.hex(" ").split())
 
     async def compacting(self) -> bool:
         screen = await self._screen()
@@ -377,8 +281,6 @@ class Terminal:
         for attempt in range(_SCREEN_SETTLE_POLLS):
             try:
                 _require_compact_box(await self._screen())
-            except DraftChanged:
-                raise
             except TerminalUnavailable:
                 if attempt == _SCREEN_SETTLE_POLLS - 1:
                     raise

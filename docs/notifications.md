@@ -221,8 +221,9 @@ decisions with reasons, open questions, promises, where it stopped), so a resume
 starts from current records. It is sent once per warning cycle. A session without a work item
 gets it too: it writes nothing, but can still choose `compact-now`. Claude waits for an empty prompt box; agy relies on the same background watcher
 that wakes it for messages and child results. With keepwarm on, the reminder counts as
-the first of `keepwarm_pings`. With keepwarm off, the reminder is the only idle prompt and
-leaves agy's watcher running so messages and finished spawns can still wake the session.
+the first of `keepwarm_pings`. With keepwarm off, the reminder is the only idle prompt. On
+agy, the daemon watcher stays running across all prompt endings so messages and finished
+spawns can still wake the session.
 
 If a message or finished spawn wakes the session after a warning that acted, that turn
 re-warms the cache and starts a fresh warning cycle (push, cache warning, state reminder,
@@ -240,13 +241,6 @@ the work item, if it has one:
 - `stop-waiting` ends the stretch's prompts without asking for compaction. The reminder
   offers it only with keepwarm on.
 - Any other reply keeps waiting if there are prompts left.
-
-On agy, Meridian sends the final notice and stops the watcher only when it stops something it
-was doing: keepwarm pings that were running (after `stop-waiting`, the last ping, a cold
-deadline, or auto-compaction), or a `compact-now` attempt (even if skipped). With keepwarm off
-and no `compact-now`, there is no end notice and the watcher stays running. Once the watcher
-stops, messages and finished spawns wait until you type another prompt.
-See [agy idle notices](harnesses.md#idle-notices-and-keepwarm) for an example.
 
 A small or unknown context doesn't need a compaction offer: the reminder still asks for the
 update, and Meridian logs why compaction was not offered: in `/meridian-idle` on Claude, and
