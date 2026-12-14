@@ -183,7 +183,6 @@ class ArmPromptOutcome:
     compact_deadline_ms: int | None = None
     compact_instructions: str | None = None
     end_reason: str | None = None
-    notify_end: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -192,14 +191,12 @@ class WarnPromptOutcome:
     prompt_kind: PromptKind | None = None
     prompt_cold_at: int | None = None
     end_reason: str | None = None
-    notify_end: bool | None = None
 
 
 @dataclass(frozen=True)
 class ClaimResult:
     action: Literal["send", "skip", "end"]
     reason: str | None = None
-    notify_end: bool | None = None
     kind: PromptKind | None = None
     nonce: str | None = None
     slot: int | None = None
@@ -215,7 +212,6 @@ class ClaimResult:
             return {
                 "action": "end",
                 "reason": self.reason,
-                "notify_end": bool(self.notify_end),
             }
         return {
             "action": "send",
@@ -232,11 +228,10 @@ class ClaimResult:
 @dataclass(frozen=True)
 class EndPromptsResult:
     ended: bool
-    notify_end: bool
     reason: str | None = None
 
     def to_wire(self) -> dict[str, object]:
-        payload: dict[str, object] = {"ended": self.ended, "notify_end": self.notify_end}
+        payload: dict[str, object] = {"ended": self.ended}
         if self.reason is not None:
             payload["reason"] = self.reason
         return payload
@@ -329,13 +324,11 @@ def on_arm(
                 return _ended(kw, clear_cold=True), ArmPromptOutcome(
                     prompt_action="end",
                     end_reason=STOP_REASON,
-                    notify_end=kw.sent > 0,
                 )
             if next_kind(kw) is None:
                 return _ended(kw, clear_cold=True), ArmPromptOutcome(
                     prompt_action="end",
                     end_reason=NO_PROMPTS_REASON,
-                    notify_end=kw.sent > 0,
                 )
 
     due_kind = next_kind(kw)
@@ -427,9 +420,7 @@ def claim(
     if warn_minutes * 60_000 <= EXPIRY_MARGIN_MS or (
         current.cold_at_ms is not None and now_ms >= current.cold_at_ms
     ):
-        return _ended(current), ClaimResult(
-            action="end", reason=COLD_REASON, notify_end=current.sent > 0
-        )
+        return _ended(current), ClaimResult(action="end", reason=COLD_REASON)
 
     compact_offered = False
     compact_skip_reason: str | None = None
@@ -498,10 +489,8 @@ def end(
         or current.stretch != stretch
         or current.ended
     ):
-        return None, EndPromptsResult(ended=False, notify_end=False)
-    return _ended(current, clear_pending=True), EndPromptsResult(
-        ended=True, notify_end=current.sent > 0, reason=reason
-    )
+        return None, EndPromptsResult(ended=False)
+    return _ended(current, clear_pending=True), EndPromptsResult(ended=True, reason=reason)
 
 
 def status_result(

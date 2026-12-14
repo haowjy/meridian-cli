@@ -28,23 +28,22 @@ from typing import Any, Literal, cast
 
 from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.agy import turn_queue
-from meridian.lib.harness.agy.context import after_last_complete_turn, is_typed_step, typed_since
+from meridian.lib.harness.agy.context import after_last_complete_turn, is_typed_step
 from meridian.lib.harness.agy.state import (
     SensorState,
     busy_since,
     conversation_present,
     injections_path,
     is_safe_id,
-    quiet_path,
     read_json,
     read_sensor_state,
     request_path,
     write_sensor_state,
 )
 from meridian.lib.harness.agy.state import native_store as _native_store
-from meridian.lib.harness.agy.terminal import Draft, DraftChanged, Terminal, TerminalUnavailable
+from meridian.lib.harness.agy.terminal import Terminal, TerminalUnavailable
 from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
-from meridian.lib.harness.agy.watch import start_instructions, watcher_running
+from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.idle_types import (
     CacheTtl,
@@ -169,8 +168,6 @@ _USER_CANCELED = 2
 _COMPACT = "/compact"
 _COMPACT_CONFIRM_SECONDS = 30
 _COMPACT_CONFIRM_LIMIT_SECONDS = 180
-_DRAFT_QUIET_SECONDS = 0.25
-_RESTORE_SETTLE_SECONDS = 2
 
 
 class CompactionInterrupted(Exception):
@@ -369,7 +366,7 @@ class AgyIdleSensor:
             self._persist_state()
         # A sensor that restarts mid-session must not take a wake for a return: only a typed
         # step the stored stretch has not seen is one.
-        self._last_user_turn = stored_turn_id
+        self._last_user_turn: str | None = stored_turn_id
         self._user_text: str | None = None
         self._terminal = Terminal.from_request(request.get("terminal") if request else None)
         self._compact_offset: int | None = None
@@ -477,13 +474,7 @@ class AgyIdleSensor:
 
     async def compact(self, *, expires_at: int | None) -> CompactionOutcome:
         offset = self._compact_offset
-        notice_offset = offset if offset is not None else self._offset
         terminal = self._terminal
-        submitted_at = None
-        original = Draft()
-        progress: list[Draft] = []
-        command_started = False
-        end = None
         try:
             if offset is None or terminal is None:
                 raise TerminalUnavailable(
@@ -495,25 +486,9 @@ class AgyIdleSensor:
             await terminal.verify(self._proc_dir)
             await asyncio.to_thread(self._require_idle, offset)
             await terminal.follow_live()
-            await terminal.move_to_draft_end()
-            await asyncio.sleep(_DRAFT_QUIET_SECONDS)
-            draft = await terminal.read_settled_draft()
-            await asyncio.sleep(_DRAFT_QUIET_SECONDS)
-            await terminal.verify(self._proc_dir)
-            if draft != await terminal.read_draft():
-                raise DraftChanged("the input box changed while reading the draft")
-            if draft.above or draft.below:
-                raise TerminalUnavailable("agy is not showing the whole draft")
+            await terminal.clear_box()
             await asyncio.to_thread(self._require_idle, offset)
             self._require_warm(expires_at)
-            original, probed = await terminal.probe_draft(draft)
-            progress.append(probed)
-            await terminal.verify(self._proc_dir)
-            await asyncio.to_thread(self._require_idle, offset)
-            self._require_warm(expires_at)
-            await terminal.clear_draft(progress)
-            await asyncio.to_thread(self._require_idle, offset)
-            command_started = True
             await terminal.type_compact()
             await terminal.verify(self._proc_dir)
             await terminal.require_compact_box()
@@ -521,36 +496,10 @@ class AgyIdleSensor:
             submitted_at = self._require_warm(expires_at, before_enter=True)
             self._submitted_at = submitted_at
             await terminal.press_enter()
-            end = await self._confirm_compact(terminal, offset, submitted_at)
+            await self._confirm_compact(terminal, offset, submitted_at)
         except (CompactionInterrupted, TerminalUnavailable) as exc:
-            reason = str(exc)
-        else:
-            reason = None
-        finally:
-            if terminal is not None and progress:
-                restored, draft_error = await self._recover_draft(
-                    terminal, original, progress, command_started, submitted_at, end
-                )
-            else:
-                restored, draft_error = False, None
-        if end is not None:
-            return CompactionOutcome(notice_offset=end, draft_error=draft_error)
-        if submitted_at is not None:
-            # The command may have reached the transcript even without a checkpoint.
-            # Advance past it, but never past a typed return.
-            tail = await asyncio.to_thread(self._read_tail, notice_offset)
-            if tail is not None:
-                steps, _start, after = tail
-                if sum(is_typed_step(step) for _, step in steps) == 1 and _matches_submission(
-                    _read_turn(steps), submitted_at
-                ):
-                    notice_offset = after
-        return CompactionOutcome(
-            skip_reason=reason,
-            notice_offset=notice_offset,
-            draft_note="The draft was put back in the input box." if restored else "",
-            draft_error=draft_error,
-        )
+            return CompactionOutcome(skip_reason=str(exc))
+        return CompactionOutcome()
 
     @staticmethod
     def _require_warm(expires_at: int, *, before_enter: bool = False) -> int:
@@ -561,7 +510,7 @@ class AgyIdleSensor:
             )
         return now
 
-    async def _confirm_compact(self, terminal: Terminal, offset: int, submitted_at: int) -> int:
+    async def _confirm_compact(self, terminal: Terminal, offset: int, submitted_at: int) -> None:
         # A successful key command does not prove agy accepted or finished the compaction.
         try:
             async with asyncio.timeout(_COMPACT_CONFIRM_LIMIT_SECONDS):
@@ -573,13 +522,13 @@ class AgyIdleSensor:
                         raise CompactionInterrupted(
                             "agy's transcript could not be read after /compact"
                         )
-                    steps, _start, end = tail
+                    steps, _start, _end = tail
                     turn = _read_turn(steps)
                     if turn.typed_step is not None:
                         if not _matches_submission(turn, submitted_at):
                             raise CompactionInterrupted("the user returned")
                         if _checkpoint(steps):
-                            return end
+                            return
                         try:
                             compacting = await terminal.compacting()
                         except TerminalUnavailable:
@@ -592,86 +541,20 @@ class AgyIdleSensor:
         except TimeoutError as exc:
             raise TerminalUnavailable("agy did not confirm compaction") from exc
 
-    async def _recover_draft(
-        self,
-        terminal: Terminal,
-        original: Draft,
-        progress: list[Draft],
-        command_started: bool,
-        submitted_at: int | None,
-        end: int | None,
-    ) -> tuple[bool, str | None]:
-        try:
-            await terminal.verify(self._proc_dir)
-            if end is not None:
-                # agy can write the checkpoint before the input box accepts a paste.
-                async with asyncio.timeout(_RESTORE_SETTLE_SECONDS):
-                    while not await asyncio.to_thread(self._still_idle, end):
-                        await asyncio.sleep(_DRAFT_QUIET_SECONDS)
-            else:
-                # A different transcript offset can itself be the reason for skipping.
-                # Don't send keys to another conversation, even to recover a draft.
-                await asyncio.to_thread(self._require_present)
-            restored = await terminal.recover_draft(
-                original,
-                progress,
-                remove_compact=command_started and end is None,
-                enter_attempted=submitted_at is not None,
-            )
-            return restored, None
-        except (TerminalUnavailable, CompactionInterrupted, TimeoutError) as exc:
-            return False, str(exc) or type(exc).__name__
-
-    def _require_present(self) -> None:
-        if not conversation_present(self._conversation, unknown=False):
-            raise CompactionInterrupted("the conversation is no longer confirmed in this terminal")
-
     def _require_idle(self, offset: int) -> None:
-        if not self._still_idle(offset):
-            raise CompactionInterrupted("another turn is running or just ended")
-
-    def _still_idle(self, offset: int) -> bool:
         with self._observe_lock:
-            self._require_present()
+            if not conversation_present(self._conversation, unknown=False):
+                raise CompactionInterrupted(
+                    "the conversation is no longer confirmed in this terminal"
+                )
             try:
                 size = self._transcript.stat().st_size
             except OSError as exc:
                 raise TerminalUnavailable("agy's transcript could not be read") from exc
             if size != offset:
                 raise CompactionInterrupted("the transcript changed during the compaction attempt")
-            return self._turn.state() == "idle" and not self._unreported
-
-    async def end_waiting(
-        self, reason: str, *, last_turn_id: str | None, notice_offset: int | None = None
-    ) -> None:
-        await asyncio.to_thread(self._queue_end_notice, reason, last_turn_id, notice_offset)
-
-    def _queue_end_notice(
-        self, reason: str, last_turn_id: str | None, notice_offset: int | None
-    ) -> None:
-        with self._observe_lock:
-            # The sensor may see a return before the sidecar arms its new stretch.
-            if last_turn_id != self._last_user_turn:
-                return
-            offset = self._offset if notice_offset is None else notice_offset
-        # agy can write the checkpoint while /compact is still finishing. The watcher
-        # waits for the busy mark to clear; the hook rechecks for a typed return on delivery.
-        if not conversation_present(self._conversation, unknown=False) or typed_since(
-            str(self._transcript), offset
-        ):
-            return
-        restart = start_instructions(self._proc_dir.name, self._conversation)
-        turn_queue.enqueue(
-            self._conversation,
-            f"[Meridian] {reason} Meridian is no longer keeping the prompt "
-            "cache warm. The watcher has stopped: messages from other sessions and finished "
-            "spawn results will wait until the user's next prompt. Tell the user why and what "
-            "will wait in your reply. They can also resume this session later with `--from`. "
-            "Leave the watcher stopped unless you need to receive that work sooner. "
-            f"To restart it yourself: {restart}",
-            None,
-            quiet=(self._proc_dir, offset),
-        )
+            if self._turn.state() != "idle" or self._unreported:
+                raise CompactionInterrupted("another turn is running or just ended")
 
     def _wake_blocker(self) -> tuple[str, bool] | None:
         """Why the session cannot be woken right now, and whether retrying before cache expiry
@@ -691,8 +574,6 @@ class AgyIdleSensor:
         if unreported:
             return ("a turn end has not been reported yet", True)
         if not watcher_running(self._proc_dir, self._conversation, create=False):
-            if quiet_path(self._proc_dir, self._conversation).exists():
-                return ("no watcher is running (session is quiet)", False)
             return ("no watcher is running", True)
         return None
 
@@ -723,7 +604,6 @@ class AgyIdleSensor:
                 if not self._left:
                     self._left = True
                     self._armed = False
-                    quiet_path(self._proc_dir, self._conversation).unlink(missing_ok=True)
                     yield IdleEvent(
                         kind="user_prompt",
                         harness_session_id=self._conversation,

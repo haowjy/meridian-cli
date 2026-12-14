@@ -237,7 +237,7 @@ class _Coordinator:
             return
         if isinstance(result, EndPromptsResult):
             if self.keepwarm is not None:
-                await self.keepwarm.on_compaction(result)
+                await self.keepwarm.on_compaction()
             return
         if isinstance(result, ArmResult):
             # The record first: the arm may start the stage timer that reads it.

@@ -495,12 +495,12 @@ function keepwarmHost(lead = LEAD, opts: { remind?: boolean; keepwarm?: boolean;
         if (lastLine === 'stop-waiting') {
           ended = true
           reminderOwed = false
-          return { ...base, prompt_action: 'end', end_reason: 'You chose stop-waiting.', notify_end: true }
+          return { ...base, prompt_action: 'end', end_reason: 'You chose stop-waiting.' }
         }
         if (nextKind() === undefined) {
           ended = true
           reminderOwed = false
-          return { ...base, prompt_action: 'end', end_reason: 'Meridian has no more idle prompts for this stretch.', notify_end: true }
+          return { ...base, prompt_action: 'end', end_reason: 'Meridian has no more idle prompts for this stretch.' }
         }
       }
     }
@@ -523,7 +523,7 @@ function keepwarmHost(lead = LEAD, opts: { remind?: boolean; keepwarm?: boolean;
       return { decision: 'act', reason: 'guards-passed', remind: opts.remind === true, prompt_action: 'send', prompt_kind: kind, prompt_cold_at: coldAt }
     }
     ended = true
-    return { decision: 'act', reason: 'guards-passed', prompt_action: 'end', end_reason: 'Meridian has no more idle prompts for this stretch.', notify_end: true }
+    return { decision: 'act', reason: 'guards-passed', prompt_action: 'end', end_reason: 'Meridian has no more idle prompts for this stretch.' }
   }
 
   h.reply.return = () => {
@@ -546,7 +546,7 @@ function keepwarmHost(lead = LEAD, opts: { remind?: boolean; keepwarm?: boolean;
       ended = true
       reminderOwed = false
       pending = undefined
-      return { ended: true, notify_end: true, reason: args.find((a: string) => a.startsWith('--reason='))?.slice('--reason='.length) }
+      return { ended: true, reason: args.find((a: string) => a.startsWith('--reason='))?.slice('--reason='.length) }
     }
     if (sub === 'claim') {
       const kind = nextKind()

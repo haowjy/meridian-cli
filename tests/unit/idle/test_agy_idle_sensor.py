@@ -132,7 +132,7 @@ def _injected(text: str, *, source: str = "SYSTEM_SDK") -> dict[str, object]:
     }
 
 
-def test_agy_hook_journal_classifies_prompts_peers_children_and_end_notices(
+def test_agy_hook_journal_classifies_prompts_peers_and_children(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -228,11 +228,6 @@ def test_agy_hook_journal_classifies_prompts_peers_children_and_end_notices(
         run_pre_invocation(), {"type": "PLANNER_RESPONSE", "content": "stop-waiting"}
     )
     assert (mixed.wake, mixed.prompt_nonce) == (True, None)
-
-    # 5. End notice -> neither wake nor prompt.
-    turn_queue.enqueue(conv, "[Meridian] done.", None, quiet=(proc_dir, transcript.stat().st_size))
-    notice = finish_turn(run_pre_invocation(), {"type": "PLANNER_RESPONSE", "content": "relayed"})
-    assert (notice.wake, notice.prompt_nonce) == (False, None)
 
 
 def test_agy_after_last_complete_turn_and_shrink_recovery(

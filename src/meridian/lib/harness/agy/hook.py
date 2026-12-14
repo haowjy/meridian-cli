@@ -41,11 +41,9 @@ from meridian.lib.harness.agy.state import (
     busy_path,
     child_stamp_path,
     injections_path,
-    is_quiet,
     is_safe_id,
     legacy_busy_path,
     process_dir,
-    quiet_path,
     read_json,
     read_seen_offset,
     request_path,
@@ -199,11 +197,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
     asked = asked_path(proc_dir, conversation)
     try:
         request = read_json(request_path(proc_dir, conversation))
-        if (
-            request is not None
-            and request.get("role") != "subagent"
-            and not is_quiet(proc_dir, conversation, transcript)
-        ):
+        if request is not None and request.get("role") != "subagent":
             backoff = ask_backoff_path(proc_dir, conversation)
             misses, skips = _read_backoff(backoff)
             if watcher_running(proc_dir, conversation):
@@ -376,7 +370,6 @@ def _register(
         request["terminal"] = {"tmux_pane": term.id, "tmux_socket": term.socket}
     elif term is not None:
         request["terminal"] = {"herdr_terminal": term.id}
-    quiet_path(proc_dir, conversation).unlink(missing_ok=True)
     write_private_json(request_path(proc_dir, conversation), request)
     return request
 

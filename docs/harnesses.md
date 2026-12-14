@@ -583,33 +583,18 @@ offers `compact-now` only if the latest response's input reaches `compact_min_to
 (100,000 by default). Set `compact_min_tokens = 50000` under `[harness.agy.idle]` to
 offer it sooner. Start agy in a herdr terminal or tmux pane and leave it in the foreground
 there so Meridian can verify the terminal. If the model chooses `compact-now`, Meridian types
-`/compact` while the cache is warm. Meridian leaves tmux copy mode, moves to the
-end of the draft, and checks that a period appears at the end of the input before
-clearing it. This works with a custom statusline. If the box hides any of the
-draft's lines, Meridian skips compaction rather than clearing text it can't put back.
-If compaction stops before Enter, Meridian uses agy's Undo to recover a cleared
-draft and removes its period. Once agy accepts Enter, Undo is no longer available.
-Meridian tries to retype the draft into the empty box without submitting it. Wrapped text
-can gain line breaks, and herdr can retype only some characters. If Meridian can't
-tell where the period landed or sees new input, it stops rather than editing further;
-the period may remain. Meridian checks for exactly `/compact` before sending Enter
-and waits up to three minutes for confirmation.
-Leave the terminal alone while compaction is running. Outside herdr or tmux, the reminder
-still asks for the update but does not offer to compact.
+`/compact` while the cache is warm. Meridian leaves tmux copy mode, clears the input box,
+types `/compact`, checks for exactly `/compact` and its active slash suggestion before sending
+Enter, and waits up to three minutes for confirmation. This works with a custom statusline.
+A draft left in the input box is deleted, not saved: send or copy it before you step away.
+If Meridian skips compaction after typing, `/compact` can remain in the box. Leave the terminal
+alone while compaction is running. Outside herdr or tmux, the reminder still asks for the update but does not offer
+to compact.
 
-When Meridian stops keepwarm pings that were running — after a `stop-waiting` reply, the turn
-that receives the last ping (even if it produces no text reply), an auto-compaction, or a cold
-deadline after at least one ping — or finishes a `compact-now` attempt (even if Meridian had
-to skip it), agy gets one last notice and goes quiet. With keepwarm off and no `compact-now`,
-the state reminder's own turn is the last idle turn: Meridian sends no end notice and leaves
-the watcher running so messages and finished spawns still wake the session. If you've already
-returned, Meridian doesn't send a separate notice for the stretch that just ended.
-
-The watcher exits to deliver the notice and does not restart. The model tells you
-why it stopped; messages and finished spawns wait. Type in the same window to bring
-the watcher back, or start a new session from its work item and context with
-`meridian agy --from <chat>`. The notice also gives the model the command to start
-the watcher itself if it needs results sooner.
+When idle prompts end (after `compact-now`, `stop-waiting`, the last ping, a cold deadline,
+or auto-compaction), Meridian stops sending prompts silently without an extra wake turn. The
+daemon watcher stays running so messages from other sessions and finished spawns can still
+wake the session.
 
 An `agy` session gets the idle push notice and cache warning like other harnesses
 ([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,
@@ -635,10 +620,9 @@ keepwarm_pings = 3    # at most this many per stretch (the reminder takes the fi
 With `keepwarm = true`, Meridian sends up to `keepwarm_pings` prompts at and after the
 warning, one lead apart. Both the state reminder and the keepwarm ping ask the model
 to restart the watcher in the same turn. If it doesn't, the Stop hook can ask again
-in a follow-up call. The final notice asks the model to leave the watcher stopped. A ping
-only goes out when the session can be woken. typing `/compact` counts as a return and ends the old stretch. Automatic compaction stops
-remaining keepwarm pings on agy just like on Claude (and sends the end notice if pings were
-running). Unlike Claude's ping, agy's ping runs an ordinary turn that can use tools. A ping
+in a follow-up call. A ping only goes out when the session can be woken. Typing `/compact`
+counts as a return and ends the old stretch. Automatic compaction stops remaining keepwarm
+pings on agy just like on Claude. Unlike Claude's ping, agy's ping runs an ordinary turn that can use tools. A ping
 still queued when the cache goes cold is dropped. See the
 `[harness.<harness>.idle]` keys in [the configuration reference](reference/configuration.md).
 

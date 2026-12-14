@@ -31,10 +31,7 @@ from meridian.lib.harness.agy.state import (
     inbox_path,
     inbox_stamp_path,
     inflight_path,
-    is_quiet,
-    quiet_path,
 )
-from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.platform import fcntl
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
@@ -71,27 +68,17 @@ class TurnQueueEntry:
     # build reading this key's file ignores it.
     expires_at: int | None = None
 
-    # A quiet notice is only useful in the agy process that queued it, and only until
-    # the person types again.
-    quiet_process: str | None = None
     # The agy process that queued an idle prompt; a reopened process drops foreign prompts.
-    # Kept separate from ``quiet_process`` because older builds treat ``quiet_process`` as
-    # a quiet end-notice.
     origin_process: str | None = None
 
     @property
-    def kind(self) -> Literal["peer", "prompt", "end_notice"]:
-        if self.quiet_process is not None:
-            return "end_notice"
+    def kind(self) -> Literal["peer", "prompt"]:
         if self.sender is None and self.expires_at is not None:
             return "prompt"
         return "peer"
 
     def expired(self, now_ms: float) -> bool:
-        # The stamp costs a wake even when the cache is cold. Always show a quiet notice.
-        return (
-            self.quiet_process is None and self.expires_at is not None and now_ms >= self.expires_at
-        )
+        return self.expires_at is not None and now_ms >= self.expires_at
 
     def render(self) -> str:
         # A hook's system message is easy for a model to read past (a GPT-OSS run ignored
@@ -117,7 +104,6 @@ class TurnQueueEntry:
                 "sender": asdict(self.sender) if self.sender else None,
                 "attempts": self.attempts,
                 **({} if self.offset is None else {"offset": self.offset}),
-                **({} if self.quiet_process is None else {"quiet_process": self.quiet_process}),
                 **({} if self.origin_process is None else {"origin_process": self.origin_process}),
                 **({"exhausted": True} if self.exhausted else {}),
                 **({} if self.expires_at is None else {"expires_at": self.expires_at}),
@@ -171,7 +157,6 @@ def enqueue(
     *,
     entry_id: str | None = None,
     expires_at: int | None = None,
-    quiet: tuple[Path, int] | None = None,
     origin_process: str | None = None,
 ) -> TurnQueueEntry:
     entry = TurnQueueEntry(
@@ -179,7 +164,6 @@ def enqueue(
         text=text,
         sender=sender,
         expires_at=expires_at,
-        quiet_process=quiet[0].name if quiet is not None else None,
         origin_process=origin_process,
     )
     path = inbox_path(conversation_id)
@@ -191,12 +175,6 @@ def enqueue(
             os.fsync(fd)
         finally:
             os.close(fd)
-        if quiet is not None:
-            proc_dir, offset = quiet
-            marker = quiet_path(proc_dir, conversation_id)
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            # Stop must see the quiet marker before the inbox stamp lets the watcher wake agy.
-            atomic_write_text(marker, str(offset), durable=False, permissions=PRIVATE_FILE_MODE)
         _stamp(conversation_id)
     return entry
 
@@ -210,6 +188,10 @@ def _read_entries(path: Path) -> list[TurnQueueEntry]:
     for line in raw.splitlines():
         try:
             doc = json.loads(line)
+            # Older builds wrote quiet end-notices with ``quiet_process``; skip them so
+            # they are never delivered as peer messages. Remove after one minor release.
+            if doc.get("quiet_process") is not None:
+                continue
             entries.append(
                 TurnQueueEntry(
                     id=str(doc["id"]),
@@ -218,7 +200,6 @@ def _read_entries(path: Path) -> list[TurnQueueEntry]:
                     attempts=int(doc.get("attempts", 0)),
                     offset=None if doc.get("offset") is None else int(doc["offset"]),
                     exhausted=bool(doc.get("exhausted", False)),
-                    quiet_process=doc.get("quiet_process"),
                     origin_process=doc.get("origin_process"),
                     expires_at=None if doc.get("expires_at") is None else int(doc["expires_at"]),
                 )
@@ -294,36 +275,19 @@ def claim(
             return []
         queue_file = inbox_path(conversation_id)
         entries = _read_entries(queue_file)
-        process = None
-        watching = False
-        if any(e.quiet_process == proc_dir.name for e in entries) and is_quiet(
-            proc_dir, conversation_id, transcript_path
-        ):
-            process = proc_dir.name
-            watching = watcher_running(proc_dir, conversation_id, create=False)
-        queued: list[TurnQueueEntry] = []
-        deferred: list[TurnQueueEntry] = []
         now_ms = (time.time() if clock is None else clock.time()) * 1000
-        for entry in entries:
-            if entry.quiet_process is not None:
-                if entry.quiet_process != process:
-                    continue
-                if watching:
-                    # Another native task woke agy first. Keep the stamp until the
-                    # watcher itself sees it and exits.
-                    deferred.append(entry)
-                    continue
-            if (
+        queued = [
+            entry
+            for entry in entries
+            if not (
                 entry.kind == "prompt"
                 and entry.origin_process is not None
                 and entry.origin_process != proc_dir.name
-            ):
-                continue
-            if not entry.expired(now_ms):
-                queued.append(entry)
+            )
+            and not entry.expired(now_ms)
+        ]
         if not queued:
-            if len(deferred) != len(entries) or not deferred:
-                _write_queue(conversation_id, deferred)
+            _write_queue(conversation_id, [])
             return []
         offset = transcript_size(transcript_path)
         batch = [replace(e, attempts=e.attempts + 1, offset=offset) for e in queued]
@@ -332,7 +296,7 @@ def claim(
             inflight_path(conversation_id),
             _merge(_read_entries(inflight_path(conversation_id)), batch),
         )
-        _write_queue(conversation_id, deferred)
+        _write_queue(conversation_id, [])
         return batch
 
 
@@ -368,10 +332,9 @@ def confirm(
         start = 0 if None in offsets else min(cast("list[int]", offsets))
         transcript = _read_transcript(transcript_path, start)
         missing = [e for e in checked if f"meridian:{e.id}]".encode() not in transcript]
-        # Don't retry an expired prompt or a one-shot quiet notice: both would wake
-        # a session we meant to leave idle.
+        # Don't retry an expired prompt: it would wake a session we meant to leave idle.
         now_ms = (time.time() if clock is None else clock.time()) * 1000
-        missing = [e for e in missing if e.quiet_process is None and not e.expired(now_ms)]
+        missing = [e for e in missing if not e.expired(now_ms)]
         retry = [e for e in missing if e.attempts < MAX_ATTEMPTS]
         if retry:
             # Queue first: a crash between the two writes repeats entries, never loses them.

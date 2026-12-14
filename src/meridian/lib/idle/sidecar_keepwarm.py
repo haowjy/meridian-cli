@@ -16,7 +16,7 @@ from meridian.lib.harness.idle_types import (
     SidecarContext,
 )
 from meridian.lib.idle import keepwarm as keepwarm_policy
-from meridian.lib.idle.keepwarm import COMPACT_QUIET_MS, EndPromptsResult
+from meridian.lib.idle.keepwarm import COMPACT_QUIET_MS
 from meridian.lib.idle.service import ArmResult, FireResult, IdleService
 from meridian.lib.idle.timeline import epoch_ms, sleep_until_epoch_ms
 from meridian.lib.state.idle_store import IdleState, PromptKind
@@ -57,9 +57,8 @@ class Keepwarm:
         self._report_prompt_skipped = report_prompt_skipped
         self._step_handled = step_handled
         self._stretch: int | None = None
-        self._notified_stretch: int | None = None
         self._ping_task: asyncio.Task[None] | None = None
-        self._pending_compaction: tuple[int, asyncio.Task[None]] | None = None
+        self._pending_compaction: asyncio.Task[None] | None = None
         self._compact_finished = False
 
     async def recover(self) -> None:
@@ -111,8 +110,6 @@ class Keepwarm:
             and fired.prompt_cold_at is not None
         ):
             await self._send_next(arm.stretch, kind=fired.prompt_kind, cold_at=fired.prompt_cold_at)
-        elif fired.prompt_action == "end" and fired.notify_end and fired.end_reason is not None:
-            await self._end_waiting(arm.stretch, fired.end_reason)
 
     async def on_turn_end(self, event: IdleEvent, result: ArmResult) -> None:
         """Apply core's prompt decision from an ``arm`` result."""
@@ -124,33 +121,27 @@ class Keepwarm:
             return
         await self._cancel_compact(
             "the user returned" if event.implies_return else "another turn ended",
-            notify=not event.implies_return,
         )
         if self._stretch != result.stretch:
             await self._cancel_ping()
             self._stretch = result.stretch
-            self._notified_stretch = None
-        if not event.implies_return:
-            if result.prompt_action == "compact" and isinstance(self._sink, CompactSink):
-                await self._cancel_ping()
-                now = epoch_ms(self._clock)
-                self._compact_finished = False
-                task = asyncio.create_task(
-                    self._compact(
-                        self._sink,
-                        result.stretch,
-                        now + COMPACT_QUIET_MS,
-                        result.compact_deadline_ms,
-                    )
+        if (
+            not event.implies_return
+            and result.prompt_action == "compact"
+            and isinstance(self._sink, CompactSink)
+        ):
+            await self._cancel_ping()
+            now = epoch_ms(self._clock)
+            self._compact_finished = False
+            self._pending_compaction = asyncio.create_task(
+                self._compact(
+                    self._sink,
+                    result.stretch,
+                    now + COMPACT_QUIET_MS,
+                    result.compact_deadline_ms,
                 )
-                self._pending_compaction = (result.stretch, task)
-                return
-            if (
-                result.prompt_action == "end"
-                and result.notify_end
-                and result.end_reason is not None
-            ):
-                await self._end_waiting(result.stretch, result.end_reason)
+            )
+            return
         await self._cancel_ping()
         if (
             not event.implies_return
@@ -169,87 +160,37 @@ class Keepwarm:
                 )
             )
 
-    async def on_compaction(self, result: EndPromptsResult) -> None:
-        """Auto-compaction ended the stretch's prompts: cancel pending timer and notify if asked."""
+    async def on_compaction(self) -> None:
+        """Auto-compaction ended the stretch's prompts: cancel any pending timer."""
 
         await self._cancel_ping()
-        if (
-            result.ended
-            and result.notify_end
-            and result.reason is not None
-            and self._stretch is not None
-        ):
-            await self._end_waiting(self._stretch, result.reason)
-
-    async def _end_waiting(
-        self, stretch: int, reason: str | None, *, notice_offset: int | None = None
-    ) -> None:
-        if self._notified_stretch == stretch:
-            return
-        self._notified_stretch = stretch
-        if reason is None or not self._ctx.tui_alive():
-            return
-        # A turn can cancel the timer that reached this transition. Once ended, the
-        # notice must finish checking for a return even if that timer goes away.
-        notice = asyncio.create_task(self._notify_end(stretch, reason, notice_offset))
-        try:
-            await asyncio.shield(notice)
-        except asyncio.CancelledError:
-            await notice
-            raise
-
-    async def _notify_end(self, stretch: int, reason: str, notice_offset: int | None) -> None:
-        try:
-            state = await self._open_state(stretch)
-            if state is not None and self._stretch == stretch:
-                await self._sink.end_waiting(
-                    reason, last_turn_id=state.last_turn_id, notice_offset=notice_offset
-                )
-        except Exception as exc:
-            self._report(exc)
 
     async def close(self, *, reason: str = "the session closed") -> None:
         """A return or teardown: cancel pending work and forget the stretch."""
 
         await self._cancel_ping()
-        await self._cancel_compact(reason, notify=False)
+        await self._cancel_compact(reason)
         self._stretch = None
-        self._notified_stretch = None
 
-    async def _cancel_compact(self, reason: str, *, notify: bool) -> None:
-        pending = self._pending_compaction
+    async def _cancel_compact(self, reason: str) -> None:
+        task = self._pending_compaction
         self._pending_compaction = None
-        if pending is None:
-            return
-        stretch, task = pending
-        if task.done():
+        if task is None or task.done():
             return
         if self._compact_finished:
-            # The outcome already won; don't cancel its in-flight inbox write.
             await task
             return
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
-        await self._finish_compact(stretch, CompactionOutcome(skip_reason=reason), notify=notify)
+        self._finish_compact(CompactionOutcome(skip_reason=reason))
 
-    async def _finish_compact(
-        self, stretch: int, outcome: CompactionOutcome, *, notify: bool = True
-    ) -> None:
+    def _finish_compact(self, outcome: CompactionOutcome) -> None:
         self._compact_finished = True
         if outcome.skip_reason is None:
             self._report_compaction("compacted")
-            message = "Idle compaction finished."
         else:
             self._report_compaction(f"compaction skipped: {outcome.skip_reason}")
-            message = f"Compaction was skipped: {outcome.skip_reason}."
-            if outcome.draft_note:
-                message += f" {outcome.draft_note}"
-        if outcome.draft_error:
-            self._report_compaction(f"draft not restored: {outcome.draft_error}")
-        await self._end_waiting(
-            stretch, message if notify else None, notice_offset=outcome.notice_offset
-        )
 
     async def _compact(
         self, sink: CompactSink, stretch: int, quiet_at: int, cold_at: int | None
@@ -267,7 +208,7 @@ class Keepwarm:
         except Exception as exc:
             self._report(exc)
             outcome = CompactionOutcome(skip_reason="Meridian could not complete the attempt")
-        await self._finish_compact(stretch, outcome)
+        self._finish_compact(outcome)
         self._step_handled("compaction")
 
     async def _cancel_ping(self) -> None:
@@ -367,10 +308,6 @@ class Keepwarm:
         )
         if claimed.compact_skip_reason is not None:
             self._report_compaction(f"compaction not offered: {claimed.compact_skip_reason}")
-        if claimed.action == "end":
-            if claimed.notify_end and claimed.reason is not None:
-                await self._end_waiting(stretch, claimed.reason)
-            return
         if claimed.action != "send":
             return
         assert claimed.nonce is not None and claimed.text is not None
