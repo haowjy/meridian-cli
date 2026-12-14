@@ -102,6 +102,7 @@ def render_prompt(
         kind=kind,
         nonce=nonce,
         stop_offered=stop_offered,
+        stop_word=STOP,
         reminder_task=_REMINDER_TASK,
         choices=_prompt_choices(stop_offered=stop_offered, compact_offered=compact_offered),
         choices_intro=_CHOICES_INTRO,

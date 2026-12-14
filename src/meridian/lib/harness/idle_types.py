@@ -211,6 +211,7 @@ class IdlePromptContent:
     kind: Literal["reminder", "ping"]
     nonce: str
     stop_offered: bool
+    stop_word: str
     reminder_task: str
     choices: tuple[str, ...]
     choices_intro: str

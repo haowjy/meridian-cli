@@ -931,7 +931,7 @@ def format_idle_prompt(prompt: IdlePromptContent) -> str:
         if prompt.stop_offered:
             body += (
                 " To end this stretch's pings, end your reply with a last line that is "
-                "exactly stop-waiting: you then accept the cache going cold before the "
+                f"exactly {prompt.stop_word}: you then accept the cache going cold before the "
                 "user returns. Otherwise reply briefly; Meridian may send another ping "
                 "if any are left."
             )

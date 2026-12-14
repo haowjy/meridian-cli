@@ -65,7 +65,7 @@ def format_idle_prompt(prompt: IdlePromptContent) -> str:
     if prompt.kind == "ping":
         return (
             f"[meridian-idle keepwarm {prompt.nonce}]\n\n"
-            "Waiting for the user, keeping warm. To stop, reply with exactly stop-waiting "
+            f"Waiting for the user, keeping warm. To stop, reply with exactly {prompt.stop_word} "
             "and nothing else: that ends this stretch's pings, so you stop waiting for the "
             "user and accept the cache going cold before they return."
         )
