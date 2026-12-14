@@ -29,8 +29,8 @@ profile-less session picking up your configured default agent.
   the source, pass `-a`, `-m` or other launch flags explicitly when starting from another
   project's session, or pass `-a <name>` when branching from a `-a ""` session and you want an
   agent profile.
-- **Why.** `--from` starts a fresh session without the source's transcript, so carrying ad-hoc
-  skills from an earlier task was unwanted on follow-ups. Inheritance also depends on whether two
+- **Why.** `--from` starts a new task, and skills chosen for the old task don't belong to it; a
+  fork continues the same conversation, which was built with those skills loaded. Inheritance also depends on whether two
   sessions are in the same project, not which machine ran them, and an explicit `-a ""` is a
   launch choice like any other agent selection.
 
