@@ -5,6 +5,7 @@ Owned by Meridian core for every harness (Claude mod over CLI JSON, agy sidecar 
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,7 +31,20 @@ COMPACT_INSTRUCTIONS = (
     "conversation stopped."
 )
 
-_QUOTES = (("'", "'"), ('"', '"'), ("\u2018", "\u2019"), ("\u201c", "\u201d"), ("`", "`"))
+_CHOICE_LINE_RE = re.compile(
+    rf"""
+    ^\s*
+    (?:[-*]\s+)?
+    ["'\u2018\u201c`*_]*
+    (?P<choice>{re.escape(STOP)}|{re.escape(COMPACT)})
+    (?:
+        \.?["'\u2019\u201d`*_]*\.?\s*$
+        |
+        ["'\u2019\u201d`*_]*\s*(?::|\u2014|\u2013|-\s).*$
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 _REMINDER_TASK = (
     "This turn keeps your prompt cache warm while the user is away; it is about to expire. "
     "Run `meridian work show`. If this session has a work item, update its recorded state in "
@@ -41,15 +55,25 @@ _CHOICES_INTRO = "Then end your reply with a last line that is exactly one of:"
 
 
 def reply_choice(reply: str) -> Choice | None:
-    """The last non-empty line, alone or inside one pair of quotes or backticks."""
+    """Parse a choice at the start of the last non-empty line.
 
-    lines = reply.strip().split("\n")
-    line = lines[-1].strip() if lines else ""
-    for opening, closing in _QUOTES:
-        if len(line) >= 2 and line.startswith(opening) and line.endswith(closing):
-            line = line[len(opening) : len(line) - len(closing)]
-            break
-    return line if line in (STOP, COMPACT) else None
+    Tolerates bullets, quotes, markdown emphasis, trailing periods, and an
+    explanation after a colon or dash separator while rejecting prose or
+    negations such as ``compact-now is not needed`` or ``I will not compact-now``.
+    """
+
+    lines = reply.strip().splitlines()
+    if not lines:
+        return None
+    match = _CHOICE_LINE_RE.match(lines[-1])
+    if match is None:
+        return None
+    choice = match.group("choice").lower()
+    if choice == STOP:
+        return STOP
+    if choice == COMPACT:
+        return COMPACT
+    return None
 
 
 def _prompt_choices(*, stop_offered: bool, compact_offered: bool) -> tuple[str, ...]:

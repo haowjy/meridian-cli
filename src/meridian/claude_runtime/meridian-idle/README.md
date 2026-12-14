@@ -163,8 +163,9 @@ cost a ping but never add one. Pings send no notification.
   `idle arm` and opens a fresh warning cycle (new stretch, push, warning, state
   reminder, and fresh keepwarm budget, even after `stop-waiting`). A skipped or
   failed warning does not open a new cycle.
-- **Stop.** A reply whose last non-empty line is `stop-waiting` (alone or in one
-  pair of quotes or backticks; a reply that is only that word counts) ends this
+- **Stop.** A reply whose last non-empty line starts with `stop-waiting` (alone,
+  formatted with quotes/markdown/punctuation, or followed by a colon/dash note;
+  a reply that is only that word counts) ends this
   stretch's prompts; keepwarm stays on. The reminder's reply is read the same way. The ping
   text and the denied-tool reason both say so, and that stopping lets the cache
   go cold before the user returns.
