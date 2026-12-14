@@ -32,8 +32,8 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
     import sqlite3
     import subprocess
 
-    from meridian.lib.launch.inherit import InheritedLaunch
-    from meridian.lib.launch.request import InheritedOverrides
+    from meridian.lib.launch.inherit import ResolvedForkLaunch
+    from meridian.lib.launch.request import InheritedOverrides, SessionRequest
     from meridian.lib.ops.reference import ResolvedSessionReference
     from meridian.lib.ops.spawn.follow_up import _build_fork_create_input
     from meridian.lib.ops.spawn.models import SpawnForkInput
@@ -69,18 +69,26 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
     )
     fork = _build_fork_create_input(
         payload=SpawnForkInput(source_ref="c-source", prompt="fork"),
-        normalized_source_ref="c-source",
-        resolved_reference=reference,
-        inherited=InheritedLaunch(
+        fork=ResolvedForkLaunch(
+            resolved=reference,
             overrides=InheritedOverrides(),
+            harness="codex",
             task_dir=None,
             work_id=None,
+            session=SessionRequest(
+                requested_harness_session_id=sid,
+                continue_harness="codex",
+                continue_source_tracked=True,
+                continue_source_ref="c-source",
+                continue_fork=True,
+                forked_from_chat_id="c-source",
+                source_native_store=str(store),
+            ),
         ),
         requested_model="gpt-5.4",
         requested_agent=None,
         requested_task_dir=None,
         requested_goal=None,
-        harness="codex",
     )
     context, registry = primary_launch_context(
         monkeypatch,

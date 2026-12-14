@@ -15,9 +15,10 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry
 from meridian.lib.launch import bundle_adapter
 from meridian.lib.launch.inherit import (
-    FromSource,
-    LaunchFlags,
+    InheritPath,
+    InheritSource,
     inherit_launch,
+    resolve_from_launch,
     source_launch_settings,
 )
 from meridian.lib.launch.launch_types import ProvenanceLevel
@@ -26,7 +27,6 @@ from meridian.lib.launch.request import LaunchCompositionSurface
 from meridian.lib.launch.resolution import resolve_launch_inputs
 from meridian.lib.ops.reference import (
     ResolvedSessionReference,
-    resolve_from_source,
     resolve_session_reference,
 )
 from meridian.lib.ops.spawn.context_ref import context_for_machine, resolve_context_ref
@@ -282,16 +282,11 @@ def test_from_inherits_launch_settings_and_respects_overrides(
 
     source = resolve_session_reference(proj_a, chat_id, launching="from")
 
-    # 1. Primary --from: inherits requested settings only (drops profile-default sandbox/harness
+    # 1. --from: inherits requested settings only (drops profile-default sandbox/harness
     #    and carries no skills; only requested model token "sonnet" and explicit effort/approval).
-    inherited = inherit_launch(
-        _from_source(source),
-        LaunchFlags(),
-        "from",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    #    Task-dir existence and precedence live in resolve_launch_inputs (primary passes
+    #    from_task_dir; spawn omits it so it keeps its parent's task dir).
+    inherited = inherit_launch(_inherit_source(source, "from", chat_id))
     assert inherited.overrides.agent == "explorer"
     assert inherited.overrides.model == "sonnet"
     assert inherited.overrides.harness is None
@@ -302,64 +297,39 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert inherited.overrides.source_label == chat_id
     assert inherited.overrides.path == "from"
     assert inherited.overrides.skills == ()
-    assert inherited.overrides.task_dir == wt.resolve().as_posix()
-    assert inherited.task_dir == wt.resolve().as_posix()
+    assert inherited.task_dir == wt.as_posix()
     assert inherited.warnings == ()
 
-    # 2. Child spawn --from: does NOT inherit source task_dir (uses parent's task dir),
-    #    and records the ref the caller typed (spawn_id) as source_label.
-    child = inherit_launch(
-        _from_source(source),
-        LaunchFlags(),
-        "from",
-        project_root=proj_a,
-        source_ref=spawn_id,
-        surface="spawn",
+    primary_inputs = resolve_launch_inputs(
+        authority_root=proj_a,
+        project_state_dir=resolve_project_paths(proj_a).root_dir,
+        context_refs=(),
+        reference_files=(),
+        from_task_dir=inherited.task_dir,
+        from_source_label=chat_id,
     )
+    assert primary_inputs.inherited_from_task_dir == wt.resolve()
+    assert primary_inputs.directory_context.logical_task_cwd == wt.resolve()
+    assert primary_inputs.warnings == ()
+
+    # 2. Child spawn --from records the ref the caller typed (spawn_id) as source_label;
+    #    spawn does not pass from_task_dir to resolve_launch_inputs.
+    child = inherit_launch(_inherit_source(source, "from", spawn_id))
     assert child.overrides.agent == "explorer"
     assert child.overrides.model == "sonnet"
     assert child.overrides.source_label == spawn_id
-    assert child.overrides.task_dir is None
-    assert child.task_dir is None
 
-    # 2b. Both primary and spawn forks keep the source's checkout, pin fork_harness (never in
-    #     overrides.harness), and record the source's skills.
-    forked_child = inherit_launch(
-        source,
-        LaunchFlags(),
-        "fork",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="spawn",
-    )
-    assert forked_child.task_dir is not None
-    assert Path(forked_child.task_dir).resolve() == wt.resolve()
-    assert forked_child.fork_harness == "claude"
-    assert forked_child.overrides.harness is None
-
-    forked_primary = inherit_launch(
-        source,
-        LaunchFlags(),
-        "fork",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
-    assert forked_primary.task_dir is not None
-    assert Path(forked_primary.task_dir).resolve() == wt.resolve()
-    assert forked_primary.fork_harness == "claude"
-    assert forked_primary.overrides.harness is None
-    assert forked_primary.overrides.skills == ("code", "testing")
+    # 2b. Forks keep the source's checkout, pin fork_harness (never in overrides.harness),
+    #     and record the source's skills.
+    forked = inherit_launch(_inherit_source(source, "fork", chat_id))
+    assert forked.task_dir is not None
+    assert Path(forked.task_dir).resolve() == wt.resolve()
+    assert forked.fork_harness == "claude"
+    assert forked.overrides.harness is None
+    assert forked.overrides.skills == ("code", "testing")
 
     # 4. --fork-fresh records the skills too; policies.py loads them only for the same agent.
-    fork_fresh = inherit_launch(
-        source,
-        LaunchFlags(),
-        "fork-fresh",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    fork_fresh = inherit_launch(_inherit_source(source, "fork-fresh", chat_id))
     assert fork_fresh.overrides.agent == "explorer"
     assert fork_fresh.overrides.model == "sonnet"
     assert fork_fresh.fork_harness == "claude"
@@ -368,7 +338,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert fork_fresh.overrides.approval == "never"
     assert fork_fresh.overrides.sandbox is None
     assert fork_fresh.overrides.skills == ("code", "testing")
-    assert fork_fresh.task_dir == wt.resolve().as_posix()
+    assert fork_fresh.task_dir == wt.as_posix()
 
     # 5. Missing provenance (older snapshot): one reader rule means nothing was chosen
     #    explicitly, so --from carries nothing.
@@ -382,14 +352,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     from dataclasses import replace
 
     no_prov_source = replace(source, source_launch_policy_snapshot=no_prov_snap, harness="agy")
-    legacy = inherit_launch(
-        _from_source(no_prov_source),
-        LaunchFlags(),
-        "from",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="spawn",
-    )
+    legacy = inherit_launch(_inherit_source(no_prov_source, "from", chat_id))
     assert legacy.overrides.agent is None
     assert legacy.overrides.model is None
     assert legacy.overrides.harness is None
@@ -417,14 +380,7 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     unknown_source = replace(
         source, source_launch_policy_snapshot=unknown_snap, harness="future-harness"
     )
-    sanitized = inherit_launch(
-        _from_source(unknown_source),
-        LaunchFlags(),
-        "from",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    sanitized = inherit_launch(_inherit_source(unknown_source, "from", chat_id))
     assert sanitized.overrides.harness is None
     assert sanitized.overrides.effort is None
     assert sanitized.overrides.approval == "never"
@@ -433,9 +389,9 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert any("ultra" in w and chat_id in w for w in sanitized.warnings)
     assert any("galactic" in w and chat_id in w for w in sanitized.warnings)
 
-    # 7. Cross-project carries nothing; gone task_dir warns on --from and preserves path on
-    #    --fork.
-    assert resolve_from_source(proj_b, chat_id, resolve_context_ref(proj_b, chat_id)) is None
+    # 7. Cross-project carries nothing; gone task_dir warns in resolve_launch_inputs on --from
+    #    and preserves path on --fork.
+    assert resolve_from_launch(proj_b, chat_id, resolve_context_ref(proj_b, chat_id)) is None
 
     # 8. Remote --from: same committed project carries explicit launch settings (no task_dir);
     #    different committed project, ad-hoc project, and older remote (launch_settings=None)
@@ -482,16 +438,8 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert "field_provenance" not in machine_ref.model_dump(mode="json")["launch_settings"]
 
     remote_ref = machine_ref.model_copy(update={"machine": "box-b"})
-    same_remote_src = resolve_from_source(proj_c, f"box-b/{chat_c}", remote_ref)
-    assert same_remote_src is not None
-    same_remote = inherit_launch(
-        same_remote_src,
-        LaunchFlags(),
-        "from",
-        project_root=proj_c,
-        source_ref=f"box-b/{chat_c}",
-        surface="primary",
-    )
+    same_remote = resolve_from_launch(proj_c, f"box-b/{chat_c}", remote_ref)
+    assert same_remote is not None
     assert same_remote.overrides.agent == "explorer"
     assert same_remote.overrides.model == "sonnet"
     assert same_remote.overrides.effort == "high"
@@ -499,44 +447,50 @@ def test_from_inherits_launch_settings_and_respects_overrides(
     assert same_remote.overrides.sandbox is None
     assert same_remote.task_dir is None
 
-    assert resolve_from_source(proj_b, f"box-b/{chat_c}", remote_ref) is None
+    assert resolve_from_launch(proj_b, f"box-b/{chat_c}", remote_ref) is None
     adhoc_remote_ref = context_for_machine(proj_a, chat_id).model_copy(update={"machine": "box-b"})
-    assert resolve_from_source(proj_a, f"box-b/{chat_id}", adhoc_remote_ref) is None
+    assert resolve_from_launch(proj_a, f"box-b/{chat_id}", adhoc_remote_ref) is None
 
     older_remote_ref = remote_ref.model_copy(update={"launch_settings": None})
-    assert resolve_from_source(proj_c, f"box-b/{chat_c}", older_remote_ref) is None
+    assert resolve_from_launch(proj_c, f"box-b/{chat_c}", older_remote_ref) is None
 
     gone_dir = tmp_path / "gone-wt"
     gone_source = replace(source, source_execution_cwd=gone_dir.as_posix())
-    gone_from = inherit_launch(
-        _from_source(gone_source),
-        LaunchFlags(),
-        "from",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
+    gone_from = inherit_launch(_inherit_source(gone_source, "from", chat_id))
+    gone_inputs = resolve_launch_inputs(
+        authority_root=proj_a,
+        project_state_dir=resolve_project_paths(proj_a).root_dir,
+        context_refs=(),
+        reference_files=(),
+        from_task_dir=gone_from.task_dir,
+        from_source_label=chat_id,
     )
-    assert gone_from.task_dir is None
-    assert any("no longer exists" in w for w in gone_from.warnings)
+    assert gone_inputs.inherited_from_task_dir is None
+    assert any("no longer exists" in w for w in gone_inputs.warnings)
 
-    gone_fork = inherit_launch(
-        gone_source,
-        LaunchFlags(),
-        "fork",
-        project_root=proj_a,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    gone_fork = inherit_launch(_inherit_source(gone_source, "fork", chat_id))
     assert gone_fork.task_dir == gone_dir.as_posix()
     assert gone_fork.warnings == ()
 
 
-def _from_source(source: ResolvedSessionReference) -> FromSource:
-    """A local same-project source as ``resolve_from_source`` projects it."""
-    return FromSource(
-        settings=source_launch_settings(source),
-        harness=source.harness,
+def _inherit_source(
+    source: ResolvedSessionReference, path: InheritPath, source_label: str
+) -> InheritSource:
+    """Project *source* the same way ``resolve_from_launch`` / ``resolve_fork_launch`` do."""
+    snapshot = source.source_launch_policy_snapshot
+    fork_skills = (
+        tuple(skill.strip() for skill in (snapshot.skills if snapshot else ()) if skill.strip())
+        if path != "from"
+        else ()
+    )
+    return InheritSource(
+        path=path,
+        source_label=source_label,
+        settings=source_launch_settings(source, pin_identity=path == "fork"),
+        fork_harness=source.harness if path != "from" else None,
+        skills=fork_skills,
         execution_cwd=source.source_execution_cwd,
+        work_id=source.source_work_id if path != "from" else None,
     )
 
 
@@ -616,14 +570,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
 
     # 1. New -a reviewer: Mars receives below-profile rank, and Mars's profile sandbox/approval
     #    are NOT overwritten by inherited danger-full-access/never.
-    inh_new = inherit_launch(
-        _from_source(source),
-        LaunchFlags(),
-        "from",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    inh_new = inherit_launch(_inherit_source(source, "from", chat_id))
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-opus-5",
@@ -665,14 +612,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert "--model" not in args
 
     # 2. Same-agent --from: Mars receives above-profile rank and inherited provenance flows through.
-    inh_same = inherit_launch(
-        _from_source(source),
-        LaunchFlags(),
-        "from",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    inh_same = inherit_launch(_inherit_source(source, "from", chat_id))
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-sonnet-5-5",
@@ -717,12 +657,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     from dataclasses import replace
 
     inh_agentless = inherit_launch(
-        replace(source, source_agent=None),
-        LaunchFlags(),
-        "fork",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="primary",
+        _inherit_source(replace(source, source_agent=None), "fork", chat_id)
     )
     reqs = stub_bundle_request_and_resolve(
         monkeypatch, model="claude-sonnet-5-5", harness=HarnessId.CLAUDE
@@ -749,14 +684,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     #    the --fork-fresh hint.
 
     missing_source = replace(source, source_agent="gone-agent")
-    inh_missing_from = inherit_launch(
-        missing_source,
-        LaunchFlags(),
-        "from",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    inh_missing_from = inherit_launch(_inherit_source(missing_source, "from", chat_id))
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-opus-5",
@@ -785,14 +713,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
         for w in resolved_fallback.warnings
     )
 
-    inh_missing_fork = inherit_launch(
-        missing_source,
-        LaunchFlags(),
-        "fork",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="primary",
-    )
+    inh_missing_fork = inherit_launch(_inherit_source(missing_source, "fork", chat_id))
     with pytest.raises(FileNotFoundError, match=r"--fork-fresh .* -a <agent>"):
         resolve_launch_policy(
             SurfacePolicyInput(
@@ -814,14 +735,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     #    when [spawn] deny_headless_harnesses excludes it (#1351).
     agy_snap = snap.model_copy(update={"harness": "agy"})
     agy_source = replace(source, source_launch_policy_snapshot=agy_snap, harness="agy")
-    inh_agy = inherit_launch(
-        agy_source,
-        LaunchFlags(),
-        "from",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="spawn",
-    )
+    inh_agy = inherit_launch(_inherit_source(agy_source, "from", chat_id))
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="gemini-4-neon",
@@ -880,14 +794,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
         ),
     )
     router_source = replace(source, source_agent="inbox-router")
-    inh_router_same = inherit_launch(
-        router_source,
-        LaunchFlags(),
-        "from",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="spawn",
-    )
+    inh_router_same = inherit_launch(_inherit_source(router_source, "from", chat_id))
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="claude-sonnet-5-5",
@@ -911,14 +818,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     assert reqs[-1].harness_override is None
     assert reqs[-1].effort_override is None
 
-    inh_router_switch = inherit_launch(
-        _from_source(source),
-        LaunchFlags(),
-        "from",
-        project_root=proj,
-        source_ref=chat_id,
-        surface="spawn",
-    )
+    inh_router_switch = inherit_launch(_inherit_source(source, "from", chat_id))
     reqs = stub_bundle_request_and_resolve(
         monkeypatch,
         model="gpt-5",
@@ -949,14 +849,7 @@ def test_policy_delegates_inherited_ranking_to_mars(
     opt_out_snap = snap.model_copy(update={"agent": None, "agent_opt_out": True})
     opt_out_source = replace(source, source_agent=None, source_launch_policy_snapshot=opt_out_snap)
     for path in ("from", "fork", "fork-fresh"):
-        inh_opt_out = inherit_launch(
-            opt_out_source,
-            LaunchFlags(),
-            path,
-            project_root=proj,
-            source_ref=chat_id,
-            surface="primary",
-        )
+        inh_opt_out = inherit_launch(_inherit_source(opt_out_source, path, chat_id))
         assert inh_opt_out.overrides.agent is None
         assert inh_opt_out.overrides.agent_opt_out is True
         reqs = stub_bundle_request_and_resolve(
@@ -1016,16 +909,8 @@ def test_policy_delegates_inherited_ranking_to_mars(
     )
     default_approval_source = replace(source, source_launch_policy_snapshot=default_approval_snap)
     for path in ("from", "fork", "fork-fresh"):
-        inh_input = (
-            _from_source(default_approval_source) if path == "from" else default_approval_source
-        )
         inh_default_approval = inherit_launch(
-            inh_input,
-            LaunchFlags(),
-            path,
-            project_root=proj,
-            source_ref=chat_id,
-            surface="primary",
+            _inherit_source(default_approval_source, path, chat_id)
         )
         assert inh_default_approval.overrides.approval == "default"
         reqs = stub_bundle_request_and_resolve(
