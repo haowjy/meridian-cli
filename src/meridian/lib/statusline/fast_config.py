@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import tomllib
+import typing
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
-from meridian.lib.state.user_paths import get_user_home
+from meridian.lib.config.user_only import read_user_only_section
 
 DEFAULT_SEGMENTS: tuple[str, ...] = (
     "model",
@@ -49,18 +48,16 @@ def validate_segments(segments: Sequence[str]) -> tuple[str, ...]:
 
 def load_fast_statusline_config(user_home: Path | None = None) -> FastStatuslineConfig:
     try:
-        path = (user_home or get_user_home()) / "config.toml"
-        with path.open("rb") as handle:
-            section: object = tomllib.load(handle).get("statusline")
+        section = read_user_only_section("statusline", user_home=user_home)
     except (OSError, ValueError, RuntimeError):
         return FastStatuslineConfig()
     if not isinstance(section, dict):
         return FastStatuslineConfig()
-    raw: object = cast("dict[str, object]", section).get("segments")
+    raw: object = typing.cast("dict[str, object]", section).get("segments")
     if not isinstance(raw, list):
         return FastStatuslineConfig()
-    items = cast("list[object]", raw)
-    if not all(isinstance(item, str) for item in items):
-        return FastStatuslineConfig()
-    valid = tuple(item for item in items if isinstance(item, str) and item in VALID_SEGMENTS)
+    items = typing.cast("list[object]", raw)
+    valid = tuple(
+        dict.fromkeys(item for item in items if isinstance(item, str) and item in VALID_SEGMENTS)
+    )
     return FastStatuslineConfig(valid) if valid or not items else FastStatuslineConfig()

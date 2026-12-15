@@ -87,7 +87,7 @@ omitted. Pi's extension does not read `segments`.
 | Segment | Shows |
 | --- | --- |
 | `model` | The active model display name. |
-| `context` | Tokens in context over the model's context window, such as `47k/1000k`. When the token count isn't known, the percentage and window size. |
+| `context` | Tokens in context over the model's context window, such as `47k/1000k`. |
 | `quota` | Five-hour and weekly quota usage percentages, when reported by the harness. |
 | `cache` | Prompt cache status (`CW cold` or remaining warm time like `12m`). Claude Code only. |
 | `agent` | The Meridian agent profile name, such as `tech-lead`. Not shown in Claude Code, which already names the agent on the prompt's top border. |
@@ -103,6 +103,5 @@ at 300k and 500k tokens. A 200k model turns yellow at 100k and red at 140k; a 1M
 yellow at 300k and red at 500k. Neither harness reports the window it auto-compacts at, so the
 thresholds don't follow it: if a 1M model compacts at 400k (`autoCompactWindow` in Claude
 Code's settings, or Antigravity CLI's default ceiling), it compacts after turning yellow and
-before turning red. When a harness sends only a percentage, the segment shows it and turns
-yellow at 40% and red at 60%. Pi draws its own footer, which shows the percentage of the model's
+before turning red. Pi draws its own footer, which shows the percentage of the model's
 window (`4.7%/1.0M`); Meridian's Pi extension doesn't change it.

@@ -12,7 +12,6 @@ from typing import cast
 class StatuslineData:
     model: str = "?"
     cwd: str = ""
-    ctx_pct: int | None = None
     ctx_size_k: int | None = None
     five_h_pct: int | None = None
     seven_d_pct: int | None = None
@@ -62,12 +61,10 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     workspace = _object(payload.get("workspace"))
     cwd = _text(workspace.get("current_dir")) or _text(payload.get("cwd"))
     context = _object(payload.get("context_window"))
-    used = _number(context.get("used_percentage"))
-    ctx_pct = round(used) if used is not None else None
     size = _number(context.get("context_window_size"))
     size_k = int(size // 1000) if size is not None and size >= 1000 else None
-    # Both harnesses measure used_percentage against their auto-compact window (when active)
-    # while context_window_size stays at the model's raw capacity, so take the token count.
+    # Both harnesses report current context tokens in total_input_tokens while context_window_size
+    # is the model's raw capacity (used_percentage is against the auto-compact window).
     tokens = _number(context.get("total_input_tokens"))
     tokens_k = int(tokens + 500) // 1000 if tokens is not None and tokens >= 0 else None
     cost = _object(payload.get("cost"))
@@ -78,7 +75,6 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
         return StatuslineData(
             model=name,
             cwd=cwd,
-            ctx_pct=ctx_pct,
             ctx_size_k=size_k,
             ctx_tokens_k=tokens_k,
             five_h_pct=_used_quota(quota.get(f"{pool}-5h")),
@@ -96,7 +92,6 @@ def parse_payload(harness: str, raw_json: str) -> StatuslineData:
     return StatuslineData(
         model=name,
         cwd=cwd,
-        ctx_pct=ctx_pct,
         ctx_size_k=size_k,
         ctx_tokens_k=tokens_k,
         five_h_pct=_round(_object(limits.get("five_hour")).get("used_percentage")),

@@ -102,7 +102,6 @@ def _preview(harness: str, segments: Sequence[str], width: int) -> ANSI:
         work="auth-fix",
         now=expires - 12 * 60 if expires is not None else None,
         width=width,
-        git_branch_lookup=False,
     )
     return ANSI(rendered)
 
@@ -130,7 +129,13 @@ def _harness_rows(
         if not status.supported:
             continue
         rows.append(("", f" {status.harness:<6} "))
-        style = "class:installed" if status.state == "installed" else ""
+        style = (
+            "class:installed"
+            if status.state == "installed"
+            else "class:error"
+            if status.state == "error"
+            else ""
+        )
         rows.append((style, status.state.replace("_", " ")))
         change = changes.get(status.harness)
         if change is not None:

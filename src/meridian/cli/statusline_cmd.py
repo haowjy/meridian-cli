@@ -47,8 +47,11 @@ def status() -> None:
     for harness in harnesses:
         lines.append(f"{harness.harness}: {harness.state.replace('_', ' ')}")
         if harness.settings_path is not None:
-            backup = "backup saved" if harness.has_backup else "no backup"
-            lines.append(f"  {harness.settings_path} ({backup})")
+            if harness.harness == "pi":
+                lines.append(f"  {harness.settings_path}")
+            else:
+                backup = "backup saved" if harness.has_backup else "no backup"
+                lines.append(f"  {harness.settings_path} ({backup})")
         lines.append(f"  {harness.detail}")
     emit("\n".join(lines))
 
