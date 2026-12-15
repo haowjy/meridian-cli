@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.10] - 2026-12-15
+
+### Fixed
+- Antigravity CLI (`agy`) statusline now reads `context_window.total_input_tokens` directly instead of multiplying `used_percentage` by `context_window_size`, fixing inflated token counts after `agy` 1.5.30 aligned `used_percentage` with the active auto-compaction ceiling.
+
 ## [0.39.9] - 2026-12-15
 
 ### Changed
