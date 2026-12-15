@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.11] - 2026-12-15
+
+### Changed
+- Removed the mixed-scale context percentage fallback (`<pct>%/<window>k`) from the statusline renderer; both Claude Code and `agy` report `total_input_tokens`, so the context segment now renders `<tokens>k/<window>k` or is omitted when token counts are absent.
+- `meridian statusline status` no longer prints `(no backup)` for Pi, which does not use settings backups.
+
+### Fixed
+- `meridian statusline status` now reports unreadable settings files as `state: "error"` instead of `"custom"`, and displays them in red in the customizer TUI.
+- Statusline config loading now deduplicates repeated segments in `[statusline].segments` and degrades consistently on mixed entries.
+- Statusline ownership matching now checks the `meridian statusline render` command prefix instead of exact flag string equality, so future flag changes will not cause `uninstall` to drop user backups.
+
 ## [0.39.10] - 2026-12-15
 
 ### Fixed
