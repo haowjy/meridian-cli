@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.9] - 2026-12-15
+
+### Changed
+- Meridian now installs Mars 0.48.0 (was 0.47.7). `meridian mars build plugin` can now build an Antigravity (`agy`) plugin, and skill folders no longer copy files git ignores (`.venv`, `node_modules` and similar). Agents that delegate now get Antigravity's subagent tool.
+
 ## [0.39.8] - 2026-12-14
 
 ### Fixed
