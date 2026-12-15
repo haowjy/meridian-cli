@@ -15,7 +15,11 @@ def test_statusline_parses_claude() -> None:
                 "model": {"display_name": "Claude"},
                 "workspace": {"current_dir": "/workspace/project"},
                 "cwd": "/unused",
-                "context_window": {"used_percentage": 29.4, "context_window_size": 200_500},
+                "context_window": {
+                    "used_percentage": 29.4,
+                    "total_input_tokens": 58_800,
+                    "context_window_size": 200_500,
+                },
                 "rate_limits": {
                     "five_hour": {"used_percentage": 85},
                     "seven_day": {"used_percentage": 0},
@@ -24,7 +28,17 @@ def test_statusline_parses_claude() -> None:
                 "cost": {"total_cost_usd": 0.47},
             }
         ),
-    ) == StatuslineData("Claude", "/workspace/project", 29, 200, 85, 0, False, 100, cost_usd=0.47)
+    ) == StatuslineData(
+        model="Claude",
+        cwd="/workspace/project",
+        ctx_size_k=200,
+        ctx_tokens_k=59,
+        five_h_pct=85,
+        seven_d_pct=0,
+        cache_warm=False,
+        cache_expires_at=100,
+        cost_usd=0.47,
+    )
 
 
 @pytest.mark.parametrize(("model", "expected"), [("Gemini Pro", (25, 90)), ("Other", (30, 0))])
@@ -53,11 +67,11 @@ def test_statusline_parses_agy_quota_pool(model: str, expected: tuple[int, int])
             }
         ),
     ) == StatuslineData(
-        "Display",
-        "/workspace/project",
-        46,
-        1000,
-        *expected,
+        model="Display",
+        cwd="/workspace/project",
+        ctx_size_k=1000,
+        five_h_pct=expected[0],
+        seven_d_pct=expected[1],
         branch="feature",
         term_width=100,
         conversation_id="ag1",
@@ -83,7 +97,7 @@ def test_statusline_layout_colors_and_missing_fields() -> None:
     data = StatuslineData(
         model="Model",
         cwd="/tmp/repo",
-        ctx_pct=40,
+        ctx_tokens_k=100,
         ctx_size_k=200,
         five_h_pct=85,
         seven_d_pct=59,
@@ -109,21 +123,23 @@ def test_statusline_layout_colors_and_missing_fields() -> None:
         width=78,
     )
     assert line == (
-        "\x1b[36mModel\x1b[0m \x1b[33m40%/200k\x1b[0m 5h \x1b[31m85%\x1b[0m "
+        "\x1b[36mModel\x1b[0m \x1b[33m100k/200k\x1b[0m 5h \x1b[31m85%\x1b[0m "
         "7d \x1b[32m59%\x1b[0m \x1b[38;5;111mtech-lead\x1b[0m \x1b[38;5;111mp123\x1b[0m "
-        "\x1b[2m$1.23\x1b[0m \x1b[2mrepo\x1b[0m" + " " * 16 + "\x1b[35mmain\x1b[0m"
+        "\x1b[2m$1.23\x1b[0m \x1b[2mrepo\x1b[0m" + " " * 15 + "\x1b[35mmain\x1b[0m"
     )
     assert len(re.sub(r"\x1b\[[\d;]*m", "", line)) == 74
     assert render_statusline(StatuslineData(), harness="claude") == "\x1b[36m?\x1b[0m"
+    # The token thresholds cap at 300k and 500k.
     assert render_statusline(
-        StatuslineData(ctx_pct=60), harness="claude", segments=("context",)
-    ) == ("\x1b[31m60%\x1b[0m")
-    # The token thresholds cap at 300k and 500k, whatever percentage the harness sends.
-    assert render_statusline(
-        StatuslineData(ctx_pct=30, ctx_size_k=1000, ctx_tokens_k=300),
+        StatuslineData(ctx_size_k=1000, ctx_tokens_k=300),
         harness="claude",
         segments=("context",),
     ) == ("\x1b[33m300k/1000k\x1b[0m")
+    assert render_statusline(
+        StatuslineData(ctx_size_k=1000, ctx_tokens_k=500),
+        harness="claude",
+        segments=("context",),
+    ) == ("\x1b[31m500k/1000k\x1b[0m")
 
 
 @pytest.mark.parametrize(

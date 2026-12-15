@@ -23,8 +23,9 @@ from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
 
 _STATUS_LINE = ("statusLine",)
+_RENDER_PREFIX = "meridian statusline render"
 
-type _State = Literal["installed", "custom", "not_installed", "unsupported"]
+type _State = Literal["installed", "custom", "not_installed", "unsupported", "error"]
 
 
 @dataclass(frozen=True)
@@ -51,15 +52,15 @@ class StatuslineChange:
 
 
 def _command(harness: str) -> str:
-    return f"meridian statusline render --harness {harness}"
+    return f"{_RENDER_PREFIX} --harness {harness}"
 
 
-def _current_command(value: JsonValue) -> str | None:
+def _is_managed_command(value: JsonValue) -> bool:
     if isinstance(value, dict):
         command = cast("dict[str, object]", value).get("command")
         if isinstance(command, str):
-            return command
-    return None
+            return command == _RENDER_PREFIX or command.startswith(_RENDER_PREFIX + " ")
+    return False
 
 
 def _unsupported(harness: str) -> HarnessStatuslineStatus:
@@ -86,7 +87,7 @@ def _json_status(
 ) -> HarnessStatuslineStatus:
     present, value = current
     state: _State
-    if _current_command(value) == _command(harness):
+    if _is_managed_command(value):
         state, detail = "installed", "Meridian's statusline command is installed."
     elif present:
         state, detail = "custom", "The harness has a custom statusLine entry."
@@ -149,7 +150,7 @@ def get_statusline_statuses() -> tuple[HarnessStatuslineStatus, ...]:
             status = HarnessStatuslineStatus(
                 harness,
                 True,
-                "custom",
+                "error",
                 path,
                 has_backup,
                 f"Cannot read {path}: {error}",
@@ -160,7 +161,7 @@ def get_statusline_statuses() -> tuple[HarnessStatuslineStatus, ...]:
 
 def _change_json(harness: str, path: Path, backup: Path, *, install: bool) -> tuple[_Outcome, str]:
     had_entry, previous = read_object_entry(path, _STATUS_LINE)
-    managed = _current_command(previous) == _command(harness)
+    managed = _is_managed_command(previous)
     if install:
         if managed:
             return "already_installed", "Meridian's statusline command is already installed."

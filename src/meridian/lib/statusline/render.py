@@ -148,9 +148,6 @@ def render_statusline(
             else _GREEN
         )
         context = _colored(color, f"{tokens}k/{size}k")
-    elif data.ctx_pct is not None:
-        text = f"{data.ctx_pct}%" + (f"/{data.ctx_size_k}k" if data.ctx_size_k else "")
-        context = _colored(_pct_color(data.ctx_pct, 40, 60), text)
     # Claude Code already names the agent on the prompt border.
     profile = _display_text(agent) if harness != "claude" else ""
     mid = _display_text(meridian_id)

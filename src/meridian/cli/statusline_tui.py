@@ -129,7 +129,13 @@ def _harness_rows(
         if not status.supported:
             continue
         rows.append(("", f" {status.harness:<6} "))
-        style = "class:installed" if status.state == "installed" else ""
+        style = (
+            "class:installed"
+            if status.state == "installed"
+            else "class:error"
+            if status.state == "error"
+            else ""
+        )
         rows.append((style, status.state.replace("_", " ")))
         change = changes.get(status.harness)
         if change is not None:
