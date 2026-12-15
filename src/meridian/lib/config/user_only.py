@@ -16,8 +16,8 @@ from meridian.lib.state.user_paths import get_user_home
 USER_ONLY_SECTIONS: Final = frozenset({"message", "inbox", "statusline"})
 
 
-def user_config_path() -> Path:
-    return get_user_home() / "config.toml"
+def user_config_path(*, user_home: Path | None = None) -> Path:
+    return (user_home or get_user_home()) / "config.toml"
 
 
 def is_user_config_file(path: Path) -> bool:
@@ -27,13 +27,13 @@ def is_user_config_file(path: Path) -> bool:
         return False
 
 
-def read_user_only_section(name: str) -> object | None:
+def read_user_only_section(name: str, *, user_home: Path | None = None) -> object | None:
     """Return ``[name]`` from the user's ``config.toml``, ``None`` when it isn't there.
 
     Raises ``ValueError`` naming the file when it can't be read or parsed.
     """
 
-    path = user_config_path()
+    path = user_config_path(user_home=user_home)
     try:
         with path.open("rb") as handle:
             payload = tomllib.load(handle)

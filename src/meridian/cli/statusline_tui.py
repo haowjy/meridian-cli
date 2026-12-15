@@ -102,7 +102,6 @@ def _preview(harness: str, segments: Sequence[str], width: int) -> ANSI:
         work="auth-fix",
         now=expires - 12 * 60 if expires is not None else None,
         width=width,
-        git_branch_lookup=False,
     )
     return ANSI(rendered)
 

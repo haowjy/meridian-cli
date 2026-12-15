@@ -130,10 +130,8 @@ def _read_backup(path: Path, target: Path) -> tuple[bool, JsonValue] | None:
     raise ValueError(f"Invalid statusline backup: {path}.")
 
 
-def get_statusline_statuses(
-    *, user_home: Path | None = None
-) -> tuple[HarnessStatuslineStatus, ...]:
-    home = user_home or get_user_home()
+def get_statusline_statuses() -> tuple[HarnessStatuslineStatus, ...]:
+    home = get_user_home()
     targets = statusline_targets()
     statuses: list[HarnessStatuslineStatus] = []
     for harness, (path, _) in targets.items():
@@ -222,9 +220,9 @@ def _change_pi(path: Path, *, install: bool) -> tuple[_Outcome, str]:
 
 
 def _change_statuslines(
-    harnesses: Sequence[str] | None, user_home: Path | None, *, install: bool
+    harnesses: Sequence[str] | None, *, install: bool
 ) -> tuple[StatuslineChange, ...]:
-    home = user_home or get_user_home()
+    home = get_user_home()
     targets = statusline_targets()
     changes: list[StatuslineChange] = []
     for harness in targets if harnesses is None else dict.fromkeys(harnesses):
@@ -262,16 +260,16 @@ def _change_statuslines(
 
 
 def install_statuslines(
-    harnesses: Sequence[str] | None = None, *, user_home: Path | None = None
+    harnesses: Sequence[str] | None = None,
 ) -> tuple[StatuslineChange, ...]:
     """Install for detected harnesses, or explicitly named harnesses."""
 
-    return _change_statuslines(harnesses, user_home, install=True)
+    return _change_statuslines(harnesses, install=True)
 
 
 def uninstall_statuslines(
-    harnesses: Sequence[str] | None = None, *, user_home: Path | None = None
+    harnesses: Sequence[str] | None = None,
 ) -> tuple[StatuslineChange, ...]:
     """Restore saved settings or remove a managed statusline with no backup."""
 
-    return _change_statuslines(harnesses, user_home, install=False)
+    return _change_statuslines(harnesses, install=False)

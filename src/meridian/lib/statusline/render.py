@@ -131,10 +131,9 @@ def render_statusline(
     work: str = "",
     now: float | None = None,
     width: int | None = None,
-    git_branch_lookup: bool = True,
 ) -> str:
     branch = data.branch
-    if not branch and data.cwd and git_branch_lookup and "branch" in segments:
+    if not branch and data.cwd and "branch" in segments:
         branch = _git_branch(data.cwd)
     branch = _display_text(branch)
 
@@ -162,7 +161,7 @@ def render_statusline(
         "quota": " ".join(
             filter(None, (_quota("5h", data.five_h_pct), _quota("7d", data.seven_d_pct)))
         ),
-        "cache": _cache(data, now) if "cache" in segments else "",
+        "cache": _cache(data, now),
         "agent": _colored(_ID, profile) if profile else "",
         "meridian_id": _colored(_ID, mid) if mid else "",
         "work": _colored(_WORK, work_text) if work_text else "",
@@ -173,26 +172,21 @@ def render_statusline(
     shown = [segment for segment in segments if rendered.get(segment)]
     cols = width if width is not None else data.term_width
     usable = cols - 4 if cols is not None and 4 < cols <= 65535 else 0
-    if not shown or shown[-1] != "branch":
-        line = " ".join(rendered[segment] for segment in shown)
-        if usable and "work" in shown:
-            overflow = _visible_length(line) - usable
-            if overflow > 0:
-                target = max(6, len(work_text) - overflow)
-                if target < len(work_text):
-                    rendered["work"] = _colored(_WORK, _truncate_work(work_text, target))
-                    line = " ".join(rendered[segment] for segment in shown)
-        return line
-
-    left_segments = shown[:-1]
+    branch_last = bool(shown) and shown[-1] == "branch"
+    left_segments = shown[:-1] if branch_last else shown
     left = " ".join(rendered[segment] for segment in left_segments)
+    reserved = len(branch) + 1 if branch_last else 0
+    if usable and "work" in left_segments:
+        overflow = _visible_length(left) + reserved - usable
+        if overflow > 0:
+            target = max(6, len(work_text) - overflow)
+            if target < len(work_text):
+                rendered["work"] = _colored(_WORK, _truncate_work(work_text, target))
+                left = " ".join(rendered[segment] for segment in left_segments)
+    if not branch_last:
+        return left
+
     gap = usable - _visible_length(left) - len(branch)
-    if usable and gap < 1 and "work" in left_segments:
-        target = max(6, len(work_text) + gap - 1)
-        if target < len(work_text):
-            rendered["work"] = _colored(_WORK, _truncate_work(work_text, target))
-            left = " ".join(rendered[segment] for segment in left_segments)
-            gap = usable - _visible_length(left) - len(branch)
     if usable and harness == "claude" and gap < 1 and "meridian_id" in left_segments:
         left_segments = [segment for segment in left_segments if segment != "meridian_id"]
         left = " ".join(rendered[segment] for segment in left_segments)

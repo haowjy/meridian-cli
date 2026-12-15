@@ -35,7 +35,7 @@ def _is_safe_segment(value: str) -> bool:
     )
 
 
-def _claude_work_id(source: Mapping[str, str], *, user_home: Path | None) -> str:
+def _env_work_id(source: Mapping[str, str], *, user_home: Path | None) -> str:
     override = source.get("_MERIDIAN_RUNTIME_DIR", "").strip()
     project_dir = source.get("MERIDIAN_PROJECT_DIR", "").strip()
     project_id = source.get("MERIDIAN_PROJECT_ID", "").strip()
@@ -100,7 +100,7 @@ def resolve_statusline_identity(
         return StatuslineIdentity(
             direct,
             source.get("MERIDIAN_SESSION_AGENT", ""),
-            _claude_work_id(source, user_home=user_home),
+            _env_work_id(source, user_home=user_home),
         )
     return StatuslineIdentity()
 
@@ -144,7 +144,7 @@ def _row_identity(proc_dir: Path, conversation: str) -> StatuslineIdentity:
     try:
         if conversation:
             # A supplied ID must never name a file outside this process's rows.
-            if "/" in conversation or "\x00" in conversation:
+            if not _is_safe_segment(conversation):
                 return StatuslineIdentity()
             row = agy_row_path(proc_dir, conversation)
         else:
