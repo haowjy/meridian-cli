@@ -497,7 +497,7 @@ Once registered, the server starts in every agy session on the machine, and the
 tool is listed from the first turn. A plain agy session without the project hooks
 can see it, but it cannot run Meridian commands. The next Meridian launch of agy
 restores the entry after `agy mcp remove meridian`; to stop it for good, follow the
-[uninstall steps](../README.md#uninstalling).
+[uninstall steps](uninstalling.md).
 
 The model calls `mcp_meridian_meridian` with the arguments after `meridian` in
 `args` (for example, `{"args":["work","show"]}`). It allows `spawn`, `message`,
@@ -627,4 +627,4 @@ still queued when the cache goes cold is dropped. See the
 `[harness.<harness>.idle]` keys in [the configuration reference](reference/configuration.md).
 
 State is under `~/.meridian/agy/`; only its `watch/` folder is visible to `agy`'s sandbox.
-Uninstall steps, including removing the settings rule, are in the repository README.
+Uninstall steps, including removing the settings rule, are in [Uninstalling Meridian](uninstalling.md).

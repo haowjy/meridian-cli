@@ -688,7 +688,7 @@ What to know:
   file gets `{}` plus the entries. A file Meridian can't parse is left alone, and every
   launch, `--bg` and `--dry-run` included, prints a warning naming it. Meridian's own
   launches keep working then: they carry their own grants. Nothing removes Meridian's
-  entries: delete them by hand to withdraw them (the README's "Uninstalling" lists them).
+  entries: delete them by hand to withdraw them ([Uninstalling Meridian](uninstalling.md) lists them).
 - **They reach every session of that harness**, Meridian's own launches included, so the
   command decides what a Meridian-launched session may do. One whose profile may not spawn
   is refused `meridian spawn`, `meridian spawn cancel`, `meridian work path`, and, unless it
@@ -810,7 +810,7 @@ inside `agy`'s terminal sandbox and the ask no longer mentions the sandbox.
   <pid>-<birth>`. A session started before the upgrade may still start the watcher with
   `--agy-pid`, which works, warns, and is removed in 0.31.0.
 - **Rollback:** an older build ignores the rule and asks for the bypass again. To remove
-  the rule, delete that one entry from `permissions.allow` (Uninstalling (the README's Uninstalling section)).
+  the rule, delete that one entry from `permissions.allow` ([Uninstalling Meridian](uninstalling.md)).
 
 ## 0.29.5
 
