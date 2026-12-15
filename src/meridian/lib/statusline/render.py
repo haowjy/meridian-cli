@@ -44,7 +44,11 @@ SAMPLE_PAYLOADS: dict[str, dict[str, object]] = {
     "agy": {
         "model": {"id": "gemini-pro", "display_name": "Gemini Pro"},
         "workspace": {"current_dir": "/work/meridian-cli"},
-        "context_window": {"used_percentage": 14.24, "context_window_size": 1_048_576},
+        "context_window": {
+            "used_percentage": 14.24,
+            "total_input_tokens": 56_960,
+            "context_window_size": 1_048_576,
+        },
         "quota": {
             "gemini-5h": {"remaining_fraction": 0.67},
             "gemini-weekly": {"remaining_fraction": 0.14},

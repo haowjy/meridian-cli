@@ -35,7 +35,11 @@ def test_statusline_parses_agy_quota_pool(model: str, expected: tuple[int, int])
             {
                 "model": {"id": model, "display_name": "Display"},
                 "cwd": "/workspace/project",
-                "context_window": {"used_percentage": 45.7, "context_window_size": 1_000_000},
+                "context_window": {
+                    "used_percentage": 45.7,
+                    "total_input_tokens": 182_800,
+                    "context_window_size": 1_000_000,
+                },
                 "quota": {
                     "gemini-5h": {"remaining_fraction": 0.75},
                     "gemini-weekly": {"remaining_fraction": 0.1},
@@ -58,7 +62,7 @@ def test_statusline_parses_agy_quota_pool(model: str, expected: tuple[int, int])
         term_width=100,
         conversation_id="ag1",
         cost_usd=0.19,
-        ctx_tokens_k=457,
+        ctx_tokens_k=183,
     )
 
 
