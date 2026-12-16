@@ -925,7 +925,7 @@ class SpawnSignalInput(BaseModel):
 
 class SpawnRearmInput(SpawnSignalInput):
     long: bool = False
-    reason: str | None = None
+    reason: str
 
 
 class SpawnStatusInput(BaseModel):

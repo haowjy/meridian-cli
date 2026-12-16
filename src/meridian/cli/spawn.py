@@ -144,7 +144,7 @@ def _read_text_from_stdin(*, label: str) -> str:
     return text
 
 
-def _resolve_rearm_reason(reason: str | None, reason_file: str | None) -> str | None:
+def _resolve_rearm_reason(reason: str | None, reason_file: str | None) -> str:
     if reason is not None and reason_file is not None:
         raise ValueError("cannot specify both --reason and --reason-file")
     if reason_file is None:
@@ -154,7 +154,7 @@ def _resolve_rearm_reason(reason: str | None, reason_file: str | None) -> str | 
     else:
         text = read_parameter_text(Carried.REASON, reason_file, label="reason")
     if text is None:
-        return None
+        raise ValueError('reason required: pass --reason "..." or --reason-file PATH')
     if not text.strip():
         raise ValueError("reason is empty")
     return text.strip()
