@@ -1290,6 +1290,8 @@ def _select_turns_view(
         byte_size=byte_size,
         budget=PAGE_BUDGET if truncate else None,
         default_count=DEFAULT_PAGE_ENTRIES,
+        # The newest turns are the conversation; the system prompt turn is reached by Earlier.
+        newest_floor=1,
     )
     selected = page.elements
     focus_ordinal = page.focus.ordinal if page.focus is not None else None

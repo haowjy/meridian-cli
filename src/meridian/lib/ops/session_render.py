@@ -56,13 +56,16 @@ def select_page_window(
     byte_size: Callable[[_T], int] | None = None,
     budget: int | None = None,
     default_count: int | None = DEFAULT_PAGE_ENTRIES,
+    newest_floor: _K | None = None,
 ) -> PageWindow[_T]:
     """Select a contiguous window of ``elements`` in key order.
 
     When ``budget`` and ``byte_size`` are given, stops adding elements once the next one
     would push the page over ``budget``, always taking at least one element even if it alone
     exceeds ``budget``. One pager serves turns on default/``--user`` pages, items across turns
-    on ``--tools``/``--raw``, and items inside ``--expand N``.
+    on ``--tools``/``--raw``, and items inside ``--expand N``. The newest page (no position)
+    doesn't grow below ``newest_floor`` unless nothing else is left; ``Earlier:`` still
+    reaches what lies below it.
     """
     if not elements:
         return PageWindow((), None, None, None)
@@ -124,7 +127,10 @@ def select_page_window(
         if end <= 0:
             return PageWindow((), None, None, next_el(end))
         focus = end - 1
-        min_lo, max_hi, limit = 0, end, max_count
+        min_lo = 0
+        if request.before_key is None and newest_floor is not None:
+            min_lo = min(bisect_left(keys, newest_floor), focus)
+        max_hi, limit = end, max_count
 
     lo = focus
     hi = focus + 1
