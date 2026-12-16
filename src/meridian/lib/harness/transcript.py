@@ -47,6 +47,7 @@ class TranscriptMessage(NamedTuple):
     tool_call: ToolCall | None = None
     is_tool_result: bool = False
     kind: Literal["interaction", "annotation"] = "interaction"
+    tool_call_id: str | None = None
 
 
 class TranscriptParseResult(NamedTuple):
@@ -192,6 +193,14 @@ def _normalize_message_text(value: str) -> str:
     return value.strip()
 
 
+def _call_id(mapping: dict[str, object], *keys: str) -> str | None:
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def _extract_claude_content(role: str, content: object, text_role: str) -> list[TranscriptMessage]:
     """``text_role`` labels plain text; tool calls and results keep ``role``."""
     messages: list[TranscriptMessage] = []
@@ -230,6 +239,7 @@ def _extract_claude_content(role: str, content: object, text_role: str) -> list[
                     role=role,
                     content=marker,
                     tool_call=tool_call,
+                    tool_call_id=_call_id(block, "id", "tool_use_id"),
                 )
             )
             continue
@@ -240,6 +250,7 @@ def _extract_claude_content(role: str, content: object, text_role: str) -> list[
                     role=role,
                     content=marker,
                     tool_call=tool_call,
+                    tool_call_id=_call_id(block, "id", "call_id", "toolCallId"),
                 )
             )
             continue
@@ -249,6 +260,7 @@ def _extract_claude_content(role: str, content: object, text_role: str) -> list[
                     role=role,
                     content=_tool_result_summary(block),
                     is_tool_result=True,
+                    tool_call_id=_call_id(block, "tool_use_id", "call_id", "toolCallId"),
                 )
             )
             continue
@@ -378,12 +390,26 @@ def _extract_pi_message_event(payload: dict[str, object]) -> NormalizedTranscrip
                 rendering_reason = reason
                 continue
             marker, tool = _pi_tool_call_summary(block)
-            messages.append(TranscriptMessage("assistant", marker, tool))
+            messages.append(
+                TranscriptMessage(
+                    "assistant",
+                    marker,
+                    tool,
+                    tool_call_id=_call_id(block, "id", "toolCallId", "call_id"),
+                )
+            )
         else:
             rendering_reason = "Unsupported Pi message content; rendering is incomplete."
     if role in {"toolresult", "tool_result"} and (messages or rendering_reason is None):
         text = "\n".join(message.content for message in messages)
-        messages = [TranscriptMessage("user", f"[tool_result] {text}".strip(), is_tool_result=True)]
+        messages = [
+            TranscriptMessage(
+                "user",
+                f"[tool_result] {text}".strip(),
+                is_tool_result=True,
+                tool_call_id=_call_id(message, "toolCallId", "tool_call_id", "call_id"),
+            )
+        ]
     return NormalizedTranscriptEvent(messages, rendering_reason=rendering_reason)
 
 
@@ -441,16 +467,25 @@ def _extract_codex_response_item(payload: dict[str, object]) -> list[TranscriptM
         rendered = f"[tool: {name}]"
         if arguments:
             rendered = f"[tool: {name} {preview(arguments)}]"
-        return [TranscriptMessage(role="assistant", content=rendered, tool_call=tool_call)]
+        return [
+            TranscriptMessage(
+                role="assistant",
+                content=rendered,
+                tool_call=tool_call,
+                tool_call_id=_call_id(payload, "call_id", "callID", "id"),
+            )
+        ]
 
     if item_type in {"function_call_output", "custom_tool_call_output"}:
         output = text_from_value(payload.get("output"))
+        call_id = _call_id(payload, "call_id", "callID", "id")
         if output:
             return [
                 TranscriptMessage(
                     role="user",
                     content=f"[tool_result] {output}",
                     is_tool_result=True,
+                    tool_call_id=call_id,
                 )
             ]
         return [
@@ -458,6 +493,7 @@ def _extract_codex_response_item(payload: dict[str, object]) -> list[TranscriptM
                 role="user",
                 content="[tool_result]",
                 is_tool_result=True,
+                tool_call_id=call_id,
             )
         ]
 

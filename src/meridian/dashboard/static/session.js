@@ -212,7 +212,7 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
     view.notes.length ? h("div", { class: "notes" }, ...view.notes.map((note) => h("div", {}, note))) : null,
   );
   if (!initialTurns.length) {
-    fill(turnsBox, !view.notes.length ? h("div", { class: "empty-card" }, "No turns recorded yet.") : null);
+    fill(turnsBox, !view.notes.length ? h("div", { class: "empty-card" }, "No messages recorded yet.") : null);
     return;
   }
 
@@ -356,7 +356,7 @@ async function drawSessionData(headBox, triageBox, turnsBox, r) {
 
   const search = createSearchJump({
     placeholder: "Search conversation…",
-    ariaLabel: "Search conversation turns",
+    ariaLabel: "Search conversation messages",
     debounceMs: 180,
     async onQuery(q) {
       if (!q) {

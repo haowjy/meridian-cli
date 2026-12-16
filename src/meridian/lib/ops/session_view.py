@@ -4,7 +4,6 @@ dashboard shows them with the triage block above."""
 from __future__ import annotations
 
 import os
-from collections import deque
 from collections.abc import Callable, Sequence
 
 from pydantic import BaseModel, ConfigDict
@@ -16,39 +15,42 @@ from meridian.lib.harness.transcript import TranscriptMessage, preview
 from meridian.lib.markdown.types import MarkdownText
 from meridian.lib.ops.locate import Located, SpawnHit, Untracked, locate
 from meridian.lib.ops.runtime import resolve_runtime_authority_for_read
-from meridian.lib.ops.session_transcript import read_session_transcript
+from meridian.lib.ops.session_transcript import (
+    pair_tool_messages,
+    read_session_transcript,
+    strip_tool_result_prefix,
+)
 from meridian.lib.ops.session_triage import SessionTriage, session_triage
 from meridian.lib.state.history_index import INDEX_READ_ERRORS, indexed_spawn_scan
 from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_tree import collect_descendants
 
-_TOOL_RESULT_PREFIX = "[tool_result]"
 _SHORT_TOOL_RESULT_MAX_LINES = 7
 _LONG_TOOL_RESULT_PREVIEW_LINES = 5
 _DEFAULT_TAIL_MESSAGES = 6
 
 
-def _slice_turns(
-    turns: tuple[SessionTurn, ...], before: int | None, count: int
-) -> tuple[int, tuple[SessionTurn, ...]]:
-    """Return ``(start_index, slice)`` ending at ``before`` (or the end of ``turns``)
+def _slice_items(
+    items: tuple[SessionItem, ...], before: int | None, count: int
+) -> tuple[int, tuple[SessionItem, ...]]:
+    """Return ``(start_index, slice)`` ending at ``before`` (or the end of ``items``)
     and covering the preceding ``count`` user/assistant messages plus any tool calls
     or annotations between them."""
 
-    end = len(turns) if before is None else max(0, min(before, len(turns)))
+    end = len(items) if before is None else max(0, min(before, len(items)))
     if end == 0:
         return 0, ()
     seen = 0
     for idx in range(end - 1, -1, -1):
-        if turns[idx].role in ("user", "assistant"):
+        if items[idx].role in ("user", "assistant"):
             seen += 1
             if seen >= count:
-                return idx, turns[idx:end]
-    return 0, turns[:end]
+                return idx, items[idx:end]
+    return 0, items[:end]
 
 
-class SessionTurn(BaseModel):
+class SessionItem(BaseModel):
     """One thing said in a session, or one tool call with its clipped result."""
 
     model_config = ConfigDict(frozen=True)
@@ -84,54 +86,49 @@ def flatten_segments(
     return messages
 
 
-def _tool_result(command: str | None, body: str) -> SessionTurn:
+def _tool_result(command: str | None, body: str) -> SessionItem:
     lines = (body.strip() or "(no output)").splitlines()
     if len(lines) <= _SHORT_TOOL_RESULT_MAX_LINES:
-        return SessionTurn(role="tool", command=command, output="\n".join(lines))
+        return SessionItem(role="tool", command=command, output="\n".join(lines))
     head = lines[:_LONG_TOOL_RESULT_PREVIEW_LINES]
-    return SessionTurn(
+    return SessionItem(
         role="tool", command=command, output="\n".join(head), more_lines=len(lines) - len(head)
     )
 
 
-def session_turns(
+def session_items(
     messages: Sequence[TranscriptMessage], display: Callable[[str], str]
-) -> tuple[SessionTurn, ...]:
-    """The turns of ``messages``, system text left out.
+) -> tuple[SessionItem, ...]:
+    """The flat items of ``messages``, system text left out, using the shared tool pairing."""
 
-    A tool result goes with the oldest call still waiting for one, so calls made together
-    keep their own results.
-    """
+    visible = [message for message in messages if message.role.strip().lower() != "system"]
+    items: list[SessionItem] = []
 
-    turns: list[SessionTurn] = []
-    pending: deque[str] = deque()
-
-    def flush() -> None:
-        while pending:
-            turns.append(SessionTurn(role="tool", command=pending.popleft()))
-
-    for message in messages:
-        role = message.role.strip().lower()
-        if role == "system":
-            continue
+    for paired in pair_tool_messages(visible):
+        message = paired.message
         if message.tool_call is not None:
-            pending.append(preview(message.tool_call.body) or message.tool_call.name)
+            command = preview(message.tool_call.body) or message.tool_call.name
+            if paired.result is not None:
+                body = display(strip_tool_result_prefix(paired.result.content))
+                items.append(_tool_result(command, body))
+            else:
+                items.append(SessionItem(role="tool", command=command))
             continue
         if message.is_tool_result:
-            body = display(message.content.strip().removeprefix(_TOOL_RESULT_PREFIX))
-            turns.append(_tool_result(pending.popleft() if pending else None, body))
+            body = display(strip_tool_result_prefix(message.content))
+            items.append(_tool_result(None, body))
             continue
         content = display(message.content).strip()
         if not content:
             continue
-        flush()
+        role = message.role.strip().lower()
         if role == "user" and content.lstrip().startswith(
             ("<prior-run-output", "<CONTEXT_SUMMARY")
         ):
             role = "carried_context"
-        turns.append(SessionTurn(role=role, text=content))
-    flush()
-    return tuple(turns)
+        items.append(SessionItem(role=role, text=content))
+
+    return tuple(items)
 
 
 class SessionViewInput(BaseModel):
@@ -270,14 +267,14 @@ def _session_spend(
 
 
 class SessionView(BaseModel):
-    """The triage block, per-session spend, and recent (or with ``full``, every) turn."""
+    """The triage block, per-session spend, and recent (or with ``full``, every) item."""
 
     model_config = ConfigDict(frozen=True)
 
     session_id: str
     triage: SessionTriage
     spend: SessionSpend | None = None
-    turns: tuple[SessionTurn, ...] | None = None
+    turns: tuple[SessionItem, ...] | None = None
     turns_start: int = 0
     total_turns: int = 0
     notes: tuple[str, ...] = ()
@@ -332,12 +329,12 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
         )
     display = transcript.parser.display
     messages = flatten_segments(transcript.segments, transcript.segment_setups)
-    all_turns = session_turns(messages, display)
+    all_items = session_items(messages, display)
     if payload.full:
-        turns_start, turns_slice = 0, all_turns
+        turns_start, turns_slice = 0, all_items
     else:
-        turns_start, turns_slice = _slice_turns(
-            all_turns, payload.before, payload.limit or _DEFAULT_TAIL_MESSAGES
+        turns_start, turns_slice = _slice_items(
+            all_items, payload.before, payload.limit or _DEFAULT_TAIL_MESSAGES
         )
     skip_spend = payload.full or payload.before is not None
     return SessionView(
@@ -351,7 +348,7 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
         ),
         turns=turns_slice,
         turns_start=turns_start,
-        total_turns=len(all_turns),
+        total_turns=len(all_items),
         notes=tuple(
             note for note in (transcript.target.view_label, *transcript.read_reasons) if note
         ),
@@ -359,14 +356,14 @@ def session_view_sync(payload: SessionViewInput) -> SessionView:
 
 
 __all__ = [
+    "SessionItem",
     "SessionSpend",
-    "SessionTurn",
     "SessionView",
     "SessionViewInput",
     "SpendPart",
     "flatten_segments",
     "no_transcript_note",
-    "session_turns",
+    "session_items",
     "session_view_sync",
     "untranscribed_subject",
 ]

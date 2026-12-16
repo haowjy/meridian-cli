@@ -14,10 +14,10 @@ from meridian.lib.ops.locate import ChatHit, Located, SpawnHit
 from meridian.lib.ops.session_transcript import read_session_transcript
 from meridian.lib.ops.session_triage import session_triage, triage_markdown
 from meridian.lib.ops.session_view import (
-    SessionTurn,
+    SessionItem,
     flatten_segments,
     no_transcript_note,
-    session_turns,
+    session_items,
     untranscribed_subject,
 )
 from meridian.lib.state import session_identity
@@ -59,28 +59,28 @@ def _blockquote(lines: list[str]) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in lines)
 
 
-def _render_tool(turn: SessionTurn) -> str:
-    command = turn.command or "tool result"
-    if turn.output is None:
+def _render_tool(item: SessionItem) -> str:
+    command = item.command or "tool result"
+    if item.output is None:
         return _blockquote([f"`{command}`"])
-    lines = turn.output.split("\n")
-    if not turn.more_lines:
+    lines = item.output.split("\n")
+    if not item.more_lines:
         return _blockquote([f"`{command}`", "", "```text", *lines, "```"])
-    return _blockquote([f"`{command}` —", *lines, f"... {turn.more_lines} more lines"])
+    return _blockquote([f"`{command}` —", *lines, f"... {item.more_lines} more lines"])
 
 
-def _render_turns(turns: tuple[SessionTurn, ...]) -> list[str]:
+def _render_items(items: tuple[SessionItem, ...]) -> list[str]:
     rendered: list[str] = []
     first_user_message = True
-    for turn in turns:
-        if turn.role == "tool":
-            rendered.append(_render_tool(turn))
+    for item in items:
+        if item.role == "tool":
+            rendered.append(_render_tool(item))
             continue
-        if turn.role == "user":
+        if item.role == "user":
             if not first_user_message:
                 rendered.append("---")
             first_user_message = False
-        rendered.append("\n".join([f"**{_role_label(turn.role)}:**", "", turn.text or ""]))
+        rendered.append("\n".join([f"**{_role_label(item.role)}:**", "", item.text or ""]))
     return rendered
 
 
@@ -195,13 +195,13 @@ def _render_markdown(
     source: str,
     metadata: list[str],
     triage: str,
-    turns: tuple[SessionTurn, ...],
+    items: tuple[SessionItem, ...],
     appendices: list[str],
 ) -> str:
     parts = [f"# Session {session_id}", ""]
     parts.append("\n".join([f"- Source: {source}", *metadata]))
     parts.append(triage)
-    parts.extend(_render_turns(turns))
+    parts.extend(_render_items(items))
     if appendices:
         parts.extend(["", "## Spawn Reports", "", *appendices])
     return "\n\n".join(part for part in parts if part != "").rstrip() + "\n"
@@ -231,7 +231,7 @@ def _export_untranscribed(
         source="none",
         metadata=_session_metadata(subject),
         triage=triage_markdown(triage),
-        turns=(),
+        items=(),
         appendices=appendices,
     )
     return SessionExportOutput(
@@ -275,7 +275,7 @@ def session_export_sync(
         source=transcript.target.source.source_label,
         metadata=_session_metadata(subject),
         triage=triage_markdown(triage),
-        turns=session_turns(messages, display),
+        items=session_items(messages, display),
         appendices=appendices,
     )
     if transcript.target.view_label:
