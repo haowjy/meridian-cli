@@ -188,10 +188,6 @@ def _session_log(
         ),
     ] = "",
     *,
-    tail: Annotated[
-        int | None,
-        Parameter(name="--tail", show=False),
-    ] = None,
     from_ordinal: Annotated[
         str | None,
         Parameter(
@@ -242,10 +238,6 @@ def _session_log(
             ),
         ),
     ] = None,
-    segment: Annotated[
-        str | None,
-        Parameter(name="--segment", show=False),
-    ] = None,
     user: Annotated[
         bool,
         Parameter(
@@ -269,10 +261,6 @@ def _session_log(
             name="--no-truncate",
             help="Drop the 8 KB page budget; print every turn or item asked for.",
         ),
-    ] = False,
-    full: Annotated[
-        bool,
-        Parameter(name="--full", show=False),
     ] = False,
     raw: Annotated[
         bool,
@@ -298,14 +286,11 @@ def _session_log(
         output = session_log_sync(
             SessionLogInput(
                 ref=ref,
-                segment=segment,
                 expand=expand,
-                full=full,
                 tools=tools,
                 user=user,
                 raw=raw,
                 truncate=not no_truncate,
-                tail=tail,
                 from_ordinal=from_ordinal,
                 before_ordinal=before_ordinal,
                 around_ordinal=around_ordinal,
