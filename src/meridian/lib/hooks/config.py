@@ -116,9 +116,7 @@ def _hooks_from_payload(
             )
         except ValueError as exc:
             errors.append(_named_row_error(raw_row, exc))
-    return HookConfigLoad(
-        config=HooksConfig(hooks=tuple(hooks)), errors=tuple(errors)
-    )
+    return HookConfigLoad(config=HooksConfig(hooks=tuple(hooks)), errors=tuple(errors))
 
 
 def _named_row_error(raw_row: object, exc: ValueError) -> str:
