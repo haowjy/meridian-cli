@@ -231,8 +231,8 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
         extension_id="meridian.session",
         command_id="log",
         summary=(
-            "Show the conversation (user messages and assistant replies) of a chat, spawn, or "
-            "harness session; --tools adds tool calls, output and injected messages."
+            "Show a chat, spawn, or harness session's turns; --expand opens a turn's items "
+            "and --tools lists tool calls."
         ),
         handler="meridian.lib.ops.session_log:session_log_sync",
         input_type="meridian.lib.ops.session_log:SessionLogInput",

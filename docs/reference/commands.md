@@ -174,7 +174,7 @@ Teaching: [Delegating work](../spawning.md) (reading transcripts), [Troubleshoot
 | Command | Does |
 | --- | --- |
 | `meridian session browse [--sort updated\|created]` | Browse sessions (Space opens a transcript, `l` the fork and `--from` lineage, Tab the Sort filter); `/` searches bound native transcripts |
-| `meridian session log REF` | Read a chat, spawn, harness session or history UUID, about 8 KB a page; `--tail`, `--around`, `--from`, `--before`, `--limit`, `--segment`, `--user`, `--tools`, `--no-truncate`, `--full`, `--raw`, `--file` ([Read a transcript](../spawning.md#read-a-transcript)) |
+| `meridian session log REF` | Read a chat, spawn, harness session or history UUID by turns (or by item `N.K` with `--tools`, `--raw`, `--expand`), within 8 KB a page (navigation in header); `--tail`, `--around`, `--from`, `--before`, `--limit`, `--expand N\|N.K`, `--segment`, `--user`, `--tools`, `--no-truncate`, `--full`, `--raw`, `--file` ([Read a transcript](../spawning.md#read-a-transcript)) |
 | `meridian session search "query" [REF]` | Search one session or a corpus (`--workspace`, `--global`, `--work`); searches bound native transcripts, never runner history |
 | `meridian session export REF` | A full transcript as clean markdown, after a triage block: state, the continue or fork and `--from` commands, the terminal and its attach command, the first ask and the last answer ([Decide whether to continue a session](../spawning.md#decide-whether-to-continue-a-session)) |
 | `meridian dashboard [--port N] [--open]` | Serve a read-only web page on 127.0.0.1 of open work items across projects, their sessions, spawn trees, transcripts, work files and reports; runs until Ctrl+C. See [The dashboard](../dashboard.md) |

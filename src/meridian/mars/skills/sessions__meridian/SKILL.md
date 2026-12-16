@@ -21,29 +21,34 @@ root's. Pass any chat or spawn ID you find to `session log`. If the chain is cut
 or the brief names a different session, ask your caller. Begin with recent context:
 
 ```bash
-meridian session log cNNN --tail 20
+meridian session log cNNN --tail 8
 ```
 
-`session log` shows the conversation: the user's messages and the assistant's
-replies. Add `--tools` for tool calls and their output and for messages a plugin,
-hook, task notification, peer or Meridian itself injected (labelled Injected, so a
-keepwarm ping, a peer message or an idle nudge never reads as the user). The default
-page is about 8 KB: the newest entry, or the one `--around N` names, gets most of it,
-and the others are previews. A cut preview ends in the command that opens it. Run that
-command rather than piping the page through `grep`, `tail` or `cut`.
+`session log` reads by **turns**: each user prompt, each idle injected message (a finished
+spawn, peer message or wake, labelled `injected`), each setup/compaction summary, and all of
+the assistant's work until the next input is one numbered turn. Each turn prints its last
+message whole, and the default page stays within 8 KB by showing fewer turns rather than
+cutting text; navigation (`Earlier:`, `Later:`, segment jumps) sits in the header. When an
+assistant turn has hidden work, one line under its reply counts it and prints the `--expand`
+command:
 
-To see what the human decided, list their messages, then read one beside the reply
-it answered:
+- `--expand N` pages through turn N's numbered items (`N.K`: earlier messages, tool calls,
+  mid-turn injected messages) within 8 KB.
+- `--expand N.K` prints one item in full (whole tool input and output, or whole message).
+- `--tools` lists only tool calls (whole session by default, or the given range), paged by item
+  within 8 KB, one line each (`N.K verb target`); `--from`/`--before`/`--around` accept `N` or `N.K`.
+
+To see what the human decided, list their turns, then read one beside the reply it answered:
 
 ```bash
-meridian session log cNNN --user --tail 40
-meridian session log cNNN --around 649
+meridian session log cNNN --user --tail 20
+meridian session log cNNN --around 42
 ```
 
-Entries are numbered once across the whole session, and hidden entries leave gaps,
-so a number means the same entry in every view and after every compaction. The
-header lists where each compaction starts; `--segment N` jumps to the start of
-segment N, and the footer prints the previous and next segment's command.
+Turns are numbered once across the whole session, so a number means the same turn in every
+view and after every compaction. The header lists where each compaction starts; `--segment N`
+scopes to segment N (opening at its start unless positioned) and prints the previous and next
+segment's command, with `Earlier:` / `Later:` staying inside the segment.
 
 Search when you know the term or decision:
 
@@ -53,8 +58,8 @@ meridian session search "auth" --work WORK_ID
 meridian session search "shape" --workspace
 ```
 
-Run the `Open:` command printed for a hit instead of rebuilding a window. It adds
-`--tools` when the hit may sit in an assistant step's tool output.
+Run the `Open:` command printed for a hit (`--around N` for a turn hit, `--expand N.K` for an
+item hit) instead of rebuilding a window.
 For interrupted or multi-day work, list all related sessions first with
 `meridian work sessions WORK_ID --all`.
 
@@ -79,7 +84,7 @@ meridian session search "auth" cNNN --limit 20
 
 The human's answers are often short ("yes, fix them all") and share no words with
 the topic. Search for the topic, find the hit in the agent's question, and read the
-turns after it without `--tools`, which buries a short reply under tool calls:
+turns after it:
 
 ```bash
 meridian session log cNNN --around N

@@ -44,7 +44,7 @@ class TranscriptWindow:
             self._parsed,
             SessionLogInput(
                 ref=self._ref,
-                tools=True,
+                truncate=False,
                 limit=PAGE,
                 before_ordinal=before,
                 from_ordinal=start,
