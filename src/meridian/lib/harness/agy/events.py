@@ -82,6 +82,20 @@ class AgyExtractor(HarnessExtractor[ResolvedLaunchSpec]):
         return AgyFold(self, seed=seed)
 
 
+_AUTO_MODE_WARNING_PREFIX = "warning: --mode auto "
+_AUTO_MODE_WARNING_FALLBACK = "continuing in the default mode"
+
+
+def _auto_mode_fallback_reason(stderr: str) -> str | None:
+    for raw_line in stderr.splitlines():
+        line = raw_line.strip()
+        if line.startswith(_AUTO_MODE_WARNING_PREFIX) and _AUTO_MODE_WARNING_FALLBACK in line:
+            rest = line.removeprefix(_AUTO_MODE_WARNING_PREFIX)
+            reason = rest.removeprefix("is ").partition(";")[0].strip()
+            return reason or rest
+    return None
+
+
 @dataclass
 class AgyFold(AttemptFold):
     generic_usage = False
@@ -93,14 +107,21 @@ class AgyFold(AttemptFold):
     def bind_launch(self, spec: ResolvedLaunchSpec) -> None:
         self._approval = spec.permission_policy.approval
 
+    def fold_stderr(self, text: str) -> None:
+        if self._approval != "auto":
+            return
+        reason = _auto_mode_fallback_reason(text)
+        if reason is None:
+            return
+        warning = (
+            f"agy ran in default mode, not --mode auto ({reason}): "
+            "tools outside agy's allow list are refused headless"
+        )
+        if warning not in self.facts.warnings:
+            self.facts.warnings.append(warning)
+
     def fold_event(self, kind: str, payload: Mapping[str, object]) -> None:
-        if kind == "init":
-            init = json_object(payload.get("init")) or {}
-            if self._approval == "auto" and init.get("permission_mode") != "auto":
-                self.facts.warnings.append(
-                    "agy did not enter --mode auto; the account may not offer it"
-                )
-        elif kind == "step_update":
+        if kind == "step_update":
             step = json_object(payload.get("step_update")) or {}
             if step.get("step_type") == "user_input":
                 self._step, self._parts = None, []

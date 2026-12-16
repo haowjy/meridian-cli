@@ -85,6 +85,19 @@ class AttemptFold:
     def fold_event(self, kind: str, payload: Mapping[str, object]) -> None:
         raise NotImplementedError
 
+    def fold_stderr(self, text: str) -> None:
+        """Fold subprocess stderr after the attempt finishes, for harnesses that warn there."""
+
+    def fold_stderr_log(self, path: Path, *, max_bytes: int = 64 * 1024) -> None:
+        """Read a bounded prefix of the attempt's stderr log into ``fold_stderr``."""
+        try:
+            with path.open("rb") as stream:
+                raw = stream.read(max_bytes)
+        except OSError:
+            return
+        if raw:
+            self.fold_stderr(raw.decode("utf-8", errors="replace"))
+
     def set_text(self, text: str, source: str) -> None:
         self.facts.set_text(text)
         self.text_source = source

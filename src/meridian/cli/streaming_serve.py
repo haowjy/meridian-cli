@@ -286,6 +286,7 @@ async def streaming_serve(
                     extraction = enrich_finalize(
                         extractor=extractor,
                         facts=facts,
+                        fold=fold,
                         native_key=native_key,
                         launch=prepared.launch,
                         harness_id=harness_id,

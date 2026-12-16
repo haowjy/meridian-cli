@@ -11,6 +11,7 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SpawnExtractor
 from meridian.lib.harness.attempt_facts import AttemptFacts
 from meridian.lib.harness.cost import estimate_usage_cost
+from meridian.lib.harness.extractors.base import AttemptFold
 from meridian.lib.launch.report import ExtractedReport, extract_or_fallback_report
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.native_identity import NativeKey
@@ -91,12 +92,15 @@ def enrich_finalize(
     *,
     extractor: SpawnExtractor,
     facts: AttemptFacts,
+    fold: AttemptFold | None = None,
     native_key: NativeKey | None = None,
     launch: LaunchPaths,
     harness_id: HarnessId | str | None = None,
     policy: LaunchPolicySnapshot | None = None,
     failure_reason: str | None = None,
 ) -> FinalizeExtraction:
+    if fold is not None:
+        fold.fold_stderr_log(launch.stderr_log)
 
     if facts.incomplete:
         structlog.get_logger(__name__).warning("facts_incomplete", spawn_id=str(launch.spawn_id))

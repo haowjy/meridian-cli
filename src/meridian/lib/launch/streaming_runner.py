@@ -1101,6 +1101,7 @@ async def execute_with_streaming(
                     extraction = enrich_finalize(
                         extractor=process_ports.extractor,
                         facts=facts,
+                        fold=fold,
                         native_key=native_run.entry.complete(),
                         launch=launch,
                         harness_id=resolved_harness_id,
