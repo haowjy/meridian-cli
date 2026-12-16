@@ -279,7 +279,7 @@ def _session_log(
         Parameter(
             name="--raw",
             help=(
-                "Render raw transcript content per item with N.K labels and metadata "
+                "With --expand N or --expand N.K, print raw transcript content and metadata "
                 "(no readability cleanup)."
             ),
         ),

@@ -318,10 +318,13 @@ def _validate_window(payload: SessionLogInput) -> None:
             "--segment is deprecated and no longer accepts names like current/previous; "
             "use --from A --before B (compaction turns are in the header)."
         )
-    if payload.user and (payload.tools or payload.raw):
-        raise ValueError("--user shows only the user's messages; drop --tools and --raw.")
-    if payload.tools and payload.raw:
-        raise ValueError("--tools lists tool calls; drop --raw.")
+    if payload.raw and expand_spec is None:
+        raise ValueError(
+            "--raw only works with --expand N or --expand N.K "
+            "(use --expand N --raw to inspect a turn raw, or --tools for tool calls)."
+        )
+    if payload.user and payload.tools:
+        raise ValueError("--user shows only the user's messages; drop --tools.")
     if payload.limit is not None and payload.limit < 1:
         raise ValueError("--limit must be at least 1.")
 
@@ -329,7 +332,7 @@ def _validate_window(payload: SessionLogInput) -> None:
         if expand_spec[1] is None:
             req = _parse_window_request(payload, _expand_item_pos(expand_spec[0]))
             _validate_request_bounds(payload, req, unit="item")
-    elif payload.tools or payload.raw:
+    elif payload.tools:
         req_item = _parse_window_request(payload, _item_stream_pos)
         _validate_request_bounds(payload, req_item, unit="item")
     else:
@@ -658,11 +661,10 @@ def _turn_entry_row(turn: AbsoluteTranscriptEntry) -> SessionLogEntry:
     )
 
 
-def _item_stream_entry_rows(
+def _tool_stream_entry_rows(
     selected: tuple[TranscriptItem, ...],
     turns_by_ordinal: dict[int, AbsoluteTranscriptEntry],
     *,
-    raw: bool,
     clip_tool: bool,
 ) -> tuple[SessionLogEntry, ...]:
     grouped: list[tuple[int, list[TranscriptItem]]] = []
@@ -676,18 +678,12 @@ def _item_stream_entry_rows(
     for turn_ordinal, turn_items in grouped:
         turn = turns_by_ordinal[turn_ordinal]
         indices: set[int] = {it.segment_message_index for it in turn_items}
-        if raw:
-            indices.update(
-                it.tool_result_segment_message_index
-                for it in turn_items
-                if it.tool_result_segment_message_index is not None
-            )
         rows.append(
             _entry_shell(
                 turn,
                 content="",
                 items=tuple(
-                    _item_row(it, clip_tool=clip_tool, include_input=False, include_result=raw)
+                    _item_row(it, clip_tool=clip_tool, include_input=False, include_result=False)
                     for it in turn_items
                 ),
                 messages=tuple(
@@ -1061,11 +1057,11 @@ def _select_expand_turn_view(
     )
 
 
-def _select_item_stream_view(
+def _select_tools_view(
     parsed: ParsedSessionTranscript,
     payload: SessionLogInput,
 ) -> SessionLogOutput:
-    """``--tools`` and ``--raw``: page ``TranscriptItem`` units ``(turn, item)`` across the session."""
+    """``--tools``: page tool-call items ``(turn, item)`` across the session."""
     scope_turns = parsed.entries
     pageable_turns = tuple(t for t in scope_turns if not _is_empty_setup_zero(t))
     request = _parse_window_request(payload, _item_stream_pos)
@@ -1073,7 +1069,7 @@ def _select_item_stream_view(
     note: str | None = None
     if pageable_turns:
         first_turn, last_turn = pageable_turns[0].ordinal, pageable_turns[-1].ordinal
-        if not request.positioned and payload.tools and request.limit is None:
+        if not request.positioned and request.limit is None:
             request = request._replace(from_key=(first_turn, 0))
         request, note = _clamp_request(
             request,
@@ -1084,24 +1080,16 @@ def _select_item_stream_view(
             unit="turn",
         )
 
-    units: tuple[TranscriptItem, ...] = (
-        tuple(it for t in scope_turns for it in t.items if it.tool_call is not None)
-        if payload.tools
-        else tuple(it for t in scope_turns for it in t.items)
+    units: tuple[TranscriptItem, ...] = tuple(
+        it for t in scope_turns for it in t.items if it.tool_call is not None
     )
 
     truncate = payload.truncate
-    readable = readable_text(parsed.parser.display)
-    separator = "\n" if payload.tools else "\n\n"
     byte_size, get_rendered = _measured(
         units,
-        (
-            (lambda it: render_tool_line(it, whole=not truncate))
-            if payload.tools
-            else (lambda it: render_item_block(it, readable=readable, whole=False, raw=True))
-        ),
+        lambda it: render_tool_line(it, whole=not truncate),
         lambda it: (it.turn_ordinal, it.item_index),
-        separator,
+        "\n",
     )
     page = select_page_window(
         units,
@@ -1122,60 +1110,29 @@ def _select_item_stream_view(
     )
     focus_turn = page.focus.turn_ordinal if page.focus is not None else None
     showing = showing_range(selected[0].number, selected[-1].number) if selected else "0-0"
-    entries = _item_stream_entry_rows(
+    entries = _tool_stream_entry_rows(
         selected,
         {t.ordinal: t for t in scope_turns},
-        raw=payload.raw,
-        clip_tool=truncate and not payload.raw,
+        clip_tool=truncate,
     )
 
-    if payload.tools:
-        label = payload.ref.strip() or parsed.target.source.session_id
-        head = (
-            f"Tool calls in {label}, items {showing}"
-            if selected
-            else f"Tool calls in {label}"
+    label = payload.ref.strip() or parsed.target.source.session_id
+    head = f"Tool calls in {label}, items {showing}" if selected else f"Tool calls in {label}"
+    title_parts = [head]
+    if previous_command:
+        title_parts.append(f"Earlier: {previous_command}")
+    if next_command:
+        title_parts.append(f"Later: {next_command}")
+    header_lines = (note,) if note else ()
+    body = "\n".join(get_rendered(it) for it in selected) if selected else "(no tool calls)"
+    rendered = render_log_page(
+        LogPage(
+            title=" · ".join(title_parts),
+            header_lines=header_lines,
+            blocks=(body,),
+            hints=parsed.read_reasons,
         )
-        title_parts = [head]
-        if previous_command:
-            title_parts.append(f"Earlier: {previous_command}")
-        if next_command:
-            title_parts.append(f"Later: {next_command}")
-        header_lines = (note,) if note else ()
-        body = "\n".join(get_rendered(it) for it in selected) if selected else "(no tool calls)"
-        rendered = render_log_page(
-            LogPage(
-                title=" · ".join(title_parts),
-                header_lines=header_lines,
-                blocks=(body,),
-                hints=parsed.read_reasons,
-            )
-        )
-    else:
-        raw_header = _session_header_lines(
-            parsed,
-            showing=showing,
-            has_units=bool(selected),
-            previous_command=previous_command,
-            next_command=next_command,
-            report_command=_report_command(parsed),
-            note=note,
-        )
-        blocks = tuple(get_rendered(it) for it in selected)
-        if not blocks and not units and scope_turns:
-            blocks = tuple(t.content for t in scope_turns if t.content)
-        search_target = (
-            f"--file {parsed.route.value}" if parsed.route.mode == "file" else parsed.route.value
-        )
-        rendered = render_log_page(
-            LogPage(
-                title=_session_title(parsed, payload, raw=True),
-                header_lines=raw_header,
-                blocks=blocks,
-                footer=(f"Also: meridian session search TEXT {search_target}",),
-                hints=parsed.read_reasons,
-            )
-        )
+    )
 
     return _build_output(
         parsed,
@@ -1316,8 +1273,8 @@ def select_session_log_window(
         if item_index is not None:
             return _select_expand_item(parsed, payload, turn_ordinal, item_index)
         return _select_expand_turn_view(parsed, payload, turn_ordinal)
-    if payload.tools or payload.raw:
-        return _select_item_stream_view(parsed, payload)
+    if payload.tools:
+        return _select_tools_view(parsed, payload)
     return _select_turns_view(parsed, payload)
 
 

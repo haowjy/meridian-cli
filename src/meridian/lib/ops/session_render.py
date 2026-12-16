@@ -57,7 +57,7 @@ def select_page_window(
     When ``budget`` and ``byte_size`` are given, stops adding elements once the next one
     would push the page over ``budget``, always taking at least one element even if it alone
     exceeds ``budget``. One pager serves turns on default/``--user`` pages, items across turns
-    on ``--tools``/``--raw``, and items inside ``--expand N``. The newest page (no position)
+    on ``--tools``, and items inside ``--expand N``. The newest page (no position)
     doesn't grow below ``newest_floor`` unless nothing else is left; ``Earlier:`` still
     reaches what lies below it.
     """

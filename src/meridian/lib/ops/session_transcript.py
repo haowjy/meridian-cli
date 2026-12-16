@@ -860,7 +860,7 @@ def build_session_log_command(
         command.extend(["--file", route.value])
     else:
         command.append(route.value)
-    for flag, on in (("--user", user), ("--raw", raw), ("--tools", tools and not raw)):
+    for flag, on in (("--user", user), ("--raw", raw), ("--tools", tools)):
         if on:
             command.append(flag)
     if expand is not None:
