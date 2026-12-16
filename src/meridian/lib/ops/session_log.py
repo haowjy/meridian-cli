@@ -1,47 +1,72 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Literal, NamedTuple
+import sys
+from collections.abc import Callable, Sequence
+from typing import Literal, NamedTuple, TypeVar
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.transcript import ToolCall
-from meridian.lib.ops.session_log_render import LogPage, render_session_log
+from meridian.lib.harness.transcript import ToolCall, preview
+from meridian.lib.ops.session_log_render import (
+    TOOL_LINE_MAX_CHARS,
+    LogPage,
+    readable_text,
+    render_item_block,
+    render_log_page,
+    render_tool_line,
+    render_turn_block,
+)
 from meridian.lib.ops.session_render import (
     DEFAULT_PAGE_ENTRIES,
+    PAGE_BUDGET,
+    PageWindow,
     WindowRequest,
-    select_window,
-    showing_window,
+    select_page_window,
+    showing_range,
 )
 from meridian.lib.ops.session_transcript import (
     AbsoluteTranscriptEntry,
     AbsoluteTranscriptMessage,
     ParsedSessionTranscript,
+    TranscriptItem,
     build_session_log_command,
-    entry_in_view,
     read_session_transcript,
+    summary_items,
 )
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.spawn.model import SpawnRecord
+
+_T = TypeVar("_T")
+_K = TypeVar("_K", int, tuple[int, int])
+
+
+class ToolCallSummary(NamedTuple):
+    """Two-element wire shape for tool calls in JSON (never carries full ``ToolCall.input``)."""
+
+    name: str
+    body: str
 
 
 class SessionLogInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     ref: str = ""
-    # A segment to open at its start; positions passed with it count from that start.
+    # Deprecated in 0.40, kept until 0.41: mapped onto --from/--before.
     segment: str | None = None
+    expand: str | None = None
+    # Deprecated in 0.40, kept until 0.41: mapped onto --no-truncate over the whole session.
     full: bool = False
     tools: bool = False
     user: bool = False
     raw: bool = False
     truncate: bool = True
+    # Deprecated in 0.40, kept until 0.41: mapped onto --limit.
     tail: int | None = None
-    from_ordinal: int | None = None
-    before_ordinal: int | None = None
-    around_ordinal: int | None = None
+    from_ordinal: int | str | None = None
+    before_ordinal: int | str | None = None
+    around_ordinal: int | str | None = None
     limit: int | None = None
     file_path: str | None = None
     project_root: str | None = None
@@ -53,8 +78,19 @@ class SessionLogEntryMessage(BaseModel):
     segment_message: int
     role: str
     content: str
-    tool_call: ToolCall | None = None
+    tool_call: ToolCallSummary | None = None
     is_tool_result: bool = False
+
+
+class SessionLogEntryItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    number: str
+    role: str
+    content: str
+    tool_call: ToolCallSummary | None = None
+    tool_input: str | None = None
+    tool_result: str | None = None
 
 
 class SessionLogEntry(BaseModel):
@@ -66,18 +102,10 @@ class SessionLogEntry(BaseModel):
     segment_end_message: int
     role: str
     content: str
-    messages: tuple[SessionLogEntryMessage, ...]
+    items: tuple[SessionLogEntryItem, ...] = ()
+    # Deprecated in 0.40, kept until 0.41: flat list of the turn's messages.
+    messages: tuple[SessionLogEntryMessage, ...] = ()
     kind: Literal["setup", "interaction", "annotation"] = "interaction"
-
-
-class _PageText(NamedTuple):
-    """What only the text page needs: built with the output, never serialized."""
-
-    note: str | None
-    also: tuple[str, ...]
-    open_command: Callable[[int, bool], str]
-    display: Callable[[str], str]
-    raw: bool
 
 
 class SessionLogOutput(BaseModel):
@@ -91,8 +119,9 @@ class SessionLogOutput(BaseModel):
     spawn_status: str | None = None
     total_entries: int
     total_segments: int
-    # The entries that start each segment after the first: each compaction's summary.
+    # The turn ordinals that start each segment after the first: each compaction's summary.
     compactions: tuple[int, ...] = ()
+    # Deprecated in 0.40, kept as null until 0.41 for JSON readers.
     segment_index: int | None = None
     segment_entries: int | None = None
     segment_label: str | None = None
@@ -101,14 +130,15 @@ class SessionLogOutput(BaseModel):
     entries: tuple[SessionLogEntry, ...]
     previous_command: str | None = None
     next_command: str | None = None
+    # Deprecated in 0.40, kept as null until 0.41 for JSON readers.
     previous_segment_command: str | None = None
     next_segment_command: str | None = None
     report_command: str | None = None
     hints: tuple[str, ...] = ()
     truncate: bool = True
-    _text: _PageText | None = PrivateAttr(default=None)
+    _text: str | None = PrivateAttr(default=None)
 
-    def with_page_text(self, text: _PageText) -> SessionLogOutput:
+    def with_page_text(self, text: str) -> SessionLogOutput:
         self._text = text
         return self
 
@@ -117,154 +147,567 @@ class SessionLogOutput(BaseModel):
         return tuple(message for entry in self.entries for message in entry.messages)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
-        resolved_ctx = ctx or FormatContext()
-        text = self._text
-        if text is None:
+        _ = ctx
+        if self._text is None:
             raise RuntimeError("Only select_session_log_window builds a text page.")
-        raw = text.raw or resolved_ctx.verbosity > 0
-        label = self.requested_ref or self.session_id
-        scope = f" · {self.segment_label}" if self.segment_label else ""
-        if raw:
-            source = f" ({self.source}: {self.session_id})" if self.source else ""
-            title = (
-                f"Session {label}{source} — showing {self.showing} of "
-                f"{_count(self.total_entries, 'entry', 'entries')}{scope}"
-            )
-            summary = None
-        else:
-            title = " · ".join(
-                part for part in (f"# Session {label}", self.spawn_agent, self.spawn_status) if part
-            )
-            showing = f"showing {self.showing}" if self.entries else "nothing to show"
-            summary = f"{_count(self.total_entries, 'entry', 'entries')}{scope} · {showing}"
-        footer = tuple(
-            f"{name}: {command}"
-            for name, command in (
-                ("Earlier", self.previous_command),
-                ("Later", self.next_command),
-                ("Previous segment", self.previous_segment_command),
-                ("Next segment", self.next_segment_command),
-                ("Report", self.report_command),
-            )
-            if command is not None
-        ) + ((f"Also: {' · '.join(text.also)}",) if text.also else ())
-        page = render_session_log(
-            LogPage(
-                title=title,
-                summary=summary,
-                compactions=tuple(
-                    (ordinal, segment) for segment, ordinal in enumerate(self.compactions, 1)
-                ),
-                note=text.note,
-                entries=self.entries,
-                focus=self.focus_index,
-                open_command=text.open_command,
-                footer=footer,
-                hints=self.hints,
-                truncate=self.truncate,
-                raw=raw,
-                display=text.display,
-            )
-        )
-        return f"{self.view_label}\n{page}" if self.view_label else page
+        return f"{self.view_label}\n{self._text}" if self.view_label else self._text
 
 
 def _count(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def _validate_window(payload: SessionLogInput) -> None:
-    """Usage errors, each naming the fix; checked before the transcript is read."""
-    if payload.user and (payload.tools or payload.raw):
-        raise ValueError("--user shows only the user's messages; drop --tools and --raw.")
-    for flag, value in (("--tail", payload.tail), ("--limit", payload.limit)):
-        if value is not None and value < 1:
-            raise ValueError(f"{flag} must be at least 1.")
-    for flag, value in (
-        ("--from", payload.from_ordinal),
-        ("--before", payload.before_ordinal),
-        ("--around", payload.around_ordinal),
-    ):
-        if value is not None and value < 0:
-            raise ValueError(f"{flag} takes an entry number, 0 or more.")
-    positioned = any(
-        value is not None
-        for value in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
+def _format_key(key: int | tuple[int, int]) -> str:
+    if isinstance(key, tuple):
+        return f"{key[0]}.{key[1]}" if key[1] > 0 else str(key[0])
+    return str(key)
+
+
+def _parse_pos(
+    value: int | str,
+    flag: str,
+    *,
+    err: str | None = None,
+    allow_zero_item: bool = False,
+) -> tuple[int, int | None]:
+    """Parse ``N`` or ``N.K`` (non-negative ints; ``K >= 1`` unless ``allow_zero_item``)."""
+    msg = err or f"{flag} takes a turn (N) or item (N.K), with N >= 0 and K >= 1."
+    if isinstance(value, bool):
+        raise ValueError(msg)
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(msg)
+        return value, None
+    head, dot, tail = value.strip().partition(".")
+    if not (head.isascii() and head.isdigit()) or (dot and not (tail.isascii() and tail.isdigit())):
+        raise ValueError(msg)
+    n = int(head)
+    k = int(tail) if dot else None
+    if k is not None and not allow_zero_item and k < 1:
+        raise ValueError(msg)
+    return n, k
+
+
+def _parse_expand(value: str) -> tuple[int, int | None]:
+    return _parse_pos(
+        value,
+        "--expand",
+        err="--expand takes a turn number (N) or an item (N.K).",
+        allow_zero_item=True,
     )
-    if payload.full and (positioned or payload.tail is not None or payload.limit is not None):
+
+
+def _turn_pos(value: int | str, flag: str) -> int:
+    return _parse_pos(value, flag)[0]
+
+
+def _item_stream_pos(value: int | str, flag: str) -> tuple[int, int]:
+    n, k = _parse_pos(value, flag)
+    return (n, k or 0)
+
+
+def _expand_item_pos(turn: int) -> Callable[[int | str, str], int]:
+    def parse(value: int | str, flag: str) -> int:
+        err = f"{flag} takes an item number (K or {turn}.K), with K >= 1."
+        n, k = _parse_pos(value, flag, err=err)
+        if k is None:
+            if n < 1:
+                raise ValueError(err)
+            return n
+        if n != turn:
+            raise ValueError(
+                f"{flag} {n}.{k} is in turn {n}, not turn {turn}; "
+                f"use an item in turn {turn} (K or {turn}.K), or --expand {n}."
+            )
+        return k
+
+    return parse
+
+
+def _parse_window_request(
+    payload: SessionLogInput,
+    parse_pos: Callable[[int | str, str], _K],
+) -> WindowRequest[_K]:
+    return WindowRequest(
+        from_key=(
+            parse_pos(payload.from_ordinal, "--from") if payload.from_ordinal is not None else None
+        ),
+        before_key=(
+            parse_pos(payload.before_ordinal, "--before")
+            if payload.before_ordinal is not None
+            else None
+        ),
+        around_key=(
+            parse_pos(payload.around_ordinal, "--around")
+            if payload.around_ordinal is not None
+            else None
+        ),
+        limit=payload.limit,
+    )
+
+
+def _validate_request_bounds(
+    payload: SessionLogInput,
+    request: WindowRequest[_K],
+    *,
+    unit: str,
+) -> None:
+    if payload.full and (request.positioned or payload.limit is not None):
         raise ValueError(
-            "--full prints every entry; drop --tail, --limit, --from, --before and --around."
+            "--full is deprecated; use `meridian session export` for a whole session, "
+            "or --no-truncate with a range."
         )
-    if payload.tail is not None and payload.limit is not None:
-        raise ValueError("--tail N already sets the size; use --tail N or --limit N, not both.")
-    if payload.tail is not None and positioned:
-        raise ValueError(
-            "--tail reads the end of the session; drop it to use --from, --before or --around."
-        )
-    if payload.around_ordinal is not None and (
-        payload.from_ordinal is not None or payload.before_ordinal is not None
+    if request.around_key is not None and (
+        request.from_key is not None or request.before_key is not None
     ):
         raise ValueError(
-            "Use --around N alone, or --from and --before; --limit sets how many entries."
+            f"Use --around N alone, or --from and --before; --limit sets how many {unit}s."
         )
-    if payload.from_ordinal is not None and payload.before_ordinal is not None:
+    if request.from_key is not None and request.before_key is not None:
         if payload.limit is not None:
             raise ValueError("--from A --before B is already a range; drop --limit.")
-        if payload.from_ordinal >= payload.before_ordinal:
+        if request.from_key >= request.before_key:
             raise ValueError("--from A --before B needs A less than B.")
 
 
-def _resolve_segment_index(*, total_segments: int, segment: str) -> int:
-    if total_segments == 0:
-        raise ValueError("--segment: this session has no entries.")
-    normalized = segment.strip().lower()
-    if normalized == "current":
-        return total_segments - 1
-    if normalized == "previous":
-        if total_segments < 2:
-            raise ValueError("No previous segment: this session has no compaction.")
-        return total_segments - 2
-    if not normalized.isdigit():
-        raise ValueError("--segment takes current, previous or a segment number.")
-    segment_index = int(normalized)
-    if segment_index >= total_segments:
+def _tail_as_limit(payload: SessionLogInput) -> SessionLogInput:
+    """Map deprecated ``--tail N`` (and bare ``--tail``) onto ``--limit N``."""
+    if payload.tail is None:
+        return payload
+    if payload.tail < 1:
+        raise ValueError("--tail must be at least 1.")
+    if payload.limit is not None:
+        raise ValueError("--tail is deprecated and replaced by --limit; pass only --limit.")
+    if any(
+        v is not None
+        for v in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
+    ):
         raise ValueError(
-            f"Segment {segment_index} out of range (available: 0-{total_segments - 1})"
+            "--tail reads the end of the session; drop it to use --from, --before or --around."
         )
-    return segment_index
+    return payload.model_copy(update={"tail": None, "limit": payload.tail})
 
 
-def _entry_row(entry: AbsoluteTranscriptEntry) -> SessionLogEntry:
-    def message_row(message: AbsoluteTranscriptMessage) -> SessionLogEntryMessage:
-        return SessionLogEntryMessage(
-            segment_message=message.segment_message_index,
-            role=message.role,
-            content=message.content,
-            tool_call=message.tool_call,
-            is_tool_result=message.is_tool_result,
+def _validate_window(payload: SessionLogInput) -> None:
+    """Usage errors, each naming the fix; checked before the transcript is read."""
+    payload = _tail_as_limit(payload)
+    expand_spec = _parse_expand(payload.expand) if payload.expand is not None else None
+    if expand_spec is not None:
+        if payload.user or payload.tools or payload.full:
+            raise ValueError("--expand inspects one turn; drop --user, --tools and --full.")
+        if payload.segment is not None:
+            raise ValueError("--expand takes a session-wide turn number; drop --segment.")
+        if expand_spec[1] is not None and any(
+            v is not None
+            for v in (
+                payload.limit,
+                payload.from_ordinal,
+                payload.before_ordinal,
+                payload.around_ordinal,
+            )
+        ):
+            raise ValueError(
+                "--expand N.K prints one item whole; drop --limit, --from, --before and --around."
+            )
+    if payload.segment is not None and not (
+        payload.segment.strip().isdigit()
+        or payload.segment.strip().lower() in ("current", "previous")
+    ):
+        raise ValueError("--segment takes current, previous or a segment number.")
+    if payload.raw and expand_spec is None:
+        raise ValueError(
+            "--raw only works with --expand N or --expand N.K "
+            "(use --expand N --raw to inspect a turn raw, or --tools for tool calls)."
+        )
+    if payload.user and payload.tools:
+        raise ValueError("--user shows only the user's messages; drop --tools.")
+    if payload.limit is not None and payload.limit < 1:
+        raise ValueError("--limit must be at least 1.")
+
+    if expand_spec is not None:
+        if expand_spec[1] is None:
+            req = _parse_window_request(payload, _expand_item_pos(expand_spec[0]))
+            _validate_request_bounds(payload, req, unit="item")
+    elif payload.tools:
+        req_item = _parse_window_request(payload, _item_stream_pos)
+        _validate_request_bounds(payload, req_item, unit="item")
+    else:
+        req_turn = _parse_window_request(payload, _turn_pos)
+        _validate_request_bounds(payload, req_turn, unit="turn")
+
+
+def _map_deprecated_segment(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+) -> SessionLogInput:
+    """Map deprecated ``--segment S`` onto the range from S's start to the next compaction.
+
+    With ``--tail N`` it was the segment's newest N turns (``--before <end> --limit N``), with
+    ``--limit N`` its first N (``--from <start> --limit N``); a position ignores the scope.
+    """
+    if payload.segment is None:
+        return payload
+    starts = parsed.segment_starts
+    if not starts:
+        raise ValueError("--segment: this session has no turns.")
+    name = payload.segment.strip().lower()
+    if name == "current":
+        seg = len(starts) - 1
+    elif name == "previous":
+        if len(starts) < 2:
+            raise ValueError("No previous segment: this session has no compaction.")
+        seg = len(starts) - 2
+    else:
+        seg = int(name)
+    if seg >= len(starts):
+        raise ValueError(f"Segment {seg} out of range (available: 0-{len(starts) - 1})")
+    start = starts[seg]
+    if seg == 0 and _is_empty_setup_zero(parsed.entries[0]) and len(parsed.entries) > 1:
+        start = 1
+    end = starts[seg + 1] if seg + 1 < len(starts) else None
+    updates: dict[str, object] = {"segment": None}
+    positioned = any(
+        v is not None
+        for v in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
+    )
+    if not positioned:
+        if payload.tail is not None:
+            updates.update(tail=None, limit=payload.tail, before_ordinal=end)
+        elif payload.limit is not None:
+            updates.update(from_ordinal=start)
+        else:
+            updates.update(from_ordinal=start, before_ordinal=end)
+    mapped = payload.model_copy(update=updates)
+    replacement = " ".join(
+        f"{flag} {value}"
+        for flag, value in (
+            ("--from", mapped.from_ordinal),
+            ("--before", mapped.before_ordinal),
+            ("--around", mapped.around_ordinal),
+            ("--limit", mapped.limit),
+        )
+        if value is not None
+    )
+    print(
+        f"meridian: --segment is deprecated and will be removed in 0.41.0; use {replacement}.",
+        file=sys.stderr,
+    )
+    return mapped
+
+
+def _map_deprecated_full(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+) -> SessionLogInput:
+    """Map deprecated ``--full`` onto ``--no-truncate`` over the whole session."""
+    if not payload.full:
+        return payload
+    print(
+        "meridian: --full is deprecated and will be removed in 0.41.0; "
+        "use `meridian session export` for a whole session, or --no-truncate with a range.",
+        file=sys.stderr,
+    )
+    updates: dict[str, object] = {"full": False, "truncate": False}
+    pageable = tuple(t for t in parsed.entries if not _is_empty_setup_zero(t))
+    if pageable and all(
+        v is None
+        for v in (
+            payload.from_ordinal,
+            payload.before_ordinal,
+            payload.around_ordinal,
+            payload.limit,
+        )
+    ):
+        updates["from_ordinal"] = pageable[0].ordinal
+        updates["before_ordinal"] = pageable[-1].ordinal + 1
+    return payload.model_copy(update=updates)
+
+
+def _clamp_request(
+    request: WindowRequest[_K],
+    *,
+    first: int,
+    last: int,
+    turn_of: Callable[[_K], int],
+    make_key: Callable[[int], _K],
+    unit: str,
+    label_prefix: str = "",
+) -> tuple[WindowRequest[_K], str | None]:
+    """Clamp out-of-range positions against unfiltered ``[first, last]`` bounds."""
+
+    def fmt(k: _K) -> str:
+        return f"{label_prefix}{_format_key(k)}"
+
+    def fmt_bound(n: int) -> str:
+        return f"{label_prefix}{n}"
+
+    lo_key, hi_incl, hi_excl = make_key(first), make_key(last), make_key(last + 1)
+    cap = unit[0].upper() + unit[1:]
+
+    if request.around_key is not None:
+        asked = request.around_key
+        t = turn_of(asked)
+        if t > last:
+            return (
+                request._replace(around_key=hi_incl),
+                f"{cap} {fmt(asked)} is past the last {unit} ({fmt_bound(last)}); "
+                f"showing around {fmt_bound(last)}.",
+            )
+        if t < first:
+            return (
+                request._replace(around_key=lo_key),
+                f"{cap} {fmt(asked)} is before the first {unit} ({fmt_bound(first)}); "
+                f"showing around {fmt_bound(first)}.",
+            )
+        return request, None
+
+    if request.from_key is not None:
+        asked = request.from_key
+        t = turn_of(asked)
+        if t > last:
+            return (
+                request._replace(from_key=hi_incl, before_key=None),
+                f"{cap} {fmt(asked)} is past the last {unit} ({fmt_bound(last)}); "
+                f"showing from {fmt_bound(last)}.",
+            )
+        note: str | None = None
+        new_from, new_before = asked, request.before_key
+        if t < first:
+            if new_before is not None and new_before <= lo_key:
+                return (
+                    request._replace(from_key=lo_key, before_key=None),
+                    f"No {unit}s before {fmt(new_before)}; showing from {fmt_bound(first)}.",
+                )
+            new_from = lo_key
+            note = (
+                f"{cap} {fmt(asked)} is before the first {unit} ({fmt_bound(first)}); "
+                f"showing from {fmt_bound(first)}."
+            )
+        if new_before is not None and new_before > hi_excl:
+            if note is None:
+                note = (
+                    f"{cap} {fmt(new_before)} is past the last {unit} ({fmt_bound(last)}); "
+                    f"showing up to {fmt_bound(last)}."
+                )
+            new_before = hi_excl
+        if note is not None:
+            return request._replace(from_key=new_from, before_key=new_before), note
+        return request, None
+
+    if request.before_key is not None:
+        asked = request.before_key
+        if asked <= lo_key:
+            return (
+                request._replace(from_key=lo_key, before_key=None),
+                f"No {unit}s before {fmt(asked)}; showing from {fmt_bound(first)}.",
+            )
+        if asked > hi_excl:
+            return (
+                request._replace(before_key=hi_excl),
+                f"{cap} {fmt(asked)} is past the last {unit} ({fmt_bound(last)}); "
+                f"showing up to {fmt_bound(last)}.",
+            )
+
+    return request, None
+
+
+def _measured(
+    _units: Sequence[_T],  # unused: gives the lambdas passed with it their unit type
+    render_unit: Callable[[_T], str],
+    key_fn: Callable[[_T], _K],
+    separator: str,
+) -> tuple[Callable[[_T], int], Callable[[_T], str]]:
+    """Cache rendered strings so budget measuring and page printing share one render."""
+    cache: dict[_K, str] = {}
+    sep_bytes = len(separator.encode("utf-8"))
+
+    def get_rendered(unit: _T) -> str:
+        k = key_fn(unit)
+        rendered = cache.get(k)
+        if rendered is None:
+            rendered = render_unit(unit)
+            cache[k] = rendered
+        return rendered
+
+    def byte_size(unit: _T) -> int:
+        return len(get_rendered(unit).encode("utf-8")) + sep_bytes
+
+    return byte_size, get_rendered
+
+
+def _build_continuations(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+    request: WindowRequest[_K],
+    page: PageWindow[_T],
+    *,
+    format_pos: Callable[[_T], int | str],
+    default_count: int | None,
+    expand: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Build ``Earlier:`` and ``Later:`` preserving every view and sizing option."""
+    no_truncate = not payload.truncate
+    if default_count is None:
+        if payload.limit is not None:
+            nav_limit: int | None = payload.limit
+        elif payload.around_ordinal is not None:
+            nav_limit = DEFAULT_PAGE_ENTRIES
+        else:
+            nav_limit = None
+    else:
+        size = request.size
+        nav_limit = size if size != DEFAULT_PAGE_ENTRIES else None
+
+    previous_command: str | None = None
+    if page.previous is not None:
+        if page.elements:
+            before_pos: int | str = format_pos(page.elements[0])
+        else:
+            bound = request.from_key if request.from_key is not None else request.before_key
+            assert bound is not None
+            before_pos = _format_key(bound)
+        previous_command = build_session_log_command(
+            parsed.route,
+            user=payload.user,
+            tools=payload.tools,
+            raw=payload.raw,
+            expand=expand,
+            before_ordinal=before_pos,
+            limit=nav_limit,
+            no_truncate=no_truncate,
         )
 
-    return SessionLogEntry(
-        index=entry.ordinal,
-        segment=entry.segment_index,
-        segment_start_message=entry.start_segment_message_index,
-        segment_end_message=entry.end_segment_message_index,
-        role=entry.role,
-        kind=entry.kind,
-        content=entry.content,
-        messages=tuple(message_row(message) for message in entry.messages),
+    next_command: str | None = None
+    if page.next is not None:
+        before_bound: str | None = (
+            _format_key(request.before_key)
+            if page.stopped_before_bound and request.before_key is not None
+            else None
+        )
+        next_command = build_session_log_command(
+            parsed.route,
+            user=payload.user,
+            tools=payload.tools,
+            raw=payload.raw,
+            expand=expand,
+            from_ordinal=format_pos(page.next),
+            before_ordinal=before_bound,
+            limit=None if before_bound is not None else nav_limit,
+            no_truncate=no_truncate,
+        )
+
+    return previous_command, next_command
+
+
+def _project_tool_call(tool_call: ToolCall | None, *, clip: bool) -> ToolCallSummary | None:
+    if tool_call is None:
+        return None
+    body = preview(tool_call.body, limit=TOOL_LINE_MAX_CHARS) if clip else tool_call.body
+    return ToolCallSummary(name=tool_call.name, body=body)
+
+
+def _item_row(
+    item: TranscriptItem,
+    *,
+    clip_tool: bool,
+    include_input: bool,
+    include_result: bool,
+) -> SessionLogEntryItem:
+    return SessionLogEntryItem(
+        number=item.number,
+        role=item.role,
+        content=item.content,
+        tool_call=_project_tool_call(item.tool_call, clip=clip_tool),
+        tool_input=(
+            item.tool_call.input if (include_input and item.tool_call is not None) else None
+        ),
+        tool_result=item.tool_result if include_result else None,
     )
 
 
-def _hidden_note(
-    parsed: ParsedSessionTranscript, *, user: bool, asked: int, shown: int | None
-) -> str:
-    instead = f"showing {shown}" if shown is not None else "nothing shown after it"
-    if user:
-        return f"Entry {asked} isn't the user's; {instead}. Drop --user to see it."
-    entry = parsed.entries[asked]
-    hidden = "injected messages" if entry.role != "assistant" else "tool calls"
-    return f"Entry {asked} is {hidden} only; {instead}. Add --tools."
+def _message_row(message: AbsoluteTranscriptMessage, *, clip_tool: bool) -> SessionLogEntryMessage:
+    return SessionLogEntryMessage(
+        segment_message=message.segment_message_index,
+        role=message.role,
+        content=message.content,
+        tool_call=_project_tool_call(message.tool_call, clip=clip_tool),
+        is_tool_result=message.is_tool_result,
+    )
+
+
+def _entry_shell(
+    turn: AbsoluteTranscriptEntry,
+    *,
+    content: str,
+    items: tuple[SessionLogEntryItem, ...],
+    messages: tuple[SessionLogEntryMessage, ...],
+) -> SessionLogEntry:
+    return SessionLogEntry(
+        index=turn.ordinal,
+        segment=turn.segment_index,
+        segment_start_message=turn.start_segment_message_index,
+        segment_end_message=turn.end_segment_message_index,
+        role=turn.role,
+        kind=turn.kind,
+        content=content,
+        items=items,
+        messages=messages,
+    )
+
+
+def _turn_entry_row(turn: AbsoluteTranscriptEntry) -> SessionLogEntry:
+    visible = summary_items(turn.kind, turn.role, turn.items)
+    visible_indices = {it.segment_message_index for it in visible if it.segment_message_index > 0}
+    return _entry_shell(
+        turn,
+        content=turn.content,
+        items=tuple(
+            _item_row(it, clip_tool=True, include_input=False, include_result=False)
+            for it in visible
+        ),
+        messages=tuple(
+            _message_row(m, clip_tool=True)
+            for m in turn.messages
+            if m.segment_message_index in visible_indices
+            and m.tool_call is None
+            and not m.is_tool_result
+        ),
+    )
+
+
+def _tool_stream_entry_rows(
+    selected: tuple[TranscriptItem, ...],
+    turns_by_ordinal: dict[int, AbsoluteTranscriptEntry],
+    *,
+    clip_tool: bool,
+) -> tuple[SessionLogEntry, ...]:
+    grouped: list[tuple[int, list[TranscriptItem]]] = []
+    for item in selected:
+        if grouped and grouped[-1][0] == item.turn_ordinal:
+            grouped[-1][1].append(item)
+        else:
+            grouped.append((item.turn_ordinal, [item]))
+
+    rows: list[SessionLogEntry] = []
+    for turn_ordinal, turn_items in grouped:
+        turn = turns_by_ordinal[turn_ordinal]
+        indices: set[int] = {it.segment_message_index for it in turn_items}
+        rows.append(
+            _entry_shell(
+                turn,
+                content="",
+                items=tuple(
+                    _item_row(it, clip_tool=clip_tool, include_input=False, include_result=False)
+                    for it in turn_items
+                ),
+                messages=tuple(
+                    _message_row(m, clip_tool=clip_tool)
+                    for m in turn.messages
+                    if m.segment_message_index in indices
+                ),
+            )
+        )
+    return tuple(rows)
 
 
 def _spawn_status(spawn: SpawnRecord | None) -> str | None:
@@ -275,131 +718,92 @@ def _spawn_status(spawn: SpawnRecord | None) -> str | None:
     return spawn.status
 
 
-def select_session_log_window(
-    parsed: ParsedSessionTranscript,
-    payload: SessionLogInput,
-) -> SessionLogOutput:
-    """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
-    starts = parsed.segment_starts
-    segment_index: int | None = None
-    scope = parsed.entries
-    offset = 0
-    if payload.segment is not None:
-        segment_index = _resolve_segment_index(total_segments=len(starts), segment=payload.segment)
-        offset = starts[segment_index]
-        end = starts[segment_index + 1] if segment_index + 1 < len(starts) else len(parsed.entries)
-        scope = parsed.entries[offset:end]
-
-    def absolute(position: int | None) -> int | None:
-        return None if position is None else position + offset
-
-    # --raw renders everything, so it implies --tools.
-    tools = payload.tools or payload.raw
-    request = WindowRequest(
-        full=payload.full,
-        tail=payload.tail,
-        from_ordinal=absolute(payload.from_ordinal),
-        before_ordinal=absolute(payload.before_ordinal),
-        around_ordinal=absolute(payload.around_ordinal),
-        limit=payload.limit,
-    )
-    if segment_index is not None and not (request.full or request.tail or request.positioned):
-        # A segment opens at its start: its compaction summary, or the session's beginning.
-        request = request._replace(from_ordinal=offset)
-    for flag, position in (("--from", request.from_ordinal), ("--around", request.around_ordinal)):
-        if position is None:
-            continue
-        if not scope:
-            raise ValueError(f"{flag}: this session has no entries.")
-        last = scope[-1].ordinal
-        if position > last:
-            raise ValueError(f"{flag} {position - offset} is past the last entry, {last - offset}.")
-
-    shown = tuple(
-        entry
-        for entry in (entry_in_view(item, tools=tools, user=payload.user) for item in scope)
-        if entry is not None
-    )
-    page = select_window(shown, request)
-
-    # The position the caller named, not the start a bare --segment opens at.
-    asked = absolute(
-        payload.around_ordinal if payload.around_ordinal is not None else payload.from_ordinal
-    )
-    note = (
-        _hidden_note(parsed, user=payload.user, asked=asked, shown=page.focus)
-        if asked is not None and page.focus != asked
-        else None
-    )
-
-    route = parsed.route
-    view = {"user": payload.user, "tools": tools, "raw": payload.raw}
-    size = request.size
-    nav_limit = size if size != DEFAULT_PAGE_ENTRIES else None
-    previous_command = (
-        build_session_log_command(
-            route, **view, before_ordinal=page.entries[0].ordinal, limit=nav_limit
-        )
-        if page.has_previous
-        else None
-    )
-    next_command = (
-        build_session_log_command(
-            route, **view, from_ordinal=page.entries[-1].ordinal + 1, limit=nav_limit
-        )
-        if page.has_next
-        else None
-    )
-
-    # Jumping between compactions: from the segment this page is about.
-    previous_segment_command: str | None = None
-    next_segment_command: str | None = None
-    focus_entry = next((entry for entry in page.entries if entry.ordinal == page.focus), None)
-    about = (
-        segment_index
-        if segment_index is not None
-        else focus_entry.segment_index
-        if focus_entry is not None
-        else None
-    )
-    if about is not None and len(starts) > 1:
-        full = payload.full and segment_index is not None
-        if about > 0:
-            previous_segment_command = build_session_log_command(
-                route, **view, segment=about - 1, full=full
-            )
-        if about + 1 < len(starts):
-            next_segment_command = build_session_log_command(
-                route, **view, segment=about + 1, full=full
-            )
-
-    def open_command(ordinal: int, whole: bool) -> str:
-        if whole:
-            return build_session_log_command(
-                route, **view, from_ordinal=ordinal, limit=1, no_truncate=True
-            )
-        return build_session_log_command(route, **view, around_ordinal=ordinal)
-
-    search_target = f"--file {route.value}" if route.mode == "file" else route.value
-    # --user and --tools are other views of the default page and don't combine, so they are
-    # offered only there.
-    other_views = (
-        ()
-        if payload.user or tools
-        else ("--user (only the user's messages)", "--tools (tool calls, injected messages)")
-    )
-    also = (*other_views, f"meridian session search TEXT {search_target}")
-
+def _report_command(parsed: ParsedSessionTranscript) -> str | None:
     spawn = parsed.target.spawn
-    report_command: str | None = None
     runtime_root = parsed.target.runtime_root
     if (
         spawn is not None
         and runtime_root is not None
         and LaunchPaths.for_row(runtime_root, spawn).report.is_file()
     ):
-        report_command = f"meridian spawn report show {spawn.id}"
+        return f"meridian spawn report show {spawn.id}"
+    return None
 
+
+def _session_title(parsed: ParsedSessionTranscript, payload: SessionLogInput, *, raw: bool) -> str:
+    label = payload.ref.strip() or parsed.target.source.session_id
+    spawn = parsed.target.spawn
+    if raw:
+        source = (
+            f" ({parsed.target.source.source_label}: {parsed.target.source.session_id})"
+            if parsed.target.source.source_label
+            else ""
+        )
+        return f"Session {label}{source}"
+    return " · ".join(
+        part
+        for part in (
+            f"# Session {label}",
+            spawn.agent if spawn is not None else None,
+            _spawn_status(spawn),
+        )
+        if part
+    )
+
+
+_MAX_INLINE_COMPACTIONS = 10
+
+
+def _format_compactions(compactions: tuple[int, ...]) -> str:
+    if len(compactions) <= _MAX_INLINE_COMPACTIONS:
+        return "Compactions: " + " · ".join(f"[{o}]" for o in compactions)
+    head = " · ".join(f"[{o}]" for o in compactions[:3])
+    tail = " · ".join(f"[{o}]" for o in compactions[-5:])
+    return f"Compactions ({len(compactions)}): {head} · … · {tail}"
+
+
+def _session_header_lines(
+    parsed: ParsedSessionTranscript,
+    *,
+    showing: str,
+    has_units: bool,
+    previous_command: str | None,
+    next_command: str | None,
+    report_command: str | None,
+    note: str | None,
+) -> tuple[str, ...]:
+    summary_parts = [
+        _count(len(parsed.entries), "turn", "turns"),
+        f"showing {showing}" if has_units else "nothing to show",
+    ]
+    if previous_command:
+        summary_parts.append(f"Earlier: {previous_command}")
+    if next_command:
+        summary_parts.append(f"Later: {next_command}")
+    lines: list[str] = [" · ".join(summary_parts)]
+    compactions = parsed.segment_starts[1:]
+    if compactions:
+        lines.append(_format_compactions(compactions))
+    if report_command:
+        lines.append(f"Report: {report_command}")
+    if note:
+        lines.append(note)
+    return tuple(lines)
+
+
+def _build_output(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+    *,
+    rendered: str,
+    showing: str,
+    focus_index: int | None,
+    entries: tuple[SessionLogEntry, ...],
+    truncate: bool,
+    previous_command: str | None = None,
+    next_command: str | None = None,
+) -> SessionLogOutput:
+    spawn = parsed.target.spawn
     return SessionLogOutput(
         session_id=parsed.target.source.session_id,
         requested_ref=payload.ref.strip() or None,
@@ -408,30 +812,489 @@ def select_session_log_window(
         spawn_agent=spawn.agent if spawn is not None else None,
         spawn_status=_spawn_status(spawn),
         total_entries=len(parsed.entries),
-        total_segments=len(starts),
-        compactions=starts[1:],
-        segment_index=segment_index,
-        segment_entries=len(scope) if segment_index is not None else None,
-        segment_label=f"segment {segment_index}" if segment_index is not None else None,
-        showing=showing_window(page.entries),
-        focus_index=page.focus,
-        entries=tuple(_entry_row(entry) for entry in page.entries),
+        total_segments=len(parsed.segment_starts),
+        compactions=parsed.segment_starts[1:],
+        showing=showing,
+        focus_index=focus_index,
+        entries=entries,
         previous_command=previous_command,
         next_command=next_command,
-        previous_segment_command=previous_segment_command,
-        next_segment_command=next_segment_command,
-        report_command=report_command,
+        report_command=_report_command(parsed),
         hints=parsed.read_reasons,
-        truncate=payload.truncate and not payload.full,
-    ).with_page_text(
-        _PageText(
-            note=note,
-            also=also,
-            open_command=open_command,
-            display=parsed.parser.display,
-            raw=payload.raw,
+        truncate=truncate,
+    ).with_page_text(rendered)
+
+
+def _empty_session_output(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+) -> SessionLogOutput:
+    rendered = render_log_page(
+        LogPage(
+            title=_session_title(parsed, payload, raw=payload.raw),
+            header_lines=("This session has no turns.",),
+            blocks=(),
+            hints=parsed.read_reasons,
         )
     )
+    return _build_output(
+        parsed,
+        payload,
+        rendered=rendered,
+        showing="0-0",
+        focus_index=None,
+        entries=(),
+        truncate=False,
+    )
+
+
+def _is_empty_setup_zero(turn: AbsoluteTranscriptEntry) -> bool:
+    """Placeholder turn [0] with no extractable system prompt and no attached items."""
+    return turn.ordinal == 0 and turn.is_placeholder and not turn.items
+
+
+def _resolve_expand_turn(
+    parsed: ParsedSessionTranscript,
+    turn_ordinal: int,
+) -> tuple[AbsoluteTranscriptEntry, str | None]:
+    last_turn = len(parsed.entries) - 1
+    if turn_ordinal == 0 and _is_empty_setup_zero(parsed.entries[0]) and last_turn >= 1:
+        return (
+            parsed.entries[1],
+            "Turn 0 is before the first turn (1); showing turn 1.",
+        )
+    if turn_ordinal <= last_turn:
+        return parsed.entries[turn_ordinal], None
+    return (
+        parsed.entries[last_turn],
+        f"Turn {turn_ordinal} is past the last turn ({last_turn}); showing turn {last_turn}.",
+    )
+
+
+def _empty_turn_output(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+    turn: AbsoluteTranscriptEntry,
+    note: str | None,
+) -> SessionLogOutput:
+    """``--expand`` on a turn with no items (a placeholder setup turn): its text, if any."""
+    readable = readable_text(parsed.parser.display)
+    context_cmd = build_session_log_command(parsed.route, around_ordinal=turn.ordinal)
+    header_lines = tuple(
+        line
+        for line in (
+            f"Turn {turn.ordinal} ({turn.role}) · 0 items · nothing to show",
+            f"Context: {context_cmd}",
+            note,
+        )
+        if line
+    )
+    rendered = render_log_page(
+        LogPage(
+            title=_session_title(parsed, payload, raw=payload.raw),
+            header_lines=header_lines,
+            blocks=(
+                ((turn.content if payload.raw else readable(turn.content)),) if turn.content else ()
+            ),
+            hints=parsed.read_reasons,
+        )
+    )
+    return _build_output(
+        parsed,
+        payload,
+        rendered=rendered,
+        showing=f"{turn.ordinal}.0",
+        focus_index=turn.ordinal,
+        entries=(_entry_shell(turn, content="", items=(), messages=()),),
+        truncate=False,
+    )
+
+
+def _select_expand_item(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+    turn_ordinal: int,
+    item_index: int,
+) -> SessionLogOutput:
+    turn, turn_note = _resolve_expand_turn(parsed, turn_ordinal)
+    if not turn.items:
+        return _empty_turn_output(parsed, payload, turn, turn_note)
+
+    last_item = len(turn.items)
+    item = turn.items[max(1, min(item_index, last_item)) - 1]
+    item_note: str | None = None
+    if item_index > last_item:
+        item_note = (
+            f"Item {turn.ordinal}.{item_index} is past the last item "
+            f"({turn.ordinal}.{last_item}); showing {item.number}."
+        )
+    elif item_index < 1:
+        item_note = (
+            f"Item {turn.ordinal}.{item_index} is before the first item "
+            f"({turn.ordinal}.1); showing {item.number}."
+        )
+    turn_cmd = build_session_log_command(parsed.route, expand=str(turn.ordinal), raw=payload.raw)
+    header_lines = tuple(
+        line
+        for line in (f"Item {item.number} ({item.role}) · Turn: {turn_cmd}", turn_note, item_note)
+        if line
+    )
+    readable = readable_text(parsed.parser.display)
+    rendered = render_log_page(
+        LogPage(
+            title=_session_title(parsed, payload, raw=payload.raw),
+            header_lines=header_lines,
+            blocks=(render_item_block(item, readable=readable, whole=True, raw=payload.raw),),
+            hints=parsed.read_reasons,
+        )
+    )
+    return _build_output(
+        parsed,
+        payload,
+        rendered=rendered,
+        showing=item.number,
+        focus_index=turn.ordinal,
+        entries=(
+            _entry_shell(
+                turn,
+                content="",
+                items=(_item_row(item, clip_tool=False, include_input=True, include_result=True),),
+                messages=(),
+            ),
+        ),
+        truncate=False,
+    )
+
+
+def _select_expand_turn_view(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+    turn_ordinal: int,
+) -> SessionLogOutput:
+    turn, turn_note = _resolve_expand_turn(parsed, turn_ordinal)
+    if not turn.items:
+        return _empty_turn_output(parsed, payload, turn, turn_note)
+    actual_turn = turn.ordinal
+    readable = readable_text(parsed.parser.display)
+
+    request = _parse_window_request(payload, _expand_item_pos(turn_ordinal))
+    if not (request.positioned or request.limit is not None):
+        request = request._replace(from_key=1)
+    request, item_note = _clamp_request(
+        request,
+        first=1,
+        last=len(turn.items),
+        turn_of=lambda k: k,
+        make_key=lambda n: n,
+        unit="item",
+        label_prefix=f"{actual_turn}.",
+    )
+
+    byte_size, get_rendered = _measured(
+        turn.items,
+        lambda it: render_item_block(it, readable=readable, whole=False, raw=payload.raw),
+        lambda it: it.item_index,
+        "\n\n",
+    )
+    page = select_page_window(
+        turn.items,
+        request,
+        key=lambda it: it.item_index,
+        byte_size=byte_size,
+        budget=PAGE_BUDGET if payload.truncate else None,
+        default_count=None,
+    )
+    selected = page.elements
+    previous_command, next_command = _build_continuations(
+        parsed,
+        payload,
+        request,
+        page,
+        format_pos=lambda it: it.item_index,
+        default_count=None,
+        expand=str(actual_turn),
+    )
+    showing = (
+        showing_range(selected[0].item_index, selected[-1].item_index, prefix=f"{actual_turn}.")
+        if selected
+        else f"{actual_turn}.0"
+    )
+    summary_parts = [
+        f"Turn {actual_turn} ({turn.role})",
+        _count(len(turn.items), "item", "items"),
+        f"showing {showing}" if selected else "nothing to show",
+    ]
+    if previous_command:
+        summary_parts.append(f"Earlier: {previous_command}")
+    if next_command:
+        summary_parts.append(f"Later: {next_command}")
+    context_cmd = build_session_log_command(parsed.route, around_ordinal=actual_turn)
+    header_lines = tuple(
+        line
+        for line in (" · ".join(summary_parts), f"Context: {context_cmd}", turn_note, item_note)
+        if line
+    )
+    rendered = render_log_page(
+        LogPage(
+            title=_session_title(parsed, payload, raw=payload.raw),
+            header_lines=header_lines,
+            blocks=tuple(get_rendered(it) for it in selected),
+            hints=parsed.read_reasons,
+        )
+    )
+    clip_tool = payload.truncate and not payload.raw
+    return _build_output(
+        parsed,
+        payload,
+        rendered=rendered,
+        showing=showing,
+        focus_index=turn.ordinal,
+        entries=(
+            _entry_shell(
+                turn,
+                content="",
+                items=tuple(
+                    _item_row(
+                        it,
+                        clip_tool=clip_tool,
+                        include_input=False,
+                        include_result=payload.raw,
+                    )
+                    for it in selected
+                ),
+                messages=(),
+            ),
+        ),
+        truncate=payload.truncate,
+        previous_command=previous_command,
+        next_command=next_command,
+    )
+
+
+def _select_tools_view(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+) -> SessionLogOutput:
+    """``--tools``: page tool-call items ``(turn, item)`` across the session."""
+    scope_turns = parsed.entries
+    pageable_turns = tuple(t for t in scope_turns if not _is_empty_setup_zero(t))
+    request = _parse_window_request(payload, _item_stream_pos)
+
+    note: str | None = None
+    if pageable_turns:
+        first_turn, last_turn = pageable_turns[0].ordinal, pageable_turns[-1].ordinal
+        if not request.positioned and request.limit is None:
+            request = request._replace(from_key=(first_turn, 0))
+        request, note = _clamp_request(
+            request,
+            first=first_turn,
+            last=last_turn,
+            turn_of=lambda k: k[0],
+            make_key=lambda n: (n, 0),
+            unit="turn",
+        )
+
+    units: tuple[TranscriptItem, ...] = tuple(
+        it for t in scope_turns for it in t.items if it.tool_call is not None
+    )
+
+    truncate = payload.truncate
+    byte_size, get_rendered = _measured(
+        units,
+        lambda it: render_tool_line(it, whole=not truncate),
+        lambda it: (it.turn_ordinal, it.item_index),
+        "\n",
+    )
+    page = select_page_window(
+        units,
+        request,
+        key=lambda it: (it.turn_ordinal, it.item_index),
+        byte_size=byte_size,
+        budget=PAGE_BUDGET if truncate else None,
+        default_count=None,
+    )
+    selected = page.elements
+    previous_command, next_command = _build_continuations(
+        parsed,
+        payload,
+        request,
+        page,
+        format_pos=lambda it: it.number,
+        default_count=None,
+    )
+    focus_turn = page.focus.turn_ordinal if page.focus is not None else None
+    showing = showing_range(selected[0].number, selected[-1].number) if selected else "0-0"
+    entries = _tool_stream_entry_rows(
+        selected,
+        {t.ordinal: t for t in scope_turns},
+        clip_tool=truncate,
+    )
+
+    label = payload.ref.strip() or parsed.target.source.session_id
+    head = f"Tool calls in {label}, items {showing}" if selected else f"Tool calls in {label}"
+    title_parts = [head]
+    if previous_command:
+        title_parts.append(f"Earlier: {previous_command}")
+    if next_command:
+        title_parts.append(f"Later: {next_command}")
+    header_lines = (note,) if note else ()
+    body = "\n".join(get_rendered(it) for it in selected) if selected else "(no tool calls)"
+    rendered = render_log_page(
+        LogPage(
+            title=" · ".join(title_parts),
+            header_lines=header_lines,
+            blocks=(body,),
+            hints=parsed.read_reasons,
+        )
+    )
+
+    return _build_output(
+        parsed,
+        payload,
+        rendered=rendered,
+        showing=showing,
+        focus_index=focus_turn,
+        entries=entries,
+        truncate=truncate,
+        previous_command=previous_command,
+        next_command=next_command,
+    )
+
+
+def _select_turns_view(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+) -> SessionLogOutput:
+    """Default and ``--user`` views."""
+    pageable_turns = tuple(t for t in parsed.entries if not _is_empty_setup_zero(t))
+    request = _parse_window_request(payload, _turn_pos)
+
+    note: str | None = None
+    if pageable_turns:
+        first_turn, last_turn = pageable_turns[0].ordinal, pageable_turns[-1].ordinal
+        request, note = _clamp_request(
+            request,
+            first=first_turn,
+            last=last_turn,
+            turn_of=lambda k: k,
+            make_key=lambda n: n,
+            unit="turn",
+        )
+
+    units: tuple[AbsoluteTranscriptEntry, ...] = (
+        tuple(t for t in pageable_turns if t.kind == "interaction" and t.role == "user")
+        if payload.user
+        else pageable_turns
+    )
+
+    truncate = payload.truncate
+    readable = readable_text(parsed.parser.display)
+    route = parsed.route
+    byte_size, get_rendered = _measured(
+        units,
+        lambda turn: render_turn_block(
+            turn,
+            readable=readable,
+            expand_command=build_session_log_command(route, expand=str(turn.ordinal)),
+        ),
+        lambda turn: turn.ordinal,
+        "\n\n",
+    )
+    page = select_page_window(
+        units,
+        request,
+        key=lambda t: t.ordinal,
+        byte_size=byte_size,
+        budget=PAGE_BUDGET if truncate else None,
+        default_count=DEFAULT_PAGE_ENTRIES,
+        # The newest turns are the conversation; the system prompt turn is reached by Earlier.
+        newest_floor=1,
+    )
+    selected = page.elements
+    focus_ordinal = page.focus.ordinal if page.focus is not None else None
+
+    asked_explicit = payload.around_ordinal is not None or payload.from_ordinal is not None
+    asked = request.around_key if request.around_key is not None else request.from_key
+    if (
+        note is None
+        and payload.user
+        and asked_explicit
+        and asked is not None
+        and focus_ordinal != asked
+    ):
+        instead = (
+            f"showing {focus_ordinal}" if focus_ordinal is not None else "nothing shown after it"
+        )
+        note = f"Turn {asked} isn't the user's; {instead}. Drop --user to see it."
+
+    previous_command, next_command = _build_continuations(
+        parsed,
+        payload,
+        request,
+        page,
+        format_pos=lambda t: t.ordinal,
+        default_count=DEFAULT_PAGE_ENTRIES,
+    )
+    showing = showing_range(selected[0].ordinal, selected[-1].ordinal) if selected else "0-0"
+    header_lines = _session_header_lines(
+        parsed,
+        showing=showing,
+        has_units=bool(selected),
+        previous_command=previous_command,
+        next_command=next_command,
+        report_command=_report_command(parsed),
+        note=note,
+    )
+    search_target = f"--file {route.value}" if route.mode == "file" else route.value
+    other_views = (
+        () if payload.user else ("--user (only the user's messages)", "--tools (tool calls)")
+    )
+    also = (*other_views, f"meridian session search TEXT {search_target}")
+    rendered = render_log_page(
+        LogPage(
+            title=_session_title(parsed, payload, raw=False),
+            header_lines=header_lines,
+            blocks=tuple(get_rendered(t) for t in selected),
+            footer=(f"Also: {' · '.join(also)}",),
+            hints=parsed.read_reasons,
+        )
+    )
+    return _build_output(
+        parsed,
+        payload,
+        rendered=rendered,
+        showing=showing,
+        focus_index=focus_ordinal,
+        entries=tuple(_turn_entry_row(t) for t in selected),
+        truncate=truncate,
+        previous_command=previous_command,
+        next_command=next_command,
+    )
+
+
+def select_session_log_window(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+) -> SessionLogOutput:
+    """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
+    if payload.tail is not None:
+        print(
+            f"meridian: --tail is deprecated and will be removed in 0.41.0; "
+            f"use --limit {payload.tail} (or omit for the default page).",
+            file=sys.stderr,
+        )
+    payload = _tail_as_limit(_map_deprecated_segment(parsed, payload))
+    payload = _map_deprecated_full(parsed, payload)
+    if payload.expand is not None:
+        if not parsed.entries:
+            return _empty_session_output(parsed, payload)
+        turn_ordinal, item_index = _parse_expand(payload.expand)
+        if item_index is not None:
+            return _select_expand_item(parsed, payload, turn_ordinal, item_index)
+        return _select_expand_turn_view(parsed, payload, turn_ordinal)
+    if payload.tools:
+        return _select_tools_view(parsed, payload)
+    return _select_turns_view(parsed, payload)
 
 
 def session_log_sync(
@@ -445,15 +1308,16 @@ def session_log_sync(
         file_path=payload.file_path,
         project_root=payload.project_root,
     )
-
     return select_session_log_window(parsed, payload)
 
 
 __all__ = [
     "SessionLogEntry",
+    "SessionLogEntryItem",
     "SessionLogEntryMessage",
     "SessionLogInput",
     "SessionLogOutput",
+    "ToolCallSummary",
     "select_session_log_window",
     "session_log_sync",
 ]

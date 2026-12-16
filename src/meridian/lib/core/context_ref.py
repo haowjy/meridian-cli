@@ -172,7 +172,7 @@ def _catch_up_steps(
     if chat_id:
         steps.append(
             f"The end of the old session: `meridian session log {chat_id} "
-            "--tail 20` (the user's last messages and the replies)."
+            "--limit 20` (the user's last messages and the replies)."
         )
         steps.append(
             "Then search, only for what is still missing: "

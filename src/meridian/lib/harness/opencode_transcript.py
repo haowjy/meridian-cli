@@ -272,23 +272,29 @@ def _tool_events(part: dict[str, object]) -> list[dict[str, object]]:
 
     tool_name = str(part.get("tool", "tool")).strip() or "tool"
     body = _tool_body(state_payload)
-    events: list[dict[str, object]] = [
-        {
-            "event_type": "response_item",
-            "type": "function_call",
-            "name": tool_name,
-            "arguments": body,
-        }
-    ]
+    raw_input = state_payload.get("input")
+    call_id = _text_from_mapping(part, ("callID", "call_id", "id"))
+    call_event: dict[str, object] = {
+        "event_type": "response_item",
+        "type": "function_call",
+        "name": tool_name,
+        "arguments": body,
+    }
+    if raw_input:
+        call_event["input"] = raw_input
+    if call_id:
+        call_event["call_id"] = call_id
+    events: list[dict[str, object]] = [call_event]
     output = _tool_output(state_payload)
     if output:
-        events.append(
-            {
-                "event_type": "response_item",
-                "type": "function_call_output",
-                "output": output,
-            }
-        )
+        output_event: dict[str, object] = {
+            "event_type": "response_item",
+            "type": "function_call_output",
+            "output": output,
+        }
+        if call_id:
+            output_event["call_id"] = call_id
+        events.append(output_event)
     return events
 
 
@@ -737,6 +743,9 @@ def _v2_tool_part(part: dict[str, object]) -> dict[str, object]:
         "tool": name if isinstance(name, str) and name.strip() else "tool",
         "state": state,
     }
+    call_id = _text_from_mapping(part, ("callID", "call_id", "id"))
+    if call_id:
+        normalized["callID"] = call_id
     if not isinstance(state.get("output"), str):
         output = _v2_tool_text(state.get("content"))
         if output:

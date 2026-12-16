@@ -19,6 +19,7 @@ from meridian.lib.ops.session_transcript import (
     ParsedSessionTranscript,
     SessionLogRoute,
     TranscriptBudget,
+    iter_search_units,
     parse_session_target,
     read_native_source,
 )
@@ -241,16 +242,16 @@ class SearchProjection:
                             activity=source.activity,
                             entries=(
                                 TranscriptEntry(
-                                    e.ordinal,
-                                    " ".join(e.content.split()),
-                                    e.segment_index,
-                                    e.start_segment_message_index,
-                                    e.end_segment_message_index,
-                                    e.role,
-                                    e.kind,
-                                    e.is_placeholder,
+                                    unit.ordinal,
+                                    unit.content,
+                                    unit.segment,
+                                    unit.seg_start,
+                                    unit.seg_end,
+                                    unit.role,
+                                    unit.kind,
+                                    unit.item,
                                 )
-                                for e in transcript.entries
+                                for unit in iter_search_units(transcript)
                             ),
                             status="complete" if complete else "partial",
                             reasons=reasons,
@@ -359,18 +360,19 @@ class SearchProjection:
                 key,
                 str(self.sources[key].locator),
                 self.sources[key].activity,
-                e.ordinal,
-                e.segment_index,
-                e.start_segment_message_index,
-                e.end_segment_message_index,
-                e.role,
-                e.kind,
-                " ".join(e.content.split()),
+                unit.ordinal,
+                unit.segment,
+                unit.seg_start,
+                unit.seg_end,
+                unit.role,
+                unit.kind,
+                unit.content,
+                unit.item,
             )
             for key, transcript in self.parsed.items()
             if key in self.fresh
-            for e in transcript.entries
-            if not e.is_placeholder and query.lower() in search_text(e.content)
+            for unit in iter_search_units(transcript)
+            if query.lower() in search_text(unit.content)
         ]
         rows.sort(key=lambda row: (-row.activity, row.segment or 0, row.ordinal))
         return rows[:limit] if limit is not None else rows

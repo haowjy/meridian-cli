@@ -197,7 +197,7 @@ def _remote_context_ref(
     try:
         answer = ask_machine(machine, [*_CONTEXT_READ, ref_id])
     except MachineError as exc:
-        # Its own "not found" hints at `--machine` and `-C`, and "too large" at `--tail`,
+        # Its own "not found" hints at `--machine` and `-C`, and "too large" at `--limit`,
         # none of which `--from` can pass.
         if exc.kind == "not_found":
             why = f"{machine.name} has no session `{ref_id}`"

@@ -10,9 +10,8 @@ from pathlib import Path
 
 from meridian.lib.state.native_identity import NativeKey
 
-# Nothing removes an older version's file yet: a bump must add that (see history_index_gc.py).
-SCHEMA_VERSION = 1
-PARSER_VERSION = 8
+SCHEMA_VERSION = 3
+PARSER_VERSION = 10
 INDEX_FILENAME = f"native-search-v{SCHEMA_VERSION}.sqlite3"
 MINIMUM_SQLITE_VERSION = (3, 43, 0)
 
@@ -21,8 +20,8 @@ class NativeSearchUnavailable(RuntimeError):
     """The local SQLite build cannot create the contentless FTS projection."""
 
 
-def native_search_index_path(runtime_root: Path) -> Path:
-    return runtime_root / "history-index" / INDEX_FILENAME
+def native_search_index_path(runtime_root: Path, *, schema_version: int = SCHEMA_VERSION) -> Path:
+    return runtime_root / "history-index" / f"native-search-v{schema_version}.sqlite3"
 
 
 def discard_native_search_index(runtime_root: Path) -> None:
@@ -45,7 +44,7 @@ class TranscriptEntry:
     seg_end: int | None = None
     role: str | None = None
     kind: str | None = None
-    is_placeholder: bool = False
+    item: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +59,7 @@ class SearchRow:
     role: str | None
     kind: str | None
     content: str
+    item: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,8 +137,9 @@ class NativeSearchIndex:
                 CREATE TABLE IF NOT EXISTS entries(
                   rowid INTEGER PRIMARY KEY,
                   source_id INTEGER NOT NULL REFERENCES sources ON DELETE CASCADE,
-                  ordinal INTEGER NOT NULL, segment INTEGER, seg_start INTEGER, seg_end INTEGER,
-                  role TEXT, kind TEXT, is_placeholder INTEGER NOT NULL, content TEXT NOT NULL);
+                  ordinal INTEGER NOT NULL, item TEXT, segment INTEGER, seg_start INTEGER,
+                  seg_end INTEGER, role TEXT, kind TEXT,
+                  content TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS entries_source ON entries(source_id, ordinal);
                 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
                   t, content='', contentless_delete=1, tokenize='trigram', detail='none');
@@ -235,18 +236,18 @@ class NativeSearchIndex:
                 source_id = cursor.lastrowid
             for entry in entries:
                 cursor = db.execute(
-                    "INSERT INTO entries(source_id,ordinal,segment,seg_start,seg_end,role,kind,"
-                    "is_placeholder,content) "
+                    "INSERT INTO entries(source_id,ordinal,item,segment,seg_start,seg_end,"
+                    "role,kind,content) "
                     "VALUES(?,?,?,?,?,?,?,?,?)",
                     (
                         source_id,
                         entry.ordinal,
+                        entry.item,
                         entry.segment,
                         entry.seg_start,
                         entry.seg_end,
                         entry.role,
                         entry.kind,
-                        int(entry.is_placeholder),
                         entry.content,
                     ),
                 )
@@ -284,7 +285,7 @@ class NativeSearchIndex:
         """Return exact substring hits; trigram FTS only nominates candidates."""
         match = _query_match(query)
         key_list = list(keys) if keys is not None else None
-        where: list[str] = ["s.status='complete'", "e.is_placeholder=0"]
+        where: list[str] = ["s.status='complete'"]
         params: list[object] = []
         if key_list is not None:
             if not key_list:
@@ -304,12 +305,12 @@ class NativeSearchIndex:
             params.append(match)
         sql = (
             "SELECT s.harness,s.native_store,s.session_id,s.locator,s.activity,e.ordinal,e.segment,"
-            "e.seg_start,e.seg_end,e.role,e.kind,e.rowid "
+            "e.seg_start,e.seg_end,e.role,e.kind,e.item,e.rowid "
             "FROM entries e JOIN sources s ON s.source_id=e.source_id "
             + join
             + "WHERE "
             + " AND ".join(where)
-            + " ORDER BY s.activity DESC,s.source_id,e.segment,e.ordinal"
+            + " ORDER BY s.activity DESC,s.source_id,e.segment,e.ordinal,e.rowid"
         )
         hits: list[SearchRow] = []
         needle = query.lower()
@@ -322,7 +323,7 @@ class NativeSearchIndex:
                 # Sort/navigate only small candidate metadata. Fetch large display
                 # text after nomination, stopping as soon as the verified limit is met.
                 content = str(
-                    db.execute("SELECT content FROM entries WHERE rowid=?", (row[11],)).fetchone()[
+                    db.execute("SELECT content FROM entries WHERE rowid=?", (row[12],)).fetchone()[
                         0
                     ]
                 )
@@ -340,6 +341,7 @@ class NativeSearchIndex:
                         row[9],
                         row[10],
                         content,
+                        row[11],
                     )
                 )
                 if limit is not None and len(hits) >= limit:
