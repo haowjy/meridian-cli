@@ -133,3 +133,31 @@ def test_excluded_harness_is_named_and_mixed_reasons_survive(
         "no installed, permitted harness offers `other`"
         in SpawnSubagentOutput.model_validate(mixed).format_text()
     )
+
+
+def test_every_listed_model_gets_its_briefing_once() -> None:
+    # A lead that passes -m briefs that model, so its guide must be on the listing too.
+    text = SpawnSubagentOutput.model_validate(
+        {
+            "name": "coder",
+            "selected": {"model": "neon", "harness": "agy", "prompting": "Name the task."},
+            "models": [
+                {"model": "neon", "role": "default", "prompting": "Name the task."},
+                {"model": "opus", "role": "backup", "prompting": "Mark what is settled."},
+                {"model": "sol", "role": "backup"},
+                {
+                    "model": "astra",
+                    "role": "on_request",
+                    "prompting": "State the exact goal.",
+                    "note": "Check the goal held.",
+                },
+            ],
+        }
+    ).format_text()
+    briefings = [line for line in text.splitlines() if line.startswith("Briefing ")]
+    assert briefings == [
+        "Briefing neon: Name the task.",
+        "Briefing opus: Mark what is settled.",
+        "Briefing astra: State the exact goal.",
+    ]
+    assert "Check the goal held." in text
