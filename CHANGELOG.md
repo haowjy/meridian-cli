@@ -6,6 +6,28 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-16
+
+### Upgrade notes
+- `meridian session log` numbers turns instead of agent steps, so an `--around N` saved from 0.39 or earlier opens a different place; `--segment` no longer shifts positions; bare `--tools` lists tool calls only; JSON adds `entries[].items` and deprecates `entries[].messages` until 0.41. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0400).
+
+### Added
+- `meridian session log --expand N` pages through turn N's items (messages, tool calls, injected messages) numbered `N.K`, and `--expand N.K` prints one item in full, including a tool call's whole input and output.
+- `session log --format json` adds `entries[].items`; `session search --format json` adds `item`.
+
+### Changed
+- `meridian session log` reads by turns. Each message you send, each notification the agent responds to, and each compaction summary is a numbered turn, and everything the agent does until the next one is one turn. The default page prints each turn's last message whole, with one line that counts what's hidden and gives the command to open it. A page fits about 8 KB by showing fewer turns instead of cutting messages, and Earlier/Later sit in the header.
+- `meridian session log --tools` lists the session's tool calls, one line each, numbered `N.K`, paged by tool call across the whole session. `--raw` pages by item as well.
+- Out-of-range positions (`--around 999`, `--expand 5.99`) go to the nearest turn or item with a note instead of failing.
+- `meridian session search` reports a hit as `turn N` or `item N.K`, and its `Open:` command opens exactly that place. The search index moves to `native-search-v3.sqlite3`, rebuilds once, and removes older index files.
+
+### Deprecated
+- `session log --format json` field `entries[].messages`; read `entries[].items`. It is removed in 0.41.
+
+### Fixed
+- Tool calls made in parallel (common on Pi and agy) show their own results. Results pair with calls by the harness's call ID, falling back to the oldest waiting call when there's no ID; `session export` and the dashboard use the same pairing.
+- Meridian's own MCP tool calls show their arguments instead of a bare tool name.
+
 ## [0.39.12] - 2026-12-16
 
 ### Fixed
