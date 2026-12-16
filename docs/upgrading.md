@@ -2,6 +2,53 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.41.0
+
+### Deprecated surfaces removed in 0.41
+
+These removals complete deprecations whose one-minor warning window has passed:
+
+- **Command hooks outside `~/.meridian/config.toml` are now config errors.**
+  - **What was removed:** the warning window from 0.29.14 that ignored `[[hooks]]` rows
+    containing `command` in project `meridian.toml`, `meridian.local.toml`, or a file selected
+    by `--config` or `MERIDIAN_CONFIG`.
+  - **What to use:** move wanted `command` rows into `~/.meridian/config.toml` (under
+    `MERIDIAN_HOME` if set) and delete them from project, local, and override config files.
+  - **What you see if you still use the old form:** `meridian hooks list`, `meridian hooks check`,
+    and `meridian hooks run` exit 1 with
+    `Invalid hook config '<source>': command hooks load only from user config; move this row to '<path>'`.
+    Runtime dispatch still excludes those rows while running valid rows. See [Hooks](hooks.md).
+- **`meridian spawn rearm` requires `--reason` or `--reason-file`.**
+  - **What was removed:** bare `meridian spawn rearm` without a reason (deprecated in 0.20.0).
+  - **What to use:** pass `--reason "..."` or `--reason-file PATH` (or `-` for stdin).
+  - **What you see if you still use the old form:** `meridian spawn rearm` exits 1 with
+    `error: reason required: pass --reason "..." or --reason-file PATH`.
+    See [Delegating work](spawning.md).
+- **`tmux_target` and `tmux_session` removed from output and new session records.**
+  - **What was removed:** writing `tmux_target` into new `sessions.jsonl` records, emitting
+    `tmux_target` on `meridian session browse --json` rows, and emitting `tmux_session` on
+    notification labels (all deprecated in 0.35.1). Pre-0.35.1 session records carrying only
+    `tmux_target` remain readable as tmux terminals.
+  - **What to use:** read `mux_terminal` (`kind`, `id`, `socket`, `name`) on `session browse --json`,
+    and read `terminal_kind` and `terminal_name` on notification labels.
+  - **What you see if you still use the old form:** `tmux_target` is absent from `session browse --json`
+    and new `sessions.jsonl` start events, and `tmux_session` is absent from notification
+    `label` payloads. See [Notifications](notifications.md) and [Delegating work](spawning.md).
+- **`tool_rules_set_aside` removed from `meridian spawn --dry-run --format json`.**
+  - **What was removed:** the always-empty `tool_rules_set_aside` JSON field on spawn action
+    output (deprecated in 0.21.0; already removed from primary-launch output in 0.31.0).
+  - **What to use:** read `permission_report` for resolved tool rules.
+  - **What you see if you still use the old form:** `tool_rules_set_aside` is absent from
+    `meridian spawn --dry-run --format json` output.
+- **agy legacy launcher and turn-queue compatibility shims removed.**
+  - **What was removed:** reading `_MERIDIAN_AGY_CONTINUE` / `continue_spawn_id` in the agy
+    plugin (superseded by `_MERIDIAN_AGY_ADOPT` in 0.37.3) and skipping legacy `quiet_process`
+    entries in the agy turn queue (quiet end-notices were removed in 0.39.7).
+  - **What to use:** run `meridian agy --continue` from a current Meridian build.
+  - **What you see if you still use the old form:** an older `meridian agy --continue` launcher
+    relying on `_MERIDIAN_AGY_CONTINUE` can no longer move a spawn row through the plugin, and
+    any pre-0.39.7 `quiet_process` entry left in an agy turn queue is no longer skipped.
+
 ## 0.40.0
 
 ### `session log` reads by turns, adds `--expand`, and changes `--tools`
