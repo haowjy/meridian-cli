@@ -96,7 +96,8 @@ def test_session_log_resolves_opencode_db_without_legacy_session_file(
             SessionLogInput(
                 ref=ref,
                 project_root=project_root.as_posix(),
-                full=True,
+                from_ordinal=0,
+                truncate=False,
             )
         )
 
@@ -173,21 +174,29 @@ def test_session_log_renders_opencode_db_completed_tool_parts(
         SessionLogInput(
             ref="p1",
             project_root=project_root.as_posix(),
-            full=True,
-            truncate=False,
+            expand="2.1",
         )
     )
 
-    assert [(message.role, message.content) for message in output.messages] == [
+    assert len(output.entries) == 1
+    assert len(output.entries[0].items) == 1
+    tool_item = output.entries[0].items[0]
+    assert tool_item.tool_call is not None
+    assert tool_item.tool_call.name == "write"
+    assert tool_item.tool_call.body == target_path
+    assert tool_item.tool_result == "Wrote file successfully."
+
+    turn_output = session_log_sync(
+        SessionLogInput(
+            ref="p1",
+            project_root=project_root.as_posix(),
+            truncate=False,
+        )
+    )
+    assert [(m.role, m.content) for m in turn_output.messages] == [
         ("user", "write the file"),
-        ("assistant", f"[tool: write {target_path}]"),
-        ("user", "[tool_result] Wrote file successfully."),
         ("assistant", "File written."),
     ]
-    assert output.messages[1].tool_call is not None
-    assert output.messages[1].tool_call.name == "write"
-    assert output.messages[1].tool_call.body == target_path
-    assert output.messages[2].is_tool_result is True
 
 
 def test_session_log_default_render_shows_completed_opencode_task_result(
@@ -423,7 +432,7 @@ def test_session_log_reads_claude_text_blocks_from_the_recorded_store(tmp_path: 
     )
 
     output = session_log_sync(
-        SessionLogInput(ref="c1", project_root=project_root.as_posix(), full=True)
+        SessionLogInput(ref="c1", project_root=project_root.as_posix(), truncate=False)
     )
 
     assert [(m.role, m.content) for m in output.messages] == [("assistant", "the recorded answer")]

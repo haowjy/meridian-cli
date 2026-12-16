@@ -16,7 +16,6 @@ _K = TypeVar("_K", int, tuple[int, int])
 class WindowRequest(NamedTuple, Generic[_K]):
     """Session-wide positions; at most one of the windows the CLI validated."""
 
-    full: bool = False
     from_key: _K | None = None
     before_key: _K | None = None
     around_key: _K | None = None
@@ -34,7 +33,7 @@ class WindowRequest(NamedTuple, Generic[_K]):
 
 class PageWindow(NamedTuple, Generic[_T]):
     elements: tuple[_T, ...]
-    # The turn/item the reader asked for; None on a full or empty page.
+    # The turn/item the reader asked for; None on an empty page.
     focus: _T | None
     # Exact first dropped unit on each side, or None when at the edge.
     previous: _T | None
@@ -64,8 +63,6 @@ def select_page_window(
     """
     if not elements:
         return PageWindow((), None, None, None)
-    if request.full:
-        return PageWindow(tuple(elements), None, None, None)
 
     keys = [key(el) for el in elements]
     use_budget = budget is not None and byte_size is not None

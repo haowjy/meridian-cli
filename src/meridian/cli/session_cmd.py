@@ -272,10 +272,7 @@ def _session_log(
     ] = False,
     full: Annotated[
         bool,
-        Parameter(
-            name="--full",
-            help="The whole session (or --segment) with every turn expanded: for a file or a pipe.",
-        ),
+        Parameter(name="--full", show=False),
     ] = False,
     raw: Annotated[
         bool,

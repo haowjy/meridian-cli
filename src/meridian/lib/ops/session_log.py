@@ -56,6 +56,7 @@ class SessionLogInput(BaseModel):
     # Deprecated in 0.40, kept until 0.41: mapped onto --from/--before.
     segment: str | None = None
     expand: str | None = None
+    # Deprecated in 0.40, kept until 0.41: mapped onto --no-truncate over the whole session.
     full: bool = False
     tools: bool = False
     user: bool = False
@@ -226,11 +227,8 @@ def _expand_item_pos(turn: int) -> Callable[[int | str, str], int]:
 def _parse_window_request(
     payload: SessionLogInput,
     parse_pos: Callable[[int | str, str], _K],
-    *,
-    allow_full: bool = True,
 ) -> WindowRequest[_K]:
     return WindowRequest(
-        full=payload.full if allow_full else False,
         from_key=(
             parse_pos(payload.from_ordinal, "--from") if payload.from_ordinal is not None else None
         ),
@@ -256,7 +254,8 @@ def _validate_request_bounds(
 ) -> None:
     if payload.full and (request.positioned or payload.limit is not None):
         raise ValueError(
-            "--full prints every turn; drop --limit, --from, --before and --around."
+            "--full is deprecated; use `meridian session export` for a whole session, "
+            "or --no-truncate with a range."
         )
     if request.around_key is not None and (
         request.from_key is not None or request.before_key is not None
@@ -328,7 +327,7 @@ def _validate_window(payload: SessionLogInput) -> None:
 
     if expand_spec is not None:
         if expand_spec[1] is None:
-            req = _parse_window_request(payload, _expand_item_pos(expand_spec[0]), allow_full=False)
+            req = _parse_window_request(payload, _expand_item_pos(expand_spec[0]))
             _validate_request_bounds(payload, req, unit="item")
     elif payload.tools or payload.raw:
         req_item = _parse_window_request(payload, _item_stream_pos)
@@ -377,6 +376,34 @@ def _map_deprecated_segment(
             "before_ordinal": end,
         }
     )
+
+
+def _map_deprecated_full(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+) -> SessionLogInput:
+    """Map deprecated ``--full`` onto ``--no-truncate`` over the whole session."""
+    if not payload.full:
+        return payload
+    print(
+        "meridian: --full is deprecated and will be removed in 0.41.0; "
+        "use `meridian session export` for a whole session, or --no-truncate with a range.",
+        file=sys.stderr,
+    )
+    updates: dict[str, object] = {"full": False, "truncate": False}
+    pageable = tuple(t for t in parsed.entries if not _is_empty_setup_zero(t))
+    if pageable and all(
+        v is None
+        for v in (
+            payload.from_ordinal,
+            payload.before_ordinal,
+            payload.around_ordinal,
+            payload.limit,
+        )
+    ):
+        updates["from_ordinal"] = pageable[0].ordinal
+        updates["before_ordinal"] = pageable[-1].ordinal + 1
+    return payload.model_copy(update=updates)
 
 
 def _clamp_request(
@@ -502,7 +529,7 @@ def _build_continuations(
     expand: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Build ``Earlier:`` and ``Later:`` preserving every view and sizing option."""
-    no_truncate = not payload.truncate and not payload.full
+    no_truncate = not payload.truncate
     if default_count is None:
         if payload.limit is not None:
             nav_limit: int | None = payload.limit
@@ -611,17 +638,7 @@ def _entry_shell(
     )
 
 
-def _turn_entry_row(turn: AbsoluteTranscriptEntry, *, full: bool) -> SessionLogEntry:
-    if full:
-        return _entry_shell(
-            turn,
-            content=turn.content,
-            items=tuple(
-                _item_row(it, clip_tool=False, include_input=False, include_result=True)
-                for it in turn.items
-            ),
-            messages=tuple(_message_row(m, clip_tool=False) for m in turn.messages),
-        )
+def _turn_entry_row(turn: AbsoluteTranscriptEntry) -> SessionLogEntry:
     visible = summary_items(turn.kind, turn.role, turn.items)
     visible_indices = {it.segment_message_index for it in visible if it.segment_message_index > 0}
     return _entry_shell(
@@ -950,7 +967,7 @@ def _select_expand_turn_view(
     actual_turn = turn.ordinal
     readable = readable_text(parsed.parser.display)
 
-    request = _parse_window_request(payload, _expand_item_pos(turn_ordinal), allow_full=False)
+    request = _parse_window_request(payload, _expand_item_pos(turn_ordinal))
     if not (request.positioned or request.limit is not None):
         request = request._replace(from_key=1)
     request, item_note = _clamp_request(
@@ -1056,11 +1073,7 @@ def _select_item_stream_view(
     note: str | None = None
     if pageable_turns:
         first_turn, last_turn = pageable_turns[0].ordinal, pageable_turns[-1].ordinal
-        if (
-            not (request.full or request.positioned)
-            and payload.tools
-            and request.limit is None
-        ):
+        if not request.positioned and payload.tools and request.limit is None:
             request = request._replace(from_key=(first_turn, 0))
         request, note = _clamp_request(
             request,
@@ -1077,7 +1090,7 @@ def _select_item_stream_view(
         else tuple(it for t in scope_turns for it in t.items)
     )
 
-    truncate = payload.truncate and not payload.full
+    truncate = payload.truncate
     readable = readable_text(parsed.parser.display)
     separator = "\n" if payload.tools else "\n\n"
     byte_size, get_rendered = _measured(
@@ -1181,7 +1194,7 @@ def _select_turns_view(
     parsed: ParsedSessionTranscript,
     payload: SessionLogInput,
 ) -> SessionLogOutput:
-    """Default and ``--user`` views (with or without ``--full``)."""
+    """Default and ``--user`` views."""
     pageable_turns = tuple(t for t in parsed.entries if not _is_empty_setup_zero(t))
     request = _parse_window_request(payload, _turn_pos)
 
@@ -1203,7 +1216,7 @@ def _select_turns_view(
         else pageable_turns
     )
 
-    truncate = payload.truncate and not payload.full
+    truncate = payload.truncate
     readable = readable_text(parsed.parser.display)
     route = parsed.route
     byte_size, get_rendered = _measured(
@@ -1212,7 +1225,6 @@ def _select_turns_view(
             turn,
             readable=readable,
             expand_command=build_session_log_command(route, expand=str(turn.ordinal)),
-            full=payload.full,
         ),
         lambda turn: turn.ordinal,
         "\n\n",
@@ -1282,7 +1294,7 @@ def _select_turns_view(
         rendered=rendered,
         showing=showing,
         focus_index=focus_ordinal,
-        entries=tuple(_turn_entry_row(t, full=payload.full) for t in selected),
+        entries=tuple(_turn_entry_row(t) for t in selected),
         truncate=truncate,
         previous_command=previous_command,
         next_command=next_command,
@@ -1296,6 +1308,7 @@ def select_session_log_window(
     """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
     payload = _map_deprecated_tail(payload)
     payload = _map_deprecated_segment(parsed, payload)
+    payload = _map_deprecated_full(parsed, payload)
     if payload.expand is not None:
         if not parsed.entries:
             return _empty_session_output(parsed, payload)

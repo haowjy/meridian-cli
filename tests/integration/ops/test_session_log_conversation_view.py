@@ -38,9 +38,17 @@ def test_codex_tool_calls_are_tool_traffic_and_injected_context_is_not_the_user(
     path = tmp_path / "rollout.jsonl"
     path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
 
-    output = session_log_sync(
-        SessionLogInput(file_path=path.as_posix(), project_root=tmp_path.as_posix(), full=True)
-    )
+    def log(**options: Any) -> SessionLogOutput:
+        return session_log_sync(
+            SessionLogInput(
+                file_path=path.as_posix(),
+                project_root=tmp_path.as_posix(),
+                truncate=False,
+                **options,
+            )
+        )
+
+    output = log(from_ordinal=0)
 
     # Pre-user AGENTS.md instructions attach to setup turn [0], not as a user turn.
     assert [(e.index, e.role) for e in output.entries] == [
@@ -49,11 +57,12 @@ def test_codex_tool_calls_are_tool_traffic_and_injected_context_is_not_the_user(
         (2, "assistant"),
     ]
     assert any(
-        it.role == "injected" and "Be terse." in it.content for it in output.entries[0].items
+        it.role == "injected" and "Be terse." in it.content
+        for it in log(expand="0").entries[0].items
     )
     assert any(
         it.tool_call is not None and it.tool_result is not None and "a.py" in it.tool_result
-        for it in output.entries[2].items
+        for it in log(expand="2.1").entries[0].items
     )
 
 
