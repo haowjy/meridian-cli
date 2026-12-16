@@ -3,10 +3,11 @@
 A profile sets the preferred `model`, its declared backups, and per-model settings in
 `model-policies`. Callers can override the model with `-m`, and an explicit model never
 falls back. Before choosing or changing a model, check the live catalog with
-`meridian mars models list` (`--live` adds whether each row can run here) and any
-model-specific prompting guidance with `meridian mars models prompting @AGENT` or an
-alias. Guidance exists only where an alias declares it, so an empty answer means none
-was written, not that the model needs none.
+`meridian mars models list` (`--live` adds whether each row can run here) and what an
+agent's models are for with `meridian mars models prompting AGENT`: each entry's `when`
+line, then any `prompting` text its alias declares. Given an alias instead of an agent,
+it prints only that text. An empty answer means none was written, not that the model
+needs none.
 
 ## Backups
 
