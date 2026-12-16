@@ -435,7 +435,7 @@ cd /other/project && meridian -a AGENT --from cNNN
 
 `--from` also tells the new spawn where the old one stopped: for a chat or primary it
 shows the session and the report of the spawn that ran it, or, with no report, the catch-up
-steps (the work item's state, `session log <chat> --tail 20`, then `session search`).
+steps (the work item's state, `session log <chat> --limit 20`, then `session search`).
 `<machine>/<id>` reads a session on a saved machine; that machine sends the same block, never
 the transcript.
 

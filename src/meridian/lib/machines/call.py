@@ -682,13 +682,13 @@ def attach_buffered(
         while not (fds.eof and fds.err_eof):
             if len(fds.pending) > BUFFER_CAP:
                 return Unanswered(
-                    "the answer is over the size limit: narrow the read (`--tail`, `--limit`)",
+                    "the answer is over the size limit: narrow the read (`--limit`)",
                     too_large=True,
                 )
             fds.pump(deadline)
         if len(fds.pending) > BUFFER_CAP:
             return Unanswered(
-                "the answer is over the size limit: narrow the read (`--tail`, `--limit`)",
+                "the answer is over the size limit: narrow the read (`--limit`)",
                 too_large=True,
             )
         status = process.wait(timeout=max(0, deadline - time.monotonic()))
