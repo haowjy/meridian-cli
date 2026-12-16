@@ -32,6 +32,8 @@ inline messages and tool output.
   - **`--segment` is a pure scope filter:** segment-relative positions (deprecated since 0.34)
     are removed. `--segment S` scopes the window to segment `S` while keeping session-wide
     turn numbers, so `Earlier:` and `Later:` preserve `--segment S` and stay inside it.
+  - **Deprecated flags removed:** `--last` / `-n` (use `--tail`), `--context` (use `--around N
+    --limit M`), and `session log --global` (drop it) — all deprecated in 0.34 — are removed.
   - **JSON output:** `session log --format json` keeps `entries` (now one per turn, with
     `index` as the turn number) and adds `entries[].items` (`{number, role, content,
     tool_call, tool_input, tool_result}`). `tool_call` keeps its 2-element `[name, body]`
