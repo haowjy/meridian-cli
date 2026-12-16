@@ -62,7 +62,8 @@ transcripts classify. A new producer of user-turn text must use it. Claude's `is
 message is the setup turn that opens its segment, not a user turn. Tool traffic is a message with a call or a result, whatever role the harness stored it under;
 each adapter sets that (with `ToolCall.input` for the full call input and `tool_call_id` where
 the format has one) where it parses (`harness/transcript.py`), and the renderer never sniffs
-text. Turns are numbered once across the session: segment 0's system prompt slot is 0, each
+text. Turns are numbered once across the session: segment 0's system prompt slot is 0 (omitted from
+pageable units when it is an empty placeholder with no items, keeping its number), each
 compaction's summary opens its segment, pre-segment injected messages attach to the segment's
 setup turn, an injected message starts an `injected` turn only when the last real
 (non-annotation) message before it was plain assistant text (or joins an adjacent `injected`

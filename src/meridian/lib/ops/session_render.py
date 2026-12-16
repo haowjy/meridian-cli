@@ -55,8 +55,6 @@ def select_page_window(
     key: Callable[[_T], _K],
     byte_size: Callable[[_T], int] | None = None,
     budget: int | None = None,
-    skip_first_at_tail: bool = False,
-    hide_first_nav: bool = False,
     default_count: int | None = DEFAULT_PAGE_ENTRIES,
 ) -> PageWindow[_T]:
     """Select a contiguous window of ``elements`` in key order.
@@ -73,10 +71,9 @@ def select_page_window(
 
     keys = [key(el) for el in elements]
     use_budget = budget is not None and byte_size is not None
-    first_nav = 1 if hide_first_nav else 0
 
     def prev_el(lo_idx: int) -> _T | None:
-        return elements[lo_idx - 1] if lo_idx > first_nav else None
+        return elements[lo_idx - 1] if lo_idx > 0 else None
 
     def next_el(hi_idx: int) -> _T | None:
         return elements[hi_idx] if hi_idx < len(elements) else None
@@ -119,16 +116,15 @@ def select_page_window(
             bound_end = hard_end
     else:
         # --before K, or newest elements (before the end of the sequence).
-        if request.before_key is not None:
-            end = bisect_left(keys, request.before_key)
-            min_lo = 0
-        else:
-            end = len(elements)
-            min_lo = 1 if (skip_first_at_tail and len(elements) > 1) else 0
-        if end <= min_lo:
+        end = (
+            bisect_left(keys, request.before_key)
+            if request.before_key is not None
+            else len(elements)
+        )
+        if end <= 0:
             return PageWindow((), None, None, next_el(end))
         focus = end - 1
-        max_hi, limit = end, max_count
+        min_lo, max_hi, limit = 0, end, max_count
 
     lo = focus
     hi = focus + 1
