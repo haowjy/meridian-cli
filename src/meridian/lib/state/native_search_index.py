@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
-import re
 import sqlite3
 import time
 from collections.abc import Generator, Iterable
@@ -15,7 +13,6 @@ from meridian.lib.state.native_identity import NativeKey
 SCHEMA_VERSION = 3
 PARSER_VERSION = 10
 INDEX_FILENAME = f"native-search-v{SCHEMA_VERSION}.sqlite3"
-_OBSOLETE_INDEX_RE = re.compile(r"native-search-v(\d+)\.sqlite3(?:-wal|-shm|-journal)?")
 MINIMUM_SQLITE_VERSION = (3, 43, 0)
 
 
@@ -23,30 +20,14 @@ class NativeSearchUnavailable(RuntimeError):
     """The local SQLite build cannot create the contentless FTS projection."""
 
 
-def native_search_index_path(runtime_root: Path) -> Path:
-    return runtime_root / "history-index" / INDEX_FILENAME
+def native_search_index_path(runtime_root: Path, *, schema_version: int = SCHEMA_VERSION) -> Path:
+    return runtime_root / "history-index" / f"native-search-v{schema_version}.sqlite3"
 
 
 def discard_native_search_index(runtime_root: Path) -> None:
     path = native_search_index_path(runtime_root)
     for suffix in ("", "-wal", "-shm"):
         Path(str(path) + suffix).unlink(missing_ok=True)
-
-
-def remove_obsolete_native_search_indexes(directory: Path) -> None:
-    """Remove older ``native-search-v*.sqlite3`` files (and WAL/SHM sidecars)."""
-    try:
-        names = os.listdir(directory)
-    except OSError:
-        return
-    for name in names:
-        match = _OBSOLETE_INDEX_RE.fullmatch(name)
-        if match is None or int(match[1]) >= SCHEMA_VERSION:
-            continue
-        try:
-            (directory / name).unlink(missing_ok=True)
-        except OSError:
-            continue
 
 
 def sqlite_search_supported() -> bool:
@@ -140,7 +121,6 @@ class NativeSearchIndex:
         return db
 
     def _initialize(self) -> None:
-        remove_obsolete_native_search_indexes(self.path.parent)
         with closing(self._connect()) as db, db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='sources'").fetchone():
                 return
