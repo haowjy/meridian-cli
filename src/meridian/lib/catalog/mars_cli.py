@@ -38,8 +38,8 @@ from meridian.lib.platform import get_home_path
 # and ranks them below the agent's profile and overlay. 0.47.7 is the first whose
 # ``build launch-bundle`` accepts ``--inherited-rank`` (ranking inherited settings
 # ``above-profile`` or ``below-profile``). 0.49.0 is the first whose host bundle agents
-# outrank installed package and user-level agents of the same name and write to every
-# harness target on sync.
+# outrank installed package and user-level agents of the same name and go to every target
+# a sync writes native agents into, not only ``.agy``.
 MARS_MIN_VERSION = "0.49.0"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "

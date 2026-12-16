@@ -16,7 +16,7 @@ flowchart LR
   person["person or agent<br/><small>mars sync, mars add</small>"]:::person
   manifest["mars.toml<br/><small>the packages, filters, targets, models</small>"]:::files
   sources["package sources<br/><small>git repos, local paths</small>"]:::external
-  provided["Meridian's package<br/><small>skills, hooks, MCP, shipped in the wheel</small>"]:::files
+  provided["Meridian's package<br/><small>agents, skills, hooks, shipped in the wheel</small>"]:::files
   subgraph marsbin["mars binary"]
     sync["sync<br/><small>resolve, build, plan, apply, finalize</small>"]:::service
     bundlecmd["build launch-bundle<br/><small>one agent's routing and policy</small>"]:::service
@@ -81,9 +81,9 @@ agy's user config, not by Mars. Mars reads the package in place. Every passthrou
 syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
 `--provided-root meridian@<version>=<dir>`. For agents, this host layer outranks installed project
 packages and user-level (`~/.mars`) agents of the same name (below only the project's own
-`.mars-src` or committed target files), and sync writes the built-in agents to every harness target
-(`.claude/agents/`, `.agy/agents/`, etc.) while keeping `mars.lock` identical with and without
-Meridian. Skills, hooks and MCP servers keep packages first: `.agy` gets Meridian's skills and
+`.mars-src`), and sync writes the built-in agents to every native agent folder it writes
+(`.agy/agents/`, and `.claude/agents/` and the like where `agent_copy` asks for copies) while
+keeping `mars.lock` identical with and without Meridian. Skills, hooks and MCP servers keep packages first: `.agy` gets Meridian's skills and
 hooks, and a skill lookup answers only a name no installed skill claims. Agent and skill lookups
 and the launch bundle pass the directory as `--provided-root` too. With
 `spawn.builtin_agents = false`, every one of these calls also passes `--exclude-provided` for

@@ -66,12 +66,14 @@ snapshot, a lookup from the project's config, `meridian mars` from the level it 
 holds for every layer. Meridian never words its own guess at which layer was searched.
 
 Built-in profiles (`meridian/mars/agents/`) come from the provided (host) layer. For agents,
-Mars ranks the project's own files (`.mars-src`, or a file committed in a target folder), then
-Meridian's built-ins, then project packages, then the user level (`~/.mars`); skills, hooks and
-MCP servers keep packages first. A name Mars renamed on a collision stays its `agent_renamed`
-error. Launches and catalog calls supply the wheel's profiles through `--provided-root`; syncing
-commands also hand them to Mars as a host layer, writing built-in agents to every harness target
-(`.claude/agents/`, `.agy/agents/`, etc.) and keeping `mars.lock` identical with and without
+Mars ranks the project's own `.mars-src`, then Meridian's built-ins, then project packages, then
+the user level (`~/.mars`); skills, hooks and MCP servers keep packages first. A file committed in
+a target folder only keeps sync from writing that path: lookup never reads target folders, so it
+serves the package's copy, else the built-in. A name Mars renamed on a collision stays its
+`agent_renamed` error. Launches and catalog calls supply the wheel's profiles through
+`--provided-root`; syncing commands also hand them to Mars as a host layer, so the built-ins win in
+every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/` and the like where
+`agent_copy` or `agent_emission` asks for copies), keeping `mars.lock` identical with and without
 Meridian. `meridian skills` reads from the wheel rather than the sync output.
 
 ## The environment Mars runs with

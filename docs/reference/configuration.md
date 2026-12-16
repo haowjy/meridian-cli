@@ -269,9 +269,13 @@ model and use `default_model` or the harness's default, unless you set a model f
 example.
 
 Built-in agents outrank installed package agents and user-level (`~/.mars`) agents of the same
-name, both in spawn lookup and in what `meridian mars sync` writes to every harness target
-(`.claude/agents/`, `.agy/agents/`, etc.). Only the project's own files (`.mars-src/agents/`, or
-a file committed in a target folder) outrank them.
+name, both in spawn lookup and in the native agent files `meridian mars sync` writes (`.agy/agents/`,
+and `.claude/agents/` and the like when [agent copies](#native-agent-copies) are on). Only
+the project's own `.mars-src/agents/` outranks them. A file you committed in a target folder
+(`.claude/agents/explorer.md`) is left alone by sync, but `meridian spawn` never reads target
+folders: it runs the package's copy, else the built-in. To make Claude's agent tool and
+`meridian spawn` run your file, move it into `.mars-src/` with
+`meridian mars adopt .claude/agents/explorer.md`.
 
 To turn them off — because you want a package's or your own `~/.mars` copy of one of those names,
 or because your own agents cover the same jobs and you don't want sessions offered a second set —
@@ -288,15 +292,15 @@ so the change reaches the project's agent files at once, or set
 `MERIDIAN_SPAWN_BUILTIN_AGENTS=false` for one shell. With it off, Meridian's three profiles are
 excluded everywhere: if no package or user-level agent has that name, `meridian spawn subagents --all`
 doesn't list it, `meridian spawn -a explorer` fails with "agent `explorer` not found", and
-`meridian mars sync` removes it from target agent folders (`.claude/agents/`, `.agy/agents/`, etc.).
+`meridian mars sync` removes it from the target agent folders it wrote it to.
 If a package or `~/.mars` defines an agent of that name, turning `builtin_agents` off brings that
-copy back in lookup, `meridian spawn subagents`, and every target folder on `meridian mars sync`.
+copy back in lookup, `meridian spawn subagents`, and the target folders on `meridian mars sync`.
 When you edit either file by hand or set the variable, run `meridian mars sync` yourself. If
 the sync `config set` runs fails, the setting is still saved and a warning names the command to
 run again.
 A session with no `subagents:` list is told to run `meridian spawn subagents --all` instead of being
-offered them by name. A project's own `.mars-src/agents/` or committed target file of the same name
-still lists, spawns and syncs, with the setting on or off.
+offered them by name. A project's own `.mars-src/agents/` agent of the same name still lists, spawns
+and syncs, with the setting on or off.
 
 The setting leaves `inbox-router` alone, since meridian-comms routes the inbox through it by name,
 and it leaves Meridian's skills alone. It is unrelated to `[harness.<h>] allow_builtin_agents`,

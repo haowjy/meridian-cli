@@ -59,8 +59,7 @@ there's no list:
 - `web-researcher` checks external docs, changelogs and upstream issues.
 
 Run `meridian spawn subagents --all` to see other installed profiles, including ones from
-packages. A project profile (`.mars-src/agents/`, or a committed target file) with the same name
-replaces the built-in; a built-in beats a package or `~/.mars` copy unless
+packages. A project profile in `.mars-src/agents/` with the same name replaces the built-in; a built-in beats a package or `~/.mars` copy unless
 `spawn.builtin_agents = false`. To turn the built-ins off and use a package's or `~/.mars` copy
 instead, see [Built-in agents](reference/configuration.md#built-in-agents).
 

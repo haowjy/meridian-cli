@@ -8,9 +8,9 @@ Mars uses this directory for profile lookup and as a sync host layer.
   `meridian skills` reads `skills/` from the wheel itself (`lib/bundled_skills.py`).
 - Every `meridian mars` command that syncs (`MARS_SYNCING_COMMANDS`, `meridian init`'s `add`
   and `link` included) gives it to the sync as `--provided-root meridian@<version>=<this
-  directory>` (`provided_sync_args`): `agents/` outranks project packages and `~/.mars` and writes
-  to every harness target (`.claude/agents/`, `.agy/agents/`, etc., keeping `mars.lock` identical
-  with and without Meridian); `skills/` and `hooks/` install only into targets hosted by its
+  directory>` (`provided_sync_args`): `agents/` outranks project packages and `~/.mars` in every native agent
+  folder the sync writes (`.agy/agents/`, and `.claude/agents/` and the like where `agent_copy`
+  asks for copies), keeping `mars.lock` identical with and without Meridian; `skills/` and `hooks/` install only into targets hosted by its
   plugin, today `.agy`.
 
 `agents/` holds profiles only; any other `*.md` there, an `AGENTS.md` included, would be read as
@@ -23,8 +23,8 @@ spawn defaults when there is no declared list. `inbox-router` is for meridian-co
 is never excluded: meridian-comms launches it by name.
 
 - Pass this directory, never its parent. A sync's host layer is what this directory holds, so
-  moving or emptying a subdirectory retracts its agents from every target and its skills/hooks from
-  `.agy` on the next sync;
+  moving or emptying a subdirectory retracts its agents from every target holding them and its
+  skills/hooks from `.agy` on the next sync;
   move it in one change with `provided_dir` in `lib/catalog/mars_cli.py`.
 - Every `hook.toml` says `visibility = "exported"`, or the dependency reader skips it.
 - `hooks/meridian-session/guard.sh` hard-codes the state paths in `lib/harness/agy/state.py`
