@@ -40,7 +40,12 @@ The cleanup names files only through `HistoryIndex`, `HistoryChanges`, and
 version's names with the version parts made variable, so a new versioned file is defined once, in
 those modules. Older `native-search-v<N>.sqlite3` files follow the same one-week idle rule and
 WAL-checkpoint-before-unlink sequence through `_remove_version`, rather than deleting on open, so
-two Meridian builds side by side keep their own search indexes. Namespace `(N, 0)` is a 0.10.x
+two Meridian builds side by side keep their own search indexes. A search index keeps no WAL or
+SHM between operations (the last connection deletes them), so on `noatime` a read-only search
+leaves no trace and "used" means "written". A build in use writes often enough: each search
+re-indexes the sessions changed since its last one. A search index has no locks, so a build that
+opens it in the moment between the idle check and the unlinks can lose it; that needs a week
+idle first, and the index is a projection the build can rebuild. Namespace `(N, 0)` is a 0.10.x
 build's, whose names had no `-sessions-v<M>` part (`history-v10.sqlite3`).
 
 ## Initialization and read budgets
