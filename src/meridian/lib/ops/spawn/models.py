@@ -1677,8 +1677,7 @@ class SpawnSubagentOutput(BaseModel):
             first = f"{self.name} can't run: {self._cant_run()}"
         else:
             model = _route_model_label(selected)
-            effort = f" · {selected.effort}" if selected.effort else ""
-            first = f"{self.name} runs on {model} · {selected.harness}{effort}"
+            first = f"{self.name} runs on {model} · {selected.harness}"
             if selected.fell_back_from:
                 first += f", in place of its default {selected.fell_back_from}"
                 if selected.fell_back_reason == "cross_family_lab":
@@ -1718,12 +1717,10 @@ class SpawnSubagentOutput(BaseModel):
             )
             name_width = max(len(row.model or "") for row in self.models)
             role_width = max(len(_role_label(row)) for row in self.models)
-            effort_width = max(len(row.effort or "") for row in self.models)
             for row in self.models:
                 cells = (
                     (row.model or "").ljust(name_width),
                     _role_label(row).ljust(role_width),
-                    (row.effort or "").ljust(effort_width),
                     self._reason_text(row),
                 )
                 lines.append("  " + "  ".join(cells).rstrip())
