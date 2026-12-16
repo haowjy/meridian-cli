@@ -849,7 +849,6 @@ def build_session_log_command(
     tools: bool = False,
     raw: bool = False,
     expand: str | None = None,
-    segment: int | None = None,
     from_ordinal: int | str | None = None,
     before_ordinal: int | str | None = None,
     around_ordinal: int | str | None = None,
@@ -868,7 +867,6 @@ def build_session_log_command(
     if expand is not None:
         command.extend(["--expand", expand])
     for flag, value in (
-        ("--segment", segment),
         ("--from", from_ordinal),
         ("--before", before_ordinal),
         ("--around", around_ordinal),

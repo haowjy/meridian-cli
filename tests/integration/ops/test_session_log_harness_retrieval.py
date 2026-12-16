@@ -319,13 +319,13 @@ def test_session_log_renders_opencode_db_compaction_as_segment_handoff(
         SessionLogInput(
             ref="p1",
             project_root=project_root.as_posix(),
-            full=True,
-            segment="current",
+            from_ordinal=3,
+            truncate=False,
         )
     )
 
     assert output.total_segments == 2
-    assert output.segment_index == 1
+    assert output.compactions == (3,)
     assert output.entries[0].role == "system"
     assert output.entries[0].content == "handoff into segment one"
     assert [(message.role, message.content) for message in output.messages] == [

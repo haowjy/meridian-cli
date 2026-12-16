@@ -250,14 +250,7 @@ def _session_log(
     ] = None,
     segment: Annotated[
         str | None,
-        Parameter(
-            name="--segment",
-            help=(
-                "Scope to one segment (turn numbers stay session-wide): a number (0 is the "
-                "start of the session, each compaction starts the next), previous or current. "
-                "Opens at the segment's start unless positioned or --tail."
-            ),
-        ),
+        Parameter(name="--segment", show=False),
     ] = None,
     user: Annotated[
         bool,

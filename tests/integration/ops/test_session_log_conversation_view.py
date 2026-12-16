@@ -84,17 +84,17 @@ def test_claude_user_events_split_into_the_user_and_everything_else(tmp_path: Pa
     path = tmp_path / "claude.jsonl"
     path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
 
-    def run(*, segment: int) -> SessionLogOutput:
+    def run(**options: Any) -> SessionLogOutput:
         return session_log_sync(
             SessionLogInput(
                 file_path=path.as_posix(),
                 project_root=tmp_path.as_posix(),
-                full=True,
-                segment=str(segment),
+                truncate=False,
+                **options,
             )
         )
 
-    seg0 = run(segment=0)
+    seg0 = run(from_ordinal=1, before_ordinal=4)
     # Hook/meta/Meridian messages right after user text attach as injected items of the user turn;
     # the task-notification after finished assistant text starts its own injected turn.
     # Empty placeholder turn [0] keeps its number but is omitted from paged views.
@@ -103,14 +103,15 @@ def test_claude_user_events_split_into_the_user_and_everything_else(tmp_path: Pa
         (2, "assistant"),
         (3, "injected"),
     ]
-    assert [it.role for it in seg0.entries[0].items] == [
+    turn1 = run(expand="1")
+    assert [it.role for it in turn1.entries[0].items] == [
         "user",
         "injected",
         "injected",
         "injected",
         "injected",
     ]
-    seg1 = run(segment=1)
+    seg1 = run(from_ordinal=4)
     assert [(e.role, e.content.split("\n")[0][:30]) for e in seg1.entries] == [
         ("system", "This session is being continue"),
         ("user", "after the compaction"),
@@ -144,10 +145,6 @@ def test_tail_runs_back_across_a_compaction_and_segments_stay_reachable(
     ]
     assert output.compactions == (3,)
     assert output.focus_index == 3
-    assert (
-        output.previous_segment_command
-        == "meridian session log --file " + path.as_posix() + " --segment 0"
-    )
-    # A segment opens at its start, and a position with it counts from there.
-    assert [entry.index for entry in log(segment="1").entries] == [3]
-    assert [entry.index for entry in log(segment="0", around_ordinal=2, limit=1).entries] == [2]
+    assert output.previous_segment_command is None
+    assert [entry.index for entry in log(from_ordinal=3).entries] == [3]
+    assert [entry.index for entry in log(around_ordinal=2, limit=1).entries] == [2]
