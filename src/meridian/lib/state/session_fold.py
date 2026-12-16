@@ -107,16 +107,13 @@ class SessionSettings(BaseModel):
 
 
 class MuxTerminalFields(BaseModel):
-    """Where a primary ran. ``tmux_target`` is what builds before ``mux_terminal`` read."""
+    """Where a primary ran. Still reads legacy ``tmux_target`` from pre-0.35.1 records."""
 
     mux_terminal: MuxTerminal | None = None
-    # Deprecated: written beside ``mux_terminal`` for one minor release so an older
-    # build still shows the tmux name; remove it with the next minor release.
-    tmux_target: str | None = None
 
     @model_validator(mode="before")
     @classmethod
-    def _pair_tmux_target(cls, data: object) -> object:
+    def _read_mux_terminal(cls, data: object) -> object:
         if not isinstance(data, dict):
             return data
         fields = cast("dict[str, object]", data)
@@ -129,9 +126,8 @@ class MuxTerminalFields(BaseModel):
             term = None
         if term is None and isinstance(target, str) and target:
             term = MuxTerminal(kind="tmux", name=target)
-        elif term is not None and target is None:
-            target = (term.name if term.kind == "tmux" else "") or None
-        return {**fields, "mux_terminal": term, "tmux_target": target}
+        cleaned = {k: v for k, v in fields.items() if k != "tmux_target"}
+        return {**cleaned, "mux_terminal": term}
 
 
 class SessionRecord(SessionSettings, MuxTerminalFields):

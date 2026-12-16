@@ -509,7 +509,7 @@ type the command for you: the record says where the session started, not what th
 shows now, and a restarted tmux server numbers its panes from `%0` again. A session recorded
 by Meridian 0.35 or older shows its tmux name with no `attach` command, since only the name was
 kept. `session browse --json` returns the record as `mux_terminal` (`kind`, `id`, `socket`,
-`name`); `tmux_target` is still printed until 0.36.0.
+`name`).
 
 ### Spawn references
 
