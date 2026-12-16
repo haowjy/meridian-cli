@@ -58,12 +58,12 @@ Name one agent to see its whole list of models:
 
 ```
 $ meridian spawn subagents explorer
-explorer runs on haiku (claude-haiku-5-5) · claude · medium, in place of its default luna   [.mars/agents/explorer.md]
+explorer runs on haiku (claude-haiku-5-5) · claude, in place of its default luna   [.mars/agents/explorer.md]
 Change it for one spawn with -m:
-  luna      default          can't run: `codex` is not a target of this project
-  deepseek  backup           can't run: no installed, permitted harness offers `deepseek`
-  hydrogen  backup           can't run: no installed, permitted harness offers `hydrogen`
-  haiku     backup   medium  Summaries, classification, notes and light parallel subagents.
+  luna      default  can't run: `codex` is not a target of this project
+  deepseek  backup   can't run: no installed, permitted harness offers `deepseek`
+  hydrogen  backup   can't run: no installed, permitted harness offers `hydrogen`
+  haiku     backup   Summaries, classification, notes and light parallel subagents.
 Any model a harness here runs works with -m, on this list or not: meridian mars models aliases (aliases and what each is for), meridian mars models list (harness models; --all adds hidden ones).
 ```
 
@@ -125,8 +125,8 @@ models = [
 `meridian spawn subagents explorer` then shows, after the profile's own entries:
 
 ```
-  haiku     backup      medium  Summaries, classification, notes and light parallel subagents.
-  opus      on request  medium  Rare full step-back review
+  haiku     backup      Summaries, classification, notes and light parallel subagents.
+  opus      on request  Rare full step-back review
 ```
 
 A plain name after `"..."` is a backup, tried last. `no-fallback = true` makes the entry
