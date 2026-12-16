@@ -94,14 +94,19 @@ def _tool_call(raw: object) -> TranscriptMessage | None:
     if not name:
         return None
     arguments = cast("dict[str, object]", args) if isinstance(args, dict) else {}
+    full_input = json.dumps(arguments, sort_keys=True, separators=(",", ":")) if arguments else None
     if name == "call_mcp_tool":
         server, tool = _text(arguments.get("ServerName")), _text(arguments.get("ToolName"))
         body = json.dumps(arguments.get("Arguments"), sort_keys=True, separators=(",", ":"))
-        tool_call = ToolCall("mcp", f"{server}.{tool} {body}")
+        tool_call = ToolCall("mcp", f"{server}.{tool} {body}", full_input)
     else:
         body = next((_text(arguments[key]) for key in _BODY_KEYS if _text(arguments.get(key))), "")
         kind = _TOOL_KINDS.get(name)
-        tool_call = ToolCall(kind, body) if kind is not None else normalize_tool(name, body)
+        tool_call = (
+            ToolCall(kind, body, full_input)
+            if kind is not None
+            else normalize_tool(name, body, full_input=full_input)
+        )
     marker = f"[tool: {name} {preview(tool_call.body)}]" if tool_call.body else f"[tool: {name}]"
     return TranscriptMessage("assistant", marker, tool_call)
 

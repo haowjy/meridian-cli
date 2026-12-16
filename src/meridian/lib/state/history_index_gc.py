@@ -22,7 +22,6 @@ from typing import IO
 from meridian.lib.platform.locking import try_lock_file, unlink_validated_lock
 from meridian.lib.state.history_changes import CURRENT_NAMESPACE, HistoryNamespace, versioned
 from meridian.lib.state.history_index import HistoryIndex
-from meridian.lib.state.native_search_index import remove_obsolete_native_search_indexes
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +104,6 @@ def gc_obsolete_history_indexes(runtime_root: Path) -> HistoryIndexGcStats:
         if size is not None:
             removed.append(namespace)
             freed += size
-    freed += remove_obsolete_native_search_indexes(runtime_root / "history-index")
     return HistoryIndexGcStats(tuple(removed), freed)
 
 

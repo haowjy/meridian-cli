@@ -374,9 +374,10 @@ def build_session_turns(
       Injected messages before a segment's first user or assistant message attach as items
       of that setup turn.
     - User text starts a ``user`` turn (consecutive user text joins it).
-    - An injected message starts an ``injected`` turn when the last message before it was
-      plain assistant text (the AI had finished its reply). An injected message right after
-      an ``injected`` turn joins that turn. Otherwise it joins the current turn as an item.
+    - An injected message starts an ``injected`` turn when the last real (non-annotation)
+      message before it was plain assistant text (the AI had finished its reply). An injected
+      message right after an ``injected`` turn joins that turn. Otherwise it joins the current
+      turn as an item.
     - All assistant work (text, tool calls/results, mid-turn injected messages, annotations)
       until the next input turn is one ``assistant`` turn.
     """
@@ -426,7 +427,8 @@ def build_session_turns(
                     raw_turns[-1][1].append(msg)
                 else:
                     raw_turns.append(("assistant", [msg]))
-            last_msg = msg
+            if msg.kind != "annotation":
+                last_msg = msg
 
         setup_ordinal = len(numbered)
         starts.append(setup_ordinal)

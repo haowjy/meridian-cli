@@ -39,6 +39,7 @@ class ToolCall(NamedTuple):
 
     name: str  # Canonical lowercase name: bash, read, write, edit, grep, stdin, ...
     body: str  # Extracted meaningful payload: command string, file path, pattern, etc.
+    input: str | None = None  # Full call input (compact JSON or raw argument text), when available.
 
 
 class TranscriptMessage(NamedTuple):
@@ -129,23 +130,23 @@ _STDIN_TOOL_NAMES: frozenset[str] = frozenset({"write_stdin"})
 _TOOL_BODY_KEYS = ("file_path", "path", "command", "pattern", "description", "skill")
 
 
-def normalize_tool(name: str, body: str) -> ToolCall:
+def normalize_tool(name: str, body: str, *, full_input: str | None = None) -> ToolCall:
     lowered = name.strip().lower()
 
     if lowered == "bash":
-        return ToolCall(name="bash", body=body)
+        return ToolCall(name="bash", body=body, input=full_input)
     if lowered in _EXEC_TOOL_NAMES:
         extracted = _extract_json_field(body, "cmd")
-        return ToolCall(name="bash", body=extracted or body)
+        return ToolCall(name="bash", body=extracted or body, input=full_input)
 
     if lowered in _STDIN_TOOL_NAMES:
-        return ToolCall(name="stdin", body="")
+        return ToolCall(name="stdin", body="", input=full_input)
 
     for verb in ("read", "write", "edit", "grep"):
         if lowered == verb:
-            return ToolCall(name=verb, body=body)
+            return ToolCall(name=verb, body=body, input=full_input)
 
-    return ToolCall(name=lowered or "tool", body=body)
+    return ToolCall(name=lowered or "tool", body=body, input=full_input)
 
 
 def _extract_json_field(body: str, field: str) -> str | None:
@@ -172,14 +173,21 @@ def _tool_input_body(tool_input: object) -> str:
     return ""
 
 
-def _tool_summary(block: dict[str, object], body: str) -> tuple[str, ToolCall]:
+def _tool_summary(
+    block: dict[str, object], body: str, *, full_input: str | None = None
+) -> tuple[str, ToolCall]:
     name = str(block.get("name", "tool")).strip() or "tool"
     marker = f"[tool: {name} {preview(body)}]" if body else f"[tool: {name}]"
-    return marker, normalize_tool(name, body)
+    return marker, normalize_tool(name, body, full_input=full_input)
 
 
 def _tool_use_summary(block: dict[str, object]) -> tuple[str, ToolCall]:
-    return _tool_summary(block, _tool_arguments_body(block.get("input")))
+    raw_input = block.get("input")
+    return _tool_summary(
+        block,
+        _tool_arguments_body(raw_input),
+        full_input=_tool_full_input(raw_input),
+    )
 
 
 def _tool_result_summary(block: dict[str, object]) -> str:
@@ -318,6 +326,17 @@ def _json_preview_payload(value: object) -> str:
         return text_from_value(value)
 
 
+def _tool_full_input(arguments: object) -> str | None:
+    if arguments is None:
+        return None
+    if isinstance(arguments, str):
+        stripped = arguments.strip()
+        return stripped or None
+    if not arguments:
+        return None
+    return _json_preview_payload(arguments) or None
+
+
 def _tool_arguments_body(arguments: object) -> str:
     # A tool with none of the known argument keys (an MCP or extension tool) keeps its
     # arguments as JSON, so a call such as ``mcp__meridian__meridian`` still says what it did.
@@ -327,7 +346,12 @@ def _tool_arguments_body(arguments: object) -> str:
 
 
 def _pi_tool_call_summary(block: dict[str, object]) -> tuple[str, ToolCall]:
-    return _tool_summary(block, _tool_arguments_body(block.get("arguments")))
+    raw_args = block.get("arguments")
+    return _tool_summary(
+        block,
+        _tool_arguments_body(raw_args),
+        full_input=_tool_full_input(raw_args),
+    )
 
 
 def _extract_pi_message_event(payload: dict[str, object]) -> NormalizedTranscriptEvent:
@@ -346,7 +370,11 @@ def _extract_pi_message_event(payload: dict[str, object]) -> NormalizedTranscrip
             return NormalizedTranscriptEvent([], rendering_reason=reason)
         return NormalizedTranscriptEvent(
             [
-                TranscriptMessage("user", f"[tool: bash {command}]", ToolCall("bash", command)),
+                TranscriptMessage(
+                    "user",
+                    f"[tool: bash {command}]",
+                    ToolCall("bash", command, command or None),
+                ),
                 TranscriptMessage("user", f"[tool_result] {output}", is_tool_result=True),
             ]
         )
@@ -468,8 +496,14 @@ def _extract_codex_response_item(payload: dict[str, object]) -> list[TranscriptM
 
     if item_type in {"function_call", "custom_tool_call"}:
         name = str(payload.get("name", "tool")).strip() or "tool"
-        arguments = text_from_value(payload.get("arguments", payload.get("input")))
-        tool_call = normalize_tool(name, arguments)
+        if "arguments" in payload and "input" in payload:
+            arguments = text_from_value(payload.get("arguments"))
+            full_input = _tool_full_input(payload.get("input"))
+        else:
+            raw_args = payload.get("arguments") if "arguments" in payload else payload.get("input")
+            arguments = text_from_value(raw_args)
+            full_input = _tool_full_input(raw_args)
+        tool_call = normalize_tool(name, arguments, full_input=full_input)
         rendered = f"[tool: {name}]"
         if arguments:
             rendered = f"[tool: {name} {preview(arguments)}]"
@@ -526,7 +560,7 @@ def _extract_codex_exec_item(item: dict[str, object]) -> list[TranscriptMessage]
                 )
             ]
         if command:
-            tool_call = ToolCall(name="bash", body=command)
+            tool_call = ToolCall(name="bash", body=command, input=command)
             return [
                 TranscriptMessage(
                     role="assistant",

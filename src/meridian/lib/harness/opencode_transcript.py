@@ -272,6 +272,7 @@ def _tool_events(part: dict[str, object]) -> list[dict[str, object]]:
 
     tool_name = str(part.get("tool", "tool")).strip() or "tool"
     body = _tool_body(state_payload)
+    raw_input = state_payload.get("input")
     call_id = _text_from_mapping(part, ("callID", "call_id", "id"))
     call_event: dict[str, object] = {
         "event_type": "response_item",
@@ -279,6 +280,8 @@ def _tool_events(part: dict[str, object]) -> list[dict[str, object]]:
         "name": tool_name,
         "arguments": body,
     }
+    if raw_input:
+        call_event["input"] = raw_input
     if call_id:
         call_event["call_id"] = call_id
     events: list[dict[str, object]] = [call_event]

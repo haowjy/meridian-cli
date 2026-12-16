@@ -33,25 +33,20 @@ def discard_native_search_index(runtime_root: Path) -> None:
         Path(str(path) + suffix).unlink(missing_ok=True)
 
 
-def remove_obsolete_native_search_indexes(directory: Path) -> int:
-    """Remove older ``native-search-v*.sqlite3`` files (and WAL/SHM sidecars); return bytes."""
+def remove_obsolete_native_search_indexes(directory: Path) -> None:
+    """Remove older ``native-search-v*.sqlite3`` files (and WAL/SHM sidecars)."""
     try:
         names = os.listdir(directory)
     except OSError:
-        return 0
-    freed = 0
+        return
     for name in names:
         match = _OBSOLETE_INDEX_RE.fullmatch(name)
         if match is None or int(match[1]) >= SCHEMA_VERSION:
             continue
-        candidate = directory / name
         try:
-            size = candidate.stat().st_size
-            candidate.unlink(missing_ok=True)
-            freed += size
+            (directory / name).unlink(missing_ok=True)
         except OSError:
             continue
-    return freed
 
 
 def sqlite_search_supported() -> bool:
