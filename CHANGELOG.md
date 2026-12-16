@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.40.2] - 2026-12-16
+
+### Changed
+- `meridian spawn subagents NAME` prints a `Briefing MODEL:` line for every model in the agent's list that has a briefing guide, the model it runs on first. It used to print only the default model's, so a lead that passed `-m` saw the wrong model's guide.
+
 ## [0.40.1] - 2026-12-16
 
 ### Changed
