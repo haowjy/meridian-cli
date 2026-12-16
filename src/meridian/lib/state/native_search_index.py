@@ -12,7 +12,7 @@ from pathlib import Path
 
 from meridian.lib.state.native_identity import NativeKey
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PARSER_VERSION = 9
 INDEX_FILENAME = f"native-search-v{SCHEMA_VERSION}.sqlite3"
 _OBSOLETE_INDEX_RE = re.compile(r"native-search-v(\d+)\.sqlite3(?:-wal|-shm|-journal)?")
@@ -68,7 +68,6 @@ class TranscriptEntry:
     seg_end: int | None = None
     role: str | None = None
     kind: str | None = None
-    is_placeholder: bool = False
     item: str | None = None
 
 
@@ -164,7 +163,7 @@ class NativeSearchIndex:
                   rowid INTEGER PRIMARY KEY,
                   source_id INTEGER NOT NULL REFERENCES sources ON DELETE CASCADE,
                   ordinal INTEGER NOT NULL, item TEXT, segment INTEGER, seg_start INTEGER,
-                  seg_end INTEGER, role TEXT, kind TEXT, is_placeholder INTEGER NOT NULL,
+                  seg_end INTEGER, role TEXT, kind TEXT,
                   content TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS entries_source ON entries(source_id, ordinal);
                 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
@@ -263,8 +262,8 @@ class NativeSearchIndex:
             for entry in entries:
                 cursor = db.execute(
                     "INSERT INTO entries(source_id,ordinal,item,segment,seg_start,seg_end,"
-                    "role,kind,is_placeholder,content) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    "role,kind,content) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
                     (
                         source_id,
                         entry.ordinal,
@@ -274,7 +273,6 @@ class NativeSearchIndex:
                         entry.seg_end,
                         entry.role,
                         entry.kind,
-                        int(entry.is_placeholder),
                         entry.content,
                     ),
                 )
@@ -312,7 +310,7 @@ class NativeSearchIndex:
         """Return exact substring hits; trigram FTS only nominates candidates."""
         match = _query_match(query)
         key_list = list(keys) if keys is not None else None
-        where: list[str] = ["s.status='complete'", "e.is_placeholder=0"]
+        where: list[str] = ["s.status='complete'"]
         params: list[object] = []
         if key_list is not None:
             if not key_list:

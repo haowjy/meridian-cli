@@ -249,7 +249,6 @@ class SearchProjection:
                                     unit.seg_end,
                                     unit.role,
                                     unit.kind,
-                                    False,
                                     unit.item,
                                 )
                                 for unit in iter_search_units(transcript)
