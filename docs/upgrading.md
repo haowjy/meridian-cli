@@ -15,15 +15,18 @@ inline messages and tool output.
     each user prompt, each idle injected message, each setup/compaction summary, and all of the
     assistant's work until the next input is one turn. Old `--around N` numbers in notes and
     briefs refer to the old step numbering and will open a different place.
-  - **Whole last messages, header navigation:** each turn prints its last text message whole
-    with a one-line count of hidden items and its `--expand N` command. Pages stay within the
-    8 KB budget by selecting fewer turns rather than cutting messages, and navigation
-    (`Earlier:`, `Later:`, segment jumps) moves to the header.
+  - **Whole last messages, header navigation:** each turn (including compaction summaries)
+    prints its last text message whole with a one-line count of hidden items and its
+    `--expand N` command. Pages stay within the 8 KB budget (default 8 turns for every mode,
+    including `--around`) by selecting fewer turns rather than cutting text, navigation
+    (`Earlier:`, `Later:`, segment jumps) moves to the header, and out-of-range numbers clamp
+    to the nearest turn or item with a note.
   - **`--expand N` and `--expand N.K`:** `--expand N` pages through turn N's numbered items
     (`N.K`) within 8 KB; `--expand N.K` prints one item in full (whole tool input and output).
-  - **`--tools` changed meaning:** `--tools` now lists only tool calls in the page's turn
-    range, one line each (`N.K verb target`), with no messages. Use `--expand N` to read
-    messages, tool calls and mid-turn injected messages together.
+  - **`--tools` changed meaning:** `--tools` now lists only tool calls (across the whole
+    session by default, or the given range), paged within 8 KB, one line each
+    (`N.K verb target`), with no messages. Use `--expand N` to read messages, tool calls and
+    mid-turn injected messages together.
   - **JSON output:** `session log --format json` keeps `entries` (now one per turn, with
     `index` as the turn number) and adds `entries[].items` (`{number, role, content,
     tool_call, tool_result}`). `entries[].messages` stays, deprecated, until 0.41.
@@ -31,7 +34,8 @@ inline messages and tool output.
     (`"N.K"` for an item hit, `null` for a turn hit); its `Open:` command uses `--around N`
     or `--expand N.K`.
   - **Search index:** the native search index bumps to schema v3 (`native-search-v3.sqlite3`)
-    and removes older `native-search-v*.sqlite3` files automatically.
+    and removes older `native-search-v*.sqlite3` files automatically. Running two Meridian
+    builds side by side against the same project will rebuild each other's search index.
 - **What to do.** Use `--expand N` / `--expand N.K` instead of `--tools --no-truncate` to
   inspect a turn's tool traffic and mid-turn injected messages. Update scripts that read
   `session log --format json` to read `entries[].items` before 0.41 removes `entries[].messages`.

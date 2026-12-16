@@ -35,7 +35,8 @@ command:
 - `--expand N` pages through turn N's numbered items (`N.K`: earlier messages, tool calls,
   mid-turn injected messages) within 8 KB.
 - `--expand N.K` prints one item in full (whole tool input and output, or whole message).
-- `--tools` lists only tool calls in the page's turn range, one line each (`N.K verb target`).
+- `--tools` lists only tool calls (whole session by default, or the given range), paged within
+  8 KB, one line each (`N.K verb target`).
 
 To see what the human decided, list their turns, then read one beside the reply it answered:
 

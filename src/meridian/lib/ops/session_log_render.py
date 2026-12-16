@@ -1,8 +1,8 @@
 """The ``session log`` text page: turns on the default page, items inside ``--expand``.
 
-Each turn's last message is printed whole; pages fit ``PAGE_BUDGET`` by choosing fewer turns
-or items rather than cutting message text (except compaction summaries not at the start of a
-page). Navigation lives in the header so an MCP reader that cuts off at ~10 KB keeps commands.
+Each turn (including compaction summaries) is printed whole; pages fit ``PAGE_BUDGET`` by
+choosing fewer turns or items rather than cutting text. Navigation lives in the header so an
+MCP reader that cuts off at ~10 KB keeps commands.
 """
 
 from __future__ import annotations
@@ -14,9 +14,6 @@ from typing import Protocol
 
 from meridian.lib.harness.transcript import INJECTED_ROLE, ToolCall
 
-SETUP_PREVIEW_BYTES = 600
-# A cut at a line end is kept when it keeps at least this share of the limit.
-_LINE_CUT_SHARE = 0.6
 _TOOL_SUMMARY_MAX_ITEMS = 5
 _TOOL_SUMMARY_DETAIL_MAX_CHARS = 60
 _TOOL_LINE_MAX_CHARS = 200
@@ -89,19 +86,6 @@ def readable_text(display: Readable) -> Readable:
         return re.sub(r"\n{3,}", "\n\n", display(text.replace("\r\n", "\n"))).strip()
 
     return readable
-
-
-def cut_text(text: str, limit: int) -> tuple[str, int]:
-    """``text`` cut to ``limit`` UTF-8 bytes, and the number of characters it left out."""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= limit:
-        return text, 0
-    shown = encoded[:limit].decode("utf-8", errors="ignore")
-    line_end = shown.rfind("\n")
-    if line_end >= 0 and len(shown[:line_end].encode("utf-8")) >= limit * _LINE_CUT_SHARE:
-        shown = shown[:line_end]
-    shown = shown.rstrip()
-    return shown, len(text) - len(shown)
 
 
 def _plural(count: int, singular: str, plural: str) -> str:
@@ -209,16 +193,34 @@ def render_item_block(
         return "\n".join(lines)
 
     if item.tool_call is not None:
-        max_chars = None if whole else _TOOL_LINE_MAX_CHARS
-        header = f"[{item.number}] {format_tool_call(item.tool_call, max_detail_chars=max_chars)}"
-        lines = [header]
-        if item.tool_result is not None:
-            if whole:
+        if whole:
+            compact_body = " ".join(item.tool_call.body.split())
+            raw_input = item.tool_call.input
+            if raw_input and raw_input != compact_body:
+                header = (
+                    f"[{item.number}] "
+                    f"{format_tool_call(item.tool_call, max_detail_chars=_TOOL_LINE_MAX_CHARS)}"
+                )
+                lines = [header, "Input:", *_indent_block(raw_input), "Output:"]
+                if item.tool_result is not None:
+                    lines.extend(_indent_block(readable(item.tool_result)))
+                else:
+                    lines.append("  (no result)")
+                return "\n".join(lines)
+            header = f"[{item.number}] {format_tool_call(item.tool_call, max_detail_chars=None)}"
+            lines = [header]
+            if item.tool_result is not None:
                 lines.extend(_indent_block(readable(item.tool_result)))
             else:
-                lines.extend(_collapsed_tool_result(item.tool_call, item.tool_result, readable))
-        elif whole:
-            lines.append("  (no result)")
+                lines.append("  (no result)")
+            return "\n".join(lines)
+        header = (
+            f"[{item.number}] "
+            f"{format_tool_call(item.tool_call, max_detail_chars=_TOOL_LINE_MAX_CHARS)}"
+        )
+        lines = [header]
+        if item.tool_result is not None:
+            lines.extend(_collapsed_tool_result(item.tool_call, item.tool_result, readable))
         return "\n".join(lines)
 
     if item.tool_result is not None:
@@ -300,8 +302,6 @@ def render_turn_block(
     *,
     readable: Readable,
     expand_command: str,
-    open_setup_command: str,
-    whole_setup: bool,
     full: bool,
     raw: bool,
 ) -> str:
@@ -316,15 +316,8 @@ def render_turn_block(
     if turn.kind == "setup":
         body = readable(turn.content)
         lines = [heading]
-        if whole_setup:
-            if body:
-                lines.append(body)
-        else:
-            shown, omitted = cut_text(body, SETUP_PREVIEW_BYTES)
-            if shown:
-                lines.append(shown)
-            if omitted:
-                lines.append(f"[+{omitted:,} chars: {open_setup_command}]")
+        if body:
+            lines.append(body)
         injected_count = sum(
             1 for it in turn.items if it.role == INJECTED_ROLE and readable(it.content)
         )
@@ -435,11 +428,9 @@ def render_log_page(page: LogPage) -> str:
 
 
 __all__ = [
-    "SETUP_PREVIEW_BYTES",
     "LogPage",
     "RenderableItem",
     "RenderableTurn",
-    "cut_text",
     "format_tool_call",
     "readable_text",
     "render_item_block",

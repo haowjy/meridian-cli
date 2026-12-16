@@ -20,7 +20,7 @@ from meridian.cli.utils import cli_project_root_posix
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.depth import is_managed_meridian_session
 from meridian.lib.extensions.registry import get_command_registry
-from meridian.lib.ops.session_render import DEFAULT_AROUND_ENTRIES, DEFAULT_PAGE_ENTRIES
+from meridian.lib.ops.session_render import DEFAULT_PAGE_ENTRIES
 from meridian.lib.platform.python_module import module_argv
 
 if TYPE_CHECKING:
@@ -220,7 +220,7 @@ def _session_log(
         Parameter(
             name="--around",
             help=(
-                f"Turn N with its neighbours (up to {DEFAULT_AROUND_ENTRIES} turns unless --limit)."
+                f"Turn N with its neighbours (up to {DEFAULT_PAGE_ENTRIES} turns unless --limit)."
             ),
         ),
     ] = None,
@@ -266,7 +266,10 @@ def _session_log(
         bool,
         Parameter(
             name="--tools",
-            help="List only tool calls in the page's turn range, one line each, numbered N.K.",
+            help=(
+                "List only tool calls (whole session by default, or the given range), "
+                "one line each, numbered N.K."
+            ),
         ),
     ] = False,
     no_truncate: Annotated[

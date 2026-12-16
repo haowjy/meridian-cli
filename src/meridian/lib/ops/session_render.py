@@ -7,7 +7,6 @@ from collections.abc import Callable, Sequence
 from typing import Generic, NamedTuple, TypeVar
 
 DEFAULT_PAGE_ENTRIES = 8
-DEFAULT_AROUND_ENTRIES = 5
 PAGE_BUDGET = 8000
 
 _T = TypeVar("_T")
@@ -37,8 +36,6 @@ class WindowRequest(NamedTuple):
             return self.tail
         if self.limit is not None:
             return self.limit
-        if self.around_ordinal is not None and self.from_ordinal is None:
-            return DEFAULT_AROUND_ENTRIES
         return DEFAULT_PAGE_ENTRIES
 
 
@@ -46,8 +43,9 @@ class PageWindow(NamedTuple, Generic[_T]):
     elements: tuple[_T, ...]
     # The turn/item the reader asked for; None on a full page.
     focus: int | None
-    has_previous: bool
-    has_next: bool
+    # Exact ordinal of the first element dropped on each side, or None when at the edge.
+    previous_ordinal: int | None
+    next_ordinal: int | None
 
 
 def select_page_window(
@@ -58,6 +56,7 @@ def select_page_window(
     byte_size: Callable[[_T], int] | None = None,
     budget: int | None = None,
     skip_zero_at_tail: bool = False,
+    zero_has_content: bool = False,
     unbounded_count: bool = False,
 ) -> PageWindow[_T]:
     """Select a contiguous window of ``elements`` in ordinal order.
@@ -68,12 +67,20 @@ def select_page_window(
     ``--expand N``.
     """
     if not elements:
-        return PageWindow((), None, False, False)
+        return PageWindow((), None, None, None)
     if request.full:
-        return PageWindow(tuple(elements), None, False, False)
+        return PageWindow(tuple(elements), None, None, None)
 
     ordinals = [ordinal(el) for el in elements]
     use_budget = budget is not None and byte_size is not None
+    # Offer turn [0] via Earlier: only when it has content (real system prompt or items).
+    first_nav = 0 if (zero_has_content or ordinals[:1] != [0]) else 1
+
+    def prev_ord(lo_idx: int) -> int | None:
+        return ordinals[lo_idx - 1] if lo_idx > first_nav else None
+
+    def next_ord(hi_idx: int) -> int | None:
+        return ordinals[hi_idx] if hi_idx < len(elements) else None
 
     def measure(idx: int) -> int:
         assert byte_size is not None
@@ -118,8 +125,8 @@ def select_page_window(
         return PageWindow(
             elements=tuple(elements[lo:hi]),
             focus=ordinals[center],
-            has_previous=lo > 0,
-            has_next=hi < len(elements),
+            previous_ordinal=prev_ord(lo),
+            next_ordinal=next_ord(hi),
         )
 
     if request.from_ordinal is not None:
@@ -130,7 +137,7 @@ def select_page_window(
             else len(elements)
         )
         if start >= hard_end:
-            return PageWindow((), None, False, False)
+            return PageWindow((), None, None, None)
         effective_max = None if request.before_ordinal is not None else max_count
         end = start
         used = 0
@@ -146,14 +153,14 @@ def select_page_window(
         return PageWindow(
             elements=tuple(elements[start:end]),
             focus=ordinals[start],
-            has_previous=start > 0,
-            has_next=end < len(elements),
+            previous_ordinal=prev_ord(start),
+            next_ordinal=next_ord(end),
         )
 
     if request.before_ordinal is not None:
         end = bisect_left(ordinals, request.before_ordinal)
         if end <= 0:
-            return PageWindow((), None, False, False)
+            return PageWindow((), None, None, None)
         start = end
         used = 0
         while start > 0:
@@ -168,15 +175,15 @@ def select_page_window(
         return PageWindow(
             elements=tuple(elements[start:end]),
             focus=ordinals[end - 1],
-            has_previous=start > 0,
-            has_next=end < len(elements),
+            previous_ordinal=prev_ord(start),
+            next_ordinal=next_ord(end),
         )
 
     # Default / --tail: newest elements back to max_count while fitting budget.
-    top = 1 if (skip_zero_at_tail and ordinals[:1] == [0]) else 0
+    top = 1 if (skip_zero_at_tail and ordinals[:1] == [0] and len(elements) > 1) else 0
     end = len(elements)
     if top >= end:
-        return PageWindow((), None, False, False)
+        return PageWindow((), None, None, None)
     start = end
     used = 0
     while start > top:
@@ -191,8 +198,8 @@ def select_page_window(
     return PageWindow(
         elements=tuple(elements[start:end]),
         focus=ordinals[end - 1],
-        has_previous=start > top,
-        has_next=False,
+        previous_ordinal=prev_ord(start),
+        next_ordinal=None,
     )
 
 
@@ -201,7 +208,6 @@ def showing_range(first: int, last: int, *, prefix: str = "") -> str:
 
 
 __all__ = [
-    "DEFAULT_AROUND_ENTRIES",
     "DEFAULT_PAGE_ENTRIES",
     "PAGE_BUDGET",
     "PageWindow",

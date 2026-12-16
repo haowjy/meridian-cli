@@ -138,7 +138,7 @@ meridian session log p12                 # newest turns (up to 8), in 8 KB
 meridian session log c30 --around 24     # turn 24 and its neighbours
 meridian session log c30 --expand 25     # turn 25's items (earlier messages, tool calls)
 meridian session log c30 --expand 25.2   # item 25.2 in full (whole tool input and output)
-meridian session log c30 --tools         # tool calls in the page's turn range
+meridian session log c30 --tools         # tool calls across the session (or a given range)
 meridian session log c30 --user          # only what the user said
 ```
 
@@ -162,8 +162,10 @@ when a report exists.
 
 Turns are numbered once across the whole session, so turn 24 is turn 24 on every page and in
 `meridian session search`. A page runs back across a compaction like any other turn, and the
-compaction's summary is a setup turn of its own (printed whole when a page starts at it, cut
-with an open command elsewhere). The header lists where each compaction starts:
+compaction's summary is a setup turn of its own that always prints whole (if a summary is too
+large to fit alongside the focus turn, the page drops it rather than cutting it, and `Earlier:`
+or `Later:` lands on it). Out-of-range turn or item numbers clamp to the nearest turn or item
+with a one-line note instead of failing. The header lists where each compaction starts:
 
 ```text
 # Session c30
@@ -178,7 +180,7 @@ and `--segment N --full` read only that segment.
 | Flag | Gives |
 | --- | --- |
 | `--tail N` | Up to the last N turns (bare `--tail`: 8), within 8 KB |
-| `--around N` | Turn N with its neighbours: up to 5 turns (or `--limit M`), filled outward within 8 KB |
+| `--around N` | Turn N with its neighbours: up to 8 turns (or `--limit M`), filled outward within 8 KB |
 | `--from N` | Turns from N on (items with `--expand`): up to 8, or `--limit M`. With `--before B`, the range N to B-1 |
 | `--before N` | Turns ending just before N (items with `--expand`); the header's `Earlier:` command uses it |
 | `--limit M` | Maximum turns (or items with `--expand`) the window holds; alone, up to the last M |
@@ -186,7 +188,7 @@ and `--segment N --full` read only that segment.
 | `--expand N.K` | Item `N.K` in full: whole tool input and whole tool output, or whole message |
 | `--segment N` | Jump to segment N's start (`previous` and `current` work too) |
 | `--user` | Only the user's turns, with the same turn numbers |
-| `--tools` | List only tool calls in the page's turn range, one line each, numbered `N.K` |
+| `--tools` | List only tool calls (whole session by default, or the given range), paged within 8 KB, numbered `N.K` |
 | `--no-truncate` | Drop the 8 KB page budget: print every turn or item asked for |
 | `--full` | The whole session (or `--segment`) with every turn expanded: for a file or a pipe |
 | `--raw` | Raw transcript content per item with `N.K` labels and metadata |
