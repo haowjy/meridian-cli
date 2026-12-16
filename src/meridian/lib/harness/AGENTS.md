@@ -159,7 +159,10 @@ out under `approval: never` for interactive launches. Headless ask rules become 
 `--agent-tool-rules`, so the agent's current profile rules apply.
 
 agy registers launch and process ports. Its stream connection uses managed stdio;
-`agy/events.py` owns outcome, report and cumulative usage extraction. The native task
+`agy/events.py` owns outcome, report and cumulative usage extraction. `init.permission_mode`
+reports agy's approval policy (`request-review`, or `always-proceed` under
+`--dangerously-skip-permissions`), never `"auto"`; `AgyFold.fold_stderr` detects `--mode auto`
+fallback from agy's stderr warning instead. The native task
 source holds the shared drain until every stdin line has a result, including messages
 posted mid-turn. Meridian children use the shared descendant hold and wake-up path.
 `_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption and notices
