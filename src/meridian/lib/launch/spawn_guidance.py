@@ -84,9 +84,9 @@ the open question. State what the spawn may edit.
 
 Choose each spawn's model from the agent's list by the kind of task, using
 each model's notes (`meridian spawn subagents NAME`); the default fits when no
-note points elsewhere. Brief a model the way its notes say (`meridian mars
-models prompting MODEL`). Say which model you chose and why. To get more
-depth, change the model, not the agent."""
+note points elsewhere. Brief the model you chose for what its notes say it is
+like, and say which model you chose and why. To get more depth, change the
+model, not the agent."""
 
 _PRIMARY_WAIT_BULLET = """\
 - Collect spawn results with
