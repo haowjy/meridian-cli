@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.40.4] - 2026-12-16
+
+### Changed
+- `meridian spawn subagents` no longer shows reasoning effort: the first line names the model and harness, and the model rows show the model, its role and what it is for. Agent profiles set effort; `--format json` still reports it.
+
 ## [0.40.3] - 2026-12-16
 
 ### Changed
