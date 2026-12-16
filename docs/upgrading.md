@@ -41,8 +41,9 @@ These removals complete deprecations whose one-minor warning window has passed:
     `MERIDIAN_HOME` if set) and delete them from project, local, and override config files.
   - **What you see if you still use the old form:** `meridian hooks list`, `meridian hooks check`,
     and `meridian hooks run` exit 1 with
-    `Invalid hook config '<source>': command hooks load only from user config; move this row to '<path>'`.
-    Runtime dispatch still excludes those rows while running valid rows. See [Hooks](hooks.md).
+    `hook '<name>': Invalid hook config '<source>': command hooks load only from user config; move this row to '<path>'.`
+    Spawns and sessions still start: runtime dispatch skips those rows, runs the valid ones, and
+    prints the same message as a warning on stderr. See [Hooks](hooks.md).
 - **`meridian spawn rearm` requires `--reason` or `--reason-file`.**
   - **What was removed:** bare `meridian spawn rearm` without a reason (deprecated in 0.20.0).
   - **What to use:** pass `--reason "..."` or `--reason-file PATH` (or `-` for stdin).

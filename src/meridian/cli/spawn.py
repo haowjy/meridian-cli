@@ -1581,7 +1581,10 @@ def _spawn_rearm(
         str | None,
         Parameter(
             name="--reason",
-            help="Why this spawn stays. Stored with the rearm and shown in `spawn show`.",
+            help=(
+                "Why this spawn stays; required, here or with --reason-file. Stored with "
+                "the rearm and shown in `spawn show`."
+            ),
         ),
     ] = None,
     reason_file: Annotated[

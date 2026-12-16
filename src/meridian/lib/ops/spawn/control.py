@@ -353,20 +353,11 @@ def spawn_rearm_sync(
     sink: OutputSink | None = None,
     prepared: RuntimeWriteContext | None = None,
 ) -> SpawnActionOutput:
-    reason = payload.reason.strip()
-    if not reason:
-        return SpawnActionOutput(
-            command="spawn.rearm",
-            status="failed",
-            message="reason is empty",
-            error="reason is empty",
-            exit_code=1,
-        )
     return _spawn_signal_sync(
         payload,
         kind="rearm",
         command="spawn.rearm",
-        rearm=RearmRequest(long=payload.long, reason=reason),
+        rearm=RearmRequest(long=payload.long, reason=payload.reason),
         ctx=ctx,
         sink=sink,
         prepared=prepared,

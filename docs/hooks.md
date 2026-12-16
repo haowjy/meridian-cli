@@ -34,9 +34,9 @@ prints the outcome and exit code, and the command received the sample payload on
 **Command hooks load only from `~/.meridian/config.toml`** (under `MERIDIAN_HOME` if set).
 A `command` row in a project's `meridian.toml` or `meridian.local.toml`, or in a file
 named by `--config` or `MERIDIAN_CONFIG`, is a config error: `hooks list`, `hooks check`
-and `hooks run` fail naming the row and your user config path, and runtime dispatch drops
-it while running valid rows. Hooks run outside the harness sandbox, so a row a
-sandboxed session or a `git pull` could write would run shell commands as you. A project
+and `hooks run` fail naming the row and your user config path, and spawns and sessions
+skip it with that message on stderr while running valid rows. Hooks run outside the
+harness sandbox, so a row a sandboxed session or a `git pull` could write would run shell commands as you. A project
 file can still hold a `builtin` row (the only builtin is `notify`; see
 [notifications](notifications.md)).
 

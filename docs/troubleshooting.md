@@ -205,7 +205,7 @@ a config error (`meridian hooks check` reports it). Package agents and models be
 
 ## A hook does not run
 
-- `meridian hooks check` reports invalid rows, including command hooks placed outside `~/.meridian/config.toml`, and `meridian hooks list` shows the loaded rows.
+- `meridian hooks check` reports invalid rows, including command hooks placed outside `~/.meridian/config.toml`, and `meridian hooks list` shows every hook once none is invalid.
 - **Codex** runs a project's hooks only in a trusted project, and asks you to review new or moved
   handlers with `/hooks`.
 - **An invalid hook in a dependency:** Mars keeps the last good install and warns
