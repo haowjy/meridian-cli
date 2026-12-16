@@ -15,7 +15,8 @@
   segment fields on `SessionLogOutput` (`segment_index`, `segment_entries`, `segment_label`,
   `previous_segment_command`, `next_segment_command`) in 0.41; `--from A --before B` replaces it.
 - `session_log.py`, `cli/session_cmd.py`, `cli/argv_normalization.py`: remove the deprecated
-  `--tail` flag (`SessionLogInput.tail`, `_map_deprecated_tail`, hidden CLI parameter, and
+  `--tail` flag (`SessionLogInput.tail`, `_tail_as_limit`, its warning in `select_session_log_window`,
+  the hidden CLI parameter, and
   `normalize_session_log_tail` with its calls in `canonicalize_argv`) in 0.41; `--limit`
   replaces it.
 - `session_log.py`, `cli/session_cmd.py`: remove the deprecated `--full` flag

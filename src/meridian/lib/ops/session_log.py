@@ -270,8 +270,8 @@ def _validate_request_bounds(
             raise ValueError("--from A --before B needs A less than B.")
 
 
-def _map_deprecated_tail(payload: SessionLogInput) -> SessionLogInput:
-    """Map deprecated ``--tail N`` (and bare ``--tail``) onto ``--limit``."""
+def _tail_as_limit(payload: SessionLogInput) -> SessionLogInput:
+    """Map deprecated ``--tail N`` (and bare ``--tail``) onto ``--limit N``."""
     if payload.tail is None:
         return payload
     if payload.tail < 1:
@@ -285,16 +285,12 @@ def _map_deprecated_tail(payload: SessionLogInput) -> SessionLogInput:
         raise ValueError(
             "--tail reads the end of the session; drop it to use --from, --before or --around."
         )
-    print(
-        f"meridian: --tail is deprecated and will be removed in 0.41.0; "
-        f"use --limit {payload.tail} (or omit for the default page).",
-        file=sys.stderr,
-    )
     return payload.model_copy(update={"tail": None, "limit": payload.tail})
 
 
 def _validate_window(payload: SessionLogInput) -> None:
     """Usage errors, each naming the fix; checked before the transcript is read."""
+    payload = _tail_as_limit(payload)
     expand_spec = _parse_expand(payload.expand) if payload.expand is not None else None
     if expand_spec is not None:
         if payload.user or payload.tools or payload.full:
@@ -313,11 +309,11 @@ def _validate_window(payload: SessionLogInput) -> None:
             raise ValueError(
                 "--expand N.K prints one item whole; drop --limit, --from, --before and --around."
             )
-    if payload.segment is not None and not payload.segment.strip().isdigit():
-        raise ValueError(
-            "--segment is deprecated and no longer accepts names like current/previous; "
-            "use --from A --before B (compaction turns are in the header)."
-        )
+    if payload.segment is not None and not (
+        payload.segment.strip().isdigit()
+        or payload.segment.strip().lower() in ("current", "previous")
+    ):
+        raise ValueError("--segment takes current, previous or a segment number.")
     if payload.raw and expand_spec is None:
         raise ValueError(
             "--raw only works with --expand N or --expand N.K "
@@ -344,41 +340,59 @@ def _map_deprecated_segment(
     parsed: ParsedSessionTranscript,
     payload: SessionLogInput,
 ) -> SessionLogInput:
-    """Map deprecated ``--segment S`` onto ``--from <start of S> --before <start of S+1>``."""
+    """Map deprecated ``--segment S`` onto the range from S's start to the next compaction.
+
+    With ``--tail N`` it was the segment's newest N turns (``--before <end> --limit N``), with
+    ``--limit N`` its first N (``--from <start> --limit N``); a position ignores the scope.
+    """
     if payload.segment is None:
         return payload
     starts = parsed.segment_starts
     if not starts:
         raise ValueError("--segment: this session has no turns.")
-    seg = int(payload.segment.strip())
+    name = payload.segment.strip().lower()
+    if name == "current":
+        seg = len(starts) - 1
+    elif name == "previous":
+        if len(starts) < 2:
+            raise ValueError("No previous segment: this session has no compaction.")
+        seg = len(starts) - 2
+    else:
+        seg = int(name)
     if seg >= len(starts):
         raise ValueError(f"Segment {seg} out of range (available: 0-{len(starts) - 1})")
     start = starts[seg]
-    if (
-        seg == 0
-        and start == 0
-        and _is_empty_setup_zero(parsed.entries[0])
-        and len(parsed.entries) > 1
-    ):
+    if seg == 0 and _is_empty_setup_zero(parsed.entries[0]) and len(parsed.entries) > 1:
         start = 1
     end = starts[seg + 1] if seg + 1 < len(starts) else None
-    replacement = f"--from {start} --before {end}" if end is not None else f"--from {start}"
+    updates: dict[str, object] = {"segment": None}
+    positioned = any(
+        v is not None
+        for v in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
+    )
+    if not positioned:
+        if payload.tail is not None:
+            updates.update(tail=None, limit=payload.tail, before_ordinal=end)
+        elif payload.limit is not None:
+            updates.update(from_ordinal=start)
+        else:
+            updates.update(from_ordinal=start, before_ordinal=end)
+    mapped = payload.model_copy(update=updates)
+    replacement = " ".join(
+        f"{flag} {value}"
+        for flag, value in (
+            ("--from", mapped.from_ordinal),
+            ("--before", mapped.before_ordinal),
+            ("--around", mapped.around_ordinal),
+            ("--limit", mapped.limit),
+        )
+        if value is not None
+    )
     print(
         f"meridian: --segment is deprecated and will be removed in 0.41.0; use {replacement}.",
         file=sys.stderr,
     )
-    if any(
-        v is not None
-        for v in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
-    ):
-        return payload.model_copy(update={"segment": None})
-    return payload.model_copy(
-        update={
-            "segment": None,
-            "from_ordinal": start,
-            "before_ordinal": end,
-        }
-    )
+    return mapped
 
 
 def _map_deprecated_full(
@@ -1263,8 +1277,13 @@ def select_session_log_window(
     payload: SessionLogInput,
 ) -> SessionLogOutput:
     """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
-    payload = _map_deprecated_tail(payload)
-    payload = _map_deprecated_segment(parsed, payload)
+    if payload.tail is not None:
+        print(
+            f"meridian: --tail is deprecated and will be removed in 0.41.0; "
+            f"use --limit {payload.tail} (or omit for the default page).",
+            file=sys.stderr,
+        )
+    payload = _tail_as_limit(_map_deprecated_segment(parsed, payload))
     payload = _map_deprecated_full(parsed, payload)
     if payload.expand is not None:
         if not parsed.entries:
@@ -1283,7 +1302,6 @@ def session_log_sync(
     ctx: RuntimeContext | None = None,
 ) -> SessionLogOutput:
     _ = ctx
-    payload = _map_deprecated_tail(payload)
     _validate_window(payload)  # before the read: bad flags never cost a transcript parse
     parsed = read_session_transcript(
         ref=payload.ref,
