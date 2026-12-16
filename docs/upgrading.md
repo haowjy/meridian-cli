@@ -4,6 +4,43 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 ## 0.41.0
 
+### Built-in agents outrank package and user-level agents (Mars 0.49.0)
+
+Meridian requires `mars-agents==0.49.0`. No action is needed unless you want a package's or your
+own `~/.mars` copy of `explorer`, `session-miner`, or `web-researcher` to win over Meridian's
+built-in copy.
+
+- **What changed.**
+  - **Built-in agents win over packages and `~/.mars`:** Meridian's built-in `explorer`,
+    `session-miner`, `web-researcher`, and `inbox-router` now outrank installed package agents
+    (such as `meridian-base`'s `explorer`, `session-miner`, and `web-researcher`) and user-level
+    (`~/.mars`) agents of the same name, both in spawn lookup and in what `meridian mars sync`
+    writes to targets. The precedence order for agents is now: the project's own files
+    (`.mars-src/agents/`, or a file committed in a target folder), then Meridian's built-ins, then
+    project packages, then `~/.mars`. Skills, hooks, and MCP servers keep packages first.
+  - **Model-less built-in runs by default:** a project whose packages ship `explorer`,
+    `session-miner`, or `web-researcher` now runs Meridian's model-less built-in instead (using
+    the model your config gives it, or the harness default), unless `spawn.builtin_agents = false`.
+  - **`.claude`-only projects gain built-ins on sync:** `meridian mars sync` now writes
+    Meridian's built-in agents into every harness target (such as `.claude/agents/`), not only
+    `.agy/agents/`. `mars.lock` stays identical with and without Meridian.
+  - **User-level and committed files:** a user-level (`~/.mars`) agent with one of those names
+    loses to the built-in. A project that committed `.claude/agents/<name>.md` keeps its file,
+    lookup serves the committed copy, and `meridian mars sync` warns once per name.
+- **What to do.**
+  - To bring back a package's or your own `~/.mars` copy of `explorer`, `session-miner`, or
+    `web-researcher` everywhere, run `meridian config set spawn.builtin_agents false` (or set
+    `[spawn] builtin_agents = false` in `meridian.toml` or `~/.meridian/config.toml` and run
+    `meridian mars sync`).
+  - In `.claude`-only projects, run `meridian mars sync` when you want the built-in agents
+    written to `.claude/agents/`.
+- **Why.** Meridian's built-in agents match the commands and flags of the installed Meridian
+  version, whereas a package copy could go stale and previously shadowed the built-in. Writing the
+  built-ins to every harness target keeps what Claude's own subagent tool reads aligned with what
+  `meridian spawn` launches.
+
+See [Built-in agents](reference/configuration.md#built-in-agents).
+
 ### Deprecated `session log` flags and JSON fields removed
 
 No action is needed unless a script or saved note passes `--tail`, `--segment`, or `--full`

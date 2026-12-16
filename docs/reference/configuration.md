@@ -263,13 +263,19 @@ and its recorded diff valid, or the launch stops. The restore target is `/`, whi
 
 ### Built-in agents
 
-Meridian ships `explorer`, `session-miner` and `web-researcher` for delegation without a
-package. They use `default_model` or the harness's default, unless you set a model for that
-agent. See [choosing the agent and model](../spawning.md#choose-the-agent-and-model) for a
-per-agent overlay example.
+Meridian ships `explorer`, `session-miner` and `web-researcher` for delegation. They have no pinned
+model and use `default_model` or the harness's default, unless you set a model for that agent. See
+[choosing the agent and model](../spawning.md#choose-the-agent-and-model) for a per-agent overlay
+example.
 
-To turn them off, for example because your own agents cover the same jobs and you don't want
-sessions offered a second set, set `builtin_agents = false`:
+Built-in agents outrank installed package agents and user-level (`~/.mars`) agents of the same
+name, both in spawn lookup and in what `meridian mars sync` writes to every harness target
+(`.claude/agents/`, `.agy/agents/`, etc.). Only the project's own files (`.mars-src/agents/`, or
+a file committed in a target folder) outrank them.
+
+To turn them off — because you want a package's or your own `~/.mars` copy of one of those names,
+or because your own agents cover the same jobs and you don't want sessions offered a second set —
+set `builtin_agents = false`:
 
 ```toml
 # ~/.meridian/config.toml for every project, or meridian.toml for one
@@ -280,19 +286,22 @@ builtin_agents = false
 Or run `meridian config set spawn.builtin_agents false`, which also runs `meridian mars sync`
 so the change reaches the project's agent files at once, or set
 `MERIDIAN_SPAWN_BUILTIN_AGENTS=false` for one shell. With it off, Meridian's three profiles are
-gone everywhere: `meridian spawn subagents --all` doesn't list them, `meridian spawn -a explorer`
-fails with "agent `explorer` not found", and `meridian mars sync` removes them from `.agy/agents/`.
+excluded everywhere: if no package or user-level agent has that name, `meridian spawn subagents --all`
+doesn't list it, `meridian spawn -a explorer` fails with "agent `explorer` not found", and
+`meridian mars sync` removes it from target agent folders (`.claude/agents/`, `.agy/agents/`, etc.).
+If a package or `~/.mars` defines an agent of that name, turning `builtin_agents` off brings that
+copy back in lookup, `meridian spawn subagents`, and every target folder on `meridian mars sync`.
 When you edit either file by hand or set the variable, run `meridian mars sync` yourself. If
 the sync `config set` runs fails, the setting is still saved and a warning names the command to
 run again.
 A session with no `subagents:` list is told to run `meridian spawn subagents --all` instead of being
-offered them by name. An agent of the same name that you or a package define still lists, spawns
-and syncs, with the setting on or off.
+offered them by name. A project's own `.mars-src/agents/` or committed target file of the same name
+still lists, spawns and syncs, with the setting on or off.
 
 The setting leaves `inbox-router` alone, since meridian-comms routes the inbox through it by name,
 and it leaves Meridian's skills alone. It is unrelated to `[harness.<h>] allow_builtin_agents`,
 which is about a harness's own subagent feature. Mars remembers the setting from the last
-`meridian mars sync`, so a plain `mars sync` run without Meridian keeps the three out of `.agy/`
+`meridian mars sync`, so a plain `mars sync` run without Meridian keeps the three excluded
 until a `meridian mars sync` with the setting on brings them back.
 
 ### The inbox router
@@ -309,7 +318,7 @@ harness = "codex"
 effort = "low"
 ```
 
-They apply to every launch of an agent named `inbox-router`, including a package or project agent
+They apply to every launch of an agent named `inbox-router`, including a project's own agent
 of that name that replaces the built-in one, and they rank below `--model`, `--harness`, `--effort`
 and their `MERIDIAN_*` variables and above the profile and a Mars `[agents.inbox-router]` overlay.
 A `--model` or `MERIDIAN_MODEL` drops the `harness` set here, since it was chosen for another model.

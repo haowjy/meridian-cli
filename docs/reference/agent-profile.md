@@ -8,10 +8,12 @@ Meridian reads profiles from `.mars/agents/*.md`, which `meridian mars sync` com
 packages and your own `.mars-src/agents/`. Never edit that directory; change the source or use an
 overlay. `meridian mars list` shows the installed agents and skills (`--json` for scripts).
 
-Mars looks a name up in the project's `.mars/agents/` (a sync fills it from the project's packages
-and your user-level ones), or outside a project in the Mars user level's store, then among the
-profiles built into Meridian. A package or project agent with a built-in profile's name replaces
-it. The built-in subagents are `explorer`, `session-miner` and `web-researcher`; see
+Mars looks an agent name up across the project's own files (`.mars-src/agents/`, or a file
+committed in a target folder), then the profiles built into Meridian, then installed project
+packages, then the Mars user level (`~/.mars`). A project's own agent with a built-in profile's
+name replaces it; otherwise Meridian's built-in wins over a package or user-level copy unless
+`spawn.builtin_agents = false`. The built-in subagents are `explorer`, `session-miner` and
+`web-researcher`; see
 [when to use each](../spawning.md#choose-the-agent-and-model).
 The separate `inbox-router` profile is what the
 [meridian-comms](https://github.com/haowjy/meridian-comms) router starts to decide where an inbox

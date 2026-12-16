@@ -37,8 +37,10 @@ from meridian.lib.platform import get_home_path
 # whose ``build launch-bundle`` accepts ``--inherited-{model,harness,effort,approval,sandbox}``
 # and ranks them below the agent's profile and overlay. 0.47.7 is the first whose
 # ``build launch-bundle`` accepts ``--inherited-rank`` (ranking inherited settings
-# ``above-profile`` or ``below-profile``).
-MARS_MIN_VERSION = "0.47.7"
+# ``above-profile`` or ``below-profile``). 0.49.0 is the first whose host bundle agents
+# outrank installed package and user-level agents of the same name and write to every
+# harness target on sync.
+MARS_MIN_VERSION = "0.49.0"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
@@ -180,7 +182,7 @@ def _provided_exclude_args(*, builtin_agents: bool) -> tuple[str, ...]:
 
 
 def provided_sync_args(*, builtin_agents: bool) -> tuple[str, ...]:
-    """A project sync's host layer: this build's bundle, for the targets no harness launches.
+    """A project sync's host layer: this build's bundle.
 
     Mars records the exclusions in ``.mars/machine.lock``, so a plain ``mars sync`` keeps them.
     """
@@ -193,7 +195,7 @@ def provided_sync_args(*, builtin_agents: bool) -> tuple[str, ...]:
 
 
 def mars_content_args(*, builtin_agents: bool) -> tuple[str, ...]:
-    """This build's bundle, after the layers Mars chose."""
+    """This build's bundle, with ``--exclude-provided`` when built-in agents are off."""
 
     return (
         "--provided-root",
