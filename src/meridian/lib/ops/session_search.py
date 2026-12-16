@@ -28,6 +28,7 @@ from meridian.lib.ops.session_transcript import (
     ParsedSessionTranscript,
     SessionLogRoute,
     build_session_log_command,
+    iter_search_units,
     read_session_transcript,
 )
 from meridian.lib.state.caller import same_runtime_root
@@ -76,6 +77,7 @@ class SessionSearchMatch(BaseModel):
     segment_start_message: int
     segment_end_message: int
     entry_ordinal: int
+    item: str | None = None
     role: str
     content_preview: str
     open_command: str
@@ -171,9 +173,10 @@ class SessionSearchOutput(BaseModel):
             )
         for match in self.matches:
             lines.append("")
+            location = f"item {match.item}" if match.item else f"turn {match.entry_ordinal}"
             lines.append(
                 f"--- {match.corpus} :: {match.chat_id} ({match.session_id}) "
-                f"entry {match.entry_ordinal} [segment {match.segment}, "
+                f"{location} [segment {match.segment}, "
                 f"messages {match.segment_start_message}-{match.segment_end_message}] "
                 f"[{match.role}] ---"
             )
@@ -182,10 +185,6 @@ class SessionSearchOutput(BaseModel):
             lines.append(match.content_preview)
             lines.append(f"Open: {match.open_command}")
         return "\n".join(lines)
-
-
-def _normalize_content(value: str) -> str:
-    return " ".join(value.split())
 
 
 def iter_session_subset_search(
@@ -287,13 +286,8 @@ def _matches_for_transcript(
     matches: list[SessionSearchMatch] = []
     if not transcript.search_ready:
         return matches
-    for entry in transcript.entries:
-        if entry.kind == "setup" and entry.is_placeholder:
-            continue
-        normalized_content = _normalize_content(entry.content)
-        if not normalized_content:
-            continue
-        if query_lower not in normalized_content.lower():
+    for unit in iter_search_units(transcript):
+        if query_lower not in unit.content.lower():
             continue
         matches.append(
             SessionSearchMatch(
@@ -301,27 +295,24 @@ def _matches_for_transcript(
                 chat_id=chat_id,
                 session_id=transcript.target.source.session_id,
                 source=transcript.target.source.source_label,
-                segment=entry.segment_index,
-                segment_start_message=entry.start_segment_message_index,
-                segment_end_message=entry.end_segment_message_index,
-                entry_ordinal=entry.ordinal,
-                role=entry.role,
-                content_preview=_build_preview(normalized_content, query=query),
-                open_command=_open_command(
-                    transcript.route, ordinal=entry.ordinal, kind=entry.kind, role=entry.role
-                ),
+                segment=unit.segment,
+                segment_start_message=unit.seg_start,
+                segment_end_message=unit.seg_end,
+                entry_ordinal=unit.ordinal,
+                item=unit.item,
+                role=unit.role,
+                content_preview=_build_preview(unit.content, query=query),
+                open_command=_open_command(transcript.route, ordinal=unit.ordinal, item=unit.item),
             )
         )
     return matches
 
 
-def _open_command(
-    route: SessionLogRoute, *, ordinal: int, kind: str | None, role: str | None
-) -> str:
-    """A match's entry as the focus of its page; tool traffic needs ``--tools`` to show."""
-    return build_session_log_command(
-        route, around_ordinal=ordinal, tools=kind == "interaction" and role != "user"
-    )
+def _open_command(route: SessionLogRoute, *, ordinal: int, item: str | None) -> str:
+    """Open an input turn or last assistant message with ``--around N``, else ``--expand N.K``."""
+    if item is not None:
+        return build_session_log_command(route, expand=item)
+    return build_session_log_command(route, around_ordinal=ordinal)
 
 
 def _search_single_target(payload: SessionSearchInput, *, query: str) -> SessionSearchOutput:
@@ -371,9 +362,7 @@ def _render_match(
     runtime_root: Path | None,
 ) -> SessionSearchMatch:
     chats = projection.scope(scope.chat_filter)[row.key]
-    command = _open_command(
-        SessionLogRoute("ref", chats[0]), ordinal=row.ordinal, kind=row.kind, role=row.role
-    )
+    command = _open_command(SessionLogRoute("ref", chats[0]), ordinal=row.ordinal, item=row.item)
     claimed = claim_root(chats[0])
     names_itself = claimed is not None and same_runtime_root(claimed, scope.runtime_root)
     if scope.runtime_root != runtime_root and not names_itself:
@@ -391,6 +380,7 @@ def _render_match(
         segment_start_message=row.seg_start or 0,
         segment_end_message=row.seg_end or 0,
         entry_ordinal=row.ordinal,
+        item=row.item,
         role=row.role or "",
         content_preview=_build_preview(row.content, query=query),
         open_command=command,

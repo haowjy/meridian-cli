@@ -195,27 +195,33 @@ def _session_log(
         int | None,
         Parameter(
             name="--tail",
-            help=f"The last N entries (bare --tail: {DEFAULT_PAGE_ENTRIES}). The default page.",
+            help=(
+                f"Up to the last N turns (bare --tail: {DEFAULT_PAGE_ENTRIES}), within 8 KB. "
+                "The default page."
+            ),
         ),
     ] = None,
     from_ordinal: Annotated[
         int | None,
         Parameter(
             name="--from",
-            help=(
-                "Entries from N on; the page is about entry N. With --before B, the range N to B-1."
-            ),
+            help=("Turns from N on (items with --expand). With --before B, the range N to B-1."),
         ),
     ] = None,
     before_ordinal: Annotated[
         int | None,
-        Parameter(name="--before", help="Entries ending just before N (what Earlier: prints)."),
+        Parameter(
+            name="--before",
+            help="Turns ending just before N (items with --expand; what Earlier: prints).",
+        ),
     ] = None,
     around_ordinal: Annotated[
         int | None,
         Parameter(
             name="--around",
-            help=f"Entry N with its neighbours ({DEFAULT_AROUND_ENTRIES} entries unless --limit).",
+            help=(
+                f"Turn N with its neighbours (up to {DEFAULT_AROUND_ENTRIES} turns unless --limit)."
+            ),
         ),
     ] = None,
     limit: Annotated[
@@ -223,8 +229,18 @@ def _session_log(
         Parameter(
             name="--limit",
             help=(
-                f"How many entries the window holds (default {DEFAULT_PAGE_ENTRIES}); "
-                "alone, the last N."
+                f"Maximum turns the window holds (default {DEFAULT_PAGE_ENTRIES}); "
+                "alone, up to the last N."
+            ),
+        ),
+    ] = None,
+    expand: Annotated[
+        str | None,
+        Parameter(
+            name="--expand",
+            help=(
+                "Expand turn N into its numbered items N.K (paged within 8 KB), "
+                "or print one item N.K in full (whole tool input and output)."
             ),
         ),
     ] = None,
@@ -243,31 +259,28 @@ def _session_log(
         bool,
         Parameter(
             name="--user",
-            help="Only the user's messages, with the same entry numbers.",
+            help="Only the user's turns, with the same turn numbers.",
         ),
     ] = False,
     tools: Annotated[
         bool,
         Parameter(
             name="--tools",
-            help=(
-                "Also show tool calls, their output and messages a plugin, hook, peer, Meridian "
-                "or the harness injected (labelled Injected)."
-            ),
+            help="List only tool calls in the page's turn range, one line each, numbered N.K.",
         ),
     ] = False,
     no_truncate: Annotated[
         bool,
         Parameter(
             name="--no-truncate",
-            help="Print every entry on the page whole, with tool output: no page budget.",
+            help="Drop the 8 KB page budget; print every turn or item asked for.",
         ),
     ] = False,
     full: Annotated[
         bool,
         Parameter(
             name="--full",
-            help="The whole session (or --segment), every entry whole: for a file or a pipe.",
+            help="The whole session (or --segment) with every turn expanded: for a file or a pipe.",
         ),
     ] = False,
     raw: Annotated[
@@ -275,7 +288,7 @@ def _session_log(
         Parameter(
             name="--raw",
             help=(
-                "Render everything, tools included, as raw transcript content with metadata "
+                "Render raw transcript content per item with N.K labels and metadata "
                 "(no readability cleanup)."
             ),
         ),
@@ -306,7 +319,7 @@ def _session_log(
             raise ValueError("--context and --limit both size the window; use --limit.")
         limit = context * 2 + 1
     if global_scope:
-        _deprecated("--global", "entry numbers are session-wide; drop it")
+        _deprecated("--global", "turn numbers are session-wide; drop it")
         if segment is not None:
             raise ValueError("--global cannot be combined with --segment.")
     if segment is not None and any(
@@ -314,13 +327,14 @@ def _session_log(
     ):
         _deprecated(
             "a position with --segment",
-            "entry numbers are session-wide, so pass the number a page prints, without --segment",
+            "turn numbers are session-wide, so pass the number a page prints, without --segment",
         )
     with _hint_gone_directory(file_path):
         output = session_log_sync(
             SessionLogInput(
                 ref=ref,
                 segment=segment,
+                expand=expand,
                 full=full,
                 tools=tools,
                 user=user,
@@ -606,14 +620,19 @@ def register_session_commands(app: App) -> None:
         command_help_epilogues={
             "meridian.session.log": (
                 "Examples:\n\n"
-                f"  meridian session log c123                 the last {DEFAULT_PAGE_ENTRIES} "
-                "entries, in about 8 KB\n\n"
-                "  meridian session log c123 --around 240    entry 240 and its neighbours\n\n"
+                f"  meridian session log c123                 newest turns "
+                f"(up to {DEFAULT_PAGE_ENTRIES}), in 8 KB\n\n"
+                "  meridian session log c123 --expand 25     "
+                "turn 25's items (messages, tool calls)\n\n"
+                "  meridian session log c123 --expand 25.2   "
+                "item 25.2 in full (whole tool input/output)\n\n"
+                "  meridian session log c123 --tools         "
+                "tool calls in the page's turn range\n\n"
                 "  meridian session log c123 --user          only what the user said\n\n"
-                "Entries are numbered once across the session. The entry a page is about gets\n"
-                "most of it; the others are previews, and each cut entry prints the command that\n"
-                "opens it. A spawn's report: meridian spawn report show p123. To find a term:\n"
-                "meridian session search TEXT c123.\n"
+                "Turns are numbered once across the session. Each turn prints its last message\n"
+                "whole, and pages fit 8 KB by showing fewer turns rather than cutting text.\n"
+                "Navigation is in the header. A spawn's report: meridian spawn report show p123.\n"
+                "To find a term: meridian session search TEXT c123.\n"
             ),
             "meridian.session.export": (
                 "Examples:\n\n"

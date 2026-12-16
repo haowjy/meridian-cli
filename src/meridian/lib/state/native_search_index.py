@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
 import time
 from collections.abc import Generator, Iterable
@@ -10,10 +12,10 @@ from pathlib import Path
 
 from meridian.lib.state.native_identity import NativeKey
 
-# Nothing removes an older version's file yet: a bump must add that (see history_index_gc.py).
-SCHEMA_VERSION = 1
-PARSER_VERSION = 8
+SCHEMA_VERSION = 2
+PARSER_VERSION = 9
 INDEX_FILENAME = f"native-search-v{SCHEMA_VERSION}.sqlite3"
+_OBSOLETE_INDEX_RE = re.compile(r"native-search-v(\d+)\.sqlite3(?:-wal|-shm|-journal)?")
 MINIMUM_SQLITE_VERSION = (3, 43, 0)
 
 
@@ -31,6 +33,27 @@ def discard_native_search_index(runtime_root: Path) -> None:
         Path(str(path) + suffix).unlink(missing_ok=True)
 
 
+def remove_obsolete_native_search_indexes(directory: Path) -> int:
+    """Remove older ``native-search-v*.sqlite3`` files (and WAL/SHM sidecars); return bytes."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return 0
+    freed = 0
+    for name in names:
+        match = _OBSOLETE_INDEX_RE.fullmatch(name)
+        if match is None or int(match[1]) >= SCHEMA_VERSION:
+            continue
+        candidate = directory / name
+        try:
+            size = candidate.stat().st_size
+            candidate.unlink(missing_ok=True)
+            freed += size
+        except OSError:
+            continue
+    return freed
+
+
 def sqlite_search_supported() -> bool:
     """Whether SQLite supports contentless FTS deletion (introduced in 3.43)."""
     return sqlite3.sqlite_version_info >= MINIMUM_SQLITE_VERSION
@@ -46,6 +69,7 @@ class TranscriptEntry:
     role: str | None = None
     kind: str | None = None
     is_placeholder: bool = False
+    item: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +84,7 @@ class SearchRow:
     role: str | None
     kind: str | None
     content: str
+    item: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +146,7 @@ class NativeSearchIndex:
         return db
 
     def _initialize(self) -> None:
+        remove_obsolete_native_search_indexes(self.path.parent)
         with closing(self._connect()) as db, db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='sources'").fetchone():
                 return
@@ -137,8 +163,9 @@ class NativeSearchIndex:
                 CREATE TABLE IF NOT EXISTS entries(
                   rowid INTEGER PRIMARY KEY,
                   source_id INTEGER NOT NULL REFERENCES sources ON DELETE CASCADE,
-                  ordinal INTEGER NOT NULL, segment INTEGER, seg_start INTEGER, seg_end INTEGER,
-                  role TEXT, kind TEXT, is_placeholder INTEGER NOT NULL, content TEXT NOT NULL);
+                  ordinal INTEGER NOT NULL, item TEXT, segment INTEGER, seg_start INTEGER,
+                  seg_end INTEGER, role TEXT, kind TEXT, is_placeholder INTEGER NOT NULL,
+                  content TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS entries_source ON entries(source_id, ordinal);
                 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
                   t, content='', contentless_delete=1, tokenize='trigram', detail='none');
@@ -235,12 +262,13 @@ class NativeSearchIndex:
                 source_id = cursor.lastrowid
             for entry in entries:
                 cursor = db.execute(
-                    "INSERT INTO entries(source_id,ordinal,segment,seg_start,seg_end,role,kind,"
-                    "is_placeholder,content) "
-                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO entries(source_id,ordinal,item,segment,seg_start,seg_end,"
+                    "role,kind,is_placeholder,content) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (
                         source_id,
                         entry.ordinal,
+                        entry.item,
                         entry.segment,
                         entry.seg_start,
                         entry.seg_end,
@@ -304,12 +332,12 @@ class NativeSearchIndex:
             params.append(match)
         sql = (
             "SELECT s.harness,s.native_store,s.session_id,s.locator,s.activity,e.ordinal,e.segment,"
-            "e.seg_start,e.seg_end,e.role,e.kind,e.rowid "
+            "e.seg_start,e.seg_end,e.role,e.kind,e.item,e.rowid "
             "FROM entries e JOIN sources s ON s.source_id=e.source_id "
             + join
             + "WHERE "
             + " AND ".join(where)
-            + " ORDER BY s.activity DESC,s.source_id,e.segment,e.ordinal"
+            + " ORDER BY s.activity DESC,s.source_id,e.segment,e.ordinal,e.rowid"
         )
         hits: list[SearchRow] = []
         needle = query.lower()
@@ -322,7 +350,7 @@ class NativeSearchIndex:
                 # Sort/navigate only small candidate metadata. Fetch large display
                 # text after nomination, stopping as soon as the verified limit is met.
                 content = str(
-                    db.execute("SELECT content FROM entries WHERE rowid=?", (row[11],)).fetchone()[
+                    db.execute("SELECT content FROM entries WHERE rowid=?", (row[12],)).fetchone()[
                         0
                     ]
                 )
@@ -340,6 +368,7 @@ class NativeSearchIndex:
                         row[9],
                         row[10],
                         content,
+                        row[11],
                     )
                 )
                 if limit is not None and len(hits) >= limit:
