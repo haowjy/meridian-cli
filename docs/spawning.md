@@ -112,7 +112,7 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn children [ID]` | Direct children |
 | `meridian live` | Every running primary session on this machine, in every project; see [See which sessions are live](#see-which-sessions-are-live) |
 | `meridian spawn tree [REF]` | A primary and the spawns under it; see [See what a session spawned](#see-what-a-session-spawned) |
-| `meridian spawn trace` | The work item's spawns as Markdown for a pull request comment |
+| `meridian spawn trace` | The work item's spawns as Markdown for a pull request |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
 | `meridian spawn stats [REF]` | Runs, outcomes, cost and duration of a spawn and everything it spawned, or of the whole project |
 | `meridian session log REF` | The conversation's last 8 turns, in about 8 KB; see [Read a transcript](#read-a-transcript) |
@@ -279,9 +279,10 @@ pull request is often public. An `@name` in a label is printed as code, so posti
 doesn't notify that GitHub user. Edit the comment to say what each spawn did, and carry those words
 over when you replace it.
 
-Post the trace as one comment on the pull request rather than in its body: it grows with every
-review round, and the body is what the changelog is built from. The first line is a marker, so
-you can find your earlier comment and replace it instead of posting a second one:
+Paste the trace into the pull request body, under its references, and refresh it after each
+review round; this repository's PR template asks for it there. If you post it as a comment
+instead, the first line is a marker, so you can find your earlier comment and replace it rather
+than posting a second one:
 
 ```bash
 meridian spawn trace > trace.md

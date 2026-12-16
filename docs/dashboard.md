@@ -93,8 +93,8 @@ one project, a work item, or one session).
 ## Copy a work item's PR trace
 
 On a session inside a work item, open **More ▾** and click **Copy PR trace** to copy the
-Markdown that `meridian spawn trace --work <item>` prints: the comment you post on the pull
-request and edit after each review round. It copies the Markdown itself, not the command, so
+Markdown that `meridian spawn trace --work <item>` prints, to paste into the pull request
+and refresh after each review round. It copies the Markdown itself, not the command, so
 you can paste it from a phone.
 
 ## Read a work item's files and reports
