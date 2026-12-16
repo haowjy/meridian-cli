@@ -1043,7 +1043,6 @@ async def execute_with_streaming(
                             clock=clock,
                         )
                     runner_phase[0] = "processing_attempt"
-                    fold.fold_stderr_log(launch.stderr_log)
                     conclusion.failure_reason = None
                     conclusion.exit_code = attempt.drain_exit_code
                     conclusion.authoritative_terminal_status = attempt.authoritative_terminal_status
@@ -1102,6 +1101,7 @@ async def execute_with_streaming(
                     extraction = enrich_finalize(
                         extractor=process_ports.extractor,
                         facts=facts,
+                        fold=fold,
                         native_key=native_run.entry.complete(),
                         launch=launch,
                         harness_id=resolved_harness_id,

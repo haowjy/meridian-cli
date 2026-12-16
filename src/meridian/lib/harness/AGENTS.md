@@ -162,12 +162,11 @@ agy registers launch and process ports. Its stream connection uses managed stdio
 `agy/events.py` owns outcome, report and cumulative usage extraction. `init.permission_mode`
 reports agy's approval policy (`request-review`, or `always-proceed` under
 `--dangerously-skip-permissions`), never `"auto"`; `AgyFold.fold_stderr` detects `--mode auto`
-fallback from agy's stderr warning instead. The native task
-source holds the shared drain until every stdin line has a result, including messages
-posted mid-turn. Meridian children use the shared descendant hold and wake-up path.
-`_MERIDIAN_AGY_RUNNER` disables hook injection, row adoption and notices
-in runner-owned processes; it must not reach a nested Meridian launch. An agy started
-directly from that model's shell inherits the handle and remains untracked.
+fallback from agy's stderr warning instead. The native task source holds the shared drain until
+every stdin line has a result, including messages posted mid-turn. Meridian children use the
+shared descendant hold and wake-up path. `_MERIDIAN_AGY_RUNNER` disables hook injection, row
+adoption and notices in runner-owned processes; it must not reach a nested Meridian launch. An
+agy started directly from that model's shell inherits the handle and remains untracked.
 
 Keep the `meridian` MCP server in agy's user-wide `~/.gemini/config/mcp_config.json`,
 not in the Mars plugin: agy 1.5.22 adds plugin tools only on turn two, which

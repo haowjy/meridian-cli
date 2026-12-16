@@ -90,8 +90,6 @@ class AttemptFold:
 
     def fold_stderr_log(self, path: Path, *, max_bytes: int = 64 * 1024) -> None:
         """Read a bounded prefix of the attempt's stderr log into ``fold_stderr``."""
-        if type(self).fold_stderr is AttemptFold.fold_stderr:
-            return
         try:
             with path.open("rb") as stream:
                 raw = stream.read(max_bytes)

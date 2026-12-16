@@ -82,16 +82,17 @@ class AgyExtractor(HarnessExtractor[ResolvedLaunchSpec]):
         return AgyFold(self, seed=seed)
 
 
-def _auto_mode_fallback_line(stderr: str) -> str | None:
+_AUTO_MODE_WARNING_PREFIX = "warning: --mode auto "
+_AUTO_MODE_WARNING_FALLBACK = "continuing in the default mode"
+
+
+def _auto_mode_fallback_reason(stderr: str) -> str | None:
     for raw_line in stderr.splitlines():
         line = raw_line.strip()
-        lower = line.lower()
-        if (
-            lower.startswith("warning:")
-            and "--mode auto" in lower
-            and ("not available" in lower or "continuing in the default mode" in lower)
-        ):
-            return line
+        if line.startswith(_AUTO_MODE_WARNING_PREFIX) and _AUTO_MODE_WARNING_FALLBACK in line:
+            rest = line.removeprefix(_AUTO_MODE_WARNING_PREFIX)
+            reason = rest.removeprefix("is ").partition(";")[0].strip()
+            return reason or rest
     return None
 
 
@@ -109,13 +110,12 @@ class AgyFold(AttemptFold):
     def fold_stderr(self, text: str) -> None:
         if self._approval != "auto":
             return
-        line = _auto_mode_fallback_line(text)
-        if line is None:
+        reason = _auto_mode_fallback_reason(text)
+        if reason is None:
             return
-        detail = line.split(":", 1)[1].strip() or line
         warning = (
-            f"agy fell back to default mode ({detail}); "
-            "background shell commands outside the allow list will be denied"
+            f"agy ran in default mode, not --mode auto ({reason}): "
+            "tools outside agy's allow list are refused headless"
         )
         if warning not in self.facts.warnings:
             self.facts.warnings.append(warning)

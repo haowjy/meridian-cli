@@ -451,7 +451,7 @@ agy headless spawns:
 | Scoped `ask` | **Partial** | Becomes deny, so the turn can report a refusal instead of ending at an unanswerable prompt. |
 | Whole-tool denies / allowlists | **Native** only with a matching native agent file | Stale files are reported partial; no native agent means not enforced. |
 | `approval: never` | **Native** | `--dangerously-skip-permissions`; deny rules remain effective. |
-| `approval: auto` | **Native**, partial on fallback | `--mode auto`; some accounts fall back to default. |
+| `approval: auto` | **Native**, partial on fallback | `--mode auto`; agy falls back to default when the account, terminal sandbox or admin controls do not allow it, and a spawn's report then carries a warning. |
 | `approval: default` | Person's agy settings | No flag. Auto-denied actions with an empty response fail the spawn. |
 | `approval: confirm` | **Not enforced** | No mode asks before every edit. |
 | `sandbox: workspace-write` / `read-only` | **Partial** | `--sandbox` confines shell only; project and `/tmp` remain writable. Meridian write commands cannot reach its state. |
