@@ -61,6 +61,7 @@ class SessionLogInput(BaseModel):
     user: bool = False
     raw: bool = False
     truncate: bool = True
+    # Deprecated in 0.40, kept until 0.41: mapped onto --limit.
     tail: int | None = None
     from_ordinal: int | str | None = None
     before_ordinal: int | str | None = None
@@ -230,7 +231,6 @@ def _parse_window_request(
 ) -> WindowRequest[_K]:
     return WindowRequest(
         full=payload.full if allow_full else False,
-        tail=payload.tail,
         from_key=(
             parse_pos(payload.from_ordinal, "--from") if payload.from_ordinal is not None else None
         ),
@@ -254,17 +254,9 @@ def _validate_request_bounds(
     *,
     unit: str,
 ) -> None:
-    if payload.full and (
-        request.positioned or payload.tail is not None or payload.limit is not None
-    ):
+    if payload.full and (request.positioned or payload.limit is not None):
         raise ValueError(
-            "--full prints every turn; drop --tail, --limit, --from, --before and --around."
-        )
-    if payload.tail is not None and payload.limit is not None:
-        raise ValueError("--tail N already sets the size; use --tail N or --limit N, not both.")
-    if payload.tail is not None and request.positioned:
-        raise ValueError(
-            "--tail reads the end of the session; drop it to use --from, --before or --around."
+            "--full prints every turn; drop --limit, --from, --before and --around."
         )
     if request.around_key is not None and (
         request.from_key is not None or request.before_key is not None
@@ -279,6 +271,29 @@ def _validate_request_bounds(
             raise ValueError("--from A --before B needs A less than B.")
 
 
+def _map_deprecated_tail(payload: SessionLogInput) -> SessionLogInput:
+    """Map deprecated ``--tail N`` (and bare ``--tail``) onto ``--limit``."""
+    if payload.tail is None:
+        return payload
+    if payload.tail < 1:
+        raise ValueError("--tail must be at least 1.")
+    if payload.limit is not None:
+        raise ValueError("--tail is deprecated and replaced by --limit; pass only --limit.")
+    if any(
+        v is not None
+        for v in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
+    ):
+        raise ValueError(
+            "--tail reads the end of the session; drop it to use --from, --before or --around."
+        )
+    print(
+        f"meridian: --tail is deprecated and will be removed in 0.41.0; "
+        f"use --limit {payload.tail} (or omit for the default page).",
+        file=sys.stderr,
+    )
+    return payload.model_copy(update={"tail": None, "limit": payload.tail})
+
+
 def _validate_window(payload: SessionLogInput) -> None:
     """Usage errors, each naming the fix; checked before the transcript is read."""
     expand_spec = _parse_expand(payload.expand) if payload.expand is not None else None
@@ -290,7 +305,6 @@ def _validate_window(payload: SessionLogInput) -> None:
         if expand_spec[1] is not None and any(
             v is not None
             for v in (
-                payload.tail,
                 payload.limit,
                 payload.from_ordinal,
                 payload.before_ordinal,
@@ -298,8 +312,7 @@ def _validate_window(payload: SessionLogInput) -> None:
             )
         ):
             raise ValueError(
-                "--expand N.K prints one item whole; drop --tail, --limit, --from, --before "
-                "and --around."
+                "--expand N.K prints one item whole; drop --limit, --from, --before and --around."
             )
     if payload.segment is not None and not payload.segment.strip().isdigit():
         raise ValueError(
@@ -310,9 +323,8 @@ def _validate_window(payload: SessionLogInput) -> None:
         raise ValueError("--user shows only the user's messages; drop --tools and --raw.")
     if payload.tools and payload.raw:
         raise ValueError("--tools lists tool calls; drop --raw.")
-    for flag, value in (("--tail", payload.tail), ("--limit", payload.limit)):
-        if value is not None and value < 1:
-            raise ValueError(f"{flag} must be at least 1.")
+    if payload.limit is not None and payload.limit < 1:
+        raise ValueError("--limit must be at least 1.")
 
     if expand_spec is not None:
         if expand_spec[1] is None:
@@ -492,10 +504,8 @@ def _build_continuations(
     """Build ``Earlier:`` and ``Later:`` preserving every view and sizing option."""
     no_truncate = not payload.truncate and not payload.full
     if default_count is None:
-        if payload.tail is not None:
-            nav_limit: int | None = payload.tail
-        elif payload.limit is not None:
-            nav_limit = payload.limit
+        if payload.limit is not None:
+            nav_limit: int | None = payload.limit
         elif payload.around_ordinal is not None:
             nav_limit = DEFAULT_PAGE_ENTRIES
         else:
@@ -941,7 +951,7 @@ def _select_expand_turn_view(
     readable = readable_text(parsed.parser.display)
 
     request = _parse_window_request(payload, _expand_item_pos(turn_ordinal), allow_full=False)
-    if not (request.positioned or request.tail is not None):
+    if not (request.positioned or request.limit is not None):
         request = request._replace(from_key=1)
     request, item_note = _clamp_request(
         request,
@@ -1047,7 +1057,7 @@ def _select_item_stream_view(
     if pageable_turns:
         first_turn, last_turn = pageable_turns[0].ordinal, pageable_turns[-1].ordinal
         if (
-            not (request.full or request.tail is not None or request.positioned)
+            not (request.full or request.positioned)
             and payload.tools
             and request.limit is None
         ):
@@ -1284,6 +1294,7 @@ def select_session_log_window(
     payload: SessionLogInput,
 ) -> SessionLogOutput:
     """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
+    payload = _map_deprecated_tail(payload)
     payload = _map_deprecated_segment(parsed, payload)
     if payload.expand is not None:
         if not parsed.entries:
@@ -1302,6 +1313,7 @@ def session_log_sync(
     ctx: RuntimeContext | None = None,
 ) -> SessionLogOutput:
     _ = ctx
+    payload = _map_deprecated_tail(payload)
     _validate_window(payload)  # before the read: bad flags never cost a transcript parse
     parsed = read_session_transcript(
         ref=payload.ref,

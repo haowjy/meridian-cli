@@ -17,7 +17,6 @@ class WindowRequest(NamedTuple, Generic[_K]):
     """Session-wide positions; at most one of the windows the CLI validated."""
 
     full: bool = False
-    tail: int | None = None
     from_key: _K | None = None
     before_key: _K | None = None
     around_key: _K | None = None
@@ -30,11 +29,7 @@ class WindowRequest(NamedTuple, Generic[_K]):
     @property
     def size(self) -> int:
         """Maximum turns/items the page holds: what ``Earlier:`` and ``Later:`` page by."""
-        if self.tail is not None:
-            return self.tail
-        if self.limit is not None:
-            return self.limit
-        return DEFAULT_PAGE_ENTRIES
+        return self.limit if self.limit is not None else DEFAULT_PAGE_ENTRIES
 
 
 class PageWindow(NamedTuple, Generic[_T]):
@@ -90,10 +85,8 @@ def select_page_window(
     def fits(used: int, size: int) -> bool:
         return not use_budget or used + size <= (budget or 0)
 
-    if request.tail is not None:
-        max_count: int | None = request.tail
-    elif request.limit is not None:
-        max_count = request.limit
+    if request.limit is not None:
+        max_count: int | None = request.limit
     elif request.around_key is not None:
         max_count = DEFAULT_PAGE_ENTRIES
     else:

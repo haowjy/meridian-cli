@@ -190,13 +190,7 @@ def _session_log(
     *,
     tail: Annotated[
         int | None,
-        Parameter(
-            name="--tail",
-            help=(
-                f"Up to the last N turns (or items with --tools/--raw/--expand; "
-                f"bare --tail: {DEFAULT_PAGE_ENTRIES}), within 8 KB. The default page."
-            ),
-        ),
+        Parameter(name="--tail", show=False),
     ] = None,
     from_ordinal: Annotated[
         str | None,
@@ -233,8 +227,8 @@ def _session_log(
         Parameter(
             name="--limit",
             help=(
-                f"Maximum turns (or items with --tools/--raw/--expand) the window holds "
-                f"(default {DEFAULT_PAGE_ENTRIES} on turn views); alone, up to the last N."
+                f"Maximum turns (or items with --tools/--expand) per page "
+                f"(default {DEFAULT_PAGE_ENTRIES} on turn views); alone, the newest N."
             ),
         ),
     ] = None,

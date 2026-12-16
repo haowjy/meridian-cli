@@ -400,7 +400,7 @@ def test_session_log_resolves_tracked_claude_session_refuses_ambient_fallback(
     )
 
     with pytest.raises((ValueError, FileNotFoundError), match=r"missing|not found"):
-        session_log_sync(SessionLogInput(ref=ref, project_root=project_root.as_posix(), tail=5))
+        session_log_sync(SessionLogInput(ref=ref, project_root=project_root.as_posix(), limit=5))
 
 
 def test_session_log_reads_claude_text_blocks_from_the_recorded_store(tmp_path: Path) -> None:
