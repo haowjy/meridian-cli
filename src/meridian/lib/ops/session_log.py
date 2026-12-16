@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.transcript import INJECTED_ROLE, ToolCall
+from meridian.lib.harness.transcript import ToolCall, preview
 from meridian.lib.ops.session_log_render import (
     TOOL_LINE_MAX_CHARS,
     LogPage,
@@ -32,6 +32,7 @@ from meridian.lib.ops.session_transcript import (
     TranscriptItem,
     build_session_log_command,
     read_session_transcript,
+    summary_items,
 )
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -157,16 +158,19 @@ def _format_key(key: int | tuple[int, int]) -> str:
     return str(key)
 
 
+def _split_pos(value: str) -> tuple[int, int | None] | None:
+    """``N`` or ``N.K`` in digits, else None."""
+    head, dot, tail = value.strip().partition(".")
+    if not head.isdigit() or (dot and not tail.isdigit()):
+        return None
+    return int(head), (int(tail) if dot else None)
+
+
 def _parse_expand(value: str) -> tuple[int, int | None]:
-    raw = value.strip()
-    if "." in raw:
-        parts = raw.split(".")
-        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
-            raise ValueError("--expand takes a turn number (N) or an item (N.K).")
-        return int(parts[0]), int(parts[1])
-    if not raw.isdigit():
+    parsed = _split_pos(value)
+    if parsed is None:
         raise ValueError("--expand takes a turn number (N) or an item (N.K).")
-    return int(raw), None
+    return parsed
 
 
 def _parse_int_pos(value: int | str, flag: str, *, min_value: int, unit: str) -> int:
@@ -200,18 +204,10 @@ def _parse_item_stream_pos(value: int | str, flag: str) -> tuple[int, int]:
         if value < 0:
             raise ValueError(err)
         return (value, 0)
-    raw = value.strip()
-    if "." in raw:
-        parts = raw.split(".")
-        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
-            raise ValueError(err)
-        turn_n, item_k = int(parts[0]), int(parts[1])
-        if item_k < 1:
-            raise ValueError(err)
-        return (turn_n, item_k)
-    if not raw.isdigit():
+    parsed = _split_pos(value)
+    if parsed is None or (parsed[1] is not None and parsed[1] < 1):
         raise ValueError(err)
-    return (int(raw), 0)
+    return (parsed[0], parsed[1] or 0)
 
 
 def _parse_window_request(
@@ -436,7 +432,7 @@ def _clamp_request(
 
 
 def _measured(
-    _units: Sequence[_T],
+    _units: Sequence[_T],  # unused: gives the lambdas passed with it their unit type
     render_unit: Callable[[_T], str],
     key_fn: Callable[[_T], _K],
     separator: str,
@@ -578,12 +574,7 @@ def _build_segment_commands(
 def _project_tool_call(tool_call: ToolCall | None, *, clip: bool) -> ToolCallSummary | None:
     if tool_call is None:
         return None
-    if clip:
-        body = " ".join(tool_call.body.split())
-        if len(body) > TOOL_LINE_MAX_CHARS:
-            body = f"{body[: TOOL_LINE_MAX_CHARS - 3].rstrip()}..."
-    else:
-        body = tool_call.body
+    body = preview(tool_call.body, limit=TOOL_LINE_MAX_CHARS) if clip else tool_call.body
     return ToolCallSummary(name=tool_call.name, body=body)
 
 
@@ -636,27 +627,6 @@ def _entry_shell(
     )
 
 
-def _visible_summary_items(turn: AbsoluteTranscriptEntry) -> tuple[TranscriptItem, ...]:
-    """The item(s) a budgeted default / ``--user`` text page prints for ``turn``."""
-    if turn.kind == "setup":
-        return tuple(it for it in turn.items if it.kind == "setup")
-    if turn.role == "user":
-        return tuple(it for it in turn.items if it.role == "user")
-    if turn.role == INJECTED_ROLE:
-        return tuple(it for it in turn.items if it.role == INJECTED_ROLE)
-    for it in reversed(turn.items):
-        if (
-            it.role == "assistant"
-            and it.tool_call is None
-            and it.tool_result is None
-            and it.content.strip()
-        ):
-            return (it,)
-    if any(it.tool_call is not None or it.tool_result is not None for it in turn.items):
-        return ()
-    return tuple(it for it in turn.items if it.role == "annotation" and it.content.strip())
-
-
 def _turn_entry_row(turn: AbsoluteTranscriptEntry, *, full: bool) -> SessionLogEntry:
     if full:
         return _entry_shell(
@@ -668,7 +638,7 @@ def _turn_entry_row(turn: AbsoluteTranscriptEntry, *, full: bool) -> SessionLogE
             ),
             messages=tuple(_message_row(m, clip_tool=False) for m in turn.messages),
         )
-    visible = _visible_summary_items(turn)
+    visible = summary_items(turn.kind, turn.role, turn.items)
     visible_indices = {it.segment_message_index for it in visible if it.segment_message_index > 0}
     return _entry_shell(
         turn,
@@ -884,76 +854,88 @@ def _empty_session_output(
     )
 
 
+def _resolve_expand_turn(
+    parsed: ParsedSessionTranscript,
+    turn_ordinal: int,
+) -> tuple[AbsoluteTranscriptEntry, str | None]:
+    last_turn = len(parsed.entries) - 1
+    if turn_ordinal <= last_turn:
+        return parsed.entries[turn_ordinal], None
+    return (
+        parsed.entries[last_turn],
+        f"Turn {turn_ordinal} is past the last turn ({last_turn}); showing turn {last_turn}.",
+    )
+
+
+def _empty_turn_output(
+    parsed: ParsedSessionTranscript,
+    payload: SessionLogInput,
+    turn: AbsoluteTranscriptEntry,
+    note: str | None,
+) -> SessionLogOutput:
+    """``--expand`` on a turn with no items (a placeholder setup turn): its text, if any."""
+    readable = readable_text(parsed.parser.display)
+    context_cmd = build_session_log_command(parsed.route, around_ordinal=turn.ordinal)
+    header_lines = tuple(
+        line
+        for line in (
+            f"Turn {turn.ordinal} ({turn.role}) · 0 items · nothing to show",
+            f"Context: {context_cmd}",
+            note,
+        )
+        if line
+    )
+    rendered = render_log_page(
+        LogPage(
+            title=_session_title(parsed, payload, raw=payload.raw),
+            header_lines=header_lines,
+            blocks=(
+                ((turn.content if payload.raw else readable(turn.content)),) if turn.content else ()
+            ),
+            hints=parsed.read_reasons,
+        )
+    )
+    return _build_output(
+        parsed,
+        payload,
+        rendered=rendered,
+        showing=f"{turn.ordinal}.0",
+        focus_index=turn.ordinal,
+        entries=(_entry_shell(turn, content="", items=(), messages=()),),
+        truncate=False,
+    )
+
+
 def _select_expand_item(
     parsed: ParsedSessionTranscript,
     payload: SessionLogInput,
     turn_ordinal: int,
     item_index: int,
 ) -> SessionLogOutput:
-    if not parsed.entries:
-        return _empty_session_output(parsed, payload)
-
-    last_turn = len(parsed.entries) - 1
-    turn_clamped = turn_ordinal > last_turn
-    actual_turn = min(turn_ordinal, last_turn)
-    turn = parsed.entries[actual_turn]
-    readable = readable_text(parsed.parser.display)
-    turn_cmd = build_session_log_command(parsed.route, expand=str(actual_turn), raw=payload.raw)
-
+    turn, turn_note = _resolve_expand_turn(parsed, turn_ordinal)
     if not turn.items:
-        note = (
-            f"Turn {turn_ordinal} is past the last turn ({last_turn}); "
-            f"turn {actual_turn} has no items."
-            if turn_clamped
-            else f"Turn {actual_turn} has no items."
-        )
-        fallback = (
-            (turn.content if payload.raw else readable(turn.content))
-            if turn.content
-            else "(no items)"
-        )
-        rendered = render_log_page(
-            LogPage(
-                title=_session_title(parsed, payload, raw=payload.raw),
-                header_lines=(f"Turn {actual_turn} ({turn.role}) · Turn: {turn_cmd}", note),
-                blocks=(fallback,),
-                hints=parsed.read_reasons,
-            )
-        )
-        return _build_output(
-            parsed,
-            payload,
-            rendered=rendered,
-            showing=f"{actual_turn}.0",
-            focus_index=turn.ordinal,
-            entries=(_entry_shell(turn, content="", items=(), messages=()),),
-            truncate=False,
-        )
+        return _empty_turn_output(parsed, payload, turn, turn_note)
 
-    actual_item = max(1, min(item_index, len(turn.items)))
-    item = turn.items[actual_item - 1]
-    clamp_note: str | None = None
-    if turn_clamped:
-        clamp_note = (
-            f"Item {turn_ordinal}.{item_index} is out of range; "
-            f"showing {actual_turn}.{actual_item}."
-        )
-    elif item_index > len(turn.items):
-        clamp_note = (
-            f"Item {actual_turn}.{item_index} is past the last item "
-            f"({actual_turn}.{len(turn.items)}); showing {actual_turn}.{actual_item}."
+    last_item = len(turn.items)
+    item = turn.items[max(1, min(item_index, last_item)) - 1]
+    item_note: str | None = None
+    if item_index > last_item:
+        item_note = (
+            f"Item {turn.ordinal}.{item_index} is past the last item "
+            f"({turn.ordinal}.{last_item}); showing {item.number}."
         )
     elif item_index < 1:
-        clamp_note = (
-            f"Item {actual_turn}.{item_index} is before the first item "
-            f"({actual_turn}.1); showing {actual_turn}.1."
+        item_note = (
+            f"Item {turn.ordinal}.{item_index} is before the first item "
+            f"({turn.ordinal}.1); showing {item.number}."
         )
-
+    turn_cmd = build_session_log_command(parsed.route, expand=str(turn.ordinal), raw=payload.raw)
     header_lines = tuple(
         line
-        for line in (f"Item {item.number} ({item.role}) · Turn: {turn_cmd}", clamp_note)
+        for line in (f"Item {item.number} ({item.role}) · Turn: {turn_cmd}", turn_note, item_note)
         if line
     )
+    readable = readable_text(parsed.parser.display)
     rendered = render_log_page(
         LogPage(
             title=_session_title(parsed, payload, raw=payload.raw),
@@ -985,51 +967,11 @@ def _select_expand_turn_view(
     payload: SessionLogInput,
     turn_ordinal: int,
 ) -> SessionLogOutput:
-    if not parsed.entries:
-        return _empty_session_output(parsed, payload)
-
-    last_turn = len(parsed.entries) - 1
-    turn_clamped = turn_ordinal > last_turn
-    actual_turn = min(turn_ordinal, last_turn)
-    turn = parsed.entries[actual_turn]
-    readable = readable_text(parsed.parser.display)
-    turn_note = (
-        f"Turn {turn_ordinal} is past the last turn ({last_turn}); showing turn {actual_turn}."
-        if turn_clamped
-        else None
-    )
-
+    turn, turn_note = _resolve_expand_turn(parsed, turn_ordinal)
     if not turn.items:
-        context_cmd = build_session_log_command(parsed.route, around_ordinal=actual_turn)
-        header_lines = tuple(
-            line
-            for line in (
-                f"Turn {actual_turn} ({turn.role}) · 0 items · nothing to show",
-                f"Context: {context_cmd}",
-                turn_note,
-            )
-            if line
-        )
-        fallback = (
-            (turn.content if payload.raw else readable(turn.content),) if turn.content else ()
-        )
-        rendered = render_log_page(
-            LogPage(
-                title=_session_title(parsed, payload, raw=payload.raw),
-                header_lines=header_lines,
-                blocks=fallback,
-                hints=parsed.read_reasons,
-            )
-        )
-        return _build_output(
-            parsed,
-            payload,
-            rendered=rendered,
-            showing=f"{actual_turn}.0",
-            focus_index=turn.ordinal,
-            entries=(_entry_shell(turn, content="", items=(), messages=()),),
-            truncate=payload.truncate,
-        )
+        return _empty_turn_output(parsed, payload, turn, turn_note)
+    actual_turn = turn.ordinal
+    readable = readable_text(parsed.parser.display)
 
     request = _parse_window_request(payload, _parse_expand_item_pos, allow_full=False)
     if not (request.positioned or request.tail is not None):
@@ -1414,6 +1356,8 @@ def select_session_log_window(
 ) -> SessionLogOutput:
     """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
     if payload.expand is not None:
+        if not parsed.entries:
+            return _empty_session_output(parsed, payload)
         turn_ordinal, item_index = _parse_expand(payload.expand)
         if item_index is not None:
             return _select_expand_item(parsed, payload, turn_ordinal, item_index)

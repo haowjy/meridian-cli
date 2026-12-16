@@ -18,6 +18,7 @@ from meridian.lib.harness.transcript import (
     TranscriptMessage,
     iter_transcript_events,
     parse_transcript_events_with_prologues,
+    preview,
 )
 from meridian.lib.harness.transcript_frame import TranscriptValidation
 from meridian.lib.ops.runtime import resolve_runtime_authority_for_read
@@ -37,9 +38,11 @@ _TOOL_SUMMARY_DETAIL_MAX_CHARS = 60
 def format_tool_call(tool_call: ToolCall, *, max_detail_chars: int | None) -> str:
     """Compact ``verb target`` representation of a tool call."""
     name = tool_call.name
-    detail = " ".join(tool_call.body.split())
-    if max_detail_chars is not None and len(detail) > max_detail_chars:
-        detail = f"{detail[: max_detail_chars - 3].rstrip()}..."
+    detail = (
+        " ".join(tool_call.body.split())
+        if max_detail_chars is None
+        else preview(tool_call.body, limit=max_detail_chars)
+    )
     if name == "stdin":
         return "(stdin)"
     return f"{name} {detail}" if detail else name
@@ -367,28 +370,46 @@ def _build_turn_items(
     return tuple(items)
 
 
-def _turn_summary_content(
-    role: str,
-    items: tuple[TranscriptItem, ...],
-) -> str:
-    if role == "user":
-        return "\n\n".join(it.content for it in items if it.role == "user" and it.content)
-    if role == INJECTED_ROLE:
-        return "\n\n".join(it.content for it in items if it.role == INJECTED_ROLE and it.content)
-    # Assistant turn: last assistant text item if any, else compact tool summary (never raw
-    # tool outputs), else annotations.
+def _last_assistant_text(items: Sequence[TranscriptItem]) -> TranscriptItem | None:
     for it in reversed(items):
         if (
             it.role == "assistant"
             and it.tool_call is None
             and it.tool_result is None
-            and it.content
+            and it.content.strip()
         ):
-            return it.content
+            return it
+    return None
+
+
+def summary_items(
+    kind: str, role: str, items: Sequence[TranscriptItem]
+) -> tuple[TranscriptItem, ...]:
+    """The items a turn's summary shows: its default-page text, ``content`` and JSON items.
+
+    Setup: the setup text. User or injected: their own messages. Assistant: the last text
+    message, else nothing when it made tool calls (the page names them instead), else its
+    annotations.
+    """
+    if kind == "setup":
+        return tuple(it for it in items if it.kind == "setup")
+    if role in ("user", INJECTED_ROLE):
+        return tuple(it for it in items if it.role == role and it.content.strip())
+    last_text = _last_assistant_text(items)
+    if last_text is not None:
+        return (last_text,)
+    if any(it.tool_call is not None or it.tool_result is not None for it in items):
+        return ()
+    return tuple(it for it in items if it.role == "annotation" and it.content.strip())
+
+
+def _turn_summary_content(role: str, items: tuple[TranscriptItem, ...]) -> str:
+    shown = summary_items("interaction", role, items)
+    if shown:
+        return "\n\n".join(it.content for it in shown)
+    # Never raw tool outputs: a tool-only turn's content names its calls.
     tools = [it for it in items if it.tool_call is not None or it.tool_result is not None]
-    if tools:
-        return format_tool_summary(tools)
-    return "\n\n".join(it.content for it in items if it.role == "annotation" and it.content)
+    return format_tool_summary(tools) if tools else ""
 
 
 def build_session_turns(
@@ -570,59 +591,22 @@ def iter_search_units(transcript: ParsedSessionTranscript) -> Iterator[SearchUni
                     )
             continue
 
-        if turn.role == "user":
-            user_items = [it for it in turn.items if it.role == "user"]
-            if user_items:
-                text = " ".join(
-                    " ".join(it.content.split()) for it in user_items if it.content.strip()
+        if turn.role in ("user", INJECTED_ROLE):
+            own = [it for it in turn.items if it.role == turn.role]
+            text = " ".join(" ".join(it.content.split()) for it in own if it.content.strip())
+            if text:
+                yield SearchUnit(
+                    ordinal=turn.ordinal,
+                    item=None,
+                    segment=turn.segment_index,
+                    seg_start=own[0].segment_message_index,
+                    seg_end=own[-1].segment_message_index,
+                    role=turn.role,
+                    kind="interaction",
+                    content=text,
                 )
-                if text:
-                    yield SearchUnit(
-                        ordinal=turn.ordinal,
-                        item=None,
-                        segment=turn.segment_index,
-                        seg_start=user_items[0].segment_message_index,
-                        seg_end=user_items[-1].segment_message_index,
-                        role="user",
-                        kind="interaction",
-                        content=text,
-                    )
             for it in turn.items:
-                if it.role == "user":
-                    continue
-                text = " ".join(it.content.split())
-                if text:
-                    yield SearchUnit(
-                        ordinal=turn.ordinal,
-                        item=it.number,
-                        segment=turn.segment_index,
-                        seg_start=it.segment_message_index,
-                        seg_end=it.segment_message_index,
-                        role=it.role,
-                        kind=it.kind,
-                        content=text,
-                    )
-            continue
-
-        if turn.role == INJECTED_ROLE:
-            inj_items = [it for it in turn.items if it.role == INJECTED_ROLE]
-            if inj_items:
-                text = " ".join(
-                    " ".join(it.content.split()) for it in inj_items if it.content.strip()
-                )
-                if text:
-                    yield SearchUnit(
-                        ordinal=turn.ordinal,
-                        item=None,
-                        segment=turn.segment_index,
-                        seg_start=inj_items[0].segment_message_index,
-                        seg_end=inj_items[-1].segment_message_index,
-                        role=INJECTED_ROLE,
-                        kind="interaction",
-                        content=text,
-                    )
-            for it in turn.items:
-                if it.role == INJECTED_ROLE:
+                if it.role == turn.role:
                     continue
                 text = " ".join(it.content.split())
                 if text:
@@ -640,16 +624,8 @@ def iter_search_units(transcript: ParsedSessionTranscript) -> Iterator[SearchUni
 
         # Assistant turn: last non-empty assistant text item opens with --around N;
         # earlier text items, tools, mid-turn injected, and annotations open with --expand N.K.
-        last_text_idx: int | None = None
-        for it in reversed(turn.items):
-            if (
-                it.role == "assistant"
-                and it.tool_call is None
-                and it.tool_result is None
-                and it.content.strip()
-            ):
-                last_text_idx = it.item_index
-                break
+        last_text = _last_assistant_text(turn.items)
+        last_text_idx = last_text.item_index if last_text is not None else None
 
         for it in turn.items:
             if it.tool_call is not None or it.tool_result is not None:
@@ -924,4 +900,5 @@ __all__ = [
     "parse_session_target",
     "read_session_transcript",
     "strip_tool_result_prefix",
+    "summary_items",
 ]

@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from meridian.lib.harness.transcript import INJECTED_ROLE, ToolCall
+from meridian.lib.harness.transcript import INJECTED_ROLE, ToolCall, preview
 from meridian.lib.ops.session_transcript import (
     AbsoluteTranscriptEntry,
     TranscriptItem,
@@ -80,12 +80,8 @@ def _tool_failed_reason(result_body: str, readable: Readable) -> str | None:
 
 def _preview_first_line(content: str, readable: Readable) -> str:
     for line in readable(content).splitlines():
-        compact = " ".join(line.split())
-        if not compact:
-            continue
-        if len(compact) <= _TOOL_RESULT_PREVIEW_MAX_CHARS:
-            return compact
-        return f"{compact[: _TOOL_RESULT_PREVIEW_MAX_CHARS - 3].rstrip()}..."
+        if line.strip():
+            return preview(line, limit=_TOOL_RESULT_PREVIEW_MAX_CHARS)
     return ""
 
 
@@ -364,7 +360,6 @@ def render_log_page(page: LogPage) -> str:
 __all__ = [
     "TOOL_LINE_MAX_CHARS",
     "LogPage",
-    "format_tool_call",
     "readable_text",
     "render_item_block",
     "render_log_page",
