@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.40.3] - 2026-12-16
+
+### Changed
+- `meridian spawn subagents NAME` shows, on each model's row, both what the model is for on this agent (the profile's `when` for it) and what the model is like (its description). It used to show the `when` line in place of the description, and printed no `Briefing MODEL:` lines.
+- The spawn guidance Meridian gives every lead says to brief the chosen model for what its notes say it is like, and no longer points to `meridian mars models prompting MODEL`.
+
 ## [0.40.2] - 2026-12-16
 
 ### Changed
