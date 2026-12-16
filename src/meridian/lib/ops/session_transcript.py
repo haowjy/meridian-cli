@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import time
-from collections import deque
 from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple, Protocol, TypeVar
@@ -71,41 +70,34 @@ def strip_tool_result_prefix(content: str) -> str:
 
 
 def pair_tool_messages(messages: Sequence[_M]) -> tuple[PairedMessage[_M], ...]:
-    """Pair tool calls with their results once, by call ID when present else oldest-first.
+    """Pair tool calls with their results once: by call ID when the result has one, else the
+    oldest call still waiting.
 
     Each paired call stays at the call's position in transcript order. A call with no result
-    keeps ``result=None``; a result with no waiting call stays as an orphan message.
+    keeps ``result=None``; a result with no waiting call stays as an orphan message. A result
+    whose ID matches no waiting call is an orphan too: giving it to another call would print
+    the wrong output under that call.
     """
     slots: list[_PairingSlot[_M]] = []
-    pending_fifo: list[int] = []
-    pending_by_id: dict[str, deque[int]] = {}
+    waiting: list[int] = []
 
     for message in messages:
         if message.tool_call is not None:
-            idx = len(slots)
+            waiting.append(len(slots))
             slots.append(_PairingSlot(message))
-            pending_fifo.append(idx)
-            if message.tool_call_id:
-                pending_by_id.setdefault(message.tool_call_id, deque()).append(idx)
             continue
         if message.is_tool_result:
-            target: int | None = None
-            if message.tool_call_id and pending_by_id.get(message.tool_call_id):
-                target = pending_by_id[message.tool_call_id].popleft()
-                if not pending_by_id[message.tool_call_id]:
-                    del pending_by_id[message.tool_call_id]
-                if target in pending_fifo:
-                    pending_fifo.remove(target)
-            elif pending_fifo:
-                target = pending_fifo.pop(0)
-                call_id = slots[target].message.tool_call_id
-                if call_id and call_id in pending_by_id:
-                    queue = pending_by_id[call_id]
-                    if target in queue:
-                        queue.remove(target)
-                    if not queue:
-                        del pending_by_id[call_id]
+            result_id = message.tool_call_id
+            target = next(
+                (
+                    idx
+                    for idx in waiting
+                    if result_id is None or slots[idx].message.tool_call_id == result_id
+                ),
+                None,
+            )
             if target is not None:
+                waiting.remove(target)
                 slots[target].result = message
             else:
                 slots.append(_PairingSlot(message))

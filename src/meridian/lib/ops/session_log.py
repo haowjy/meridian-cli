@@ -469,18 +469,11 @@ def _select_expand_window(
     context_cmd = build_session_log_command(route, around_ordinal=turn_ordinal)
     header_lines: list[str] = [" · ".join(summary_parts), f"Context: {context_cmd}"]
 
-    blocks = (
-        tuple(
-            render_item_block(it, readable=readable, whole=False, raw=payload.raw)
-            for it in selected_items
-        )
-        or (readable(turn.content),)
-        if turn.content and not turn.items
-        else tuple(
-            render_item_block(it, readable=readable, whole=False, raw=payload.raw)
-            for it in selected_items
-        )
-    )
+    # A placeholder setup turn has no items; its placeholder text is the page.
+    blocks = tuple(
+        render_item_block(it, readable=readable, whole=False, raw=payload.raw)
+        for it in selected_items
+    ) or ((readable(turn.content),) if turn.content and not turn.items else ())
     raw_blocks = tuple(
         render_item_block(it, readable=readable, whole=False, raw=True) for it in selected_items
     )
@@ -582,18 +575,22 @@ def select_session_log_window(
 
     entry_rows: dict[int, SessionLogEntry] = {t.ordinal: _entry_row(t) for t in shown}
 
+    def whole_setup(ordinal: int) -> bool:
+        # Only the turn the page was asked to start at prints a compaction summary whole;
+        # measuring and rendering must agree or the page overruns its budget.
+        return request.from_ordinal == ordinal
+
     def turn_bytes(turn: AbsoluteTranscriptEntry) -> int:
         row = entry_rows[turn.ordinal]
         if payload.tools:
             lines = render_tool_lines_for_turn(row, whole=not truncate)
             return len("\n".join(lines).encode("utf-8"))
-        whole_setup = request.from_ordinal == turn.ordinal
         rendered = render_turn_block(
             row,
             readable=readable,
             expand_command=expand_cmd(turn.ordinal),
             open_setup_command=open_setup_cmd(turn.ordinal),
-            whole_setup=whole_setup,
+            whole_setup=whole_setup(turn.ordinal),
             full=payload.full,
             raw=payload.raw,
         )
@@ -746,11 +743,11 @@ def select_session_log_window(
                 readable=readable,
                 expand_command=expand_cmd(row.index),
                 open_setup_command=open_setup_cmd(row.index),
-                whole_setup=(pos == 0),
+                whole_setup=whole_setup(row.index),
                 full=payload.full,
                 raw=raw,
             )
-            for pos, row in enumerate(selected_rows)
+            for row in selected_rows
         )
         search_target = f"--file {route.value}" if route.mode == "file" else route.value
         other_views = (

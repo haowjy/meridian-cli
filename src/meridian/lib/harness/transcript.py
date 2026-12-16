@@ -179,7 +179,7 @@ def _tool_summary(block: dict[str, object], body: str) -> tuple[str, ToolCall]:
 
 
 def _tool_use_summary(block: dict[str, object]) -> tuple[str, ToolCall]:
-    return _tool_summary(block, _tool_input_body(block.get("input")))
+    return _tool_summary(block, _tool_arguments_body(block.get("input")))
 
 
 def _tool_result_summary(block: dict[str, object]) -> str:
@@ -318,10 +318,16 @@ def _json_preview_payload(value: object) -> str:
         return text_from_value(value)
 
 
+def _tool_arguments_body(arguments: object) -> str:
+    # A tool with none of the known argument keys (an MCP or extension tool) keeps its
+    # arguments as JSON, so a call such as ``mcp__meridian__meridian`` still says what it did.
+    if not arguments:
+        return ""
+    return _tool_input_body(arguments) or _json_preview_payload(arguments)
+
+
 def _pi_tool_call_summary(block: dict[str, object]) -> tuple[str, ToolCall]:
-    # An extension tool with none of the known argument keys keeps its arguments as JSON.
-    arguments = block.get("arguments")
-    return _tool_summary(block, _tool_input_body(arguments) or _json_preview_payload(arguments))
+    return _tool_summary(block, _tool_arguments_body(block.get("arguments")))
 
 
 def _extract_pi_message_event(payload: dict[str, object]) -> NormalizedTranscriptEvent:
