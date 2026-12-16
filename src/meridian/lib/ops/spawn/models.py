@@ -312,8 +312,6 @@ class SpawnActionOutput(BaseModel):
     task_cwd_work_item: str | None = None
     cli_command: tuple[str, ...] = ()
     permission_report: EnforcementReport = ()
-    # Always empty: kept for scripts that read it, removed after 0.22.
-    tool_rules_set_aside: tuple[str, ...] = ()
     exit_code: int | None = None
     duration_secs: float | None = None
     background: bool = False
@@ -439,7 +437,6 @@ class SpawnActionOutput(BaseModel):
                 wire["cli_command"] = list(self.cli_command)
             if self.permission_report:
                 wire["permission_report"] = [line.to_wire() for line in self.permission_report]
-            wire["tool_rules_set_aside"] = list(self.tool_rules_set_aside)
         return wire
 
     def _background_wait_fields(self, spawn_id: str) -> dict[str, object]:
@@ -925,7 +922,7 @@ class SpawnSignalInput(BaseModel):
 
 class SpawnRearmInput(SpawnSignalInput):
     long: bool = False
-    reason: str | None = None
+    reason: str
 
 
 class SpawnStatusInput(BaseModel):

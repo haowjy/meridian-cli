@@ -8,14 +8,13 @@ is not enough. Lifecycle command rows are read once through
 Commands from the canonical file still load when an override config is selected.
 `samefile` identifies already-loaded command rows for diagnostics, never for command
 execution. Machine-event validation uses the same canonical-file flag, not the layer
-name. Project and local rows containing `command` are excluded before
-validation and name overrides, including disabled rows and rows also naming a builtin.
-They cannot replace a user's command. Ignored rows are inspection diagnostics, never
-executable registry entries; manual `hooks run` must not revive them. The warning is
-aggregated across project/local rows and uses `warn_config` so repeated loads print
-once per invocation on stderr. Builtins still layer with their validated options.
+name. Project, local, and override-config rows containing `command` are excluded before
+validation and name overrides, including disabled rows and rows also naming a builtin,
+and reported as config errors. They cannot replace a user's command, and runtime dispatch
+drops them while continuing with valid rows; manual `hooks run` and `hooks list/check`
+fail with the config error. Builtins still layer with their validated options.
 There is no script-path or external-plugin hook kind; review this trust boundary
-before adding an executable kind. The warning-to-error switch is in [TODO](TODO).
+before adding an executable kind.
 
 Runtime dispatch drops and reports invalid rows while preserving valid rows and
 default overrides. Inspection reports all row errors. A removed event name or
@@ -30,8 +29,7 @@ External hooks inherit no registered payload variables from the caller; absent
 fields must stay absent rather than carrying another hook's context.
 
 A machine event (`EventSpec.machine`; today `inbox.received`) has no project. Its rows
-are valid only in the user layer; elsewhere a command row is ignored and a builtin
-row is invalid,
+are valid only in the user layer; elsewhere both command and builtin rows are errors,
 and `config.load_machine_hooks_config_report` reads that layer without opening a project
 file: a repository must not be able to replace or stop a row the user put in their own
 `~/.meridian/config.toml`. Its context has

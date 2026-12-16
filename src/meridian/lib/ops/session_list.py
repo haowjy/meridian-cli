@@ -4,7 +4,7 @@ import time
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field
 
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.formatting import relative_time, tabular
@@ -55,14 +55,6 @@ class SessionListRow(BaseModel):
     model: str
     work_label: str
     task_cwd: str
-
-    @computed_field
-    @property
-    def tmux_target(self) -> str | None:
-        """Deprecated JSON field: the tmux ``session:window``; read ``mux_terminal``."""
-
-        term = self.mux_terminal
-        return (term.name or None) if term is not None and term.kind == "tmux" else None
 
     @property
     def term_label(self) -> str:

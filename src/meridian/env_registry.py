@@ -340,12 +340,6 @@ ENV_VARS: tuple[EnvVar, ...] = (
         child=False,
     ),
     _internal_handle(
-        "_MERIDIAN_AGY_CONTINUE",
-        "Row explicitly named by an older meridian agy --continue launcher that did not hold "
-        "the row; only that row may move.",
-        child=False,
-    ),
-    _internal_handle(
         "_MERIDIAN_AGY_ADOPT",
         "Primary spawn ID and launcher PID/birth (`<spawn_id>:<pid>:<birth>`) held by a "
         "`meridian agy` launcher; only an agy process whose parent matches that launcher "

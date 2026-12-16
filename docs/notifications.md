@@ -132,8 +132,7 @@ default row for that event is gone. Run `hooks check` to catch a typo.
   desktop or Slack channel is one row and a script. `label` holds the sender's parts as
   strings: `terminal_kind` (`tmux` or `herdr`), `terminal_name` (the tmux session or herdr
   terminal name), `project`, `work_id`, `agent`, `harness`, the `child_*` fields, `sender`
-  and `headline`. `tmux_session` still holds the tmux session until 0.36.0; read
-  `terminal_name` where `terminal_kind` is `tmux` instead.
+  and `headline`.
 
   ```toml
   # ~/.meridian/config.toml

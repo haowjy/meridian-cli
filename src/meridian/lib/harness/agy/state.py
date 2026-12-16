@@ -31,7 +31,6 @@ AGENT_ENV = "_MERIDIAN_AGY_AGENT"
 APPROVAL_ENV = "_MERIDIAN_AGY_APPROVAL"
 PROJECT_ENV = "_MERIDIAN_AGY_PROJECT"
 RUNNER_ENV = "_MERIDIAN_AGY_RUNNER"
-CONTINUE_ENV = "_MERIDIAN_AGY_CONTINUE"
 ADOPT_ENV = "_MERIDIAN_AGY_ADOPT"
 # The approvals the launch command can set (the non-default ``ApprovalMode`` values); the
 # hook runs before every model call and imports no policy module to name them.
@@ -408,7 +407,6 @@ __all__ = [
     "ADOPT_ENV",
     "AGENT_ENV",
     "APPROVAL_ENV",
-    "CONTINUE_ENV",
     "CONVERSATION_ID_KEY",
     "PLUGIN_APPROVALS",
     "PROJECT_ENV",
