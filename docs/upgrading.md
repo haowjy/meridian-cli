@@ -75,6 +75,10 @@ These removals complete deprecations whose one-minor warning window has passed:
     relying on `_MERIDIAN_AGY_CONTINUE` can no longer move a spawn row through the plugin, and
     any pre-0.39.7 `quiet_process` entry left in an agy turn queue is no longer skipped.
 
+**Why.** Meridian keeps a deprecated flag, config key, hook name or JSON field working for one
+minor release after it warns. Each of these warned in 0.39 or earlier, so 0.41.0 removes the
+compatibility code instead of carrying it further.
+
 ## 0.40.0
 
 ### `session log` reads by turns, adds `--expand`, and changes `--tools`

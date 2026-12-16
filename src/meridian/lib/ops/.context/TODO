@@ -7,3 +7,8 @@
   session that switches items still counts. The wider rule is `work sessions`' existing
   behavior, so folding it into the shared helper would change that command's output.
   Jimmy owns that product decision; record it here when made.
+- `ops/hooks.py`: `HookListItem.reason` and `HookCheckItem.reason` (`hooks list --json`,
+  `hooks check --json`) are always null since 0.41.0 removed ignored project command hooks,
+  the only thing that set them. Removing them changes JSON output: deprecate in a release note
+  first, then remove one minor later. The text renderer's `item.reason or item.error` can drop
+  `item.reason` with them.
