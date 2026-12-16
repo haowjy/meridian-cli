@@ -166,7 +166,8 @@ compaction's summary is a setup turn of its own that always prints whole (if a s
 large to fit alongside the focus turn, the page drops it rather than cutting it, and `Earlier:`
 or `Later:` lands on it). Out-of-range turn or item numbers clamp to the nearest turn or item
 with a one-line note instead of failing. The header lists the compaction turns, so
-`--from 18 --before 31` reads one compaction span:
+`--from 18 --before 31` reads the turns between two compactions. Its `Later:` stays inside
+that range until it reaches turn 31, then continues past it:
 
 ```text
 # Session c30

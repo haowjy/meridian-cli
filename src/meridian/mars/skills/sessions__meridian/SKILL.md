@@ -46,7 +46,8 @@ meridian session log cNNN --around 42
 
 Turns are numbered once across the whole session, so a number means the same turn in every
 view and after every compaction. The header lists compaction turns (`Compactions: [54] · [102]`),
-so `--from 54 --before 102` reads one compaction span.
+so `--from 54 --before 102` starts on the turns between two compactions; `Later:` stays inside
+that range until it reaches `[102]`, then continues past it.
 
 Search when you know the term or decision:
 
