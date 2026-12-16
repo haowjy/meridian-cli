@@ -105,7 +105,7 @@ def test_session_log_resolves_opencode_db_without_legacy_session_file(
         assert output.source == "opencode transcript"
         assert output.entries[0].role == "system"
         assert output.entries[0].content == "OpenCode DB setup"
-        assert [(message.role, message.content) for message in output.messages] == [
+        assert [(entry.role, entry.content) for entry in output.entries[1:]] == [
             ("user", "show transcript please"),
             ("assistant", "here is your transcript"),
         ]
@@ -193,7 +193,7 @@ def test_session_log_renders_opencode_db_completed_tool_parts(
             truncate=False,
         )
     )
-    assert [(m.role, m.content) for m in turn_output.messages] == [
+    assert [(entry.role, entry.content) for entry in turn_output.entries] == [
         ("user", "write the file"),
         ("assistant", "File written."),
     ]
@@ -337,7 +337,7 @@ def test_session_log_renders_opencode_db_compaction_as_segment_handoff(
     assert output.compactions == (3,)
     assert output.entries[0].role == "system"
     assert output.entries[0].content == "handoff into segment one"
-    assert [(message.role, message.content) for message in output.messages] == [
+    assert [(entry.role, entry.content) for entry in output.entries[1:]] == [
         ("user", "segment one user"),
         ("assistant", "segment one assistant"),
     ]
@@ -435,4 +435,6 @@ def test_session_log_reads_claude_text_blocks_from_the_recorded_store(tmp_path: 
         SessionLogInput(ref="c1", project_root=project_root.as_posix(), truncate=False)
     )
 
-    assert [(m.role, m.content) for m in output.messages] == [("assistant", "the recorded answer")]
+    assert [(entry.role, entry.content) for entry in output.entries] == [
+        ("assistant", "the recorded answer")
+    ]
