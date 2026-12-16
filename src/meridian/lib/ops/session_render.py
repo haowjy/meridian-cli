@@ -81,9 +81,14 @@ def select_page_window(
     def next_el(hi_idx: int) -> _T | None:
         return elements[hi_idx] if hi_idx < len(elements) else None
 
-    def measure(idx: int) -> int:
+    def size_of(idx: int) -> int:
+        if not use_budget:
+            return 0
         assert byte_size is not None
         return byte_size(elements[idx])
+
+    def fits(used: int, size: int) -> bool:
+        return not use_budget or used + size <= (budget or 0)
 
     if request.tail is not None:
         max_count: int | None = request.tail
@@ -94,45 +99,11 @@ def select_page_window(
     else:
         max_count = default_count
 
+    bound_end: int | None = None
     if request.around_key is not None:
-        center = min(bisect_left(keys, request.around_key), len(elements) - 1)
-        lo = center
-        hi = center + 1
-        used = measure(center) if use_budget else 0
-        left_blocked = False
-        right_blocked = False
-        while max_count is None or (hi - lo) < max_count:
-            progressed = False
-            if lo > 0 and not left_blocked:
-                size = measure(lo - 1) if use_budget else 0
-                if not use_budget or used + size <= (budget or 0):
-                    lo -= 1
-                    used += size
-                    progressed = True
-                else:
-                    left_blocked = True
-            if (
-                (max_count is None or (hi - lo) < max_count)
-                and hi < len(elements)
-                and not right_blocked
-            ):
-                size = measure(hi) if use_budget else 0
-                if not use_budget or used + size <= (budget or 0):
-                    hi += 1
-                    used += size
-                    progressed = True
-                else:
-                    right_blocked = True
-            if not progressed:
-                break
-        return PageWindow(
-            elements=tuple(elements[lo:hi]),
-            focus=elements[center],
-            previous=prev_el(lo),
-            next=next_el(hi),
-        )
-
-    if request.from_key is not None:
+        focus = min(bisect_left(keys, request.around_key), len(elements) - 1)
+        min_lo, max_hi, limit = 0, len(elements), max_count
+    elif request.from_key is not None:
         start = bisect_left(keys, request.from_key)
         hard_end = (
             bisect_left(keys, request.before_key)
@@ -141,69 +112,56 @@ def select_page_window(
         )
         if start >= hard_end:
             return PageWindow((), None, prev_el(start), next_el(hard_end))
-        effective_max = None if request.before_key is not None else max_count
-        end = start
-        used = 0
-        while end < hard_end:
-            size = measure(end) if use_budget else 0
-            if end > start:
-                if effective_max is not None and (end - start) >= effective_max:
-                    break
-                if use_budget and used + size > (budget or 0):
-                    break
-            used += size
-            end += 1
-        return PageWindow(
-            elements=tuple(elements[start:end]),
-            focus=elements[start],
-            previous=prev_el(start),
-            next=next_el(end),
-            stopped_before_bound=request.before_key is not None and end < hard_end,
-        )
+        focus = start
+        min_lo, max_hi = start, hard_end
+        limit = None if request.before_key is not None else max_count
+        if request.before_key is not None:
+            bound_end = hard_end
+    else:
+        # --before K, or newest elements (before the end of the sequence).
+        if request.before_key is not None:
+            end = bisect_left(keys, request.before_key)
+            min_lo = 0
+        else:
+            end = len(elements)
+            min_lo = 1 if (skip_first_at_tail and len(elements) > 1) else 0
+        if end <= min_lo:
+            return PageWindow((), None, None, next_el(end))
+        focus = end - 1
+        max_hi, limit = end, max_count
 
-    if request.before_key is not None:
-        end = bisect_left(keys, request.before_key)
-        if end <= 0:
-            return PageWindow((), None, None, elements[0])
-        start = end
-        used = 0
-        while start > 0:
-            size = measure(start - 1) if use_budget else 0
-            if start < end:
-                if max_count is not None and (end - start) >= max_count:
-                    break
-                if use_budget and used + size > (budget or 0):
-                    break
-            used += size
-            start -= 1
-        return PageWindow(
-            elements=tuple(elements[start:end]),
-            focus=elements[end - 1],
-            previous=prev_el(start),
-            next=next_el(end),
-        )
+    lo = focus
+    hi = focus + 1
+    used = size_of(focus)
+    left_blocked = False
+    right_blocked = False
+    while limit is None or (hi - lo) < limit:
+        progressed = False
+        if lo > min_lo and not left_blocked:
+            size = size_of(lo - 1)
+            if fits(used, size):
+                lo -= 1
+                used += size
+                progressed = True
+            else:
+                left_blocked = True
+        if (limit is None or (hi - lo) < limit) and hi < max_hi and not right_blocked:
+            size = size_of(hi)
+            if fits(used, size):
+                hi += 1
+                used += size
+                progressed = True
+            else:
+                right_blocked = True
+        if not progressed:
+            break
 
-    # Default / --tail: newest elements back to max_count while fitting budget.
-    top = 1 if (skip_first_at_tail and len(elements) > 1) else 0
-    end = len(elements)
-    if top >= end:
-        return PageWindow((), None, None, None)
-    start = end
-    used = 0
-    while start > top:
-        size = measure(start - 1) if use_budget else 0
-        if start < end:
-            if max_count is not None and (end - start) >= max_count:
-                break
-            if use_budget and used + size > (budget or 0):
-                break
-        used += size
-        start -= 1
     return PageWindow(
-        elements=tuple(elements[start:end]),
-        focus=elements[end - 1],
-        previous=prev_el(start),
-        next=None,
+        elements=tuple(elements[lo:hi]),
+        focus=elements[focus],
+        previous=prev_el(lo),
+        next=next_el(hi),
+        stopped_before_bound=bound_end is not None and hi < bound_end,
     )
 
 
