@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.39.12] - 2026-12-16
+
+### Fixed
+- Spawns of `approval: auto` agents on agy (such as `kb-lead`) no longer end with a false "agy did not enter --mode auto; the account may not offer it" warning. When agy really does fall back from `--mode auto`, because of the account, the terminal sandbox or admin controls, the spawn report now gives agy's own reason and says that tools outside agy's allow list are refused headless.
+
 ## [0.39.11] - 2026-12-15
 
 ### Changed
