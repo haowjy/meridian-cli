@@ -7,3 +7,6 @@
   session that switches items still counts. The wider rule is `work sessions`' existing
   behavior, so folding it into the shared helper would change that command's output.
   Jimmy owns that product decision; record it here when made.
+- `session_log.py`: remove the deprecated `entries[].messages` (and `SessionLogEntryMessage`)
+  from `session log --format json` in 0.41; `entries[].items` replaces it. It is the bulk of
+  `--tools` and `--raw` JSON size today.
