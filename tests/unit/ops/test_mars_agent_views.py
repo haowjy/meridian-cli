@@ -135,29 +135,26 @@ def test_excluded_harness_is_named_and_mixed_reasons_survive(
     )
 
 
-def test_every_listed_model_gets_its_briefing_once() -> None:
-    # A lead that passes -m briefs that model, so its guide must be on the listing too.
+def test_a_row_shows_its_when_line_and_what_the_model_is_like() -> None:
+    # The `when` line says what the model is for on this agent; the description says what
+    # it is like, which a lead needs to brief it.
     text = SpawnSubagentOutput.model_validate(
         {
             "name": "coder",
             "selected": {"model": "neon", "harness": "agy", "prompting": "Name the task."},
             "models": [
-                {"model": "neon", "role": "default", "prompting": "Name the task."},
-                {"model": "opus", "role": "backup", "prompting": "Mark what is settled."},
-                {"model": "sol", "role": "backup"},
                 {
-                    "model": "astra",
-                    "role": "on_request",
-                    "prompting": "State the exact goal.",
-                    "note": "Check the goal held.",
+                    "model": "neon",
+                    "role": "default",
+                    "when": "Fix rounds and polish.",
+                    "description": "Fast and literal.",
+                    "note": "Avoid low effort.",
+                    "prompting": "Name the task.",
                 },
+                {"model": "opus", "role": "backup", "description": "Strong design judgment."},
             ],
         }
     ).format_text()
-    briefings = [line for line in text.splitlines() if line.startswith("Briefing ")]
-    assert briefings == [
-        "Briefing neon: Name the task.",
-        "Briefing opus: Mark what is settled.",
-        "Briefing astra: State the exact goal.",
-    ]
-    assert "Check the goal held." in text
+    assert "Fix rounds and polish. Fast and literal. Avoid low effort." in text
+    assert "Strong design judgment." in text
+    assert "Briefing" not in text and "Name the task." not in text

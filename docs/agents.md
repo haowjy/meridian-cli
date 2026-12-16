@@ -67,10 +67,9 @@ Change it for one spawn with -m:
 Any model a harness here runs works with -m, on this list or not: meridian mars models aliases (aliases and what each is for), meridian mars models list (harness models; --all adds hidden ones).
 ```
 
-Each row's note is the profile's `when` for that model when it has one, otherwise the model's
-description. Below the rows, a `Briefing MODEL:` line for each model whose alias has a
-`prompting` guide says how to brief it, so before you pass `-m`, read that model's line and write
-the brief the way it says (`meridian mars models prompting MODEL` prints the same guide).
+Each row shows what the model is for on this agent (the profile's `when` for it, when it has
+one), then what the model is like (its description). Pick the model by the first and write its
+brief by the second.
 
 The path in brackets is the file that decided the list: the installed profile, or the config
 file whose overlay replaced the list or set `model` (`~/.mars/config.toml`, `mars.toml` or

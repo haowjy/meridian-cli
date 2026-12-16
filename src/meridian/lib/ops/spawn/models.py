@@ -1650,23 +1650,10 @@ class SpawnSubagentOutput(BaseModel):
     def _reason_text(self, row: MarsModelRow) -> str:
         reason = row.reason
         if reason is None:
-            return " ".join(part for part in (row.when or row.description, row.note) if part)
+            return " ".join(part for part in (row.when, row.description, row.note) if part)
         # Mars blames `--exclude-harness`, a flag the agent never passed.
         text = self._excluded_text() if reason.code == "excluded_by_caller" else reason.message
         return text if row.runs else f"can't run: {text}"
-
-    def _briefing_lines(self) -> list[str]:
-        # A lead that passes -m briefs that model, so every listed model's guide is shown,
-        # the selected one first.
-        lines: list[str] = []
-        seen: set[str] = set()
-        for route in (self.selected, *self.models):
-            briefing = "\n".join(text for text in (route.prompting, route.note) if text)
-            if route.model is None or route.model in seen or not briefing:
-                continue
-            seen.add(route.model)
-            lines.append(f"Briefing {route.model}: {briefing}")
-        return lines
 
     def _excluded_text(self) -> str:
         names = f" ({', '.join(self.skipped_harnesses)})" if self.skipped_harnesses else ""
@@ -1740,7 +1727,6 @@ class SpawnSubagentOutput(BaseModel):
                     self._reason_text(row),
                 )
                 lines.append("  " + "  ".join(cells).rstrip())
-        lines.extend(self._briefing_lines())
         aliases = command_for_reader("meridian mars models aliases", project=self.project_root)
         harness_models = command_for_reader("meridian mars models list", project=self.project_root)
         lines.append(
