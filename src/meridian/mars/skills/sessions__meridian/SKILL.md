@@ -21,16 +21,15 @@ root's. Pass any chat or spawn ID you find to `session log`. If the chain is cut
 or the brief names a different session, ask your caller. Begin with recent context:
 
 ```bash
-meridian session log cNNN --tail 8
+meridian session log cNNN
 ```
 
 `session log` reads by **turns**: each user prompt, each idle injected message (a finished
 spawn, peer message or wake, labelled `injected`), each setup/compaction summary, and all of
 the assistant's work until the next input is one numbered turn. Each turn prints its last
 message whole, and the default page stays within 8 KB by showing fewer turns rather than
-cutting text; navigation (`Earlier:`, `Later:`, segment jumps) sits in the header. When an
-assistant turn has hidden work, one line under its reply counts it and prints the `--expand`
-command:
+cutting text; navigation (`Earlier:`, `Later:`) sits in the header. When an assistant turn has
+hidden work, one line under its reply counts it and prints the `--expand` command:
 
 - `--expand N` pages through turn N's numbered items (`N.K`: earlier messages, tool calls,
   mid-turn injected messages) within 8 KB.
@@ -41,14 +40,13 @@ command:
 To see what the human decided, list their turns, then read one beside the reply it answered:
 
 ```bash
-meridian session log cNNN --user --tail 20
+meridian session log cNNN --user --limit 20
 meridian session log cNNN --around 42
 ```
 
 Turns are numbered once across the whole session, so a number means the same turn in every
-view and after every compaction. The header lists where each compaction starts; `--segment N`
-scopes to segment N (opening at its start unless positioned) and prints the previous and next
-segment's command, with `Earlier:` / `Later:` staying inside the segment.
+view and after every compaction. The header lists compaction turns (`Compactions: [54] · [102]`),
+so `--from 54 --before 102` reads one compaction span.
 
 Search when you know the term or decision:
 
