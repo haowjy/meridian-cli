@@ -115,7 +115,7 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn trace` | The work item's spawns as Markdown for a pull request comment |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
 | `meridian spawn stats [REF]` | Runs, outcomes, cost and duration of a spawn and everything it spawned, or of the whole project |
-| `meridian session log REF` | The conversation's last 8 entries, in about 8 KB; see [Read a transcript](#read-a-transcript) |
+| `meridian session log REF` | The conversation's last 8 turns, in about 8 KB; see [Read a transcript](#read-a-transcript) |
 | `meridian session search "text" [REF]` | One session, or the whole project; `--workspace`, `--global`, `--work` widen it |
 | `meridian session browse` | Interactive list: Space opens a transcript, `l` the fork and `--from` lineage, `/` searches transcripts; TERM is the terminal it ran in, see [Go back to the terminal a session ran in](#go-back-to-the-terminal-a-session-ran-in) |
 
@@ -173,25 +173,25 @@ with a one-line note instead of failing. The header lists where each compaction 
 Compactions: [18] starts segment 1 · [31] starts segment 2
 ```
 
-`--segment N` jumps to the start of segment N (0 is the start of the session), and the header
-prints the commands for the previous and next segment when there is one. `--segment N --tail 5`
-and `--segment N --full` read only that segment.
+`--segment N` scopes the view to segment N (0 is the start of the session; turn numbers stay
+session-wide) and opens at its start unless positioned or `--tail`. The header prints commands
+for the previous and next segment, and `Earlier:` / `Later:` stay within the segment.
 
 | Flag | Gives |
 | --- | --- |
-| `--tail N` | Up to the last N turns (bare `--tail`: 8), within 8 KB |
-| `--around N` | Turn N with its neighbours: up to 8 turns (or `--limit M`), filled outward within 8 KB |
-| `--from N` | Turns from N on (items with `--expand`): up to 8, or `--limit M`. With `--before B`, the range N to B-1 |
-| `--before N` | Turns ending just before N (items with `--expand`); the header's `Earlier:` command uses it |
-| `--limit M` | Maximum turns (or items with `--expand`) the window holds; alone, up to the last M |
+| `--tail N` | Up to the last N turns (or items with `--tools`/`--raw`/`--expand`; bare `--tail`: 8), within 8 KB |
+| `--around N` | Turn N (or item `N.K` with `--tools`/`--raw`, item `K` with `--expand`) with its neighbours: up to 8 (or `--limit M`), filled outward within 8 KB |
+| `--from N` | From turn N on (item `K` with `--expand`, turn `N` or item `N.K` with `--tools`/`--raw`). With `--before B`, the range from N to just before B |
+| `--before N` | Ending just before turn N (item `K` with `--expand`, `N` or `N.K` with `--tools`/`--raw`); the header's `Earlier:` command uses it |
+| `--limit M` | Maximum turns (or items with `--tools`/`--raw`/`--expand`) the window holds; alone, up to the last M |
 | `--expand N` | Page over turn N's numbered items `N.K` (text, tool calls, mid-turn injected messages) within 8 KB |
 | `--expand N.K` | Item `N.K` in full: whole tool input and whole tool output, or whole message |
-| `--segment N` | Jump to segment N's start (`previous` and `current` work too) |
+| `--segment N` | Scope to segment N (`previous` and `current` work too); turn numbers stay session-wide |
 | `--user` | Only the user's turns, with the same turn numbers |
-| `--tools` | List only tool calls (whole session by default, or the given range), paged within 8 KB, numbered `N.K` |
+| `--tools` | List only tool calls (whole session by default, or the given range), paged by item within 8 KB, numbered `N.K` |
 | `--no-truncate` | Drop the 8 KB page budget: print every turn or item asked for |
-| `--full` | The whole session (or `--segment`) with every turn expanded: for a file or a pipe |
-| `--raw` | Raw transcript content per item with `N.K` labels and metadata |
+| `--full` | Every turn or item in scope without windowing or budget (combines with `--user`, `--tools`, `--raw`, `--segment`) |
+| `--raw` | Raw transcript content paged by item `N.K` within 8 KB (no readability cleanup) |
 
 To find a term, use `meridian session search TEXT REF` rather than piping a page to `grep`: it
 searches every turn and item whole and prints the `--around N` or `--expand N.K` command that

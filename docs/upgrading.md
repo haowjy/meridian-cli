@@ -23,13 +23,21 @@ inline messages and tool output.
     to the nearest turn or item with a note.
   - **`--expand N` and `--expand N.K`:** `--expand N` pages through turn N's numbered items
     (`N.K`) within 8 KB; `--expand N.K` prints one item in full (whole tool input and output).
-  - **`--tools` changed meaning:** `--tools` now lists only tool calls (across the whole
-    session by default, or the given range), paged within 8 KB, one line each
-    (`N.K verb target`), with no messages. Use `--expand N` to read messages, tool calls and
+  - **`--tools` and `--raw` page by item (`N.K`):** `--tools` now lists only tool calls
+    (across the whole session by default, or the given range), paged by item within 8 KB, one
+    line each (`N.K verb target`), with no messages. `--raw` also pages by item (`N.K`) within
+    8 KB rather than printing whole turns. Both accept either a turn (`N`) or an item (`N.K`)
+    on `--from`, `--before`, and `--around`. Use `--expand N` to read messages, tool calls and
     mid-turn injected messages together.
+  - **`--segment` is a pure scope filter:** segment-relative positions (deprecated since 0.34)
+    are removed. `--segment S` scopes the window to segment `S` while keeping session-wide
+    turn numbers, so `Earlier:` and `Later:` preserve `--segment S` and stay inside it.
   - **JSON output:** `session log --format json` keeps `entries` (now one per turn, with
     `index` as the turn number) and adds `entries[].items` (`{number, role, content,
-    tool_call, tool_result}`). `entries[].messages` stays, deprecated, until 0.41.
+    tool_call, tool_input, tool_result}`). `tool_call` keeps its 2-element `[name, body]`
+    shape; `tool_input` is populated only under `--expand N.K`. Each budgeted view's JSON
+    carries only what its text page exposes (default and `--user` carry only the visible
+    summary items); `entries[].messages` stays, deprecated, until 0.41.
     `session search --format json` keeps `entry_ordinal` as the turn number and adds `item`
     (`"N.K"` for an item hit, `null` for a turn hit); its `Open:` command uses `--around N`
     or `--expand N.K`.

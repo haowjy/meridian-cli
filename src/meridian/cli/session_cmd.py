@@ -196,31 +196,38 @@ def _session_log(
         Parameter(
             name="--tail",
             help=(
-                f"Up to the last N turns (bare --tail: {DEFAULT_PAGE_ENTRIES}), within 8 KB. "
-                "The default page."
+                f"Up to the last N turns (or items with --tools/--raw/--expand; "
+                f"bare --tail: {DEFAULT_PAGE_ENTRIES}), within 8 KB. The default page."
             ),
         ),
     ] = None,
     from_ordinal: Annotated[
-        int | None,
+        str | None,
         Parameter(
             name="--from",
-            help=("Turns from N on (items with --expand). With --before B, the range N to B-1."),
+            help=(
+                "Start at turn N (item K with --expand; turn N or item N.K with --tools/--raw). "
+                "With --before B, the range from A to just before B."
+            ),
         ),
     ] = None,
     before_ordinal: Annotated[
-        int | None,
+        str | None,
         Parameter(
             name="--before",
-            help="Turns ending just before N (items with --expand; what Earlier: prints).",
+            help=(
+                "End just before turn N (item K with --expand; turn N or item N.K with "
+                "--tools/--raw; what Earlier: prints)."
+            ),
         ),
     ] = None,
     around_ordinal: Annotated[
-        int | None,
+        str | None,
         Parameter(
             name="--around",
             help=(
-                f"Turn N with its neighbours (up to {DEFAULT_PAGE_ENTRIES} turns unless --limit)."
+                f"Turn N (or item N.K with --tools/--raw; item K with --expand) with its "
+                f"neighbours (up to {DEFAULT_PAGE_ENTRIES} unless --limit)."
             ),
         ),
     ] = None,
@@ -229,8 +236,8 @@ def _session_log(
         Parameter(
             name="--limit",
             help=(
-                f"Maximum turns the window holds (default {DEFAULT_PAGE_ENTRIES}); "
-                "alone, up to the last N."
+                f"Maximum turns (or items with --tools/--raw/--expand) the window holds "
+                f"(default {DEFAULT_PAGE_ENTRIES} on turn views); alone, up to the last N."
             ),
         ),
     ] = None,
@@ -249,9 +256,9 @@ def _session_log(
         Parameter(
             name="--segment",
             help=(
-                "Jump to a segment's start: a number (0 is the start of the session, each "
-                "compaction starts the next), previous or current. With --tail or --full, "
-                "only that segment."
+                "Scope to one segment (turn numbers stay session-wide): a number (0 is the "
+                "start of the session, each compaction starts the next), previous or current. "
+                "Opens at the segment's start unless positioned or --tail."
             ),
         ),
     ] = None,
@@ -325,13 +332,6 @@ def _session_log(
         _deprecated("--global", "turn numbers are session-wide; drop it")
         if segment is not None:
             raise ValueError("--global cannot be combined with --segment.")
-    if segment is not None and any(
-        position is not None for position in (from_ordinal, before_ordinal, around_ordinal)
-    ):
-        _deprecated(
-            "a position with --segment",
-            "turn numbers are session-wide, so pass the number a page prints, without --segment",
-        )
     with _hint_gone_directory(file_path):
         output = session_log_sync(
             SessionLogInput(

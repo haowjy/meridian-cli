@@ -35,8 +35,8 @@ command:
 - `--expand N` pages through turn N's numbered items (`N.K`: earlier messages, tool calls,
   mid-turn injected messages) within 8 KB.
 - `--expand N.K` prints one item in full (whole tool input and output, or whole message).
-- `--tools` lists only tool calls (whole session by default, or the given range), paged within
-  8 KB, one line each (`N.K verb target`).
+- `--tools` lists only tool calls (whole session by default, or the given range), paged by item
+  within 8 KB, one line each (`N.K verb target`); `--from`/`--before`/`--around` accept `N` or `N.K`.
 
 To see what the human decided, list their turns, then read one beside the reply it answered:
 
@@ -47,7 +47,8 @@ meridian session log cNNN --around 42
 
 Turns are numbered once across the whole session, so a number means the same turn in every
 view and after every compaction. The header lists where each compaction starts; `--segment N`
-jumps to the start of segment N, and prints the previous and next segment's command.
+scopes to segment N (opening at its start unless positioned) and prints the previous and next
+segment's command, with `Earlier:` / `Later:` staying inside the segment.
 
 Search when you know the term or decision:
 

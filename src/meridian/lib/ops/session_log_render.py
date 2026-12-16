@@ -1,69 +1,23 @@
-"""The ``session log`` text page: turns on the default page, items inside ``--expand``.
-
-Each turn (including compaction summaries) is printed whole; pages fit ``PAGE_BUDGET`` by
-choosing fewer turns or items rather than cutting text. Navigation lives in the header so an
-MCP reader that cuts off at ~10 KB keeps commands.
-"""
+"""Text rendering for ``session log``: turns and items."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
 
 from meridian.lib.harness.transcript import INJECTED_ROLE, ToolCall
+from meridian.lib.ops.session_transcript import (
+    AbsoluteTranscriptEntry,
+    TranscriptItem,
+    format_tool_call,
+    format_tool_summary,
+)
 
-_TOOL_SUMMARY_MAX_ITEMS = 5
-_TOOL_SUMMARY_DETAIL_MAX_CHARS = 60
-_TOOL_LINE_MAX_CHARS = 200
+TOOL_LINE_MAX_CHARS = 200
 _TOOL_RESULT_PREVIEW_MAX_CHARS = 240
 _TASK_STATE_RE = re.compile(r"<task\b[^>]*\bstate=[\"'](?P<state>[^\"']+)[\"']", re.IGNORECASE)
 _TASK_RESULT_RE = re.compile(r"<task_result>(?P<body>.*?)</task_result>", re.DOTALL | re.IGNORECASE)
-
-
-class RenderableItem(Protocol):
-    @property
-    def number(self) -> str: ...
-
-    @property
-    def role(self) -> str: ...
-
-    @property
-    def content(self) -> str: ...
-
-    @property
-    def tool_call(self) -> ToolCall | None: ...
-
-    @property
-    def tool_result(self) -> str | None: ...
-
-
-class RenderableTurn(Protocol):
-    @property
-    def index(self) -> int: ...
-
-    @property
-    def segment(self) -> int: ...
-
-    @property
-    def segment_start_message(self) -> int: ...
-
-    @property
-    def segment_end_message(self) -> int: ...
-
-    @property
-    def role(self) -> str: ...
-
-    @property
-    def kind(self) -> str: ...
-
-    @property
-    def content(self) -> str: ...
-
-    @property
-    def items(self) -> Sequence[RenderableItem]: ...
-
 
 type Readable = Callable[[str], str]
 
@@ -92,9 +46,9 @@ def _plural(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
-def _turn_label(turn: RenderableTurn) -> str:
+def _turn_label(turn: AbsoluteTranscriptEntry) -> str:
     if turn.kind == "setup":
-        return "compaction summary" if turn.segment > 0 else "system prompt"
+        return "compaction summary" if turn.segment_index > 0 else "system prompt"
     normalized = turn.role.strip().lower()
     if normalized == INJECTED_ROLE:
         return INJECTED_ROLE
@@ -105,17 +59,6 @@ def _indent_block(content: str, *, prefix: str = "  ") -> list[str]:
     if not content:
         return [f"{prefix}(no output)"]
     return [f"{prefix}{line}" if line else prefix.rstrip() for line in content.splitlines()]
-
-
-def format_tool_call(tool_call: ToolCall, *, max_detail_chars: int | None) -> str:
-    """Compact ``verb target`` representation of a tool call."""
-    name = tool_call.name
-    detail = " ".join(tool_call.body.split())
-    if max_detail_chars is not None and len(detail) > max_detail_chars:
-        detail = f"{detail[: max_detail_chars - 3].rstrip()}..."
-    if name == "stdin":
-        return "(stdin)"
-    return f"{name} {detail}" if detail else name
 
 
 def _tool_failed_reason(result_body: str, readable: Readable) -> str | None:
@@ -174,8 +117,15 @@ def _collapsed_tool_result(tool_call: ToolCall, result_body: str, readable: Read
     return []
 
 
+def render_tool_line(item: TranscriptItem, *, whole: bool) -> str:
+    """One ``N.K verb target`` line for ``--tools``."""
+    assert item.tool_call is not None
+    max_chars = None if whole else TOOL_LINE_MAX_CHARS
+    return f"{item.number} {format_tool_call(item.tool_call, max_detail_chars=max_chars)}"
+
+
 def render_item_block(
-    item: RenderableItem,
+    item: TranscriptItem,
     *,
     readable: Readable,
     whole: bool,
@@ -186,6 +136,8 @@ def render_item_block(
         lines = [f"[{item.number} · {item.role}]"]
         if item.content:
             lines.append(item.content)
+        if whole and item.tool_call is not None and item.tool_call.input:
+            lines.append(f"[tool_input]\n{item.tool_call.input}")
         if item.tool_result is not None:
             lines.append(
                 f"[tool_result]\n{item.tool_result}" if item.tool_result else "[tool_result]"
@@ -199,7 +151,7 @@ def render_item_block(
             if raw_input and raw_input != compact_body:
                 header = (
                     f"[{item.number}] "
-                    f"{format_tool_call(item.tool_call, max_detail_chars=_TOOL_LINE_MAX_CHARS)}"
+                    f"{format_tool_call(item.tool_call, max_detail_chars=TOOL_LINE_MAX_CHARS)}"
                 )
                 lines = [header, "Input:", *_indent_block(raw_input), "Output:"]
                 if item.tool_result is not None:
@@ -216,7 +168,7 @@ def render_item_block(
             return "\n".join(lines)
         header = (
             f"[{item.number}] "
-            f"{format_tool_call(item.tool_call, max_detail_chars=_TOOL_LINE_MAX_CHARS)}"
+            f"{format_tool_call(item.tool_call, max_detail_chars=TOOL_LINE_MAX_CHARS)}"
         )
         lines = [header]
         if item.tool_result is not None:
@@ -238,34 +190,8 @@ def render_item_block(
     return "\n".join(lines)
 
 
-def render_tool_lines_for_turn(turn: RenderableTurn, *, whole: bool) -> list[str]:
-    """One ``N.K verb target`` line per tool call in ``turn`` (for ``--tools``)."""
-    max_chars = None if whole else _TOOL_LINE_MAX_CHARS
-    lines: list[str] = []
-    for item in turn.items:
-        if item.tool_call is not None:
-            lines.append(
-                f"{item.number} {format_tool_call(item.tool_call, max_detail_chars=max_chars)}"
-            )
-    return lines
-
-
-def _raw_turn_block(turn: RenderableTurn) -> str:
-    heading = (
-        f"--- {turn.index} [segment {turn.segment} · "
-        f"messages {turn.segment_start_message}-{turn.segment_end_message}] "
-        f"[{turn.role}] ---"
-    )
-    if not turn.items:
-        return f"{heading}\n{turn.content}" if turn.content else heading
-    rendered_items = [
-        render_item_block(item, readable=lambda s: s, whole=True, raw=True) for item in turn.items
-    ]
-    return "\n\n".join([heading, *rendered_items])
-
-
-def _full_turn_block(turn: RenderableTurn, *, readable: Readable) -> str:
-    heading = f"[{turn.index}] {_turn_label(turn)}"
+def _full_turn_block(turn: AbsoluteTranscriptEntry, *, readable: Readable) -> str:
+    heading = f"[{turn.ordinal}] {_turn_label(turn)}"
     if not turn.items:
         body = readable(turn.content)
         return f"{heading}\n{body}" if body else heading
@@ -298,20 +224,17 @@ def _hidden_line(
 
 
 def render_turn_block(
-    turn: RenderableTurn,
+    turn: AbsoluteTranscriptEntry,
     *,
     readable: Readable,
     expand_command: str,
     full: bool,
-    raw: bool,
 ) -> str:
-    """Render one turn for the default, ``--user``, ``--full``, or ``--raw`` page."""
-    if raw:
-        return _raw_turn_block(turn)
+    """Render one turn for the default, ``--user``, or ``--full`` page."""
     if full:
         return _full_turn_block(turn, readable=readable)
 
-    heading = f"[{turn.index}] {_turn_label(turn)}"
+    heading = f"[{turn.ordinal}] {_turn_label(turn)}"
 
     if turn.kind == "setup":
         body = readable(turn.content)
@@ -321,10 +244,16 @@ def render_turn_block(
         injected_count = sum(
             1 for it in turn.items if it.role == INJECTED_ROLE and readable(it.content)
         )
-        if injected_count:
-            hidden = _hidden_line(injected_messages=injected_count, expand_command=expand_command)
-            if hidden:
-                lines.append(hidden)
+        annotation_count = sum(
+            1 for it in turn.items if it.role == "annotation" and readable(it.content)
+        )
+        hidden = _hidden_line(
+            injected_messages=injected_count,
+            annotations=annotation_count,
+            expand_command=expand_command,
+        )
+        if hidden:
+            lines.append(hidden)
         return "\n".join(lines)
 
     if turn.role == "user":
@@ -334,25 +263,40 @@ def render_turn_block(
         injected_count = sum(
             1 for it in turn.items if it.role == INJECTED_ROLE and readable(it.content)
         )
+        annotation_count = sum(
+            1 for it in turn.items if it.role == "annotation" and readable(it.content)
+        )
         lines = [heading]
         if user_texts:
             lines.append("\n\n".join(user_texts))
-        hidden = _hidden_line(injected_messages=injected_count, expand_command=expand_command)
+        hidden = _hidden_line(
+            injected_messages=injected_count,
+            annotations=annotation_count,
+            expand_command=expand_command,
+        )
         if hidden:
             lines.append(hidden)
         return "\n".join(lines)
 
     if turn.role == INJECTED_ROLE:
-        texts = [text for it in turn.items if (text := readable(it.content))]
+        texts = [
+            text for it in turn.items if it.role == INJECTED_ROLE and (text := readable(it.content))
+        ]
+        annotation_count = sum(
+            1 for it in turn.items if it.role == "annotation" and readable(it.content)
+        )
         lines = [heading]
         if texts:
             lines.append("\n\n".join(texts))
+        hidden = _hidden_line(annotations=annotation_count, expand_command=expand_command)
+        if hidden:
+            lines.append(hidden)
         return "\n".join(lines)
 
     # Assistant turn: last assistant text whole, with one line counting hidden work;
     # if no assistant text, short summary of up to 5 tool calls.
     assistant_texts: list[str] = []
-    tools: list[RenderableItem] = []
+    tools: list[TranscriptItem] = []
     injected_count = 0
     annotations: list[str] = []
     for it in turn.items:
@@ -382,17 +326,7 @@ def render_turn_block(
         return "\n".join(lines)
 
     if tools:
-        tool_labels: list[str] = []
-        for it in tools[:_TOOL_SUMMARY_MAX_ITEMS]:
-            if it.tool_call is not None:
-                tool_labels.append(
-                    format_tool_call(it.tool_call, max_detail_chars=_TOOL_SUMMARY_DETAIL_MAX_CHARS)
-                )
-            else:
-                tool_labels.append("(tool output)")
-        if len(tools) > _TOOL_SUMMARY_MAX_ITEMS:
-            tool_labels.append(f"+{len(tools) - _TOOL_SUMMARY_MAX_ITEMS} more")
-        lines.append(" · ".join(tool_labels))
+        lines.append(format_tool_summary(tools))
         hidden = _hidden_line(
             injected_messages=injected_count,
             annotations=len(annotations),
@@ -428,13 +362,12 @@ def render_log_page(page: LogPage) -> str:
 
 
 __all__ = [
+    "TOOL_LINE_MAX_CHARS",
     "LogPage",
-    "RenderableItem",
-    "RenderableTurn",
     "format_tool_call",
     "readable_text",
     "render_item_block",
     "render_log_page",
-    "render_tool_lines_for_turn",
+    "render_tool_line",
     "render_turn_block",
 ]

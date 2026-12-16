@@ -10,24 +10,22 @@ DEFAULT_PAGE_ENTRIES = 8
 PAGE_BUDGET = 8000
 
 _T = TypeVar("_T")
+_K = TypeVar("_K", int, tuple[int, int])
 
 
-class WindowRequest(NamedTuple):
+class WindowRequest(NamedTuple, Generic[_K]):
     """Session-wide positions; at most one of the windows the CLI validated."""
 
     full: bool = False
     tail: int | None = None
-    from_ordinal: int | None = None
-    before_ordinal: int | None = None
-    around_ordinal: int | None = None
+    from_key: _K | None = None
+    before_key: _K | None = None
+    around_key: _K | None = None
     limit: int | None = None
 
     @property
     def positioned(self) -> bool:
-        return any(
-            ordinal is not None
-            for ordinal in (self.from_ordinal, self.before_ordinal, self.around_ordinal)
-        )
+        return any(key is not None for key in (self.from_key, self.before_key, self.around_key))
 
     @property
     def size(self) -> int:
@@ -41,58 +39,63 @@ class WindowRequest(NamedTuple):
 
 class PageWindow(NamedTuple, Generic[_T]):
     elements: tuple[_T, ...]
-    # The turn/item the reader asked for; None on a full page.
-    focus: int | None
-    # Exact ordinal of the first element dropped on each side, or None when at the edge.
-    previous_ordinal: int | None
-    next_ordinal: int | None
+    # The turn/item the reader asked for; None on a full or empty page.
+    focus: _T | None
+    # Exact first dropped unit on each side, or None when at the edge.
+    previous: _T | None
+    next: _T | None
+    # True when a bounded from_key + before_key request stopped early before reaching before_key.
+    stopped_before_bound: bool = False
 
 
 def select_page_window(
     elements: Sequence[_T],
-    request: WindowRequest,
+    request: WindowRequest[_K],
     *,
-    ordinal: Callable[[_T], int],
+    key: Callable[[_T], _K],
     byte_size: Callable[[_T], int] | None = None,
     budget: int | None = None,
-    skip_zero_at_tail: bool = False,
-    zero_has_content: bool = False,
-    unbounded_count: bool = False,
+    skip_first_at_tail: bool = False,
+    hide_first_nav: bool = False,
+    default_count: int | None = DEFAULT_PAGE_ENTRIES,
 ) -> PageWindow[_T]:
-    """Select a contiguous window of ``elements`` in ordinal order.
+    """Select a contiguous window of ``elements`` in key order.
 
     When ``budget`` and ``byte_size`` are given, stops adding elements once the next one
     would push the page over ``budget``, always taking at least one element even if it alone
-    exceeds ``budget``. One pager serves both turns on the default page and items inside
-    ``--expand N``.
+    exceeds ``budget``. One pager serves turns on default/``--user`` pages, items across turns
+    on ``--tools``/``--raw``, and items inside ``--expand N``.
     """
     if not elements:
         return PageWindow((), None, None, None)
     if request.full:
         return PageWindow(tuple(elements), None, None, None)
 
-    ordinals = [ordinal(el) for el in elements]
+    keys = [key(el) for el in elements]
     use_budget = budget is not None and byte_size is not None
-    # Offer turn [0] via Earlier: only when it has content (real system prompt or items).
-    first_nav = 0 if (zero_has_content or ordinals[:1] != [0]) else 1
+    first_nav = 1 if hide_first_nav else 0
 
-    def prev_ord(lo_idx: int) -> int | None:
-        return ordinals[lo_idx - 1] if lo_idx > first_nav else None
+    def prev_el(lo_idx: int) -> _T | None:
+        return elements[lo_idx - 1] if lo_idx > first_nav else None
 
-    def next_ord(hi_idx: int) -> int | None:
-        return ordinals[hi_idx] if hi_idx < len(elements) else None
+    def next_el(hi_idx: int) -> _T | None:
+        return elements[hi_idx] if hi_idx < len(elements) else None
 
     def measure(idx: int) -> int:
         assert byte_size is not None
         return byte_size(elements[idx])
 
-    explicit_count = (
-        request.tail is not None or request.limit is not None or request.around_ordinal is not None
-    )
-    max_count: int | None = None if (unbounded_count and not explicit_count) else request.size
+    if request.tail is not None:
+        max_count: int | None = request.tail
+    elif request.limit is not None:
+        max_count = request.limit
+    elif request.around_key is not None:
+        max_count = DEFAULT_PAGE_ENTRIES
+    else:
+        max_count = default_count
 
-    if request.around_ordinal is not None:
-        center = min(bisect_left(ordinals, request.around_ordinal), len(elements) - 1)
+    if request.around_key is not None:
+        center = min(bisect_left(keys, request.around_key), len(elements) - 1)
         lo = center
         hi = center + 1
         used = measure(center) if use_budget else 0
@@ -124,21 +127,21 @@ def select_page_window(
                 break
         return PageWindow(
             elements=tuple(elements[lo:hi]),
-            focus=ordinals[center],
-            previous_ordinal=prev_ord(lo),
-            next_ordinal=next_ord(hi),
+            focus=elements[center],
+            previous=prev_el(lo),
+            next=next_el(hi),
         )
 
-    if request.from_ordinal is not None:
-        start = bisect_left(ordinals, request.from_ordinal)
+    if request.from_key is not None:
+        start = bisect_left(keys, request.from_key)
         hard_end = (
-            bisect_left(ordinals, request.before_ordinal)
-            if request.before_ordinal is not None
+            bisect_left(keys, request.before_key)
+            if request.before_key is not None
             else len(elements)
         )
         if start >= hard_end:
-            return PageWindow((), None, None, None)
-        effective_max = None if request.before_ordinal is not None else max_count
+            return PageWindow((), None, prev_el(start), next_el(hard_end))
+        effective_max = None if request.before_key is not None else max_count
         end = start
         used = 0
         while end < hard_end:
@@ -152,15 +155,16 @@ def select_page_window(
             end += 1
         return PageWindow(
             elements=tuple(elements[start:end]),
-            focus=ordinals[start],
-            previous_ordinal=prev_ord(start),
-            next_ordinal=next_ord(end),
+            focus=elements[start],
+            previous=prev_el(start),
+            next=next_el(end),
+            stopped_before_bound=request.before_key is not None and end < hard_end,
         )
 
-    if request.before_ordinal is not None:
-        end = bisect_left(ordinals, request.before_ordinal)
+    if request.before_key is not None:
+        end = bisect_left(keys, request.before_key)
         if end <= 0:
-            return PageWindow((), None, None, None)
+            return PageWindow((), None, None, elements[0])
         start = end
         used = 0
         while start > 0:
@@ -174,13 +178,13 @@ def select_page_window(
             start -= 1
         return PageWindow(
             elements=tuple(elements[start:end]),
-            focus=ordinals[end - 1],
-            previous_ordinal=prev_ord(start),
-            next_ordinal=next_ord(end),
+            focus=elements[end - 1],
+            previous=prev_el(start),
+            next=next_el(end),
         )
 
     # Default / --tail: newest elements back to max_count while fitting budget.
-    top = 1 if (skip_zero_at_tail and ordinals[:1] == [0] and len(elements) > 1) else 0
+    top = 1 if (skip_first_at_tail and len(elements) > 1) else 0
     end = len(elements)
     if top >= end:
         return PageWindow((), None, None, None)
@@ -197,13 +201,13 @@ def select_page_window(
         start -= 1
     return PageWindow(
         elements=tuple(elements[start:end]),
-        focus=ordinals[end - 1],
-        previous_ordinal=prev_ord(start),
-        next_ordinal=None,
+        focus=elements[end - 1],
+        previous=prev_el(start),
+        next=None,
     )
 
 
-def showing_range(first: int, last: int, *, prefix: str = "") -> str:
+def showing_range(first: int | str, last: int | str, *, prefix: str = "") -> str:
     return f"{prefix}{first}-{prefix}{last}"
 
 

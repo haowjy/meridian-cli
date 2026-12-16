@@ -30,6 +30,34 @@ from meridian.lib.ops.session_target import (
 _PROLOGUE_PLACEHOLDER = "[prologue slot reserved: no extractable system prompt]"
 _HANDOFF_PLACEHOLDER = "[compaction handoff slot reserved: no extractable handoff]"
 _TOOL_RESULT_PREFIX = "[tool_result]"
+_TOOL_SUMMARY_MAX_ITEMS = 5
+_TOOL_SUMMARY_DETAIL_MAX_CHARS = 60
+
+
+def format_tool_call(tool_call: ToolCall, *, max_detail_chars: int | None) -> str:
+    """Compact ``verb target`` representation of a tool call."""
+    name = tool_call.name
+    detail = " ".join(tool_call.body.split())
+    if max_detail_chars is not None and len(detail) > max_detail_chars:
+        detail = f"{detail[: max_detail_chars - 3].rstrip()}..."
+    if name == "stdin":
+        return "(stdin)"
+    return f"{name} {detail}" if detail else name
+
+
+def format_tool_summary(tools: Sequence[TranscriptItem]) -> str:
+    """Compact summary of up to 5 tool items joined by `` · ``, plus ``+N more``."""
+    tool_labels: list[str] = []
+    for it in tools[:_TOOL_SUMMARY_MAX_ITEMS]:
+        if it.tool_call is not None:
+            tool_labels.append(
+                format_tool_call(it.tool_call, max_detail_chars=_TOOL_SUMMARY_DETAIL_MAX_CHARS)
+            )
+        else:
+            tool_labels.append("(tool output)")
+    if len(tools) > _TOOL_SUMMARY_MAX_ITEMS:
+        tool_labels.append(f"+{len(tools) - _TOOL_SUMMARY_MAX_ITEMS} more")
+    return " · ".join(tool_labels)
 
 
 class _ToolMessageLike(Protocol):
@@ -342,15 +370,13 @@ def _build_turn_items(
 def _turn_summary_content(
     role: str,
     items: tuple[TranscriptItem, ...],
-    messages: Sequence[AbsoluteTranscriptMessage],
 ) -> str:
     if role == "user":
-        parts = [it.content for it in items if it.role == "user" and it.content]
-        return "\n\n".join(parts) if parts else "\n\n".join(m.content for m in messages)
+        return "\n\n".join(it.content for it in items if it.role == "user" and it.content)
     if role == INJECTED_ROLE:
-        parts = [it.content for it in items if it.role == INJECTED_ROLE and it.content]
-        return "\n\n".join(parts) if parts else "\n\n".join(m.content for m in messages)
-    # Assistant turn: last assistant text item if any, else all raw message contents.
+        return "\n\n".join(it.content for it in items if it.role == INJECTED_ROLE and it.content)
+    # Assistant turn: last assistant text item if any, else compact tool summary (never raw
+    # tool outputs), else annotations.
     for it in reversed(items):
         if (
             it.role == "assistant"
@@ -359,7 +385,10 @@ def _turn_summary_content(
             and it.content
         ):
             return it.content
-    return "\n\n".join(m.content for m in messages)
+    tools = [it for it in items if it.tool_call is not None or it.tool_result is not None]
+    if tools:
+        return format_tool_summary(tools)
+    return "\n\n".join(it.content for it in items if it.role == "annotation" and it.content)
 
 
 def build_session_turns(
@@ -371,8 +400,10 @@ def build_session_turns(
 
     Rules:
     - Each segment opens with a setup turn (system prompt ``[0]`` or compaction summary).
-      Injected messages before a segment's first user or assistant message attach as items
-      of that setup turn.
+      Injected messages and annotations before a segment's first user or assistant message
+      attach as items of that setup turn.
+    - Annotations always attach to the current turn (or segment setup if none) without
+      opening, closing, or redirecting a turn.
     - User text starts a ``user`` turn (consecutive user text joins it).
     - An injected message starts an ``injected`` turn when the last real (non-annotation)
       message before it was plain assistant text (the AI had finished its reply). An injected
@@ -397,13 +428,20 @@ def build_session_turns(
         )
         seg_messages = by_segment.get(segment_index, [])
 
-        setup_injected: list[AbsoluteTranscriptMessage] = []
+        setup_msgs: list[AbsoluteTranscriptMessage] = []
         raw_turns: list[tuple[str, list[AbsoluteTranscriptMessage]]] = []
         last_msg: AbsoluteTranscriptMessage | None = None
 
         for msg in seg_messages:
+            if msg.kind == "annotation":
+                if raw_turns:
+                    raw_turns[-1][1].append(msg)
+                else:
+                    setup_msgs.append(msg)
+                continue
+
             if not raw_turns and _is_injected(msg):
-                setup_injected.append(msg)
+                setup_msgs.append(msg)
                 continue
 
             if _is_user_text(msg):
@@ -427,8 +465,7 @@ def build_session_turns(
                     raw_turns[-1][1].append(msg)
                 else:
                     raw_turns.append(("assistant", [msg]))
-            if msg.kind != "annotation":
-                last_msg = msg
+            last_msg = msg
 
         setup_ordinal = len(numbered)
         starts.append(setup_ordinal)
@@ -444,15 +481,16 @@ def build_session_turns(
                     kind="setup",
                 )
             )
-        for msg in setup_injected:
+        for msg in setup_msgs:
+            is_annot = msg.kind == "annotation"
             setup_items.append(
                 TranscriptItem(
                     turn_ordinal=setup_ordinal,
                     item_index=len(setup_items) + 1,
-                    role=INJECTED_ROLE,
+                    role="annotation" if is_annot else INJECTED_ROLE,
                     content=msg.content,
                     segment_message_index=msg.segment_message_index,
-                    kind="interaction",
+                    kind="annotation" if is_annot else "interaction",
                 )
             )
         numbered.append(
@@ -460,14 +498,14 @@ def build_session_turns(
                 ordinal=setup_ordinal,
                 segment_index=segment_index,
                 start_segment_message_index=(
-                    setup_injected[0].segment_message_index if setup_injected else 0
+                    setup_msgs[0].segment_message_index if setup_msgs else 0
                 ),
                 end_segment_message_index=(
-                    setup_injected[-1].segment_message_index if setup_injected else 0
+                    setup_msgs[-1].segment_message_index if setup_msgs else 0
                 ),
                 role="system",
                 content=setup_content,
-                messages=tuple(setup_injected),
+                messages=tuple(setup_msgs),
                 kind="setup",
                 is_placeholder=is_placeholder,
                 items=tuple(setup_items),
@@ -484,7 +522,7 @@ def build_session_turns(
                     start_segment_message_index=turn_msgs[0].segment_message_index,
                     end_segment_message_index=turn_msgs[-1].segment_message_index,
                     role=turn_role,
-                    content=_turn_summary_content(turn_role, items, turn_msgs),
+                    content=_turn_summary_content(turn_role, items),
                     messages=tuple(turn_msgs),
                     kind="interaction",
                     is_placeholder=False,
@@ -527,7 +565,7 @@ def iter_search_units(transcript: ParsedSessionTranscript) -> Iterator[SearchUni
                         seg_start=it.segment_message_index,
                         seg_end=it.segment_message_index,
                         role=it.role,
-                        kind="interaction",
+                        kind=it.kind,
                         content=text,
                     )
             continue
@@ -567,18 +605,37 @@ def iter_search_units(transcript: ParsedSessionTranscript) -> Iterator[SearchUni
             continue
 
         if turn.role == INJECTED_ROLE:
-            text = " ".join(" ".join(it.content.split()) for it in turn.items if it.content.strip())
-            if text:
-                yield SearchUnit(
-                    ordinal=turn.ordinal,
-                    item=None,
-                    segment=turn.segment_index,
-                    seg_start=turn.start_segment_message_index,
-                    seg_end=turn.end_segment_message_index,
-                    role=INJECTED_ROLE,
-                    kind="interaction",
-                    content=text,
+            inj_items = [it for it in turn.items if it.role == INJECTED_ROLE]
+            if inj_items:
+                text = " ".join(
+                    " ".join(it.content.split()) for it in inj_items if it.content.strip()
                 )
+                if text:
+                    yield SearchUnit(
+                        ordinal=turn.ordinal,
+                        item=None,
+                        segment=turn.segment_index,
+                        seg_start=inj_items[0].segment_message_index,
+                        seg_end=inj_items[-1].segment_message_index,
+                        role=INJECTED_ROLE,
+                        kind="interaction",
+                        content=text,
+                    )
+            for it in turn.items:
+                if it.role == INJECTED_ROLE:
+                    continue
+                text = " ".join(it.content.split())
+                if text:
+                    yield SearchUnit(
+                        ordinal=turn.ordinal,
+                        item=it.number,
+                        segment=turn.segment_index,
+                        seg_start=it.segment_message_index,
+                        seg_end=it.segment_message_index,
+                        role=it.role,
+                        kind=it.kind,
+                        content=text,
+                    )
             continue
 
         # Assistant turn: last non-empty assistant text item opens with --around N;
@@ -817,9 +874,9 @@ def build_session_log_command(
     raw: bool = False,
     expand: str | None = None,
     segment: int | None = None,
-    from_ordinal: int | None = None,
-    before_ordinal: int | None = None,
-    around_ordinal: int | None = None,
+    from_ordinal: int | str | None = None,
+    before_ordinal: int | str | None = None,
+    around_ordinal: int | str | None = None,
     limit: int | None = None,
     full: bool = False,
     no_truncate: bool = False,
@@ -860,6 +917,8 @@ __all__ = [
     "build_session_log_command",
     "build_session_turns",
     "flatten_transcript_segments",
+    "format_tool_call",
+    "format_tool_summary",
     "iter_search_units",
     "pair_tool_messages",
     "parse_session_target",
