@@ -849,12 +849,10 @@ def build_session_log_command(
     tools: bool = False,
     raw: bool = False,
     expand: str | None = None,
-    segment: int | None = None,
     from_ordinal: int | str | None = None,
     before_ordinal: int | str | None = None,
     around_ordinal: int | str | None = None,
     limit: int | None = None,
-    full: bool = False,
     no_truncate: bool = False,
 ) -> str:
     command: list[str] = ["meridian", "session", "log"]
@@ -862,13 +860,12 @@ def build_session_log_command(
         command.extend(["--file", route.value])
     else:
         command.append(route.value)
-    for flag, on in (("--user", user), ("--raw", raw), ("--tools", tools and not raw)):
+    for flag, on in (("--user", user), ("--raw", raw), ("--tools", tools)):
         if on:
             command.append(flag)
     if expand is not None:
         command.extend(["--expand", expand])
     for flag, value in (
-        ("--segment", segment),
         ("--from", from_ordinal),
         ("--before", before_ordinal),
         ("--around", around_ordinal),
@@ -876,9 +873,8 @@ def build_session_log_command(
     ):
         if value is not None:
             command.extend([flag, str(value)])
-    for flag, on in (("--full", full), ("--no-truncate", no_truncate)):
-        if on:
-            command.append(flag)
+    if no_truncate:
+        command.append("--no-truncate")
     return format_command_for_display(command)
 
 

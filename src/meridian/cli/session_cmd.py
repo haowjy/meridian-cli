@@ -190,13 +190,7 @@ def _session_log(
     *,
     tail: Annotated[
         int | None,
-        Parameter(
-            name="--tail",
-            help=(
-                f"Up to the last N turns (or items with --tools/--raw/--expand; "
-                f"bare --tail: {DEFAULT_PAGE_ENTRIES}), within 8 KB. The default page."
-            ),
-        ),
+        Parameter(name="--tail", show=False),
     ] = None,
     from_ordinal: Annotated[
         str | None,
@@ -233,8 +227,8 @@ def _session_log(
         Parameter(
             name="--limit",
             help=(
-                f"Maximum turns (or items with --tools/--raw/--expand) the window holds "
-                f"(default {DEFAULT_PAGE_ENTRIES} on turn views); alone, up to the last N."
+                f"Maximum turns (or items with --tools/--expand) per page "
+                f"(default {DEFAULT_PAGE_ENTRIES} on turn views); alone, the newest N."
             ),
         ),
     ] = None,
@@ -250,14 +244,7 @@ def _session_log(
     ] = None,
     segment: Annotated[
         str | None,
-        Parameter(
-            name="--segment",
-            help=(
-                "Scope to one segment (turn numbers stay session-wide): a number (0 is the "
-                "start of the session, each compaction starts the next), previous or current. "
-                "Opens at the segment's start unless positioned or --tail."
-            ),
-        ),
+        Parameter(name="--segment", show=False),
     ] = None,
     user: Annotated[
         bool,
@@ -285,17 +272,14 @@ def _session_log(
     ] = False,
     full: Annotated[
         bool,
-        Parameter(
-            name="--full",
-            help="The whole session (or --segment) with every turn expanded: for a file or a pipe.",
-        ),
+        Parameter(name="--full", show=False),
     ] = False,
     raw: Annotated[
         bool,
         Parameter(
             name="--raw",
             help=(
-                "Render raw transcript content per item with N.K labels and metadata "
+                "With --expand N or --expand N.K, print raw transcript content and metadata "
                 "(no readability cleanup)."
             ),
         ),

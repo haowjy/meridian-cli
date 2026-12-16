@@ -7,8 +7,9 @@ One section per Meridian release, newest first. Each topic under a release says 
 ### `session log` reads by turns, adds `--expand`, and changes `--tools`
 
 No action is needed unless a script or saved note relies on entry numbers from 0.39, parses
-`session log --format json` expecting per-step `entries`, or passes bare `--tools` expecting
-inline messages and tool output.
+`session log --format json` expecting per-step `entries`, passes bare `--tools` expecting
+inline messages and tool output, or passes `--tail`, `--segment`, `--full` or `--raw` without
+`--expand`.
 
 - **What changed.**
   - **Turn numbering:** `meridian session log` now numbers **turns** instead of agent steps:
@@ -19,27 +20,41 @@ inline messages and tool output.
     prints its last text message whole with a one-line count of hidden items and its
     `--expand N` command. Pages stay within the 8 KB budget (default 8 turns for every mode,
     including `--around`) by selecting fewer turns rather than cutting text, navigation
-    (`Earlier:`, `Later:`, segment jumps) moves to the header, and out-of-range numbers clamp
-    to the nearest turn or item with a note.
+    (`Earlier:`, `Later:`) moves to the header, and out-of-range numbers clamp to the nearest
+    turn or item with a note. The header lists compaction turns as `Compactions: [54] · [102]`.
   - **`--expand N` and `--expand N.K`:** `--expand N` pages through turn N's numbered items
     (`N.K`) within 8 KB; `--expand N.K` prints one item in full (whole tool input and output).
-  - **`--tools` and `--raw` page by item (`N.K`):** `--tools` now lists only tool calls
-    (across the whole session by default, or the given range), paged by item within 8 KB, one
-    line each (`N.K verb target`), with no messages. `--raw` also pages by item (`N.K`) within
-    8 KB rather than printing whole turns. Both accept either a turn (`N`) or an item (`N.K`)
+    `--raw` now works only with `--expand N` or `--expand N.K`.
+  - **`--tools` pages by item (`N.K`):** `--tools` now lists only tool calls (across the whole
+    session by default, or the given range), paged by item within 8 KB, one line each
+    (`N.K verb target`), with no messages. It accepts either a turn (`N`) or an item (`N.K`)
     on `--from`, `--before`, and `--around`. Use `--expand N` to read messages, tool calls and
     mid-turn injected messages together.
-  - **`--segment` is a pure scope filter:** segment-relative positions (deprecated since 0.34)
-    are removed. `--segment S` scopes the window to segment `S` while keeping session-wide
-    turn numbers, so `Earlier:` and `Later:` preserve `--segment S` and stay inside it.
-  - **Deprecated flags removed:** `--last` / `-n` (use `--tail`), `--context` (use `--around N
+  - **Narrowed flags (deprecated until 0.41):** `--limit N` is now the only page-size flag
+    (alone, the newest N; with `--from`, `--before` or `--around`, the page size). `--tail`,
+    `--segment` and `--full` are hidden from `-h` and still work until 0.41, each printing a
+    warning on stderr that names its replacement:
+    - `--tail N` reads as `--limit N`; bare `--tail` as `--limit 8`.
+    - `--segment S` (a number, `current` or `previous`) reads as `--from <start of S> --before
+      <start of S+1>`, with `--tail N` as `--before <start of S+1> --limit N`, and with `--limit
+      N` as `--from <start of S> --limit N`. With `--from`, `--before` or `--around` it is
+      ignored. `Earlier:` and `Later:` no longer stay inside the segment, and the `Previous
+      segment` / `Next segment` commands are gone.
+    - `--full` reads as `--no-truncate` from the first turn to the last. It prints each turn's
+      last message, not every item of every turn; for the whole transcript use `meridian
+      session export`.
+    - `--raw` without `--expand` (the raw item stream across turns) is removed and fails with a
+      message: use `--expand N --raw` for one turn's items, or `--tools` for tool calls.
+  - **Deprecated flags removed:** `--last` / `-n` (use `--limit`), `--context` (use `--around N
     --limit M`), and `session log --global` (drop it) — all deprecated in 0.34 — are removed.
   - **JSON output:** `session log --format json` keeps `entries` (now one per turn, with
     `index` as the turn number) and adds `entries[].items` (`{number, role, content,
     tool_call, tool_input, tool_result}`). `tool_call` keeps its 2-element `[name, body]`
     shape; `tool_input` is populated only under `--expand N.K`. Each budgeted view's JSON
     carries only what its text page exposes (default and `--user` carry only the visible
-    summary items); `entries[].messages` stays, deprecated, until 0.41.
+    summary items); `entries[].messages` and the removed segment fields (`segment_index`,
+    `segment_entries`, `segment_label`, `previous_segment_command`, `next_segment_command`, now
+    `null`) stay, deprecated, until 0.41.
     `session search --format json` keeps `entry_ordinal` as the turn number and adds `item`
     (`"N.K"` for an item hit, `null` for a turn hit); its `Open:` command uses `--around N`
     or `--expand N.K`.
@@ -48,7 +63,11 @@ inline messages and tool output.
     launches) once no build has used it for a week.
 - **What to do.** Use `--expand N` / `--expand N.K` instead of `--tools --no-truncate` to
   inspect a turn's tool traffic and mid-turn injected messages. Update scripts that read
-  `session log --format json` to read `entries[].items` before 0.41 removes `entries[].messages`.
+  `session log --format json` to read `entries[].items` before 0.41 removes `entries[].messages`
+  and the segment fields. Before 0.41, replace `--tail N` with `--limit N`; replace
+  `--segment S` with the `--from A --before B` its warning prints (the header's `Compactions:`
+  line gives the turn numbers); replace `--full` with `meridian session export REF`; and replace
+  `--raw` without `--expand` with `--expand N --raw`.
 - **Why.** One agent reply previously spanned dozens of step entries and hid tool-only steps
   as gaps, while per-entry previews cut answers mid-sentence. Numbering turns lets a reader
   understand what happened from one default page and drill into a specific turn or tool call

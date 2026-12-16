@@ -127,7 +127,7 @@ def render_item_block(
     whole: bool,
     raw: bool,
 ) -> str:
-    """Render one item (``N.K``) for ``--expand N``, ``--expand N.K``, ``--full`` or ``--raw``."""
+    """Render one item (``N.K``) for ``--expand N`` or ``--expand N.K``."""
     if raw:
         lines = [f"[{item.number} · {item.role}]"]
         if item.content:
@@ -186,17 +186,6 @@ def render_item_block(
     return "\n".join(lines)
 
 
-def _full_turn_block(turn: AbsoluteTranscriptEntry, *, readable: Readable) -> str:
-    heading = f"[{turn.ordinal}] {_turn_label(turn)}"
-    if not turn.items:
-        body = readable(turn.content)
-        return f"{heading}\n{body}" if body else heading
-    rendered_items = [
-        render_item_block(item, readable=readable, whole=False, raw=False) for item in turn.items
-    ]
-    return "\n\n".join([heading, *rendered_items])
-
-
 def _hidden_line(
     *,
     earlier_messages: int = 0,
@@ -224,12 +213,8 @@ def render_turn_block(
     *,
     readable: Readable,
     expand_command: str,
-    full: bool,
 ) -> str:
-    """Render one turn for the default, ``--user``, or ``--full`` page."""
-    if full:
-        return _full_turn_block(turn, readable=readable)
-
+    """Render one turn for the default or ``--user`` page."""
     heading = f"[{turn.ordinal}] {_turn_label(turn)}"
 
     if turn.kind == "setup":

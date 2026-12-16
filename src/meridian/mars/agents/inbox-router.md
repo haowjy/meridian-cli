@@ -35,7 +35,7 @@ listed session is working on:
 
 - Each session's work item goal is already in your prompt; start from it.
 - `meridian spawn show <id> --no-observe`: its agent, work item and status.
-- `meridian session log <id> --tail 20`: its recent exchange, when the goal doesn't
+- `meridian session log <id> --limit 20`: its recent exchange, when the goal doesn't
   settle it.
 - Add `--machine <name>` after the command words for a session on another machine
   (`meridian spawn show c2041 --machine jimyao-minibox --no-observe`).

@@ -705,7 +705,7 @@ export class BashRuntime {
   private async manageSpawn(spawnId: string, params: BashManageParams, signal?: AbortSignal): Promise<BashManageResult> {
     switch (params.action) {
       case "output": {
-        const result = await runMeridianCommand(["session", "log", spawnId, "--tail", "20"], 15_000);
+        const result = await runMeridianCommand(["session", "log", spawnId, "--limit", "20"], 15_000);
         if (result.error) return { kind: "inspection", bash_id: spawnId, output: result.stderr || result.error, truncated: false, error: result.error };
         return { kind: "inspection", bash_id: spawnId, output: result.stdout || result.stderr, truncated: false };
       }

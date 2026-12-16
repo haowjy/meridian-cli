@@ -69,12 +69,12 @@ setup turn, an injected message starts an `injected` turn only when the last rea
 (non-annotation) message before it was plain assistant text (or joins an adjacent `injected`
 turn), and all assistant work until the next input is one `assistant` turn with items numbered
 `N.K`. Annotations always attach to the current turn (or segment setup if none) without opening
-a turn or updating `last_msg`. `--segment S` is purely a scope filter over that session-wide
-numbering (`ParsedSessionTranscript.segment_starts`), never a coordinate offset, so `Earlier:`
-and `Later:` preserve `--segment S` and stay inside it. One budgeted pager
+a turn or updating `last_msg`. Compaction starts (`ParsedSessionTranscript.segment_starts[1:]`)
+appear in the header so `--from A --before B` reads one compaction span. One budgeted pager
 (`session_render.select_page_window`, generic over `int` or `(turn, item)` keys,
 `PAGE_BUDGET = 8000`, default 8 turns on turn views and budget-only on item views) serves
-default/`--user` turns, `--tools`/`--raw` item streams (`N.K`), and `--expand N` items.
+default/`--user` turns, `--tools` item streams (`N.K`), and `--expand N` items (`--raw` applies
+only to `--expand N` / `--expand N.K`).
 `_measured` caches each rendered unit once so budget sizing and page printing share the exact
 same string; `ToolCallSummary` keeps the 2-element `[name, body]` JSON wire shape and ensures
 full `ToolCall.input` reaches output (`tool_input` / `Input:` / `[tool_input]`) only in

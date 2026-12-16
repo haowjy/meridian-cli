@@ -16,8 +16,6 @@ _K = TypeVar("_K", int, tuple[int, int])
 class WindowRequest(NamedTuple, Generic[_K]):
     """Session-wide positions; at most one of the windows the CLI validated."""
 
-    full: bool = False
-    tail: int | None = None
     from_key: _K | None = None
     before_key: _K | None = None
     around_key: _K | None = None
@@ -30,16 +28,12 @@ class WindowRequest(NamedTuple, Generic[_K]):
     @property
     def size(self) -> int:
         """Maximum turns/items the page holds: what ``Earlier:`` and ``Later:`` page by."""
-        if self.tail is not None:
-            return self.tail
-        if self.limit is not None:
-            return self.limit
-        return DEFAULT_PAGE_ENTRIES
+        return self.limit if self.limit is not None else DEFAULT_PAGE_ENTRIES
 
 
 class PageWindow(NamedTuple, Generic[_T]):
     elements: tuple[_T, ...]
-    # The turn/item the reader asked for; None on a full or empty page.
+    # The turn/item the reader asked for; None on an empty page.
     focus: _T | None
     # Exact first dropped unit on each side, or None when at the edge.
     previous: _T | None
@@ -63,14 +57,12 @@ def select_page_window(
     When ``budget`` and ``byte_size`` are given, stops adding elements once the next one
     would push the page over ``budget``, always taking at least one element even if it alone
     exceeds ``budget``. One pager serves turns on default/``--user`` pages, items across turns
-    on ``--tools``/``--raw``, and items inside ``--expand N``. The newest page (no position)
+    on ``--tools``, and items inside ``--expand N``. The newest page (no position)
     doesn't grow below ``newest_floor`` unless nothing else is left; ``Earlier:`` still
     reaches what lies below it.
     """
     if not elements:
         return PageWindow((), None, None, None)
-    if request.full:
-        return PageWindow(tuple(elements), None, None, None)
 
     keys = [key(el) for el in elements]
     use_budget = budget is not None and byte_size is not None
@@ -90,10 +82,8 @@ def select_page_window(
     def fits(used: int, size: int) -> bool:
         return not use_budget or used + size <= (budget or 0)
 
-    if request.tail is not None:
-        max_count: int | None = request.tail
-    elif request.limit is not None:
-        max_count = request.limit
+    if request.limit is not None:
+        max_count: int | None = request.limit
     elif request.around_key is not None:
         max_count = DEFAULT_PAGE_ENTRIES
     else:
