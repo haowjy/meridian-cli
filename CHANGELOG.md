@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.40.1] - 2026-12-16
+
+### Changed
+- The spawn guidance Meridian gives every lead now has it choose each spawn's model from the agent's list by the kind of task, using each model's notes (`meridian spawn subagents NAME`), and brief that model the way its notes say (`meridian mars models prompting MODEL`). It used to tell leads to keep the default unless the caller asked or the work needed more depth.
+
 ## [0.40.0] - 2026-12-16
 
 ### Upgrade notes
