@@ -25,7 +25,7 @@ dependencies = [
   "cyclopts>=3.0",
   "fastapi>=0.115",
   "markdown-it-py>=4.0",
-  "mars-agents==0.48.0",
+  "mars-agents==0.49.0",
   "mcp>=1.0,<2",
   "meridian-sync==0.40.0; sys_platform != 'win32'",
   "pathspec>=1.1.0",

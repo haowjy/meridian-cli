@@ -74,16 +74,22 @@ package's manifest says what it holds: agents, skills, hooks, MCP servers, boots
 
 ## provided
 
-The Mars package Meridian ships inside its own install, `src/meridian/mars/`: Meridian's skills
-for every harness, and the hooks that register interactive agy sessions.
-The MCP server is registered in agy's user config, not by Mars. Mars reads the package in place. Every passthrough command that
+The Mars package Meridian ships inside its own install, `src/meridian/mars/`: Meridian's built-in
+agents (`explorer`, `session-miner`, `web-researcher`, `inbox-router`), its skills for every
+harness, and the hooks that register interactive agy sessions. The MCP server is registered in
+agy's user config, not by Mars. Mars reads the package in place. Every passthrough command that
 syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
-`--provided-root meridian@<version>=<dir>`, so `.agy` gets Meridian's skills. Agent and skill
-lookups and the launch bundle pass the directory as `--provided-root` too, where it answers only
-a name no installed agent or skill claims. With `spawn.builtin_agents = false`, every one of
-these calls also passes `--exclude-provided` for `explorer`, `session-miner` and
-`web-researcher`; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a plain `mars sync`
-leaves them out too. `meridian skills` reads the skills from the wheel.
+`--provided-root meridian@<version>=<dir>`. For agents, this host layer outranks installed project
+packages and user-level (`~/.mars`) agents of the same name (below only the project's own
+`.mars-src` or committed target files), and sync writes the built-in agents to every harness target
+(`.claude/agents/`, `.agy/agents/`, etc.) while keeping `mars.lock` identical with and without
+Meridian. Skills, hooks and MCP servers keep packages first: `.agy` gets Meridian's skills and
+hooks, and a skill lookup answers only a name no installed skill claims. Agent and skill lookups
+and the launch bundle pass the directory as `--provided-root` too. With
+`spawn.builtin_agents = false`, every one of these calls also passes `--exclude-provided` for
+`explorer`, `session-miner` and `web-researcher`, bringing package or user-level copies back
+everywhere; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a plain `mars sync` leaves
+them out too. `meridian skills` reads the skills from the wheel.
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`
