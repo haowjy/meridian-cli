@@ -191,6 +191,7 @@ def _session_log(
             )
         ),
     ] = "",
+    *,
     tail: Annotated[
         int | None,
         Parameter(
@@ -206,7 +207,7 @@ def _session_log(
         Parameter(
             name="--from",
             help=(
-                "Start at turn N (item K with --expand; turn N or item N.K with --tools/--raw). "
+                "Start at turn N or item N.K (item K or N.K with --expand N). "
                 "With --before B, the range from A to just before B."
             ),
         ),
@@ -216,8 +217,8 @@ def _session_log(
         Parameter(
             name="--before",
             help=(
-                "End just before turn N (item K with --expand; turn N or item N.K with "
-                "--tools/--raw; what Earlier: prints)."
+                "End just before turn N or item N.K (item K or N.K with --expand N; "
+                "what Earlier: prints)."
             ),
         ),
     ] = None,
@@ -226,7 +227,7 @@ def _session_log(
         Parameter(
             name="--around",
             help=(
-                f"Turn N (or item N.K with --tools/--raw; item K with --expand) with its "
+                f"Turn N or item N.K (item K or N.K with --expand N) with its "
                 f"neighbours (up to {DEFAULT_PAGE_ENTRIES} unless --limit)."
             ),
         ),
@@ -630,7 +631,7 @@ def register_session_commands(app: App) -> None:
                 "  meridian session log c123 --expand 25.2   "
                 "item 25.2 in full (whole tool input/output)\n\n"
                 "  meridian session log c123 --tools         "
-                "tool calls in the page's turn range\n\n"
+                "tool calls across the session (or the given range)\n\n"
                 "  meridian session log c123 --user          only what the user said\n\n"
                 "Turns are numbered once across the session. Each turn prints its last message\n"
                 "whole, and pages fit 8 KB by showing fewer turns rather than cutting text.\n"

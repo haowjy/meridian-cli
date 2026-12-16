@@ -42,8 +42,11 @@ def canonicalize_argv(argv: Sequence[str]) -> list[str]:
 
     from meridian.cli.bootstrap import first_positional_token
 
-    if first_positional_token(argv) == "mars":
+    first = first_positional_token(argv)
+    if first == "mars":
         return list(argv)
+    if first == "session":
+        return normalize_session_log_tail(argv)
 
     bare_continue_index: int | None = None
     for index, token in enumerate(argv):

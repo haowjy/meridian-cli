@@ -158,56 +158,65 @@ def _format_key(key: int | tuple[int, int]) -> str:
     return str(key)
 
 
-def _split_pos(value: str) -> tuple[int, int | None] | None:
-    """``N`` or ``N.K`` in digits, else None."""
+def _parse_pos(
+    value: int | str,
+    flag: str,
+    *,
+    err: str | None = None,
+    allow_zero_item: bool = False,
+) -> tuple[int, int | None]:
+    """Parse ``N`` or ``N.K`` (non-negative ints; ``K >= 1`` unless ``allow_zero_item``)."""
+    msg = err or f"{flag} takes a turn (N) or item (N.K), with N >= 0 and K >= 1."
+    if isinstance(value, bool):
+        raise ValueError(msg)
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(msg)
+        return value, None
     head, dot, tail = value.strip().partition(".")
-    if not head.isdigit() or (dot and not tail.isdigit()):
-        return None
-    return int(head), (int(tail) if dot else None)
+    if not (head.isascii() and head.isdigit()) or (dot and not (tail.isascii() and tail.isdigit())):
+        raise ValueError(msg)
+    n = int(head)
+    k = int(tail) if dot else None
+    if k is not None and not allow_zero_item and k < 1:
+        raise ValueError(msg)
+    return n, k
 
 
 def _parse_expand(value: str) -> tuple[int, int | None]:
-    parsed = _split_pos(value)
-    if parsed is None:
-        raise ValueError("--expand takes a turn number (N) or an item (N.K).")
-    return parsed
+    return _parse_pos(
+        value,
+        "--expand",
+        err="--expand takes a turn number (N) or an item (N.K).",
+        allow_zero_item=True,
+    )
 
 
-def _parse_int_pos(value: int | str, flag: str, *, min_value: int, unit: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{flag} takes a {unit} number, {min_value} or more.")
-    if isinstance(value, int):
-        parsed = value
-    else:
-        raw = value.strip()
-        if not raw.isdigit():
-            raise ValueError(f"{flag} takes a {unit} number, {min_value} or more.")
-        parsed = int(raw)
-    if parsed < min_value:
-        raise ValueError(f"{flag} takes a {unit} number, {min_value} or more.")
-    return parsed
+def _turn_pos(value: int | str, flag: str) -> int:
+    return _parse_pos(value, flag)[0]
 
 
-def _parse_turn_pos(value: int | str, flag: str) -> int:
-    return _parse_int_pos(value, flag, min_value=0, unit="turn")
+def _item_stream_pos(value: int | str, flag: str) -> tuple[int, int]:
+    n, k = _parse_pos(value, flag)
+    return (n, k or 0)
 
 
-def _parse_expand_item_pos(value: int | str, flag: str) -> int:
-    return _parse_int_pos(value, flag, min_value=1, unit="item")
+def _expand_item_pos(turn: int) -> Callable[[int | str, str], int]:
+    def parse(value: int | str, flag: str) -> int:
+        err = f"{flag} takes an item number (K or {turn}.K), with K >= 1."
+        n, k = _parse_pos(value, flag, err=err)
+        if k is None:
+            if n < 1:
+                raise ValueError(err)
+            return n
+        if n != turn:
+            raise ValueError(
+                f"{flag} {n}.{k} is in turn {n}, not turn {turn}; "
+                f"use an item in turn {turn} (K or {turn}.K), or --expand {n}."
+            )
+        return k
 
-
-def _parse_item_stream_pos(value: int | str, flag: str) -> tuple[int, int]:
-    err = f"{flag} takes a turn (N) or item (N.K), with N >= 0 and K >= 1."
-    if isinstance(value, bool):
-        raise ValueError(err)
-    if isinstance(value, int):
-        if value < 0:
-            raise ValueError(err)
-        return (value, 0)
-    parsed = _split_pos(value)
-    if parsed is None or (parsed[1] is not None and parsed[1] < 1):
-        raise ValueError(err)
-    return (parsed[0], parsed[1] or 0)
+    return parse
 
 
 def _parse_window_request(
@@ -299,13 +308,13 @@ def _validate_window(payload: SessionLogInput) -> None:
 
     if expand_spec is not None:
         if expand_spec[1] is None:
-            req = _parse_window_request(payload, _parse_expand_item_pos, allow_full=False)
+            req = _parse_window_request(payload, _expand_item_pos(expand_spec[0]), allow_full=False)
             _validate_request_bounds(payload, req, unit="item")
     elif payload.tools or payload.raw:
-        req_item = _parse_window_request(payload, _parse_item_stream_pos)
+        req_item = _parse_window_request(payload, _item_stream_pos)
         _validate_request_bounds(payload, req_item, unit="item")
     else:
-        req_turn = _parse_window_request(payload, _parse_turn_pos)
+        req_turn = _parse_window_request(payload, _turn_pos)
         _validate_request_bounds(payload, req_turn, unit="turn")
 
 
@@ -973,7 +982,7 @@ def _select_expand_turn_view(
     actual_turn = turn.ordinal
     readable = readable_text(parsed.parser.display)
 
-    request = _parse_window_request(payload, _parse_expand_item_pos, allow_full=False)
+    request = _parse_window_request(payload, _expand_item_pos(turn_ordinal), allow_full=False)
     if not (request.positioned or request.tail is not None):
         request = request._replace(from_key=1)
     request, item_note = _clamp_request(
@@ -1073,7 +1082,7 @@ def _select_item_stream_view(
 ) -> SessionLogOutput:
     """``--tools`` and ``--raw``: page ``TranscriptItem`` units ``(turn, item)`` across scope."""
     segment_index, scope_turns = _resolve_turn_scope(parsed, payload)
-    request = _parse_window_request(payload, _parse_item_stream_pos)
+    request = _parse_window_request(payload, _item_stream_pos)
 
     note: str | None = None
     if scope_turns:
@@ -1224,7 +1233,7 @@ def _select_turns_view(
 ) -> SessionLogOutput:
     """Default and ``--user`` views (with or without ``--full``)."""
     segment_index, scope_turns = _resolve_turn_scope(parsed, payload)
-    request = _parse_window_request(payload, _parse_turn_pos)
+    request = _parse_window_request(payload, _turn_pos)
 
     note: str | None = None
     if scope_turns:
