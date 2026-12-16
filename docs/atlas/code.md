@@ -89,7 +89,9 @@ fills each primary's chat, reachability, running-children count and mux terminal
 session records from the history index rather than replaying `sessions.jsonl`.
 `session_triage.py` builds the block `session export` puts above a transcript: state, the
 re-entry commands `session_reentry.py` decides, the terminal, and the first ask and last answer.
-`session_view.py` turns a transcript into turns (a tool result paired with its own call) for
+`session_transcript.py` groups a transcript into numbered turns with numbered items and pairs
+tool calls with their results for `session log`, `session search`, and `cli/browse/transcript.py`.
+`session_view.py` projects a transcript into flat items (reusing the shared tool pairing) for
 `session export` and the dashboard, and still gives the triage block of a session with no
 transcript. `live.py`'s `primary_status` decides a live primary's state and the words for it,
 for `meridian live` and every dashboard view alike. `work_views.py` holds what

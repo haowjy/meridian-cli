@@ -49,26 +49,30 @@ A chat transcript uses its recorded native binding. A missing binding or source
 is unavailable, not permission to substitute a different transcript or runner
 output. KB `state/native-session-binding.md` explains the identity choice.
 
-A session-log entry is the user's text, an injected message, or one agent step: its text,
-tool calls and results. Only text the user typed has role `user`; a user-role message a
-plugin, hook, scheduler, task notification or peer wrote gets role `injected` (Claude:
-`origin.kind` other than `human`, or `isMeta`; Pi `custom_message`; Codex's injected
-context; OpenCode `synthetic` text parts). Text Meridian injects itself (peer messages,
-idle nudges) carries the `[Meridian]` marker from `harness/injected_marker.py`, which every
-producer builds with and the shared normalizer reads for every harness; the module also
-lists the opening of the pre-marker nudges so older transcripts classify. A new producer of
-user-turn text must use it. Claude's `isCompactSummary` message is the setup entry that opens
-its segment, not a user entry. Tool traffic is a message with a call or a result, whatever role the harness
-stored it under; each adapter sets that where it parses (`harness/transcript.py`), the
-renderer never sniffs text. Views choose parts: the default shows user and assistant
-text, `--tools` adds tool traffic and injected messages, `--user` keeps only the user's text.
-Entries are numbered once across the session (segment 0's system prompt slot is 0, and each
-compaction's summary is the entry that starts its segment); hidden entries leave gaps, so a
-printed position opens in any view, and window selection (`session_render.py`) works on the
-shown entries by ordinal. `--segment S` is only an offset and a scope over that numbering
-(`ParsedSessionTranscript.segment_starts`), never a second numbering. Each page has a focus entry
-(the newest, or the one `--around`/`--from` names); `session_log_render.py` gives it most of an
-8 KB budget and previews the rest. The budget is agy's tool-result cut-off (about 10 KB) minus
-room for labels and footer: raise it and agy readers lose the footer's commands. The search
-index stores the same ordinals, so changing grouping, numbering or what the parsers emit means
-bumping `PARSER_VERSION` in `state/native_search_index.py`.
+`session_transcript.py` owns the single turn model (`build_session_turns`) and tool-call
+pairing (`pair_tool_messages`) shared by `session log`, `session search` (via
+`iter_search_units`), `cli/browse/transcript.py`, and `session_view.py` (for pairing). Only
+text the user typed has role `user`; a user-role message a plugin, hook, scheduler, task
+notification or peer wrote gets role `injected` (Claude: `origin.kind` other than `human`,
+or `isMeta`; Pi `custom_message`; Codex's injected context; OpenCode `synthetic` text parts).
+Text Meridian injects itself (peer messages, idle nudges) carries the `[Meridian]` marker from
+`harness/injected_marker.py`, which every producer builds with and the shared normalizer reads
+for every harness; the module also lists the opening of the pre-marker nudges so older
+transcripts classify. A new producer of user-turn text must use it. Claude's `isCompactSummary`
+message is the setup turn that opens its segment, not a user turn. Tool traffic is a message
+with a call or a result, whatever role the harness stored it under; each adapter sets that
+(and `tool_call_id` where the format has one) where it parses (`harness/transcript.py`), and
+the renderer never sniffs text. Turns are numbered once across the session: segment 0's system
+prompt slot is 0, each compaction's summary opens its segment, pre-segment injected messages
+attach to the segment's setup turn, an injected message starts an `injected` turn only when the
+last message before it was plain assistant text (or joins an adjacent `injected` turn), and all
+assistant work until the next input is one `assistant` turn with items numbered `N.K`.
+`--segment S` is only an offset and a scope over that numbering
+(`ParsedSessionTranscript.segment_starts`), never a second numbering. One budgeted pager
+(`session_render.select_page_window`, `PAGE_BUDGET = 8000`) serves both turns on the default
+page and items inside `--expand N`, shared by text and JSON; browse reads the turn model with
+no budget. The 8 KB budget is agy's tool-result cut-off (~10 KB) minus room for labels, and
+navigation sits in the header so a cut-off never loses commands. The search index stores the
+same turn ordinals and item numbers (`item TEXT`), so changing grouping, numbering or what the
+parsers emit means bumping `PARSER_VERSION` (and `SCHEMA_VERSION` for table changes) in
+`state/native_search_index.py`.

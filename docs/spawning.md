@@ -127,62 +127,73 @@ explicit `--timeout` still fails as it does in a shell. Shell waits are unchange
 
 ### Read a transcript
 
-`meridian session log` reads the conversation of a chat or spawn: what the user said and what
-the assistant replied. Use it when a spawn's report leaves something out (the commands it ran,
-the test output, where a cancelled run stopped) or to see what a human decided in another chat.
+`meridian session log` reads a chat or spawn by **turns**: each user prompt, each idle
+injected message (a finished spawn, peer message, or wake), each setup/compaction summary,
+and all of the assistant's work until the next input is one numbered turn. Use it when a
+spawn's report leaves something out (the commands it ran, the test output, where a cancelled
+run stopped) or to see what a human decided in another chat.
 
 ```bash
-meridian session log p12                 # the last 8 entries, in about 8 KB
-meridian session log c30 --around 240    # entry 240 and its neighbours
+meridian session log p12                 # newest turns (up to 8), in 8 KB
+meridian session log c30 --around 24     # turn 24 and its neighbours
+meridian session log c30 --expand 25     # turn 25's items (earlier messages, tool calls)
+meridian session log c30 --expand 25.2   # item 25.2 in full (whole tool input and output)
+meridian session log c30 --tools         # tool calls in the page's turn range
 meridian session log c30 --user          # only what the user said
 ```
 
-The default page holds about 8 KB, so it fits in one read, including a tool result through the
-Meridian MCP tool. A larger window, such as `--tail 40`, can pass 10 KB; to read a lot at once,
-write `--full` to a file. The entry the page is about gets most of the room: the newest entry by
-default, or the one `--around N` or `--from N` names. The others are previews of up to 600
-bytes on a page of up to 11 entries; on a larger page they share less room, down to 120 bytes
-each. Only a cut preview ends with the command that opens it:
+Each turn prints its **last message whole**. A page stays within 8 KB (so it fits in one read,
+including through the Meridian MCP tool) by showing fewer turns rather than cutting message
+text; a single turn over 8 KB still prints whole. Navigation (`Earlier:`, `Later:`, segment
+jumps) sits in the header so a reader that cuts off long output at the bottom never loses
+commands. When an assistant turn has hidden work, one line under its last message counts it
+and gives the `--expand` command:
 
 ```text
-**Assistant** [636]
-Here's how much the MCP tool hurts: not much in speed, more in context ...
-[+2,901 chars: meridian session log c30 --around 636]
+[25] assistant
+Chapter 6 drafted, 1,850 words.
+(2 earlier messages, 4 tool calls: meridian session log c30 --expand 25)
 ```
 
-On a spawn, the newest entry is usually its final message, and the header names the agent and
-how the run ended (`# Session p12 · reviewer · failed (exit 1)`). `meridian spawn report show
-p12` prints the report alone.
+An assistant turn with no text names up to 5 tool calls it ran (`verb target`) with its
+`--expand` command. On a spawn, the header names the agent, how the run ended
+(`# Session p12 · reviewer · failed (exit 1)`), and `Report: meridian spawn report show p12`
+when a report exists.
 
-Entries are numbered once across the whole session, so entry 240 is entry 240 on every page and
-in `meridian session search`. A page runs back across a compaction like any other turn, and the
-compaction's summary is an entry of its own. The header lists where each compaction starts:
+Turns are numbered once across the whole session, so turn 24 is turn 24 on every page and in
+`meridian session search`. A page runs back across a compaction like any other turn, and the
+compaction's summary is a setup turn of its own (printed whole when a page starts at it, cut
+with an open command elsewhere). The header lists where each compaction starts:
 
 ```text
 # Session c30
-755 entries · showing 705-754
-Compactions: [405] starts segment 1 · [626] starts segment 2
+42 turns · showing 35-41 · Earlier: meridian session log c30 --before 35
+Compactions: [18] starts segment 1 · [31] starts segment 2
 ```
 
-`--segment N` jumps to the start of segment N (0 is the start of the session), and the footer
-prints the commands for the previous and next segment when there is one. `--segment N --tail 5` and
-`--segment N --full` read only that segment.
+`--segment N` jumps to the start of segment N (0 is the start of the session), and the header
+prints the commands for the previous and next segment when there is one. `--segment N --tail 5`
+and `--segment N --full` read only that segment.
 
 | Flag | Gives |
 | --- | --- |
-| `--tail N` | The last N entries (bare `--tail`: 8) |
-| `--around N` | Entry N with its neighbours: 5 entries, or `--limit M` |
-| `--from N` | Entries from N on: 8, or `--limit M`. With `--before B`, the range N to B-1 |
-| `--before N` | The entries just before N; the footer's `Earlier:` command uses it |
-| `--limit M` | How many entries the window holds; alone, the last M |
+| `--tail N` | Up to the last N turns (bare `--tail`: 8), within 8 KB |
+| `--around N` | Turn N with its neighbours: up to 5 turns (or `--limit M`), filled outward within 8 KB |
+| `--from N` | Turns from N on (items with `--expand`): up to 8, or `--limit M`. With `--before B`, the range N to B-1 |
+| `--before N` | Turns ending just before N (items with `--expand`); the header's `Earlier:` command uses it |
+| `--limit M` | Maximum turns (or items with `--expand`) the window holds; alone, up to the last M |
+| `--expand N` | Page over turn N's numbered items `N.K` (text, tool calls, mid-turn injected messages) within 8 KB |
+| `--expand N.K` | Item `N.K` in full: whole tool input and whole tool output, or whole message |
 | `--segment N` | Jump to segment N's start (`previous` and `current` work too) |
-| `--user` | Only the user's messages, with the same entry numbers |
-| `--tools` | Also tool calls (one line each), their output and injected messages |
-| `--no-truncate` | Every entry on the page whole, tool output expanded |
-| `--full` | The whole session, every entry whole: for a file or a pipe |
+| `--user` | Only the user's turns, with the same turn numbers |
+| `--tools` | List only tool calls in the page's turn range, one line each, numbered `N.K` |
+| `--no-truncate` | Drop the 8 KB page budget: print every turn or item asked for |
+| `--full` | The whole session (or `--segment`) with every turn expanded: for a file or a pipe |
+| `--raw` | Raw transcript content per item with `N.K` labels and metadata |
 
 To find a term, use `meridian session search TEXT REF` rather than piping a page to `grep`: it
-searches every entry, whole, and prints the command that opens each match.
+searches every turn and item whole and prints the `--around N` or `--expand N.K` command that
+opens each match.
 
 `spawn wait` takes `--metadata` for model, cost, tokens and duration inline; `spawn show`,
 `status` and `wait` take `--verbose` for internals. `--format json` is for scripts. Fields of the JSON output (`idle`, `activity`,

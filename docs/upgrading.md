@@ -2,6 +2,46 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.40.0
+
+### `session log` reads by turns, adds `--expand`, and changes `--tools`
+
+No action is needed unless a script or saved note relies on entry numbers from 0.39, parses
+`session log --format json` expecting per-step `entries`, or passes bare `--tools` expecting
+inline messages and tool output.
+
+- **What changed.**
+  - **Turn numbering:** `meridian session log` now numbers **turns** instead of agent steps:
+    each user prompt, each idle injected message, each setup/compaction summary, and all of the
+    assistant's work until the next input is one turn. Old `--around N` numbers in notes and
+    briefs refer to the old step numbering and will open a different place.
+  - **Whole last messages, header navigation:** each turn prints its last text message whole
+    with a one-line count of hidden items and its `--expand N` command. Pages stay within the
+    8 KB budget by selecting fewer turns rather than cutting messages, and navigation
+    (`Earlier:`, `Later:`, segment jumps) moves to the header.
+  - **`--expand N` and `--expand N.K`:** `--expand N` pages through turn N's numbered items
+    (`N.K`) within 8 KB; `--expand N.K` prints one item in full (whole tool input and output).
+  - **`--tools` changed meaning:** `--tools` now lists only tool calls in the page's turn
+    range, one line each (`N.K verb target`), with no messages. Use `--expand N` to read
+    messages, tool calls and mid-turn injected messages together.
+  - **JSON output:** `session log --format json` keeps `entries` (now one per turn, with
+    `index` as the turn number) and adds `entries[].items` (`{number, role, content,
+    tool_call, tool_result}`). `entries[].messages` stays, deprecated, until 0.41.
+    `session search --format json` keeps `entry_ordinal` as the turn number and adds `item`
+    (`"N.K"` for an item hit, `null` for a turn hit); its `Open:` command uses `--around N`
+    or `--expand N.K`.
+  - **Search index:** the native search index bumps to schema v2 (`native-search-v2.sqlite3`)
+    and removes older `native-search-v1.sqlite3` files automatically.
+- **What to do.** Use `--expand N` / `--expand N.K` instead of `--tools --no-truncate` to
+  inspect a turn's tool traffic and mid-turn injected messages. Update scripts that read
+  `session log --format json` to read `entries[].items` before 0.41 removes `entries[].messages`.
+- **Why.** One agent reply previously spanned dozens of step entries and hid tool-only steps
+  as gaps, while per-entry previews cut answers mid-sentence. Numbering turns lets a reader
+  understand what happened from one default page and drill into a specific turn or tool call
+  on demand.
+
+See [Read a transcript](spawning.md#read-a-transcript).
+
 ## 0.39.0
 
 ### `--from` inheritance follows the project, and `-a ""` carries
