@@ -13,7 +13,7 @@ from pathlib import Path
 from meridian.lib.state.native_identity import NativeKey
 
 SCHEMA_VERSION = 3
-PARSER_VERSION = 9
+PARSER_VERSION = 10
 INDEX_FILENAME = f"native-search-v{SCHEMA_VERSION}.sqlite3"
 _OBSOLETE_INDEX_RE = re.compile(r"native-search-v(\d+)\.sqlite3(?:-wal|-shm|-journal)?")
 MINIMUM_SQLITE_VERSION = (3, 43, 0)
