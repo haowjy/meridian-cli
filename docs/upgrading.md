@@ -32,6 +32,8 @@ inline messages and tool output.
   - **`--segment` is a pure scope filter:** segment-relative positions (deprecated since 0.34)
     are removed. `--segment S` scopes the window to segment `S` while keeping session-wide
     turn numbers, so `Earlier:` and `Later:` preserve `--segment S` and stay inside it.
+  - **Deprecated flags removed:** `--last` / `-n` (use `--tail`), `--context` (use `--around N
+    --limit M`), and `session log --global` (drop it) — all deprecated in 0.34 — are removed.
   - **JSON output:** `session log --format json` keeps `entries` (now one per turn, with
     `index` as the turn number) and adds `entries[].items` (`{number, role, content,
     tool_call, tool_input, tool_result}`). `tool_call` keeps its 2-element `[name, body]`
@@ -41,9 +43,9 @@ inline messages and tool output.
     `session search --format json` keeps `entry_ordinal` as the turn number and adds `item`
     (`"N.K"` for an item hit, `null` for a turn hit); its `Open:` command uses `--around N`
     or `--expand N.K`.
-  - **Search index:** the native search index bumps to schema v3 (`native-search-v3.sqlite3`)
-    and removes older `native-search-v*.sqlite3` files automatically. Running two Meridian
-    builds side by side against the same project will rebuild each other's search index.
+  - **Search index:** the native search index bumps to schema v3 (`native-search-v3.sqlite3`).
+    The old file stays for older builds and is cleaned up by `meridian doctor` (and primary
+    launches) once no build has used it for a week.
 - **What to do.** Use `--expand N` / `--expand N.K` instead of `--tools --no-truncate` to
   inspect a turn's tool traffic and mid-turn injected messages. Update scripts that read
   `session log --format json` to read `entries[].items` before 0.41 removes `entries[].messages`.

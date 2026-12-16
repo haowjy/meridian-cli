@@ -333,7 +333,7 @@ def _doctor_local(
     if stale_locks > 0:
         repaired.append("stale_session_locks")
     lock_gc = gc_orphaned_locks(runtime_root)
-    if gc_obsolete_history_indexes(runtime_root).removed:
+    if gc_obsolete_history_indexes(runtime_root):
         repaired.append("obsolete_history_indexes")
 
     active_work_items, _ = work_store.list_work_items(project_state_dir)

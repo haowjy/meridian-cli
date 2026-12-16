@@ -863,11 +863,21 @@ def _empty_session_output(
     )
 
 
+def _is_empty_setup_zero(turn: AbsoluteTranscriptEntry) -> bool:
+    """Placeholder turn [0] with no extractable system prompt and no attached items."""
+    return turn.ordinal == 0 and turn.is_placeholder and not turn.items
+
+
 def _resolve_expand_turn(
     parsed: ParsedSessionTranscript,
     turn_ordinal: int,
 ) -> tuple[AbsoluteTranscriptEntry, str | None]:
     last_turn = len(parsed.entries) - 1
+    if turn_ordinal == 0 and _is_empty_setup_zero(parsed.entries[0]) and last_turn >= 1:
+        return (
+            parsed.entries[1],
+            "Turn 0 is before the first turn (1); showing turn 1.",
+        )
     if turn_ordinal <= last_turn:
         return parsed.entries[turn_ordinal], None
     return (
@@ -1082,11 +1092,12 @@ def _select_item_stream_view(
 ) -> SessionLogOutput:
     """``--tools`` and ``--raw``: page ``TranscriptItem`` units ``(turn, item)`` across scope."""
     segment_index, scope_turns = _resolve_turn_scope(parsed, payload)
+    pageable_turns = tuple(t for t in scope_turns if not _is_empty_setup_zero(t))
     request = _parse_window_request(payload, _item_stream_pos)
 
     note: str | None = None
-    if scope_turns:
-        first_turn, last_turn = scope_turns[0].ordinal, scope_turns[-1].ordinal
+    if pageable_turns:
+        first_turn, last_turn = pageable_turns[0].ordinal, pageable_turns[-1].ordinal
         if not (request.full or request.tail is not None or request.positioned) and (
             segment_index is not None or (payload.tools and request.limit is None)
         ):
@@ -1233,11 +1244,12 @@ def _select_turns_view(
 ) -> SessionLogOutput:
     """Default and ``--user`` views (with or without ``--full``)."""
     segment_index, scope_turns = _resolve_turn_scope(parsed, payload)
+    pageable_turns = tuple(t for t in scope_turns if not _is_empty_setup_zero(t))
     request = _parse_window_request(payload, _turn_pos)
 
     note: str | None = None
-    if scope_turns:
-        first_turn, last_turn = scope_turns[0].ordinal, scope_turns[-1].ordinal
+    if pageable_turns:
+        first_turn, last_turn = pageable_turns[0].ordinal, pageable_turns[-1].ordinal
         if segment_index is not None and not (
             request.full or request.tail is not None or request.positioned
         ):
@@ -1252,9 +1264,9 @@ def _select_turns_view(
         )
 
     units: tuple[AbsoluteTranscriptEntry, ...] = (
-        tuple(t for t in scope_turns if t.kind == "interaction" and t.role == "user")
+        tuple(t for t in pageable_turns if t.kind == "interaction" and t.role == "user")
         if payload.user
-        else scope_turns
+        else pageable_turns
     )
 
     truncate = payload.truncate and not payload.full
@@ -1271,17 +1283,15 @@ def _select_turns_view(
         lambda turn: turn.ordinal,
         "\n\n",
     )
-    first_is_zero = bool(units) and units[0].ordinal == 0
-    zero_has_content = first_is_zero and (not units[0].is_placeholder or bool(units[0].items))
     page = select_page_window(
         units,
         request,
         key=lambda t: t.ordinal,
         byte_size=byte_size,
         budget=PAGE_BUDGET if truncate else None,
-        skip_first_at_tail=first_is_zero and not payload.user,
-        hide_first_nav=first_is_zero and not zero_has_content,
         default_count=DEFAULT_PAGE_ENTRIES,
+        # The newest turns are the conversation; the system prompt turn is reached by Earlier.
+        newest_floor=1,
     )
     selected = page.elements
     focus_ordinal = page.focus.ordinal if page.focus is not None else None

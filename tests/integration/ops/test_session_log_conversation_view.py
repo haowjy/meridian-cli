@@ -97,8 +97,13 @@ def test_claude_user_events_split_into_the_user_and_everything_else(tmp_path: Pa
     seg0 = run(segment=0)
     # Hook/meta/Meridian messages right after user text attach as injected items of the user turn;
     # the task-notification after finished assistant text starts its own injected turn.
-    assert [e.role for e in seg0.entries] == ["system", "user", "assistant", "injected"]
-    assert [it.role for it in seg0.entries[1].items] == [
+    # Empty placeholder turn [0] keeps its number but is omitted from paged views.
+    assert [(e.index, e.role) for e in seg0.entries] == [
+        (1, "user"),
+        (2, "assistant"),
+        (3, "injected"),
+    ]
+    assert [it.role for it in seg0.entries[0].items] == [
         "user",
         "injected",
         "injected",

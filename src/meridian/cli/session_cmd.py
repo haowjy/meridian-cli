@@ -175,10 +175,6 @@ def _session_browse(
         )
 
 
-def _deprecated(flag: str, use: str) -> None:
-    print(f"meridian: {flag} is deprecated: {use}.", file=sys.stderr)
-
-
 def _session_log(
     emit: Emitter,
     ref: Annotated[
@@ -311,28 +307,9 @@ def _session_log(
             help="Read this session JSONL file directly instead of resolving REF.",
         ),
     ] = None,
-    last: Annotated[int | None, Parameter(name=["--last", "-n"], show=False)] = None,
-    context: Annotated[int | None, Parameter(name="--context", show=False)] = None,
-    global_scope: Annotated[bool, Parameter(name="--global", show=False)] = False,
 ) -> None:
     from meridian.lib.ops.session_log import SessionLogInput, session_log_sync
 
-    if last is not None:
-        _deprecated("--last N (and -n N)", "use --tail N")
-        if tail is not None:
-            raise ValueError("Use --tail N alone.")
-        tail = last
-    if context is not None:
-        _deprecated("--context K", "use --around N --limit M, where M is 2K+1")
-        if around_ordinal is None:
-            raise ValueError("--context requires --around.")
-        if limit is not None:
-            raise ValueError("--context and --limit both size the window; use --limit.")
-        limit = context * 2 + 1
-    if global_scope:
-        _deprecated("--global", "turn numbers are session-wide; drop it")
-        if segment is not None:
-            raise ValueError("--global cannot be combined with --segment.")
     with _hint_gone_directory(file_path):
         output = session_log_sync(
             SessionLogInput(
