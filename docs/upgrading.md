@@ -2,6 +2,33 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.41.0
+
+### Deprecated `session log` flags and JSON fields removed
+
+No action is needed unless a script or saved note passes `--tail`, `--segment`, or `--full`
+to `meridian session log`, or reads `entries[].messages` or the null segment fields from
+`session log --format json`.
+
+- **What changed.**
+  - **Deprecated flags removed:** `--tail`, `--segment`, and `--full` (deprecated in 0.40.0)
+    are removed from `meridian session log` and now fail as unknown flags:
+    - Replace `--tail N` (or bare `--tail`) with `--limit N` (or omit for the default page).
+    - Replace `--segment S` with `--from A --before B` (the header's `Compactions:` line lists
+      the turn numbers where segments start).
+    - Replace `--full` with `meridian session export REF` for the whole transcript, or
+      `--no-truncate` with a range.
+  - **JSON fields removed:** `session log --format json` removes `entries[].messages`
+    (`SessionLogEntryMessage`) and the null segment fields on the output (`segment_index`,
+    `segment_entries`, `segment_label`, `previous_segment_command`, `next_segment_command`).
+    Read `entries[].items` and `compactions` instead.
+- **What to do.** Update any remaining scripts or saved commands to use `--limit`, `--from` /
+  `--before`, `meridian session export`, and `entries[].items`.
+- **Why.** These flags and fields were kept for one minor release after 0.40.0 switched
+  `session log` to turn-based paging and `entries[].items`.
+
+See [Read a transcript](spawning.md#read-a-transcript).
+
 ## 0.40.0
 
 ### `session log` reads by turns, adds `--expand`, and changes `--tools`
