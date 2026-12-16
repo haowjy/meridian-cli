@@ -30,7 +30,6 @@ from meridian.lib.harness.agy.state import (
     ADOPT_ENV,
     AGENT_ENV,
     APPROVAL_ENV,
-    CONTINUE_ENV,
     PLUGIN_APPROVALS,
     PROJECT_ENV,
     RUNNER_ENV,
@@ -357,7 +356,6 @@ def _register(
         "model": payload.get("modelName"),
         "agent": _conversation_agent(segment),
         "approval": approval,
-        "continue_spawn_id": os.environ.get(CONTINUE_ENV),
         "initial_offset": segment.open_turn_offset,
         "registered_at": time.time(),
     }

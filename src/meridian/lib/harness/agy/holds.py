@@ -512,12 +512,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
         ):
             return
         service = build_spawn_application_service_from_roots(project_root, runtime_root)
-        resumed = _reopen(
-            project_root,
-            runtime_root,
-            conversation,
-            named_spawn_id=request.get("continue_spawn_id"),
-        )
+        resumed = _reopen(project_root, runtime_root, conversation)
         if resumed is not None:
             lifetime.enter_context(resumed.hold.slot)
         row = PrimaryRow(
@@ -613,8 +608,6 @@ def _reopen(
     project_root: Path,
     runtime_root: Path,
     conversation: str,
-    *,
-    named_spawn_id: str | None = None,
 ) -> _Reopen | None:
     """The chat this conversation already belongs to, and the hold to reopen its row with."""
 
@@ -645,7 +638,7 @@ def _reopen(
         target, _ = resolve_continue_target(
             runtime_root,
             target,
-            named_by_spawn_ref=named_spawn_id == target.id,
+            named_by_spawn_ref=False,
             chat_id=chat_id,
             parent_id=None,
             kind="primary",

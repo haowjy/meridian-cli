@@ -111,8 +111,7 @@ See [telemetry](../telemetry/.context/CONTEXT.md).
 environment handle (`_MERIDIAN_AGY_ADOPT`).
 `project_launch_env` carries the project, agent, profile-delivery and approval handles.
 When plain `agy` reopens an existing conversation, `holds._reopen` checks
-`resolve_continue_target` before acquiring a hold; without an explicit `_MERIDIAN_AGY_CONTINUE`
-handle a chat may not change kind or caller.
+`resolve_continue_target` before acquiring a hold so a chat may not change kind or caller.
 
 A root is not added when its pointer resolves to an existing plugin or `.agents/`
 holds skills, agents or loose plugin files. A dangling pointer alone loads nothing. The hook copies the overlay into the request

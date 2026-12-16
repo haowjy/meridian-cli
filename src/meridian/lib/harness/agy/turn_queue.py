@@ -188,10 +188,6 @@ def _read_entries(path: Path) -> list[TurnQueueEntry]:
     for line in raw.splitlines():
         try:
             doc = json.loads(line)
-            # Older builds wrote quiet end-notices with ``quiet_process``; skip them so
-            # they are never delivered as peer messages. Remove after one minor release.
-            if doc.get("quiet_process") is not None:
-                continue
             entries.append(
                 TurnQueueEntry(
                     id=str(doc["id"]),
