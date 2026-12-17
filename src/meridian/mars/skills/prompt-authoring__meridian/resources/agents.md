@@ -8,7 +8,7 @@ system prompt. Mars's agent profile reference (`config/agent-profiles.md` in the
 
 `meridian mars sync` compiles the source into `.mars/agents/NAME.md` with every field
 intact, and Meridian always launches from that copy. Harness-native agent files exist
-only where `[settings.meridian.agent_copy]` asks for them, so don't expect a harness's
+only where `[settings.native_agents]` asks for them, so don't expect a harness's
 own agent picker to list the agent; launch it with `meridian -a NAME` or
 `meridian spawn -a NAME`.
 

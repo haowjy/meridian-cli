@@ -391,7 +391,7 @@ def write_minimal_mars_config(
 ) -> None:
     config = f'[settings]\ntargets = ["{target}"]\n'
     if agent_copy_harness is not None:
-        config += f'\n[settings.meridian.agent_copy]\nharnesses = ["{agent_copy_harness}"]\n'
+        config += f'\n[settings.native_agents]\nharnesses = ["{agent_copy_harness}"]\n'
     (root / "mars.toml").write_text(config, encoding="utf-8")
 
 

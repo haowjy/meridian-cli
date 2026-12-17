@@ -161,7 +161,7 @@ def launch_primary(
     )
     from meridian.lib.ops.mars import try_mars_agent_inventory
 
-    mars_agents = try_mars_agent_inventory(resolved_project_root)
+    mars_agents = try_mars_agent_inventory(resolved_project_root, sync_if_stale=not request.dry_run)
     if request.include_bootstrap_documents and mars_agents is not None:
         from meridian.lib.catalog.bootstrap import BootstrapRegistry
 

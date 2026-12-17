@@ -3,15 +3,16 @@
 Mars uses this directory for profile lookup and as a sync host layer.
 
 - Lookups (launch bundles, `mars agents`, `mars skills`) get it as `--provided-root <this
-  directory>` (`mars_content_args` in `lib/catalog/mars_cli.py`). For agents, Mars ranks own
-  items > host > project packages > user level; for skills, the host layer is last.
+  directory>` (`mars_content_args` in `lib/catalog/mars_cli.py`). Mars 0.50 ranks every kind in
+  one order: project own > user own > host > project packages > user packages, and launch lookups
+  read the winner `mars sync` recorded (reading host winners from `--provided-root` in place).
   `meridian skills` reads `skills/` from the wheel itself (`lib/bundled_skills.py`).
 - Every `meridian mars` command that syncs (`MARS_SYNCING_COMMANDS`, `meridian init`'s `add`
   and `link` included) gives it to the sync as `--provided-root meridian@<version>=<this
-  directory>` (`provided_sync_args`): `agents/` outranks project packages and `~/.mars` in every native agent
-  folder the sync writes (`.agy/agents/`, and `.claude/agents/` and the like where `agent_copy`
-  asks for copies), keeping `mars.lock` identical with and without Meridian; `skills/` and `hooks/` install only into targets hosted by its
-  plugin, today `.agy`.
+  directory>` (`provided_sync_args`): `agents/` outranks project packages and user-level packages
+  in every native agent folder the sync writes (`.agy/agents/`, and `.claude/agents/` and the like
+  where `[settings.native_agents]` asks for copies); `skills/` and `hooks/` install only into
+  targets hosted by its plugin, today `.agy`.
 
 `agents/` holds profiles only; any other `*.md` there, an `AGENTS.md` included, would be read as
 an agent. The model-less `explorer`, `session-miner` and `web-researcher` profiles are
