@@ -208,12 +208,13 @@ def maybe_set_primary_agent(
     return PrimaryAgentAction(action="set", agent=declared_primary_agent)
 
 
-def maybe_scaffold_claude_agent_copy(project_root: Path, targets: list[str]) -> bool:
-    """Enable Claude native agent copies in mars.toml when a `.claude` target is linked.
+def maybe_scaffold_claude_native_agents(project_root: Path, targets: list[str]) -> bool:
+    """Ensure ``[settings.native_agents]`` exists in ``mars.toml`` when ``.claude`` is linked.
 
-    Writes ``[settings.meridian.agent_copy] harnesses = ["claude"]`` once. Idempotent:
-    a no-op when no claude target is linked or the table already exists. Returns True
-    only when the table was newly added.
+    Leaves an existing ``[settings.native_agents]`` (or ``native-agents``) alone. Rewrites a
+    legacy ``[settings.meridian.agent_copy]`` into ``[settings.native_agents]``, keeping its
+    ``harnesses`` and dropping the emptied old table. Otherwise writes ``harnesses = ["claude"]``.
+    Returns True only when ``mars.toml`` was updated.
     """
     import tomlkit
 
@@ -225,8 +226,7 @@ def maybe_scaffold_claude_agent_copy(project_root: Path, targets: list[str]) -> 
         return False
 
     # Round-trip edit so we preserve comments/formatting and never corrupt valid TOML.
-    # A raw string append would break documents that already define settings.meridian
-    # (e.g. an inline `meridian = { ... }`), producing a "declared twice" parse error.
+    # A raw string append would break documents that already define an inline `settings = { ... }`.
     doc = cast("dict[str, Any]", tomlkit.parse(mars_toml.read_text(encoding="utf-8")))
 
     from tomlkit.items import InlineTable
@@ -235,29 +235,39 @@ def maybe_scaffold_claude_agent_copy(project_root: Path, targets: list[str]) -> 
     settings: dict[str, Any]
     if isinstance(settings_raw, dict):
         settings = cast("dict[str, Any]", settings_raw)
+        parent_inline = isinstance(settings_raw, InlineTable)
     else:
         settings = cast("dict[str, Any]", tomlkit.table())
         doc["settings"] = settings
-
-    meridian_raw: Any = settings.get("meridian")
-    meridian: dict[str, Any]
-    if isinstance(meridian_raw, dict):
-        meridian = cast("dict[str, Any]", meridian_raw)
-        parent_inline = isinstance(meridian_raw, InlineTable)
-    else:
-        meridian = cast("dict[str, Any]", tomlkit.table())
-        settings["meridian"] = meridian
         parent_inline = False
 
-    if isinstance(meridian.get("agent_copy"), dict):
+    if isinstance(settings.get("native_agents"), dict) or isinstance(
+        settings.get("native-agents"), dict
+    ):
         return False
 
     # A standard table cannot nest inside an inline table; match the parent's shape.
-    agent_copy: dict[str, Any] = cast(
+    native_agents: dict[str, Any] = cast(
         "dict[str, Any]", tomlkit.inline_table() if parent_inline else tomlkit.table()
     )
-    agent_copy["harnesses"] = ["claude"]
-    meridian["agent_copy"] = agent_copy
+
+    meridian_raw: Any = settings.get("meridian")
+    if isinstance(meridian_raw, dict) and isinstance(
+        (legacy_copy := cast("dict[str, Any]", meridian_raw).get("agent_copy")), dict
+    ):
+        legacy_table = cast("dict[str, Any]", legacy_copy)
+        if "harnesses" in legacy_table:
+            native_agents["harnesses"] = legacy_table["harnesses"]
+        else:
+            native_agents["harnesses"] = []
+        meridian_table = cast("dict[str, Any]", meridian_raw)
+        del meridian_table["agent_copy"]
+        if len(meridian_table) == 0:
+            del settings["meridian"]
+    else:
+        native_agents["harnesses"] = ["claude"]
+
+    settings["native_agents"] = native_agents
 
     from meridian.lib.platform.atomic import atomic_write_text
 
@@ -302,7 +312,7 @@ def run_init_flow(
         _, link_diagnostics = _run_mars_json(project_root, "link", [target], executable=executable)
         diagnostics.extend(link_diagnostics)
 
-    maybe_scaffold_claude_agent_copy(project_root, targets)
+    maybe_scaffold_claude_native_agents(project_root, targets)
 
     declared_primary_agent = add_result.declared_primary_agent if add_result else None
     primary_action = maybe_set_primary_agent(project_root, declared_primary_agent)

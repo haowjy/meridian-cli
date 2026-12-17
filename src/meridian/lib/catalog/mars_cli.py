@@ -10,6 +10,9 @@ prints says which root it used (``MarsRoot``).
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,12 +42,84 @@ from meridian.lib.platform import get_home_path
 # ``build launch-bundle`` accepts ``--inherited-rank`` (ranking inherited settings
 # ``above-profile`` or ``below-profile``). 0.49.0 is the first whose host bundle agents
 # outrank installed package and user-level agents of the same name and go to every target
-# a sync writes native agents into, not only ``.agy``.
-MARS_MIN_VERSION = "0.49.0"
+# a sync writes native agents into, not only ``.agy``. 0.50.0 unifies the layer order across
+# every kind, makes launch lookups read the winner sync recorded (with host winners read from
+# ``--provided-root`` in place), adds ``[settings.native_agents]``, and writes ``.mars/.gitignore``
+# itself.
+MARS_MIN_VERSION = "0.50.0"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
 )
+
+_MARS_VERSION_RE = re.compile(r"\bmars\s+(\d+)\.(\d+)\.(\d+)\b")
+_MARS_VERSION_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+class MarsTooOldError(RuntimeError):
+    """The installed Mars predates the minimum version or a flag Meridian requires."""
+
+
+def _parse_semver(version: str) -> tuple[int, int, int]:
+    parts = version.split(".")
+    return (int(parts[0]), int(parts[1]), int(parts[2]))
+
+
+_MIN_MARS_SEMVER = _parse_semver(MARS_MIN_VERSION)
+
+
+def _mars_version_string(executable: str) -> str | None:
+    resolved = Path(executable)
+    if not resolved.is_absolute():
+        found = shutil.which(executable)
+        if found is None:
+            return None
+        resolved = Path(found)
+    try:
+        stat = resolved.stat()
+    except OSError:
+        return None
+    cache_key = (resolved.resolve().as_posix(), stat.st_mtime_ns, stat.st_size)
+    if (cached := _MARS_VERSION_CACHE.get(cache_key)) is not None:
+        return cached
+    try:
+        result = subprocess.run(
+            [executable, "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    first_line = (result.stdout or "").splitlines()[0] if result.stdout else ""
+    match = _MARS_VERSION_RE.search(first_line)
+    if match is None:
+        return None
+    version = f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+    _MARS_VERSION_CACHE[cache_key] = version
+    return version
+
+
+def mars_version_error(executable: str) -> str | None:
+    """Return an error message when *executable* is older than ``MARS_MIN_VERSION``."""
+
+    version = _mars_version_string(executable)
+    if version is None:
+        return None
+    if _parse_semver(version) < _MIN_MARS_SEMVER:
+        return f"Installed Mars is {version}. {MARS_UPGRADE_HINT}"
+    return None
+
+
+def require_mars_version(executable: str) -> None:
+    """Raise ``MarsTooOldError`` when *executable* is older than ``MARS_MIN_VERSION``."""
+
+    error = mars_version_error(executable)
+    if error is not None:
+        raise MarsTooOldError(error)
 
 
 def mars_unknown_flag(message: str) -> str | None:
@@ -173,12 +248,75 @@ MARS_SYNCING_COMMANDS = frozenset(
 )
 
 
+def expected_provided_exclude(*, builtin_agents: bool) -> tuple[str, ...]:
+    """Canonical ``--exclude-provided`` list matching Mars's ``provided::excluded_items``."""
+
+    if builtin_agents:
+        return ()
+    return tuple(sorted({name.replace("\\", "/") for name in DEFAULT_BUILTIN_SUBAGENTS}))
+
+
 def _provided_exclude_args(*, builtin_agents: bool) -> tuple[str, ...]:
     # ``spawn.builtin_agents = false`` drops only the delegation agents; ``inbox-router``,
     # the skills and the hook stay, because meridian-comms routes the inbox through it by name.
-    if builtin_agents:
-        return ()
-    return tuple(arg for name in DEFAULT_BUILTIN_SUBAGENTS for arg in ("--exclude-provided", name))
+    return tuple(
+        arg
+        for name in expected_provided_exclude(builtin_agents=builtin_agents)
+        for arg in ("--exclude-provided", name)
+    )
+
+
+def host_sync_needed(mars_root: MarsRoot, *, builtin_agents: bool) -> bool:
+    """Whether ``<project>/.mars/machine.lock`` is missing or disagrees with this build's host args.
+
+    Mars 0.50 launch lookups read the winner ``mars sync`` recorded, so a project without a
+    current ``[dependencies._provided-meridian]`` row serves stale or package agents until synced.
+    Outside a project (user level) there is no project lock to sync.
+    """
+
+    if mars_root.kind != "project":
+        return False
+    lock_path = mars_root.store / "machine.lock"
+    if not lock_path.is_file():
+        return True
+    try:
+        data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return True
+    deps = data.get("dependencies")
+    if not isinstance(deps, dict):
+        return True
+    host = cast("dict[str, object]", deps).get("_provided-meridian")
+    if not isinstance(host, dict):
+        return True
+    host_row = cast("dict[str, object]", host)
+
+    raw_path = host_row.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return True
+    recorded_path = Path(raw_path)
+    if not recorded_path.is_absolute():
+        recorded_path = mars_root.path / recorded_path
+    resolved_recorded = recorded_path.resolve()
+    staging = (mars_root.store / "provided").resolve()
+    if resolved_recorded == staging or resolved_recorded.is_relative_to(staging):
+        return True
+    if resolved_recorded != provided_dir().resolve():
+        return True
+
+    if host_row.get("version") != __version__:
+        return True
+
+    raw_exclude = host_row.get("exclude")
+    if raw_exclude is None:
+        recorded_exclude: tuple[str, ...] = ()
+    elif isinstance(raw_exclude, list) and all(
+        isinstance(item, str) for item in cast("list[object]", raw_exclude)
+    ):
+        recorded_exclude = tuple(cast("list[str]", raw_exclude))
+    else:
+        return True
+    return recorded_exclude != expected_provided_exclude(builtin_agents=builtin_agents)
 
 
 def provided_sync_args(*, builtin_agents: bool) -> tuple[str, ...]:
@@ -212,11 +350,16 @@ __all__ = [
     "MarsAgentNotFoundError",
     "MarsLocation",
     "MarsRoot",
+    "MarsTooOldError",
+    "expected_provided_exclude",
+    "host_sync_needed",
     "is_project_not_found",
     "mars_content_args",
     "mars_location",
     "mars_unknown_flag",
+    "mars_version_error",
     "parse_mars_root",
     "provided_dir",
     "provided_sync_args",
+    "require_mars_version",
 ]

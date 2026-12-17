@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import logging
 import subprocess
@@ -16,15 +17,19 @@ from meridian.lib.catalog.mars_cli import (
     MarsAgentNotFoundError,
     MarsLocation,
     MarsRoot,
+    MarsTooOldError,
+    host_sync_needed,
+    is_project_not_found,
     mars_content_args,
     mars_location,
     mars_unknown_flag,
     parse_mars_root,
+    require_mars_version,
 )
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.machines.caller import command_for_reader
-from meridian.lib.mars_launch import mars_env, resolve_mars_executable
+from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 
 _logger = logging.getLogger(__name__)
 
@@ -225,6 +230,7 @@ def _mars_agent_row(
     executable = resolve_mars_executable()
     if executable is None:
         raise ValueError("mars agents show failed: mars is not installed")
+    require_mars_version(executable)
     location = mars_location(project_root)
     try:
         result = _run_agents_command(
@@ -358,6 +364,8 @@ class MarsAgentInventory(BaseModel):
     agents: tuple[MarsAgentEntry, ...]
     # Mars's `warnings`; only `spawn subagents` shows them.
     warnings: tuple[str, ...] = ()
+    # Why the sync a launch ran before this listing failed; the launch shows it.
+    sync_error: str | None = None
 
     def installs_natively(self, harness: str) -> bool:
         """Whether the last sync installed at least one agent natively into ``harness``."""
@@ -436,6 +444,7 @@ def mars_agent_inventory(
     executable = resolve_mars_executable()
     if executable is None:
         raise ValueError("mars agents list failed: mars is not installed")
+    require_mars_version(executable)
     location = mars_location(project_root)
     content = _content_args(project_root)
     payload, warnings = _list_payload(
@@ -504,14 +513,101 @@ def mars_agent_inventory(
     )
 
 
-def try_mars_agent_inventory(project_root: Path | None) -> MarsAgentInventory | None:
-    """``mars_agent_inventory`` for a launch, which goes on without it when Mars cannot answer."""
+@dataclass(frozen=True)
+class MarsSyncOutcome:
+    """Result of an automatic ``meridian mars sync`` run.
+
+    ``ran`` is False when no Mars project encloses the directory (nothing to sync).
+    """
+
+    command: str
+    ran: bool
+    error: str | None = None
+
+
+def sync_mars_project(project_root: Path) -> MarsSyncOutcome:
+    """Run ``meridian mars sync`` against *project_root* through the passthrough.
+
+    Used whenever Meridian syncs a project automatically (config change on a sync key,
+    or a launch whose ``.mars/machine.lock`` host row is missing or stale).
+    """
+
+    from meridian.cli.mars_passthrough import execute_mars_passthrough, parse_mars_passthrough
+
+    command = command_for_reader("meridian mars sync", project=project_root)
+    executable = resolve_mars_executable()
+    if executable is None:
+        return MarsSyncOutcome(command=command, ran=True, error=MARS_NOT_FOUND)
+    request = parse_mars_passthrough(
+        ["--root", project_root.as_posix(), "sync"], executable=executable, output_format="json"
+    )
+    # The passthrough reports its own refusals and a missing binary on stderr, then exits.
+    refusal = io.StringIO()
+    try:
+        result = execute_mars_passthrough(request, stderr=refusal)
+    except SystemExit:
+        detail = refusal.getvalue().strip().removeprefix("error: ")
+        return MarsSyncOutcome(command=command, ran=True, error=detail or "Mars did not run")
+    if result.returncode == 0:
+        return MarsSyncOutcome(command=command, ran=True)
+    try:
+        payload: object = json.loads(result.stdout_text)
+    except ValueError:
+        payload = None
+    if is_project_not_found(payload):
+        return MarsSyncOutcome(command=command, ran=False)
+    error = cast("dict[str, object]", payload).get("error") if isinstance(payload, dict) else None
+    message = cast("dict[str, object]", error).get("message") if isinstance(error, dict) else None
+    detail = message if isinstance(message, str) else result.stderr_text.strip()
+    return MarsSyncOutcome(
+        command=command, ran=True, error=detail or f"exit code {result.returncode}"
+    )
+
+
+def try_mars_agent_inventory(
+    project_root: Path | None,
+    *,
+    sync_if_stale: bool = False,
+) -> MarsAgentInventory | None:
+    """``mars_agent_inventory`` for a launch, which goes on without it when Mars cannot answer.
+
+    When *sync_if_stale* is True and Mars resolved a project root whose ``.mars/machine.lock``
+    host row is missing or stale, runs ``meridian mars sync`` once and refreshes the inventory so
+    the launch reads current host winners and native-harness state.
+    """
 
     try:
-        return mars_agent_inventory(project_root)
+        inventory = mars_agent_inventory(project_root)
     except ValueError:
         _logger.debug("mars agents list unavailable", exc_info=True)
         return None
+    if sync_if_stale and inventory.root.kind == "project":
+        try:
+            # The config the sync reads (that of the Mars root it runs at), not this project's:
+            # a mismatch would sync on every launch without ever matching.
+            config = load_config(inventory.root.path)
+            needs_sync = host_sync_needed(inventory.root, builtin_agents=config.builtin_agents)
+        except ValueError:
+            needs_sync = False
+        if needs_sync:
+            outcome = sync_mars_project(inventory.root.path)
+            if outcome.error is not None:
+                return inventory.model_copy(
+                    update={
+                        "sync_error": (
+                            "This project's last Mars sync predates this Meridian build or its "
+                            f"spawn.builtin_agents, and '{outcome.command}' failed, so this "
+                            f"launch uses the agents that sync recorded: {outcome.error}"
+                        )
+                    }
+                )
+            elif outcome.ran:
+                try:
+                    inventory = mars_agent_inventory(project_root)
+                except ValueError:
+                    _logger.debug("mars agents list unavailable after sync", exc_info=True)
+                    return None
+    return inventory
 
 
 @dataclass(frozen=True)
@@ -525,7 +621,7 @@ class MarsRootReport:
 def mars_root_report(project_root: Path | None) -> MarsRootReport:
     try:
         inventory = mars_agent_inventory(project_root)
-    except ValueError as exc:
+    except (ValueError, MarsTooOldError) as exc:
         return MarsRootReport(root=None, error=str(exc))
     return MarsRootReport(root=inventory.root)
 
@@ -584,6 +680,7 @@ __all__ = [
     "MarsReason",
     "MarsRootReport",
     "MarsRoute",
+    "MarsSyncOutcome",
     "UpgradeAvailability",
     "check_upgrade_availability",
     "format_upgrade_availability",
@@ -591,5 +688,6 @@ __all__ = [
     "mars_agent_view",
     "mars_resolve_agent",
     "mars_root_report",
+    "sync_mars_project",
     "try_mars_agent_inventory",
 ]

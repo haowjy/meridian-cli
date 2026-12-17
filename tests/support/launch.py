@@ -249,6 +249,7 @@ def build_launch_context(
                 runtime=runtime,
                 harness_registry=harness_registry,
                 dry_run=dry_run,
+                sync_mars=not dry_run,
                 runtime_work_id=runtime_work_id,
                 cache=cache,
             )
@@ -391,7 +392,7 @@ def write_minimal_mars_config(
 ) -> None:
     config = f'[settings]\ntargets = ["{target}"]\n'
     if agent_copy_harness is not None:
-        config += f'\n[settings.meridian.agent_copy]\nharnesses = ["{agent_copy_harness}"]\n'
+        config += f'\n[settings.native_agents]\nharnesses = ["{agent_copy_harness}"]\n'
     (root / "mars.toml").write_text(config, encoding="utf-8")
 
 

@@ -1307,6 +1307,11 @@ def prepare_launch_surface(
     inline_file_refs_warning = _build_inline_file_refs_warning(content)
     if inline_file_refs_warning is not None:
         composition_warnings = (*composition_warnings, inline_file_refs_warning)
+    if mars_agents is not None and mars_agents.sync_error is not None:
+        composition_warnings = (
+            *composition_warnings,
+            CompositionWarning(code="mars_sync_failed", message=mars_agents.sync_error),
+        )
     warning = summarize_composition_warnings(composition_warnings)
 
     agent_metadata = dict(request.agent_metadata)

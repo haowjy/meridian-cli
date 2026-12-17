@@ -22,8 +22,10 @@ copies, and for the store a replayed relative profile path resolves in. When Mar
 `config show` warn with it.
 Meridian reads installed files only where Mars points (an agent's `source_path`, the store
 `root` names: a project's store is its documented `.mars/`, the user level is its own store at
-`root.path`), and never Mars's state files (`native-agents.json`, `models-merged.json`, locks):
-ask Mars instead. Where the user level lives (`MARS_HOME`, else `~/.mars`) is Mars's rule;
+`root.path`), and never Mars's state files (`native-agents.json`, `models-merged.json`, locks)
+except `<project>/.mars/machine.lock`'s `[dependencies._provided-meridian]` row before a launch
+(`host_sync_needed` in `mars_cli.py`) to decide whether an automatic `meridian mars sync` is
+needed. Where the user level lives (`MARS_HOME`, else `~/.mars`) is Mars's rule;
 Meridian never computes it. Launch bootstrap docs are read from
 the store `root` names (`BootstrapRegistry`), since Mars reports no path for them; `meridian
 init` reports content from `mars list --json` and runs `mars init`, a no-op on an existing
@@ -65,16 +67,23 @@ snapshot, a lookup from the project's config, `meridian mars` from the level it 
 `--fork`, configured default) and carries Mars's message; Meridian adds only a hint that
 holds for every layer. Meridian never words its own guess at which layer was searched.
 
-Built-in profiles (`meridian/mars/agents/`) come from the provided (host) layer. For agents,
-Mars ranks the project's own `.mars-src`, then Meridian's built-ins, then project packages, then
-the user level (`~/.mars`); skills, hooks and MCP servers keep packages first. A file committed in
-a target folder only keeps sync from writing that path: lookup never reads target folders, so it
-serves the package's copy, else the built-in. A name Mars renamed on a collision stays its
-`agent_renamed` error. Launches and catalog calls supply the wheel's profiles through
-`--provided-root`; syncing commands also hand them to Mars as a host layer, so the built-ins win in
-every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/` and the like where
-`agent_copy` or `agent_emission` asks for copies), keeping `mars.lock` identical with and without
-Meridian. `meridian skills` reads from the wheel rather than the sync output.
+Built-in profiles (`meridian/mars/agents/`) come from the provided (host) layer. Mars 0.50 uses one
+layer order for every kind: the project's own `.mars-src` (and hand-written target agents without a
+`# managed by mars` stamp), then the user level's own `.mars-src`, then Meridian's built-ins, then
+project packages, then user-level packages. Launch lookups read the winner the last `mars sync`
+recorded, reading host winners from `--provided-root` in place (falling back to `--provided-root`
+only for names no sync recorded). Before a real launch in a project, `try_mars_agent_inventory`
+checks `host_sync_needed` against `<project>/.mars/machine.lock` and runs `meridian mars sync` once
+when the `[dependencies._provided-meridian]` row is missing, unparseable, points into legacy
+`.mars/provided/`, or disagrees on `path`, `version`, or `exclude` (`exclude` from the config of
+the Mars root the sync runs at, which is the config that sync reads). Every launch but a `--dry-run`
+checks, a spawn's read-only preview included, since a foreground spawn launches what the preview
+composed. A failed sync never stops the launch: it shows as the `mars_sync_failed` launch warning.
+A name Mars renamed on a
+collision stays its `agent_renamed` error. Syncing commands pass the wheel's bundle as a host layer,
+so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`
+and the like where `[settings.native_agents]` asks for copies). `meridian skills` reads from the
+wheel rather than the sync output.
 
 ## The environment Mars runs with
 
@@ -83,9 +92,9 @@ Meridian. `meridian skills` reads from the wheel rather than the sync output.
 - `MERIDIAN_MANAGED=1` is set unless the caller already set it, so an explicit outer value
   stands. Mars reads it as "Meridian reads agents from `.mars/agents/`" and suppresses native
   agent copies in harness directories (`.claude/agents/` and the like). The selective override
-  is `[settings.meridian.agent_copy] harnesses = [...]` in a Mars config; it materializes the
-  qualifying copies for a listed harness that is an effective target, even under managed mode
-  or `agent_emission = "never"`.
+  is `[settings.native_agents] harnesses = [...]` in a Mars config (with optional
+  `every_agent = true`); it materializes the qualifying copies for a listed harness that is an
+  effective target, both under Meridian and outside it.
 - `MERIDIAN_VERSION` carries Meridian's version.
 - `MERIDIAN_DELIVERS_AGENTS` names harnesses whose profiles Meridian's plugin delivers itself.
   agy's native `--agent` needs `.agy/agents/`, so managed mode keeps those files by
@@ -96,6 +105,6 @@ Meridian. `meridian skills` reads from the wheel rather than the sync output.
   ignores it.
 - In Claude launches, generic native `Agent()` is allowed only when Mars installed at least one
   agent into `.claude`. `mars agents list` reports that from the last sync, whatever caused it
-  (`agent_copy` in any Mars config layer, `agent_emission = "always"`, or a bare `mars sync` run
-  outside Meridian). Without it the launch denies native `Agent` and points to `meridian spawn`.
+  (`[settings.native_agents]` in any Mars config layer, or a bare `mars sync` run outside
+  Meridian). Without it the launch denies native `Agent` and points to `meridian spawn`.
   Claude's built-in agents (`Explore`, `Plan`, `General-purpose`) stay denied.
