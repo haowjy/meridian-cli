@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-17
+
+### Upgrade notes
+- Meridian now needs Mars 0.50.0, which it installs with itself; an older `mars` it finds is refused with an upgrade message. The first launch in each project runs `meridian mars sync` once so Mars records Meridian's built-in agents, and `meridian init` writes `[settings.native_agents]` in place of `[settings.meridian.agent_copy]`. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0420).
+
+### Changed
+- Meridian runs on Mars 0.50: one ranking for agents, skills, MCP servers and hooks (project's own > your own > Meridian's built-ins > project packages > user-level packages), and a launch uses the agent the last sync chose.
+- A launch runs `meridian mars sync` once when the project hasn't been synced with this Meridian build, or when `spawn.builtin_agents` changed since the last sync, so it never serves a stale agent. Later launches don't sync.
+- `meridian init --link .claude` writes `[settings.native_agents] harnesses = ["claude"]`, and rewrites an existing `[settings.meridian.agent_copy]` into it, which Mars 0.50 warns about.
+
 ## [0.41.0] - 2026-12-17
 
 ### Changed
