@@ -59,7 +59,7 @@ class HookListOutput(BaseModel):
 
         from meridian.lib.core.formatting import tabular
 
-        rows = [["name", "event", "type", "source", "status", "reason"]]
+        rows = [["name", "event", "type", "source", "status"]]
         rows.extend(
             [
                 item.name,
@@ -67,11 +67,10 @@ class HookListOutput(BaseModel):
                 item.hook_type,
                 item.source,
                 item.status,
-                item.reason or "-",
             ]
             for item in self.hooks
         )
-        return tabular(rows, free_text=(5,))
+        return tabular(rows)
 
 
 class HookCheckInput(BaseModel):
@@ -327,17 +326,6 @@ def hooks_list_sync(payload: HookListInput) -> HookListOutput:
         )
         for hook in registry.get_all_hooks()
     )
-    hooks += tuple(
-        HookListItem(
-            name=hook.name,
-            event=hook.event,
-            hook_type="external",
-            source=hook.source,
-            status="ignored",
-            reason=hook.reason,
-        )
-        for hook in report.ignored
-    )
     return HookListOutput(hooks=hooks)
 
 
@@ -348,10 +336,7 @@ def hooks_check_sync(payload: HookCheckInput) -> HookCheckOutput:
     report = load_hooks_config_report(authority.project_root, authority=authority)
     report.require_valid()
 
-    checks = [
-        HookCheckItem(name=hook.name, ok=True, status="ignored", reason=hook.reason)
-        for hook in report.ignored
-    ]
+    checks: list[HookCheckItem] = []
     all_ok = True
     for name in sorted(BUILTIN_HOOKS):
         implementation = BUILTIN_HOOKS[name]

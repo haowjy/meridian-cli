@@ -46,4 +46,3 @@ def test_session_label_resolves_agent_harness_work_and_tmux_from_launch_env() ->
     assert label.headline == 'main: tech-lead (codex) on work: "idle-cache-notify"'
     assert label.to_dict()["terminal_kind"] == "tmux"
     assert label.to_dict()["terminal_name"] == "main"
-    assert label.to_dict()["tmux_session"] == "main"

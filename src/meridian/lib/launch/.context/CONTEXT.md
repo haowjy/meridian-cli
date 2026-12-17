@@ -81,9 +81,8 @@ that chat's row as for plain `agy`, the launcher's unadopted row is removed on e
 resume line names the reopened chat.
 
 For plain `agy` (no launcher), the plugin creates and holds its own row, and its reopen calls
-`resolve_continue_target` before `begin_continue`, just like a launcher. Without an explicit
-row reference (`_MERIDIAN_AGY_CONTINUE`), a hand-started `agy --conversation` cannot silently
-move a spawn.
+`resolve_continue_target` before `begin_continue`, just like a launcher, so a hand-started
+`agy --conversation` cannot silently move a spawn.
 
 ## Pre-exec session
 

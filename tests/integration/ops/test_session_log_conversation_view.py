@@ -154,6 +154,5 @@ def test_tail_runs_back_across_a_compaction_and_segments_stay_reachable(
     ]
     assert output.compactions == (3,)
     assert output.focus_index == 3
-    assert output.previous_segment_command is None
     assert [entry.index for entry in log(from_ordinal=3).entries] == [3]
     assert [entry.index for entry in log(around_ordinal=2, limit=1).entries] == [2]

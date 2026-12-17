@@ -2,6 +2,125 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.41.0
+
+### Built-in agents outrank package and user-level agents (Mars 0.49.0)
+
+Meridian requires `mars-agents==0.49.0`. No action is needed unless you want a package's or your
+own `~/.mars` copy of `explorer`, `session-miner`, or `web-researcher` to win over Meridian's
+built-in copy.
+
+- **What changed.**
+  - **Built-in agents win over packages and `~/.mars`:** Meridian's built-in `explorer`,
+    `session-miner`, `web-researcher`, and `inbox-router` now outrank installed package agents
+    (such as `meridian-base`'s `explorer`, `session-miner`, and `web-researcher`) and user-level
+    (`~/.mars`) agents of the same name, both in spawn lookup and in what `meridian mars sync`
+    writes to targets. The precedence order for agents is now: the project's own
+    `.mars-src/agents/`, then Meridian's built-ins, then project packages, then `~/.mars`. Skills,
+    hooks, and MCP servers keep packages first.
+  - **Model-less built-in runs by default:** a project whose packages ship `explorer`,
+    `session-miner`, or `web-researcher` now runs Meridian's model-less built-in instead (using
+    the model your config gives it, or the harness default), unless `spawn.builtin_agents = false`.
+  - **Native agent copies get the built-ins too:** where `meridian mars sync` writes native
+    agent files (`.agy/agents/`, and `.claude/agents/` and the like when
+    `[settings.meridian.agent_copy]` or `agent_emission = "always"` asks for copies), it now
+    writes Meridian's built-ins there, not only to `.agy/agents/`, so Claude's own agent tool runs
+    the copy `meridian spawn` runs. `mars.lock` stays identical with and without Meridian.
+  - **User-level and committed files:** a user-level (`~/.mars`) agent with one of those names
+    loses to the built-in. A project that committed `.claude/agents/<name>.md` keeps its file and
+    `meridian mars sync` warns about it, but `meridian spawn` never reads target folders: it runs
+    the package's copy, else the built-in, so Claude's agent tool and Meridian run different
+    agents under that name.
+- **What to do.**
+  - To bring back a package's or your own `~/.mars` copy of `explorer`, `session-miner`, or
+    `web-researcher` everywhere, run `meridian config set spawn.builtin_agents false` (or set
+    `[spawn] builtin_agents = false` in `meridian.toml` or `~/.meridian/config.toml` and run
+    `meridian mars sync`).
+  - If you committed `.claude/agents/<name>.md` for one of those names, run
+    `meridian mars adopt .claude/agents/<name>.md` to move it into `.mars-src/agents/`, so
+    `meridian spawn` and Claude's agent tool both run it.
+- **Why.** Meridian's built-in agents match the commands and flags of the installed Meridian
+  version, whereas a package copy could go stale and previously shadowed the built-in. Writing the
+  built-ins to every native agent folder keeps what Claude's own subagent tool reads aligned with what
+  `meridian spawn` launches.
+
+See [Built-in agents](reference/configuration.md#built-in-agents).
+
+### Deprecated `session log` flags and JSON fields removed
+
+No action is needed unless a script or saved note passes `--tail`, `--segment`, or `--full`
+to `meridian session log`, or reads `entries[].messages` or the null segment fields from
+`session log --format json`.
+
+- **What changed.**
+  - **Deprecated flags removed:** `--tail`, `--segment`, and `--full` (deprecated in 0.40.0)
+    are removed from `meridian session log` and now fail as unknown flags:
+    - Replace `--tail N` (or bare `--tail`) with `--limit N` (or omit for the default page).
+    - Replace `--segment S` with `--from A --before B` (the header's `Compactions:` line lists
+      the turn numbers where segments start).
+    - Replace `--full` with `meridian session export REF` for the whole transcript, or
+      `--no-truncate` with a range.
+  - **JSON fields removed:** `session log --format json` removes `entries[].messages`
+    (`SessionLogEntryMessage`) and the null segment fields on the output (`segment_index`,
+    `segment_entries`, `segment_label`, `previous_segment_command`, `next_segment_command`).
+    Read `entries[].items` and `compactions` instead.
+- **What to do.** Update any remaining scripts or saved commands to use `--limit`, `--from` /
+  `--before`, `meridian session export`, and `entries[].items`.
+- **Why.** These flags and fields were kept for one minor release after 0.40.0 switched
+  `session log` to turn-based paging and `entries[].items`.
+
+See [Read a transcript](spawning.md#read-a-transcript).
+
+### Deprecated surfaces removed in 0.41
+
+These removals complete deprecations whose one-minor warning window has passed:
+
+- **Command hooks outside `~/.meridian/config.toml` are now config errors.**
+  - **What was removed:** the warning window from 0.29.14 that ignored `[[hooks]]` rows
+    containing `command` in project `meridian.toml`, `meridian.local.toml`, or a file selected
+    by `--config` or `MERIDIAN_CONFIG`.
+  - **What to use:** move wanted `command` rows into `~/.meridian/config.toml` (under
+    `MERIDIAN_HOME` if set) and delete them from project, local, and override config files.
+  - **What you see if you still use the old form:** `meridian hooks list`, `meridian hooks check`,
+    and `meridian hooks run` exit 1 with
+    `hook '<name>': Invalid hook config '<source>': command hooks load only from user config; move this row to '<path>'.`
+    Spawns and sessions still start: runtime dispatch skips those rows, runs the valid ones, and
+    prints the same message as a warning on stderr. See [Hooks](hooks.md).
+- **`meridian spawn rearm` requires `--reason` or `--reason-file`.**
+  - **What was removed:** bare `meridian spawn rearm` without a reason (deprecated in 0.20.0).
+  - **What to use:** pass `--reason "..."` or `--reason-file PATH` (or `-` for stdin).
+  - **What you see if you still use the old form:** `meridian spawn rearm` exits 1 with
+    `error: reason required: pass --reason "..." or --reason-file PATH`.
+    See [Delegating work](spawning.md).
+- **`tmux_target` and `tmux_session` removed from output and new session records.**
+  - **What was removed:** writing `tmux_target` into new `sessions.jsonl` records, emitting
+    `tmux_target` on `meridian session browse --json` rows, and emitting `tmux_session` on
+    notification labels (all deprecated in 0.35.1). Pre-0.35.1 session records carrying only
+    `tmux_target` remain readable as tmux terminals.
+  - **What to use:** read `mux_terminal` (`kind`, `id`, `socket`, `name`) on `session browse --json`,
+    and read `terminal_kind` and `terminal_name` on notification labels.
+  - **What you see if you still use the old form:** `tmux_target` is absent from `session browse --json`
+    and new `sessions.jsonl` start events, and `tmux_session` is absent from notification
+    `label` payloads. See [Notifications](notifications.md) and [Delegating work](spawning.md).
+- **`tool_rules_set_aside` removed from `meridian spawn --dry-run --format json`.**
+  - **What was removed:** the always-empty `tool_rules_set_aside` JSON field on spawn action
+    output (deprecated in 0.21.0; already removed from primary-launch output in 0.31.0).
+  - **What to use:** read `permission_report` for resolved tool rules.
+  - **What you see if you still use the old form:** `tool_rules_set_aside` is absent from
+    `meridian spawn --dry-run --format json` output.
+- **agy legacy launcher and turn-queue compatibility shims removed.**
+  - **What was removed:** reading `_MERIDIAN_AGY_CONTINUE` / `continue_spawn_id` in the agy
+    plugin (superseded by `_MERIDIAN_AGY_ADOPT` in 0.37.3) and skipping legacy `quiet_process`
+    entries in the agy turn queue (quiet end-notices were removed in 0.39.7).
+  - **What to use:** run `meridian agy --continue` from a current Meridian build.
+  - **What you see if you still use the old form:** an older `meridian agy --continue` launcher
+    relying on `_MERIDIAN_AGY_CONTINUE` can no longer move a spawn row through the plugin, and
+    any pre-0.39.7 `quiet_process` entry left in an agy turn queue is no longer skipped.
+
+**Why.** Meridian keeps a deprecated flag, config key, hook name or JSON field working for one
+minor release after it warns. Each of these warned in 0.39 or earlier, so 0.41.0 removes the
+compatibility code instead of carrying it further.
+
 ## 0.40.0
 
 ### `session log` reads by turns, adds `--expand`, and changes `--tools`

@@ -218,12 +218,6 @@ def _resolve_signal_spawn(
     raise ValueError(f"Spawn {record.id} is outside your session's scope; {_SIGNAL_SCOPE} {remedy}")
 
 
-_BARE_REARM_WARNING = (
-    '`meridian spawn rearm` without `--reason "..."` is deprecated; '
-    "the next minor release requires a reason."
-)
-
-
 def _signal_refusal(
     runtime_root: Path,
     row: SpawnRecord,
@@ -332,7 +326,6 @@ def _spawn_signal_sync(
         status="succeeded",
         spawn_id=resolved_spawn_id,
         message=message,
-        warning=_BARE_REARM_WARNING if rearm is not None and rearm.reason is None else None,
     )
 
 

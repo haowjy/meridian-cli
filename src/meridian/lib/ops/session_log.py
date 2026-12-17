@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Sequence
 from typing import Literal, NamedTuple, TypeVar
 
@@ -28,7 +27,6 @@ from meridian.lib.ops.session_render import (
 )
 from meridian.lib.ops.session_transcript import (
     AbsoluteTranscriptEntry,
-    AbsoluteTranscriptMessage,
     ParsedSessionTranscript,
     TranscriptItem,
     build_session_log_command,
@@ -53,33 +51,17 @@ class SessionLogInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     ref: str = ""
-    # Deprecated in 0.40, kept until 0.41: mapped onto --from/--before.
-    segment: str | None = None
     expand: str | None = None
-    # Deprecated in 0.40, kept until 0.41: mapped onto --no-truncate over the whole session.
-    full: bool = False
     tools: bool = False
     user: bool = False
     raw: bool = False
     truncate: bool = True
-    # Deprecated in 0.40, kept until 0.41: mapped onto --limit.
-    tail: int | None = None
     from_ordinal: int | str | None = None
     before_ordinal: int | str | None = None
     around_ordinal: int | str | None = None
     limit: int | None = None
     file_path: str | None = None
     project_root: str | None = None
-
-
-class SessionLogEntryMessage(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    segment_message: int
-    role: str
-    content: str
-    tool_call: ToolCallSummary | None = None
-    is_tool_result: bool = False
 
 
 class SessionLogEntryItem(BaseModel):
@@ -103,8 +85,6 @@ class SessionLogEntry(BaseModel):
     role: str
     content: str
     items: tuple[SessionLogEntryItem, ...] = ()
-    # Deprecated in 0.40, kept until 0.41: flat list of the turn's messages.
-    messages: tuple[SessionLogEntryMessage, ...] = ()
     kind: Literal["setup", "interaction", "annotation"] = "interaction"
 
 
@@ -121,18 +101,11 @@ class SessionLogOutput(BaseModel):
     total_segments: int
     # The turn ordinals that start each segment after the first: each compaction's summary.
     compactions: tuple[int, ...] = ()
-    # Deprecated in 0.40, kept as null until 0.41 for JSON readers.
-    segment_index: int | None = None
-    segment_entries: int | None = None
-    segment_label: str | None = None
     showing: str
     focus_index: int | None = None
     entries: tuple[SessionLogEntry, ...]
     previous_command: str | None = None
     next_command: str | None = None
-    # Deprecated in 0.40, kept as null until 0.41 for JSON readers.
-    previous_segment_command: str | None = None
-    next_segment_command: str | None = None
     report_command: str | None = None
     hints: tuple[str, ...] = ()
     truncate: bool = True
@@ -141,10 +114,6 @@ class SessionLogOutput(BaseModel):
     def with_page_text(self, text: str) -> SessionLogOutput:
         self._text = text
         return self
-
-    @property
-    def messages(self) -> tuple[SessionLogEntryMessage, ...]:
-        return tuple(message for entry in self.entries for message in entry.messages)
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
@@ -252,11 +221,6 @@ def _validate_request_bounds(
     *,
     unit: str,
 ) -> None:
-    if payload.full and (request.positioned or payload.limit is not None):
-        raise ValueError(
-            "--full is deprecated; use `meridian session export` for a whole session, "
-            "or --no-truncate with a range."
-        )
     if request.around_key is not None and (
         request.from_key is not None or request.before_key is not None
     ):
@@ -270,33 +234,12 @@ def _validate_request_bounds(
             raise ValueError("--from A --before B needs A less than B.")
 
 
-def _tail_as_limit(payload: SessionLogInput) -> SessionLogInput:
-    """Map deprecated ``--tail N`` (and bare ``--tail``) onto ``--limit N``."""
-    if payload.tail is None:
-        return payload
-    if payload.tail < 1:
-        raise ValueError("--tail must be at least 1.")
-    if payload.limit is not None:
-        raise ValueError("--tail is deprecated and replaced by --limit; pass only --limit.")
-    if any(
-        v is not None
-        for v in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
-    ):
-        raise ValueError(
-            "--tail reads the end of the session; drop it to use --from, --before or --around."
-        )
-    return payload.model_copy(update={"tail": None, "limit": payload.tail})
-
-
 def _validate_window(payload: SessionLogInput) -> None:
     """Usage errors, each naming the fix; checked before the transcript is read."""
-    payload = _tail_as_limit(payload)
     expand_spec = _parse_expand(payload.expand) if payload.expand is not None else None
     if expand_spec is not None:
-        if payload.user or payload.tools or payload.full:
-            raise ValueError("--expand inspects one turn; drop --user, --tools and --full.")
-        if payload.segment is not None:
-            raise ValueError("--expand takes a session-wide turn number; drop --segment.")
+        if payload.user or payload.tools:
+            raise ValueError("--expand inspects one turn; drop --user and --tools.")
         if expand_spec[1] is not None and any(
             v is not None
             for v in (
@@ -309,11 +252,6 @@ def _validate_window(payload: SessionLogInput) -> None:
             raise ValueError(
                 "--expand N.K prints one item whole; drop --limit, --from, --before and --around."
             )
-    if payload.segment is not None and not (
-        payload.segment.strip().isdigit()
-        or payload.segment.strip().lower() in ("current", "previous")
-    ):
-        raise ValueError("--segment takes current, previous or a segment number.")
     if payload.raw and expand_spec is None:
         raise ValueError(
             "--raw only works with --expand N or --expand N.K "
@@ -334,93 +272,6 @@ def _validate_window(payload: SessionLogInput) -> None:
     else:
         req_turn = _parse_window_request(payload, _turn_pos)
         _validate_request_bounds(payload, req_turn, unit="turn")
-
-
-def _map_deprecated_segment(
-    parsed: ParsedSessionTranscript,
-    payload: SessionLogInput,
-) -> SessionLogInput:
-    """Map deprecated ``--segment S`` onto the range from S's start to the next compaction.
-
-    With ``--tail N`` it was the segment's newest N turns (``--before <end> --limit N``), with
-    ``--limit N`` its first N (``--from <start> --limit N``); a position ignores the scope.
-    """
-    if payload.segment is None:
-        return payload
-    starts = parsed.segment_starts
-    if not starts:
-        raise ValueError("--segment: this session has no turns.")
-    name = payload.segment.strip().lower()
-    if name == "current":
-        seg = len(starts) - 1
-    elif name == "previous":
-        if len(starts) < 2:
-            raise ValueError("No previous segment: this session has no compaction.")
-        seg = len(starts) - 2
-    else:
-        seg = int(name)
-    if seg >= len(starts):
-        raise ValueError(f"Segment {seg} out of range (available: 0-{len(starts) - 1})")
-    start = starts[seg]
-    if seg == 0 and _is_empty_setup_zero(parsed.entries[0]) and len(parsed.entries) > 1:
-        start = 1
-    end = starts[seg + 1] if seg + 1 < len(starts) else None
-    updates: dict[str, object] = {"segment": None}
-    positioned = any(
-        v is not None
-        for v in (payload.from_ordinal, payload.before_ordinal, payload.around_ordinal)
-    )
-    if not positioned:
-        if payload.tail is not None:
-            updates.update(tail=None, limit=payload.tail, before_ordinal=end)
-        elif payload.limit is not None:
-            updates.update(from_ordinal=start)
-        else:
-            updates.update(from_ordinal=start, before_ordinal=end)
-    mapped = payload.model_copy(update=updates)
-    replacement = " ".join(
-        f"{flag} {value}"
-        for flag, value in (
-            ("--from", mapped.from_ordinal),
-            ("--before", mapped.before_ordinal),
-            ("--around", mapped.around_ordinal),
-            ("--limit", mapped.limit),
-        )
-        if value is not None
-    )
-    print(
-        f"meridian: --segment is deprecated and will be removed in 0.41.0; use {replacement}.",
-        file=sys.stderr,
-    )
-    return mapped
-
-
-def _map_deprecated_full(
-    parsed: ParsedSessionTranscript,
-    payload: SessionLogInput,
-) -> SessionLogInput:
-    """Map deprecated ``--full`` onto ``--no-truncate`` over the whole session."""
-    if not payload.full:
-        return payload
-    print(
-        "meridian: --full is deprecated and will be removed in 0.41.0; "
-        "use `meridian session export` for a whole session, or --no-truncate with a range.",
-        file=sys.stderr,
-    )
-    updates: dict[str, object] = {"full": False, "truncate": False}
-    pageable = tuple(t for t in parsed.entries if not _is_empty_setup_zero(t))
-    if pageable and all(
-        v is None
-        for v in (
-            payload.from_ordinal,
-            payload.before_ordinal,
-            payload.around_ordinal,
-            payload.limit,
-        )
-    ):
-        updates["from_ordinal"] = pageable[0].ordinal
-        updates["before_ordinal"] = pageable[-1].ordinal + 1
-    return payload.model_copy(update=updates)
 
 
 def _clamp_request(
@@ -625,22 +476,11 @@ def _item_row(
     )
 
 
-def _message_row(message: AbsoluteTranscriptMessage, *, clip_tool: bool) -> SessionLogEntryMessage:
-    return SessionLogEntryMessage(
-        segment_message=message.segment_message_index,
-        role=message.role,
-        content=message.content,
-        tool_call=_project_tool_call(message.tool_call, clip=clip_tool),
-        is_tool_result=message.is_tool_result,
-    )
-
-
 def _entry_shell(
     turn: AbsoluteTranscriptEntry,
     *,
     content: str,
     items: tuple[SessionLogEntryItem, ...],
-    messages: tuple[SessionLogEntryMessage, ...],
 ) -> SessionLogEntry:
     return SessionLogEntry(
         index=turn.ordinal,
@@ -651,26 +491,17 @@ def _entry_shell(
         kind=turn.kind,
         content=content,
         items=items,
-        messages=messages,
     )
 
 
 def _turn_entry_row(turn: AbsoluteTranscriptEntry) -> SessionLogEntry:
     visible = summary_items(turn.kind, turn.role, turn.items)
-    visible_indices = {it.segment_message_index for it in visible if it.segment_message_index > 0}
     return _entry_shell(
         turn,
         content=turn.content,
         items=tuple(
             _item_row(it, clip_tool=True, include_input=False, include_result=False)
             for it in visible
-        ),
-        messages=tuple(
-            _message_row(m, clip_tool=True)
-            for m in turn.messages
-            if m.segment_message_index in visible_indices
-            and m.tool_call is None
-            and not m.is_tool_result
         ),
     )
 
@@ -691,7 +522,6 @@ def _tool_stream_entry_rows(
     rows: list[SessionLogEntry] = []
     for turn_ordinal, turn_items in grouped:
         turn = turns_by_ordinal[turn_ordinal]
-        indices: set[int] = {it.segment_message_index for it in turn_items}
         rows.append(
             _entry_shell(
                 turn,
@@ -699,11 +529,6 @@ def _tool_stream_entry_rows(
                 items=tuple(
                     _item_row(it, clip_tool=clip_tool, include_input=False, include_result=False)
                     for it in turn_items
-                ),
-                messages=tuple(
-                    _message_row(m, clip_tool=clip_tool)
-                    for m in turn.messages
-                    if m.segment_message_index in indices
                 ),
             )
         )
@@ -905,7 +730,7 @@ def _empty_turn_output(
         rendered=rendered,
         showing=f"{turn.ordinal}.0",
         focus_index=turn.ordinal,
-        entries=(_entry_shell(turn, content="", items=(), messages=()),),
+        entries=(_entry_shell(turn, content="", items=()),),
         truncate=False,
     )
 
@@ -959,7 +784,6 @@ def _select_expand_item(
                 turn,
                 content="",
                 items=(_item_row(item, clip_tool=False, include_input=True, include_result=True),),
-                messages=(),
             ),
         ),
         truncate=False,
@@ -1062,7 +886,6 @@ def _select_expand_turn_view(
                     )
                     for it in selected
                 ),
-                messages=(),
             ),
         ),
         truncate=payload.truncate,
@@ -1277,14 +1100,6 @@ def select_session_log_window(
     payload: SessionLogInput,
 ) -> SessionLogOutput:
     """Window an already-parsed transcript; ``session_log_sync`` validates ``payload`` first."""
-    if payload.tail is not None:
-        print(
-            f"meridian: --tail is deprecated and will be removed in 0.41.0; "
-            f"use --limit {payload.tail} (or omit for the default page).",
-            file=sys.stderr,
-        )
-    payload = _tail_as_limit(_map_deprecated_segment(parsed, payload))
-    payload = _map_deprecated_full(parsed, payload)
     if payload.expand is not None:
         if not parsed.entries:
             return _empty_session_output(parsed, payload)
@@ -1314,7 +1129,6 @@ def session_log_sync(
 __all__ = [
     "SessionLogEntry",
     "SessionLogEntryItem",
-    "SessionLogEntryMessage",
     "SessionLogInput",
     "SessionLogOutput",
     "ToolCallSummary",

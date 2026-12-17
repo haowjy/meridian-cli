@@ -59,8 +59,9 @@ there's no list:
 - `web-researcher` checks external docs, changelogs and upstream issues.
 
 Run `meridian spawn subagents --all` to see other installed profiles, including ones from
-packages. A package or project profile with the same name replaces the built-in. To turn the
-built-ins off, see [Built-in agents](reference/configuration.md#built-in-agents).
+packages. A project profile in `.mars-src/agents/` with the same name replaces the built-in; a built-in beats a package or `~/.mars` copy unless
+`spawn.builtin_agents = false`. To turn the built-ins off and use a package's or `~/.mars` copy
+instead, see [Built-in agents](reference/configuration.md#built-in-agents).
 
 Omit `-a` for a general bounded task; the child runs with no profile and cannot spawn.
 Use `-a AGENT` to pick a profile and `-m MODEL` to override its model for one spawn.
@@ -510,7 +511,7 @@ type the command for you: the record says where the session started, not what th
 shows now, and a restarted tmux server numbers its panes from `%0` again. A session recorded
 by Meridian 0.35 or older shows its tmux name with no `attach` command, since only the name was
 kept. `session browse --json` returns the record as `mux_terminal` (`kind`, `id`, `socket`,
-`name`); `tmux_target` is still printed until 0.36.0.
+`name`).
 
 ### Spawn references
 

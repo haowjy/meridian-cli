@@ -261,44 +261,6 @@ def test_stop_asks_for_the_watcher_once_a_turn_then_ends_the_turn(agy_home: Path
     assert not asked_path(proc, "c1").exists()
 
 
-def test_turn_queue_skips_legacy_quiet_process_entries(agy_home: Path) -> None:
-    pid = os.getpid()
-    payload = _payload("c1", agy_home)
-    run_hook("SessionStart", pid, payload)
-    proc = process_dir(pid)
-    assert proc is not None
-
-    # Write a legacy quiet_process entry alongside a normal peer message.
-    inbox = turn_queue.inbox_path("c1")
-    inbox.parent.mkdir(parents=True, exist_ok=True)
-    inbox.write_text(
-        json.dumps(
-            {
-                "id": "legacy-quiet",
-                "text": "[Meridian] old end notice",
-                "sender": None,
-                "attempts": 0,
-                "quiet_process": proc.name,
-            }
-        )
-        + "\n"
-        + json.dumps(
-            {
-                "id": "peer-msg",
-                "text": "hello peer",
-                "sender": None,
-                "attempts": 0,
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    entries = turn_queue.claim("c1", None, proc_dir=proc)
-    assert [e.id for e in entries] == ["peer-msg"]
-    assert entries[0].kind == "peer"
-
-
 @pytest.mark.parametrize("reason", ["watcher", "cancelled", "subagent", "print-mode"])
 def test_stop_does_not_ask_for_a_watcher_when_ineligible(
     agy_home: Path, agy_argv: list[bytes], reason: str

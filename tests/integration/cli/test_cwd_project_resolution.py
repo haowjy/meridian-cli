@@ -36,11 +36,11 @@ def test_hooks_commands_follow_cwd_instead_of_inherited_project_root(
     cwd_project.mkdir()
     inherited_project.mkdir()
     (cwd_project / "meridian.toml").write_text(
-        '[[hooks]]\nname = "from-cwd"\nevent = "spawn.finished"\ncommand = "true"\n',
+        '[[hooks]]\nname = "from-cwd"\nevent = "notify.manual"\nbuiltin = "notify"\n',
         encoding="utf-8",
     )
     (inherited_project / "meridian.toml").write_text(
-        '[[hooks]]\nname = "from-env"\nevent = "spawn.finished"\ncommand = "true"\n',
+        '[[hooks]]\nname = "from-env"\nevent = "notify.manual"\nbuiltin = "notify"\n',
         encoding="utf-8",
     )
 

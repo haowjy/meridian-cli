@@ -33,10 +33,10 @@ prints the outcome and exit code, and the command received the sample payload on
 
 **Command hooks load only from `~/.meridian/config.toml`** (under `MERIDIAN_HOME` if set).
 A `command` row in a project's `meridian.toml` or `meridian.local.toml`, or in a file
-named by `--config` or `MERIDIAN_CONFIG`, is ignored. `hooks list` shows it as
-`ignored command hooks load only from user config`, and every command warns once on
-stderr (`--json` stdout stays JSON). Hooks run outside the harness sandbox, so a row a
-sandboxed session or a `git pull` could write would run shell commands as you. A project
+named by `--config` or `MERIDIAN_CONFIG`, is a config error: `hooks list`, `hooks check`
+and `hooks run` fail naming the row and your user config path, and spawns and sessions
+skip it with that message on stderr while running valid rows. Hooks run outside the
+harness sandbox, so a row a sandboxed session or a `git pull` could write would run shell commands as you. A project
 file can still hold a `builtin` row (the only builtin is `notify`; see
 [notifications](notifications.md)).
 
@@ -45,7 +45,7 @@ file can still hold a `builtin` row (the only builtin is `notify`; see
 | Command | Does |
 | --- | --- |
 | `meridian hooks list` | Every registered hook with its event, source and status, Meridian's default `notify` routes included |
-| `meridian hooks check` | Validates the rows and exits non-zero on an error; an ignored row is listed, not an error |
+| `meridian hooks check` | Validates the rows and exits non-zero on an error |
 | `meridian hooks run NAME [--event EVENT]` | Runs one hook now, past `interval` throttling. Rows with the same name, builtin, command, options and timeout count as one: without `--event` it runs once, as the last registered event. Add `--verbose` for captured output in JSON |
 
 `hooks run notify` is refused: the builtin needs a real notification, so use

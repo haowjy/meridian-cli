@@ -200,12 +200,12 @@ If your value shows `[source: builtin]`, Meridian did not read your file: check 
 the table name and the project it sits in (`config show` starts with `project_root`). A `-m MODEL`
 on the command line also drives which harness is chosen; a harness named in an agent profile does
 not outrank it. Command hooks load only from `~/.meridian/config.toml`; a project row for one is
-ignored (`meridian hooks list` says so). Package agents and models belong to Mars:
+a config error (`meridian hooks check` reports it). Package agents and models belong to Mars:
 [reference/configuration.md](reference/configuration.md) says which file owns what.
 
 ## A hook does not run
 
-- `meridian hooks list` shows each hook and why one is ignored.
+- `meridian hooks check` reports invalid rows, including command hooks placed outside `~/.meridian/config.toml`, and `meridian hooks list` shows every hook once none is invalid.
 - **Codex** runs a project's hooks only in a trusted project, and asks you to review new or moved
   handlers with `/hooks`.
 - **An invalid hook in a dependency:** Mars keeps the last good install and warns

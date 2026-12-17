@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
-from meridian.lib.config.errors import warn_config
 from meridian.lib.config.layers import iter_config_layers
 from meridian.lib.config.user_only import (
     read_user_only_section,
@@ -48,20 +47,11 @@ class HookConfigError(ValueError):
 
 
 @dataclass(frozen=True)
-class IgnoredHook:
-    name: str
-    event: str
-    source: str
-    reason: str
-
-
-@dataclass(frozen=True)
 class HookConfigLoad:
-    """Executable rows, invalid-row errors and ignored project commands."""
+    """Executable rows and invalid-row errors."""
 
     config: HooksConfig
     errors: tuple[str, ...] = ()
-    ignored: tuple[IgnoredHook, ...] = ()
 
     def require_valid(self) -> HooksConfig:
         """Return the config or raise every invalid-row diagnostic."""
@@ -84,7 +74,6 @@ def _hooks_from_payload(
 ) -> HookConfigLoad:
     hooks: list[Hook] = []
     errors: list[str] = []
-    ignored: list[IgnoredHook] = []
 
     raw_hooks = payload.get("hooks")
     if raw_hooks is None:
@@ -106,15 +95,13 @@ def _hooks_from_payload(
             # here affects diagnostics only, never which commands can execute.
             if canonical_user:
                 continue
-            reason = (
-                f"command hooks load only from user config; move this row to '{user_config_path()}'"
-            )
-            ignored.append(
-                IgnoredHook(
-                    name=str(row.get("name", row_source)),
-                    event=str(row.get("event", "")),
-                    source=source,
-                    reason=reason,
+            errors.append(
+                _named_row_error(
+                    raw_row,
+                    ValueError(
+                        f"Invalid hook config '{row_source}': command hooks load only from "
+                        f"user config; move this row to '{user_config_path()}'."
+                    ),
                 )
             )
             continue
@@ -129,9 +116,7 @@ def _hooks_from_payload(
             )
         except ValueError as exc:
             errors.append(_named_row_error(raw_row, exc))
-    return HookConfigLoad(
-        config=HooksConfig(hooks=tuple(hooks)), errors=tuple(errors), ignored=tuple(ignored)
-    )
+    return HookConfigLoad(config=HooksConfig(hooks=tuple(hooks)), errors=tuple(errors))
 
 
 def _named_row_error(raw_row: object, exc: ValueError) -> str:
@@ -168,7 +153,6 @@ def load_hooks_config_report(
 
     hooks: list[Hook] = list(_DEFAULT_HOOKS)
     errors: list[str] = []
-    ignored: list[IgnoredHook] = []
     canonical_path = user_config_path()
     loaded = _hooks_from_payload(
         {"hooks": read_user_only_section("hooks")},
@@ -193,18 +177,10 @@ def load_hooks_config_report(
         )
         hooks.extend(loaded.config.hooks)
         errors.extend(loaded.errors)
-        ignored.extend(loaded.ignored)
 
-    if ignored:
-        rows = ", ".join(f"{hook.source}:{hook.name}" for hook in ignored)
-        warn_config(
-            f"Ignoring command hooks outside user config ({rows}): {ignored[0].reason}. "
-            "Command hooks outside user config will become an error after one minor release."
-        )
     return HookConfigLoad(
         config=HooksConfig(hooks=_apply_name_overrides(tuple(hooks))),
         errors=tuple(dict.fromkeys(errors)),
-        ignored=tuple(ignored),
     )
 
 

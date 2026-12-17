@@ -7,18 +7,8 @@
   session that switches items still counts. The wider rule is `work sessions`' existing
   behavior, so folding it into the shared helper would change that command's output.
   Jimmy owns that product decision; record it here when made.
-- `session_log.py`: remove the deprecated `entries[].messages` (and `SessionLogEntryMessage`)
-  from `session log --format json` in 0.41; `entries[].items` replaces it. It is the bulk of
-  `--tools` JSON size today.
-- `session_log.py`, `cli/session_cmd.py`: remove the deprecated `--segment` flag
-  (`SessionLogInput.segment`, `_map_deprecated_segment`, hidden CLI parameter) and the null
-  segment fields on `SessionLogOutput` (`segment_index`, `segment_entries`, `segment_label`,
-  `previous_segment_command`, `next_segment_command`) in 0.41; `--from A --before B` replaces it.
-- `session_log.py`, `cli/session_cmd.py`, `cli/argv_normalization.py`: remove the deprecated
-  `--tail` flag (`SessionLogInput.tail`, `_tail_as_limit`, its warning in `select_session_log_window`,
-  the hidden CLI parameter, and
-  `normalize_session_log_tail` with its calls in `canonicalize_argv`) in 0.41; `--limit`
-  replaces it.
-- `session_log.py`, `cli/session_cmd.py`: remove the deprecated `--full` flag
-  (`SessionLogInput.full`, `_map_deprecated_full`, hidden CLI parameter) in 0.41;
-  `meridian session export` and `--no-truncate` replace it.
+- `ops/hooks.py`: `HookListItem.reason` and `HookCheckItem.reason` (`hooks list --json`,
+  `hooks check --json`) are always null since 0.41.0 removed ignored project command hooks,
+  the only thing that set them. Removing them changes JSON output: deprecate in a release note
+  first, then remove one minor later. The text renderer's `item.reason or item.error` can drop
+  `item.reason` with them.
