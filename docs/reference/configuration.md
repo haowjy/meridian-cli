@@ -268,10 +268,15 @@ model and use `default_model` or the harness's default, unless you set a model f
 [choosing the agent and model](../spawning.md#choose-the-agent-and-model) for a per-agent overlay
 example.
 
-Built-in agents outrank installed package agents and user-level (`~/.mars`) agents of the same
-name, both in spawn lookup and in the native agent files `meridian mars sync` writes (`.agy/agents/`,
-and `.claude/agents/` and the like when [agent copies](#native-agent-copies) are on). Only
-the project's own `.mars-src/agents/` outranks them. A file you committed in a target folder
+When several sources define an agent of the same name, the first of these wins, both in spawn
+lookup and in the native agent files `meridian mars sync` writes (`.agy/agents/`, and
+`.claude/agents/` and the like when [agent copies](#native-agent-copies) are on):
+
+1. the project's own `.mars-src/agents/`
+2. your own `~/.mars/.mars-src/agents/`
+3. Meridian's built-in agents
+4. the project's installed packages
+5. your user-level (`~/.mars`) packages A file you committed in a target folder
 (`.claude/agents/explorer.md`) is left alone by sync, but `meridian spawn` never reads target
 folders: it runs the package's copy, else the built-in. To make Claude's agent tool and
 `meridian spawn` run your file, move it into `.mars-src/` with
@@ -295,7 +300,9 @@ doesn't list it, `meridian spawn -a explorer` fails with "agent `explorer` not f
 `meridian mars sync` removes it from the target agent folders it wrote it to.
 If a package or `~/.mars` defines an agent of that name, turning `builtin_agents` off brings that
 copy back in lookup, `meridian spawn subagents`, and the target folders on `meridian mars sync`.
-When you edit either file by hand or set the variable, run `meridian mars sync` yourself. If
+When you edit either file by hand or set the variable, the next `meridian` launch notices the
+change and syncs once before it starts; run `meridian mars sync` yourself to update the target
+folders before then, for a harness session you start without Meridian. If
 the sync `config set` runs fails, the setting is still saved and a warning names the command to
 run again.
 A session with no `subagents:` list is told to run `meridian spawn subagents --all` instead of being
