@@ -1,4 +1,3 @@
-import io
 import json
 from pathlib import Path
 from typing import Literal, cast
@@ -264,36 +263,12 @@ def _sync_mars(project_root: Path, key: str) -> MarsSync | None:
 
     if key not in _MARS_SYNC_KEYS:
         return None
-    from meridian.cli.mars_passthrough import execute_mars_passthrough, parse_mars_passthrough
-    from meridian.lib.catalog.mars_cli import is_project_not_found
-    from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
+    from meridian.lib.ops.mars import sync_mars_project
 
-    command = command_for_reader("meridian mars sync", project=project_root)
-    executable = resolve_mars_executable()
-    if executable is None:
-        return MarsSync(command=command, error=MARS_NOT_FOUND)
-    request = parse_mars_passthrough(
-        ["--root", project_root.as_posix(), "sync"], executable=executable, output_format="json"
-    )
-    # The passthrough reports its own refusals and a missing binary on stderr, then exits.
-    refusal = io.StringIO()
-    try:
-        result = execute_mars_passthrough(request, stderr=refusal)
-    except SystemExit:
-        detail = refusal.getvalue().strip().removeprefix("error: ")
-        return MarsSync(command=command, error=detail or "Mars did not run")
-    if result.returncode == 0:
-        return MarsSync(command=command)
-    try:
-        payload: object = json.loads(result.stdout_text)
-    except ValueError:
-        payload = None
-    if is_project_not_found(payload):
+    outcome = sync_mars_project(project_root)
+    if not outcome.ran:
         return None
-    error = cast("dict[str, object]", payload).get("error") if isinstance(payload, dict) else None
-    message = cast("dict[str, object]", error).get("message") if isinstance(error, dict) else None
-    detail = message if isinstance(message, str) else result.stderr_text.strip()
-    return MarsSync(command=command, error=detail or f"exit code {result.returncode}")
+    return MarsSync(command=outcome.command, error=outcome.error)
 
 
 def _resolve_project_config_state(project_root: Path) -> ProjectConfigState:

@@ -3,7 +3,7 @@
 - View: where it runs
 
 Mars is the package manager for agent profiles and skills, a separate Rust binary (repository
-`mars-agents`, released 0.47.4). It resolves the packages a project names into one store,
+`mars-agents`, requires >= 0.50.0). It resolves the packages a project names into one store,
 `.mars/`, and copies them into each harness's own directory, so a harness finds them as if
 installed by hand. Packages stay harness-agnostic and work without Meridian. Meridian uses Mars
 at every launch to learn what an agent is and how to route it. The numbered path is a
@@ -50,7 +50,10 @@ flowchart LR
 ## person
 
 Whoever changes the project's packages, usually through `meridian mars sync`, `add` or
-`upgrade`. A launch doesn't sync. It reads what the last sync left.
+`upgrade`. A launch normally reads what the last sync left, and runs `meridian mars sync` once
+before reading Mars only when `<project>/.mars/machine.lock` is missing or its
+`[dependencies._provided-meridian]` row disagrees with the current bundle path, version, or
+exclusions.
 
 - Kind: person
 
@@ -79,17 +82,16 @@ agents (`explorer`, `session-miner`, `web-researcher`, `inbox-router`), its skil
 harness, and the hooks that register interactive agy sessions. The MCP server is registered in
 agy's user config, not by Mars. Mars reads the package in place. Every passthrough command that
 syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
-`--provided-root meridian@<version>=<dir>`. For agents, this host layer outranks installed project
-packages and user-level (`~/.mars`) agents of the same name (below only the project's own
-`.mars-src`), and sync writes the built-in agents to every native agent folder it writes
-(`.agy/agents/`, and `.claude/agents/` and the like where `agent_copy` asks for copies) while
-keeping `mars.lock` identical with and without Meridian. Skills, hooks and MCP servers keep packages first: `.agy` gets Meridian's skills and
-hooks, and a skill lookup answers only a name no installed skill claims. Agent and skill lookups
-and the launch bundle pass the directory as `--provided-root` too. With
-`spawn.builtin_agents = false`, every one of these calls also passes `--exclude-provided` for
-`explorer`, `session-miner` and `web-researcher`, bringing package or user-level copies back
-everywhere; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a plain `mars sync` leaves
-them out too. `meridian skills` reads the skills from the wheel.
+`--provided-root meridian@<version>=<dir>`. Mars 0.50 ranks every kind in one order (project own >
+user own > host > project packages > user packages), and sync writes the built-in agents to every
+native agent folder it writes (`.agy/agents/`, and `.claude/agents/` and the like where
+`[settings.native_agents]` asks for copies). `.agy` gets Meridian's skills and hooks. Agent and
+skill lookups and the launch bundle pass the directory as `--provided-root` too; Mars reads the
+winner sync recorded (serving host winners from `--provided-root` in place, and falling back to it
+only for unrecorded names). With `spawn.builtin_agents = false`, every one of these calls also
+passes `--exclude-provided` for `explorer`, `session-miner` and `web-researcher`, bringing package
+or user-level copies back everywhere; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a
+plain `mars sync` leaves them out too. `meridian skills` reads the skills from the wheel.
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`
@@ -115,7 +117,7 @@ Code (mars-agents): `src/sync/`, `src/resolve/`, `src/lock/`, `src/target/`.
 
 `mars build launch-bundle --json`: for one agent, the routed model and harness, the effort,
 approval, sandbox and network policy, typed tool rules, the loaded and missing skills, and where
-each came from. Meridian requires at least Mars 0.47.0 and bundle schema 4.
+each came from. Meridian requires at least Mars 0.50.0 and bundle schema 4.
 
 - Kind: service
 - Paths: `src/meridian/lib/launch/bundle_adapter.py`
@@ -126,8 +128,9 @@ Code (mars-agents): `src/build/bundle.rs`.
 
 `.mars/` in the project, or `~/.mars` itself at the user level: the compiled agents and skills,
 `models-merged.json`, staging and the write journal. Meridian learns which store from the `root`
-in Mars's `--json` output and reads only skills' `resources/BOOTSTRAP.md` there. It never reads
-Mars's state files: agents, skills and models come from Mars commands.
+in Mars's `--json` output and reads only skills' `resources/BOOTSTRAP.md` there, plus
+`machine.lock`'s `[dependencies._provided-meridian]` row before launch to detect a stale host sync.
+Agents, skills and models come from Mars commands.
 
 - Kind: store
 - Paths: `src/meridian/lib/catalog`

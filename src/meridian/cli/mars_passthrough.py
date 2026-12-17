@@ -17,6 +17,7 @@ from meridian.lib.catalog.mars_cli import (
     is_project_not_found,
     mars_content_args,
     mars_location,
+    mars_version_error,
     provided_sync_args,
 )
 from meridian.lib.config.loader import load_config, load_user_config
@@ -170,6 +171,9 @@ def _refusal(
 ) -> str | None:
     """Why Meridian will not forward the request, or None to forward it."""
 
+    wants_meta = any(arg in {"-h", "--help", "-V", "--version"} for arg in request.mars_args)
+    if not wants_meta and (version_err := mars_version_error(request.command[0])) is not None:
+        return version_err
     if request.user_scope:
         # An older Mars rejects the flag with clap's usage error; say what to upgrade instead.
         probe = run(

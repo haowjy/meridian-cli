@@ -44,7 +44,7 @@ def compose_spawn_launch_surface(
         execution_cwd=resolved_requested_task_cwd,
     )
     catalog = CatalogSession(project_paths.project_root, cache=cache)
-    mars_agents = try_mars_agent_inventory(project_paths.project_root)
+    mars_agents = try_mars_agent_inventory(project_paths.project_root, sync_if_stale=not dry_run)
     prepared_policy = compile_prepared_policy_surface(
         request=request,
         runtime=runtime,

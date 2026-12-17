@@ -492,17 +492,18 @@ for one harness anyway:
 ```toml
 [settings]
 targets = [".claude", ".codex"]
-agent_emission = "never"  # optional; agent_copy can still emit selected copies
 
-[settings.meridian.agent_copy]
+[settings.native_agents]
 harnesses = ["claude"]
 ```
 
 Each listed harness must also be an effective managed target (for Claude, `.claude` in
-`settings.targets`). Mars then writes only the qualifying agents for it, and `.mars/agents/` stays the
-source for spawns. `agent_emission = "always"` is broader and emits all native copies. In Claude
-launches, generic native `Agent()` is allowed only when the last sync installed at least one agent
-into Claude's native directory (`mars agents list` reports it); otherwise use `meridian spawn`.
+`settings.targets`). An explicit `harnesses` list applies outside Meridian too. Mars then writes only
+the qualifying agents for it, and `.mars/agents/` stays the source for spawns. Add `every_agent = true`
+under `[settings.native_agents]` to write every agent regardless of routing. Plugin-hosted harnesses
+whose agents Meridian does not deliver (`.agy`) always get native copies. In Claude launches, generic
+native `Agent()` is allowed only when the last sync installed at least one agent into Claude's native
+directory (`mars agents list` reports it); otherwise use `meridian spawn`.
 
 ### Fan-out agent routing
 
@@ -511,7 +512,7 @@ into Claude's native directory (`mars agents list` reports it); otherwise use `m
 agents = ["reviewer", "browser-prober", "prober"]
 ```
 
-`[settings.meridian.fanout]` is a peer of `agent_copy`, not nested under it. Each listed agent is
+Each listed agent is
 launched only through Meridian (`meridian spawn subagents` lists it without the native marker, and the
 caller uses `meridian spawn -a <name>`), and Mars writes no native copy of it, so the harness's own
 agent tool does not offer it and one agent name means one model and one route.
@@ -531,7 +532,8 @@ deny_headless_harnesses = ["claude"]
 Exclusions reach Mars before route selection, so excluded harnesses are not auth-probed; a spawn
 tries the permitted routes and the agent's declared backups instead of selecting Claude and
 rejecting it afterward. An explicit harness pin on an excluded harness fails. A Claude primary still
-runs. `meridian spawn subagents` honors the setting. To avoid Claude-side delegation fully, also set `harnesses = []` under `[settings.meridian.agent_copy]`, leave `agent_emission` off `"always"`, and sync through `meridian mars sync`.
+runs. `meridian spawn subagents` honors the setting. To avoid Claude-side delegation fully, also set
+`harnesses = []` under `[settings.native_agents]` and sync through `meridian mars sync`.
 
 ## Environment variables
 

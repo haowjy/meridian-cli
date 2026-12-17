@@ -28,9 +28,11 @@ from meridian.lib.catalog.mars_cli import (
     MARS_MIN_VERSION,
     MarsAgentNotFoundError,
     MarsLocation,
+    MarsTooOldError,
     mars_content_args,
     mars_location,
     mars_unknown_flag,
+    require_mars_version,
 )
 from meridian.lib.core.domain import AvailableSkillEntry, SkillDeliveryMode
 from meridian.lib.core.permission_policy import (
@@ -579,10 +581,6 @@ def _selection_error_message(message: str, report: RouteDecisionReport | None) -
     return "; ".join([message, *details])
 
 
-class MarsTooOldError(RuntimeError):
-    """The installed Mars predates a launch-bundle flag Meridian sends."""
-
-
 class MarsSelectionError(RuntimeError):
     """A failed Mars decision with its diagnostic report retained for callers."""
 
@@ -790,6 +788,7 @@ def request_and_resolve(
 
     location = mars_location(request.project_root)
     command = _build_bundle_command(request, location)
+    require_mars_version(command[0])
     try:
         result = subprocess.run(
             command,
