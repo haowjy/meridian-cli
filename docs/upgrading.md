@@ -22,17 +22,20 @@ Meridian requires `mars-agents==0.50.0` (installed automatically with Meridian; 
     `[dependencies._provided-meridian]` row (for example after upgrading from Mars 0.49 or changing
     `spawn.builtin_agents`), Meridian runs `meridian mars sync` once before launching so built-in
     agents and targets match. Subsequent launches do not re-sync.
-  - **One layer order for every kind:** project own (`.mars-src/`) < user own
-    (`~/.mars/.mars-src/`) < Meridian's built-ins < project packages < user-level packages (higher
-    outranks lower; project own wins). `*__meridian` item names are reserved.
+  - **One layer order for every kind:** when two layers ship an item of the same name, the first
+    of these wins: the project's own items (`.mars-src/`), your user level's own items
+    (`~/.mars/.mars-src/`), Meridian's built-ins, project packages, user-level packages. Skills,
+    hooks and MCP servers used to put packages ahead of Meridian's built-ins. `*__meridian` item
+    names are reserved for Meridian.
   - **`.mars/.gitignore` is written by Mars:** Mars writes `.mars/.gitignore` (`*`) automatically
     when opening a project store.
 - **What to do.**
   - Upgrade Meridian normally; no manual sync is required before your next launch (the first launch
     syncs automatically).
   - Replace `[settings.meridian.agent_copy]` and `settings.agent_emission` in `mars.toml` or
-    `~/.mars/config.toml` with `[settings.native_agents]` (or re-run `meridian init --link .claude`
-    to migrate `[settings.meridian.agent_copy]` in a project).
+    `~/.mars/config.toml` with `[settings.native_agents]`; the warning `meridian mars sync` prints
+    for each old key gives its exact replacement. In a project that links `.claude`, re-running
+    `meridian init --link .claude` migrates `[settings.meridian.agent_copy]` for you.
 - **Why.** Mars 0.50 removes duplicate layer-ranking at launch and consolidates native agent copy
   controls into one setting.
 

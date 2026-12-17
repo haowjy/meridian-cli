@@ -278,6 +278,7 @@ def build_create_payload(
             runtime=preview_runtime,
             harness_registry=harness_registry,
             dry_run=composition_dry_run or models_readonly,
+            sync_mars=not composition_dry_run,
         )
         logger.debug(
             "spawn_launcher_phase",

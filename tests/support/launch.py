@@ -249,6 +249,7 @@ def build_launch_context(
                 runtime=runtime,
                 harness_registry=harness_registry,
                 dry_run=dry_run,
+                sync_mars=not dry_run,
                 runtime_work_id=runtime_work_id,
                 cache=cache,
             )

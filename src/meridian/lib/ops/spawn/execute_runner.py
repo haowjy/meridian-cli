@@ -249,6 +249,7 @@ async def _prepare_execution_handoff(
                 runtime=launch_runtime,
                 harness_registry=runtime.harness_registry,
                 dry_run=False,
+                sync_mars=True,
                 runtime_work_id=runtime_work_id,
                 cache=mars_cache,
             )

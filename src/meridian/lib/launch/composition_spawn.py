@@ -28,9 +28,13 @@ def compose_spawn_launch_surface(
     runtime: LaunchRuntime,
     harness_registry: HarnessRegistry,
     dry_run: bool,
+    sync_mars: bool,
     runtime_work_id: str | None = None,
     cache: MarsResultCache | None = None,
 ) -> PreparedLaunchSurface:
+    """*sync_mars*: sync first when the project's ``.mars/machine.lock`` host row is stale. A
+    preview composed read-only (*dry_run*) for a real launch still syncs: a foreground spawn
+    launches with the surface the preview composed."""
 
     resolved_config_root = Path(runtime.resolved_config_root).expanduser().resolve()
     resolved_requested_task_cwd = (
@@ -44,7 +48,7 @@ def compose_spawn_launch_surface(
         execution_cwd=resolved_requested_task_cwd,
     )
     catalog = CatalogSession(project_paths.project_root, cache=cache)
-    mars_agents = try_mars_agent_inventory(project_paths.project_root, sync_if_stale=not dry_run)
+    mars_agents = try_mars_agent_inventory(project_paths.project_root, sync_if_stale=sync_mars)
     prepared_policy = compile_prepared_policy_surface(
         request=request,
         runtime=runtime,

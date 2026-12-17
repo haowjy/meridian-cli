@@ -106,6 +106,7 @@ async def prepare_spawn(
         runtime=runtime,
         harness_registry=harness_registry,
         dry_run=False,
+        sync_mars=True,
         runtime_work_id=(work_id or "").strip() or None,
         cache=mars_cache,
     )

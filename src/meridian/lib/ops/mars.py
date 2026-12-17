@@ -364,6 +364,8 @@ class MarsAgentInventory(BaseModel):
     agents: tuple[MarsAgentEntry, ...]
     # Mars's `warnings`; only `spawn subagents` shows them.
     warnings: tuple[str, ...] = ()
+    # Why the sync a launch ran before this listing failed; the launch shows it.
+    sync_error: str | None = None
 
     def installs_natively(self, harness: str) -> bool:
         """Whether the last sync installed at least one agent natively into ``harness``."""
@@ -581,14 +583,24 @@ def try_mars_agent_inventory(
         return None
     if sync_if_stale and inventory.root.kind == "project":
         try:
-            config = load_config(resolve_project_root_resolution(project_root).project_root)
+            # The config the sync reads (that of the Mars root it runs at), not this project's:
+            # a mismatch would sync on every launch without ever matching.
+            config = load_config(inventory.root.path)
             needs_sync = host_sync_needed(inventory.root, builtin_agents=config.builtin_agents)
         except ValueError:
             needs_sync = False
         if needs_sync:
             outcome = sync_mars_project(inventory.root.path)
             if outcome.error is not None:
-                _logger.warning("auto-sync before launch failed: %s", outcome.error)
+                return inventory.model_copy(
+                    update={
+                        "sync_error": (
+                            "This project's last Mars sync predates this Meridian build or its "
+                            f"spawn.builtin_agents, and '{outcome.command}' failed, so this "
+                            f"launch uses the agents that sync recorded: {outcome.error}"
+                        )
+                    }
+                )
             elif outcome.ran:
                 try:
                     inventory = mars_agent_inventory(project_root)

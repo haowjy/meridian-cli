@@ -75,7 +75,11 @@ recorded, reading host winners from `--provided-root` in place (falling back to 
 only for names no sync recorded). Before a real launch in a project, `try_mars_agent_inventory`
 checks `host_sync_needed` against `<project>/.mars/machine.lock` and runs `meridian mars sync` once
 when the `[dependencies._provided-meridian]` row is missing, unparseable, points into legacy
-`.mars/provided/`, or disagrees on `path`, `version`, or `exclude`. A name Mars renamed on a
+`.mars/provided/`, or disagrees on `path`, `version`, or `exclude` (`exclude` from the config of
+the Mars root the sync runs at, which is the config that sync reads). Every launch but a `--dry-run`
+checks, a spawn's read-only preview included, since a foreground spawn launches what the preview
+composed. A failed sync never stops the launch: it shows as the `mars_sync_failed` launch warning.
+A name Mars renamed on a
 collision stays its `agent_renamed` error. Syncing commands pass the wheel's bundle as a host layer,
 so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`
 and the like where `[settings.native_agents]` asks for copies). `meridian skills` reads from the
