@@ -6,6 +6,20 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-17
+
+### Changed
+- Meridian requires Mars 0.49.0. Meridian's built-in `explorer`, `session-miner`, `web-researcher` and `inbox-router` now win over an installed package's or your `~/.mars` agent of the same name, both when Meridian spawns one and in the native agent files `meridian mars sync` writes (`.agy/agents/`, and `.claude/agents/` and the like where `[settings.meridian.agent_copy]` asks for copies). Your project's own `.mars-src` agents still win. Run `meridian config set spawn.builtin_agents false` to use the package or `~/.mars` copy everywhere. See [upgrading](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0410).
+
+### Removed
+- `meridian session log` no longer accepts `--tail`, `--segment` or `--full`, deprecated in 0.40.0; each now fails as an unknown option. Use `--limit N`, `--from A --before B` (the header's `Compactions:` line gives the turn numbers), and `meridian session export` or `--no-truncate`. See [upgrading](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0410).
+- `session log --format json` no longer carries `entries[].messages` or the always-null segment fields (`segment_index`, `segment_entries`, `segment_label`, `previous_segment_command`, `next_segment_command`). Read `entries[].items` and `compactions`.
+- A `[[hooks]]` row with `command` in a project or repo config is now a config error (`meridian hooks check`, `hooks list` and `hooks run` report it), not a row skipped with a warning; command hooks load only from `~/.meridian/config.toml`. Warned since 0.29.14. See [upgrading](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#0410).
+- `meridian spawn rearm` requires `--reason` or `--reason-file`. Warned since 0.28.
+- New session records no longer write `tmux_target`, and `session browse --json` no longer emits it; read `mux_terminal`. Records written before 0.35.1 stay readable. Notification labels no longer carry `tmux_session`; read `terminal_kind` and `terminal_name`.
+- `spawn --dry-run --format json` no longer emits the always-empty `tool_rules_set_aside`.
+- The agy plugin drops two shims for launches from builds older than 0.37.3 and 0.39.7 (`_MERIDIAN_AGY_CONTINUE`, the turn queue's `quiet_process` skip).
+
 ## [0.40.4] - 2026-12-16
 
 ### Changed
