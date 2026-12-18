@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-12-18
+
+### Fixed
+- Bundled Mars moves from `0.50.0` to `0.50.1`:
+  - OpenCode's model listing (`opencode models`) is now treated as credential-gated so models listed by OpenCode route as `eligible` instead of `unverified` (`auth_unchecked`), stopping agents from falling back past working OpenCode routes.
+  - Harness verification ranking stays within one model instead of swapping to a backup model on inconclusive auth or passthrough listings.
+  - Fallback and exhaustion messages report the skipped model's real reason instead of `"on linked harnesses"`.
+  - Pi probe timeouts and startup failures are no longer reported as `incompatible_harness`; only missing `--help` flags mark Pi incompatible.
+  - Recent cold probe failures are served from disk within the probe cache TTL instead of re-probing synchronously on every command (`--refresh-models` still retries immediately).
+  - Probe timeouts signal the child process group on Unix and detach stdout/stderr reader threads on timeout so grandchildren holding pipes cannot hang past the timeout.
+
 ## [0.42.0] - 2026-12-17
 
 ### Upgrade notes
