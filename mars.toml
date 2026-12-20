@@ -10,7 +10,7 @@ url = "https://github.com/haowjy/creative-writing-skills"
 [settings]
 targets = [".claude", ".pi", ".opencode", ".codex", ".agy"]
 models_cache_ttl_hours = 24
-agent_emission = "never"
+min_mars_version = "0.50.0"
 
 [settings.meridian.fanout]
 agents = [
@@ -18,5 +18,6 @@ agents = [
     "prober",
 ]
 
-[settings.meridian.agent_copy]
+[settings.native_agents]
 harnesses = ["claude"]
+every_agent = false
