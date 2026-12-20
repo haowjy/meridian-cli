@@ -2,7 +2,7 @@
 
 import { $, POLL_MS, backLink, closePopovers, fill, h, href, icon, route, setStatus, stopGraphForce, ui } from "./dom.js";
 import { showGraph } from "./graph.js";
-import { loadOverview, loadProjects, renderRail, showLive, showWork } from "./list.js";
+import { loadModelAliases, loadOverview, loadProjects, renderRail, showLive, showWork } from "./list.js";
 import { showSession } from "./session.js";
 
 // --- Theme -----------------------------------------------------------------------------------
@@ -206,7 +206,7 @@ async function start() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refresh();
   });
-  await loadProjects();
+  await Promise.all([loadProjects(), loadModelAliases()]);
   await onRoute();
   setInterval(refresh, POLL_MS);
 }

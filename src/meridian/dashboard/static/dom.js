@@ -23,6 +23,7 @@ export const ui = {
   graphCleanup: null,
   refreshing: false,
   projects: new Map(),
+  modelAliases: {},
 };
 
 export function stopGraphForce() {
@@ -257,10 +258,12 @@ export function size(bytes) {
 export function shortModel(model) {
   if (!model) return "";
   const lower = model.toLowerCase();
-  for (const name of ["opus", "sonnet", "haiku", "fable", "neon", "hydrogen", "carbon", "sol", "grok", "codex"]) {
-    if (lower.includes(name)) return name;
-  }
-  return model.length > 18 ? model.slice(0, 16) + "…" : model;
+  const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
+  const tierless = bare.replace(/-(none|minimal|low|medium|high|xhigh|max)$/, "");
+  const alias = ui.modelAliases[lower] || ui.modelAliases[bare] || ui.modelAliases[tierless];
+  if (alias) return alias;
+  const rawBare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+  return rawBare.length > 24 ? rawBare.slice(0, 22) + "…" : rawBare;
 }
 
 export function fmtTokens(n) {

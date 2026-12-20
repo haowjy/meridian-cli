@@ -22,6 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from meridian.lib.catalog.model_aliases import AliasEntry, load_mars_aliases
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, is_active_spawn_status
 from meridian.lib.core.refs import is_project_id_form
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
@@ -178,6 +179,38 @@ def recent_projects() -> ProjectsView:
     names = ProjectNames()
     opened = (_open_project(project_id, names) for project_id, _ in _project_dirs())
     return ProjectsView(projects=tuple(project.ref for project in opened if project is not None))
+
+
+class ModelAliasesView(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    aliases: dict[str, str]
+    """Lowercased resolved model IDs (full and provider-stripped) mapped to their Mars alias."""
+
+
+def model_aliases_view() -> ModelAliasesView:
+    """Resolved model ID -> Mars alias across recent projects and user config, offline."""
+
+    entries: list[AliasEntry] = []
+    deadline = time.monotonic() + _OVERVIEW_DEADLINE_SECS
+    checked = 0
+    for project in recent_projects().projects:
+        if checked >= _OVERVIEW_MAX_PROJECTS or time.monotonic() >= deadline:
+            break
+        folder = Path(project.folder)
+        if not (folder / "mars.toml").is_file():
+            continue
+        checked += 1
+        entries.extend(load_mars_aliases(folder, no_refresh_models=True))
+    entries.extend(load_mars_aliases(None, no_refresh_models=True))
+
+    aliases: dict[str, str] = {}
+    for item in entries:
+        aliases.setdefault(item.model_id.lower(), item.alias)
+    for item in entries:
+        bare = item.model_id.rsplit("/", 1)[-1].lower()
+        aliases.setdefault(bare, item.alias)
+    return ModelAliasesView(aliases=aliases)
 
 
 # Live primaries
@@ -1101,6 +1134,7 @@ __all__ = [
     "LivePrimaries",
     "LivePrimary",
     "LiveSession",
+    "ModelAliasesView",
     "ProjectRef",
     "ProjectsView",
     "RecentSession",
@@ -1117,6 +1151,7 @@ __all__ = [
     "WorkSessionsView",
     "live_display_state",
     "live_primaries",
+    "model_aliases_view",
     "project_ref",
     "recent_projects",
     "work_catch_up_file",

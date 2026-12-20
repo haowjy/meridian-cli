@@ -49,6 +49,7 @@ from meridian.lib.ops.spawn.trace import SpawnTraceInput, spawn_trace_sync
 from meridian.lib.ops.spawn.tree import SpawnTreeInput, spawn_tree_sync
 from meridian.lib.ops.work_views import (
     live_primaries,
+    model_aliases_view,
     project_ref,
     recent_projects,
     work_catch_up_file,
@@ -174,6 +175,7 @@ class _Shared[T]:
 _live = _Shared(lambda: live_sync(LiveInput()).listing, _LIVE_TTL_SECS)
 _primaries = _Shared(lambda: live_primaries(_live.get()), _LIVE_TTL_SECS)
 _overview_all = _Shared(lambda: work_overview(None, _live.get()), 4.0)
+_model_aliases = _Shared(model_aliases_view, 60.0)
 _graph_cache: dict[
     tuple[str, GraphWindow, str | None, str | None, tuple[tuple[str, int], ...]],
     tuple[float, GraphView],
@@ -247,6 +249,11 @@ def version() -> dict[str, str | None]:
 @router.get("/api/projects")
 def projects() -> JSONResponse:
     return _send(recent_projects())
+
+
+@router.get("/api/model-aliases")
+def model_aliases() -> JSONResponse:
+    return _send(_model_aliases.get())
 
 
 @router.get("/api/work")
