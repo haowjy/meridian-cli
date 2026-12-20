@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.2] - 2026-12-20
+
+### Fixed
+- Dashboard model badges now resolve short names from Mars model aliases (`GET /api/model-aliases`) instead of a hardcoded list in `dom.js`, so every alias configured in Mars (including newer models like `helium`, `luna`, `terra`, `astra`, and `deepseek`) displays its alias automatically.
+
 ## [0.42.1] - 2026-12-18
 
 ### Fixed
