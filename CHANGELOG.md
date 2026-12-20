@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.3] - 2026-12-20
+
+### Changed
+- Simplified the injected `# Prompting subagents` model-selection guidance so leads pick each spawn's model directly from `meridian spawn subagents NAME` notes without prescriptive default-gravity or per-model-briefing boilerplate.
+
 ## [0.42.2] - 2026-12-20
 
 ### Fixed
