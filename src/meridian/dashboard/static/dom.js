@@ -256,11 +256,8 @@ export function size(bytes) {
 
 export function shortModel(model) {
   if (!model) return "";
-  const lower = model.toLowerCase();
-  for (const name of ["opus", "sonnet", "haiku", "fable", "neon", "hydrogen", "carbon", "sol", "grok", "codex"]) {
-    if (lower.includes(name)) return name;
-  }
-  return model.length > 18 ? model.slice(0, 16) + "…" : model;
+  const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+  return bare.length > 24 ? bare.slice(0, 22) + "…" : bare;
 }
 
 export function fmtTokens(n) {
