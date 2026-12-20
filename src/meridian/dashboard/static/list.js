@@ -28,6 +28,15 @@ import {
 
 // --- Projects & Left Rail --------------------------------------------------------------------
 
+export async function loadModelAliases() {
+  try {
+    const body = await api("model-aliases");
+    ui.modelAliases = body.aliases || {};
+  } catch {
+    // Non-fatal: shortModel() falls back to the bare model ID without Mars.
+  }
+}
+
 export async function loadProjects() {
   const select = $("project");
   try {
