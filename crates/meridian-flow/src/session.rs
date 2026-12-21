@@ -267,6 +267,8 @@ struct ThreadSession {
     spec: OpenSessionSpec,
     workspace: PreparedWorkspace,
     session_id: String,
+    active_model: Option<String>,
+    active_effort: Option<String>,
     machine: claude::Machine,
     phase: SessionPhase,
     generation: u64,
@@ -330,6 +332,8 @@ impl SessionManager {
                 spec,
                 workspace,
                 session_id,
+                active_model: None,
+                active_effort: None,
                 machine: claude::Machine::default(),
                 phase: SessionPhase::IdleCold,
                 generation: 0,
@@ -419,16 +423,32 @@ impl SessionManager {
                 SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => {}
             }
 
-            let is_cold = matches!(session.phase, SessionPhase::IdleCold);
+            let reuse_warm = matches!(session.phase, SessionPhase::IdleWarm { .. })
+                && session.active_model == req.model
+                && session.active_effort == req.effort;
             let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
-            let handle = match prev {
-                SessionPhase::IdleWarm { handle, .. } => handle,
-                SessionPhase::IdleCold => self.spawn_for_session(
-                    session,
-                    session.spec.resume_session_id.clone(),
-                    req.model.clone(),
-                    req.effort.clone(),
-                )?,
+            let (handle, is_cold) = match prev {
+                SessionPhase::IdleWarm { handle, .. } if reuse_warm => (handle, false),
+                SessionPhase::IdleWarm { handle, .. } => {
+                    let _ = handle.send(HolderAction::Control(Control::CloseStdin));
+                    session.machine = claude::Machine::default();
+                    let fresh = self.spawn_for_session(
+                        session,
+                        session.spec.resume_session_id.clone(),
+                        req.model.clone(),
+                        req.effort.clone(),
+                    )?;
+                    (fresh, true)
+                }
+                SessionPhase::IdleCold => (
+                    self.spawn_for_session(
+                        session,
+                        session.spec.resume_session_id.clone(),
+                        req.model.clone(),
+                        req.effort.clone(),
+                    )?,
+                    true,
+                ),
                 _ => unreachable!(),
             };
             sync.merge(start_turn(session, handle, req, is_cold)?);
@@ -578,11 +598,13 @@ impl SessionManager {
             SpawnSpec {
                 workspace: session.workspace.clone(),
                 resume_session_id,
-                model,
-                effort,
+                model: model.clone(),
+                effort: effort.clone(),
             },
             log_tx,
         )?;
+        session.active_model = model;
+        session.active_effort = effort;
 
         let mgr = Arc::clone(self);
         let thread_id = session.spec.thread_id.clone();
